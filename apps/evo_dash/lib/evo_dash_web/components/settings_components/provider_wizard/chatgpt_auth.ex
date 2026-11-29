@@ -15,7 +15,7 @@ defmodule EvoDashWeb.SettingsComponents.ProviderWizard.ChatGPTAuth do
       the page handles through its `chatgpt_sign_in_paste` /
       `chatgpt_sign_in_submit` events;
     * remote/unsupported (`manual: true`) — no button: the only route is
-      `genesis chatgpt login` on the execution node, which also accepts a pasted
+      `genesis connect chatgpt` on the execution node, which also accepts a pasted
       redirect URL, plus the one-line reason.
 
   The `sign_in` map is the page's normalized sign-in state — see

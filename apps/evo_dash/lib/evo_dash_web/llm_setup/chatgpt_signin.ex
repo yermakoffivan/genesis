@@ -324,7 +324,7 @@ defmodule EvoDashWeb.LLMSetup.ChatGPTSignIn do
       kind: :error,
       text:
         gettext(
-          "Genesis could not start a local sign-in. Run `genesis chatgpt login` on the execution node instead."
+          "Genesis could not start a local sign-in. Run `genesis connect chatgpt` on the execution node instead."
         )
     }
   end
