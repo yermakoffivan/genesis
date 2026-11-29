@@ -77,7 +77,7 @@ defmodule EvoDashWeb.SettingsComponents.ProviderProfiles.DetailChatGPTSignInTest
         )
 
       hint = one(tree, "#provider-detail-codex-main-chatgpt-manual-hint")
-      assert text(hint) =~ "genesis chatgpt login"
+      assert text(hint) =~ "genesis connect chatgpt"
       assert text(hint) =~ "same machine as the execution node"
 
       assert Floki.find(tree, "#provider-detail-codex-main-chatgpt-sign-in") == []
@@ -90,7 +90,7 @@ defmodule EvoDashWeb.SettingsComponents.ProviderProfiles.DetailChatGPTSignInTest
       rendered = text(tree)
       assert rendered =~ @new_help
       refute rendered =~ @old_help
-      refute rendered =~ "passed to genesis chatgpt login"
+      refute rendered =~ "passed to genesis connect chatgpt"
 
       # The account field itself is unchanged.
       assert attr(one(tree, ~s(input[name="siwc_account"])), "value") == "work"

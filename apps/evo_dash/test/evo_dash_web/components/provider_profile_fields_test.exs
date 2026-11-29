@@ -482,7 +482,7 @@ defmodule EvoDashWeb.ProviderProfileFieldsTest do
 
       # The old primary CLI instruction paragraph is gone from this branch.
       refute text(tree) =~ "NODE-LOGIN-MARKER"
-      refute text(tree) =~ "genesis chatgpt login"
+      refute text(tree) =~ "genesis connect chatgpt"
       refute text(tree) =~ "Sign in with the provider's CLI on the selected node"
 
       # The verdict row itself is unchanged.
@@ -540,7 +540,7 @@ defmodule EvoDashWeb.ProviderProfileFieldsTest do
         )
 
       hint = one(tree, "#provider-status-codex-main-chatgpt-manual-hint")
-      assert text(hint) =~ "genesis chatgpt login --account work"
+      assert text(hint) =~ "genesis connect chatgpt --account work"
       assert text(hint) =~ "same machine as the execution node"
 
       assert Floki.find(tree, "#provider-status-codex-main-chatgpt-sign-in") == []
@@ -554,7 +554,7 @@ defmodule EvoDashWeb.ProviderProfileFieldsTest do
         )
 
       assert text(one(plain, "#provider-status-codex-main-chatgpt-manual-hint")) =~
-               "genesis chatgpt login"
+               "genesis connect chatgpt"
     end
 
     test "the collapsed summary row stays compact: no panel, Recheck retained" do
@@ -585,7 +585,7 @@ defmodule EvoDashWeb.ProviderProfileFieldsTest do
       assert text(tree) =~ "work@example.test"
       assert Floki.find(tree, "#provider-status-codex-main-chatgpt-sign-in") == []
       assert Floki.find(tree, "#provider-status-codex-main-chatgpt-waiting") == []
-      refute text(tree) =~ "genesis chatgpt login"
+      refute text(tree) =~ "genesis connect chatgpt"
     end
 
     test "non-ChatGPT providers keep the node-owned instructions" do

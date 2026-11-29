@@ -66,7 +66,7 @@ defmodule EvoDashWeb.SettingsComponentsChatGPTSignInTest do
       tree = category([codex_account()], editing: "codex-main", chatgpt_sign_in_manual: true)
 
       hint = one(tree, "#provider-detail-codex-main-chatgpt-manual-hint")
-      assert text(hint) =~ "genesis chatgpt login"
+      assert text(hint) =~ "genesis connect chatgpt"
 
       assert Floki.find(tree, "#provider-detail-codex-main-chatgpt-sign-in") == []
       assert Floki.find(tree, "#provider-detail-codex-main-chatgpt-waiting") == []
