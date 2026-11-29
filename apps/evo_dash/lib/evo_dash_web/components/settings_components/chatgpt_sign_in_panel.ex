@@ -16,7 +16,7 @@ defmodule EvoDashWeb.SettingsComponents.ChatGPTSignInPanel do
       failure shows the friendly message from
       `EvoDashWeb.LLMSetup.ChatGPTSignIn.message/1`;
     * remote/unsupported (`manual: true`) — no button: the only route is
-      `genesis chatgpt login` on the execution node (or the caller's own
+      `genesis connect chatgpt` on the execution node (or the caller's own
       account-specific `command`, which also accepts a pasted redirect URL),
       plus the one-line reason.
 
@@ -73,7 +73,7 @@ defmodule EvoDashWeb.SettingsComponents.ChatGPTSignInPanel do
   attr(:surface, :string, required: true)
   attr(:profile_id, :string, default: nil)
   # The exact CLI command a manual (remote/unsupported) surface should show —
-  # e.g. an account-specific `genesis chatgpt login --account …`. A nil/blank
+  # e.g. an account-specific `genesis connect chatgpt --account …`. A nil/blank
   # value falls back to the plain command.
   attr(:command, :string, default: nil)
 
@@ -302,10 +302,10 @@ defmodule EvoDashWeb.SettingsComponents.ChatGPTSignInPanel do
   # A caller may hand the panel an account-specific command; anything else
   # (nil/blank/non-binary) degrades to the plain login command.
   defp login_command(command) when is_binary(command) do
-    if String.trim(command) == "", do: "genesis chatgpt login", else: command
+    if String.trim(command) == "", do: "genesis connect chatgpt", else: command
   end
 
-  defp login_command(_command), do: "genesis chatgpt login"
+  defp login_command(_command), do: "genesis connect chatgpt"
 
   defp value(map, key) do
     case Map.fetch(map, key) do

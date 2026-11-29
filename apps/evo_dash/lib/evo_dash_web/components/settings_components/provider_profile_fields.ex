@@ -774,8 +774,8 @@ defmodule EvoDashWeb.SettingsComponents.ProviderProfileFields do
     account = value(profile, "siwc_account")
 
     if Store.valid_account?(account),
-      do: "genesis chatgpt login --account " <> account,
-      else: "genesis chatgpt login"
+      do: "genesis connect chatgpt --account " <> account,
+      else: "genesis connect chatgpt"
   end
 
   # Resolve only catalog-owned atoms; never intern a user-entered identifier.
