@@ -1191,7 +1191,7 @@ defmodule EvoGit.ConfigTest do
 
       status = Config.config_status()
       assert :api_key in status.missing
-      assert warning_for(status, :api_key) =~ "genesis chatgpt login"
+      assert warning_for(status, :api_key) =~ "genesis connect chatgpt"
     end
 
     test "an unresolvable Claude credential names the Claude login / CLAUDE_CODE_OAUTH_TOKEN" do
@@ -1212,6 +1212,7 @@ defmodule EvoGit.ConfigTest do
 
       assert :api_key in status.missing
       warning = warning_for(status, :api_key)
+      assert warning =~ "genesis connect claude"
       assert warning =~ "CLAUDE_CODE_OAUTH_TOKEN"
       assert warning =~ auth_file
     end

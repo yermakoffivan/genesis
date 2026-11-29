@@ -19,7 +19,8 @@ defmodule EvoGit.Auth do
     * `default_oauth_file/0` / `oauth_file/1` — where the managed file lives
     * `ensure_credentials/2` — lazily import, then report usability
     * `credential_status/2` — report the managed entry without importing
-    * `login_instructions/1` — the one-time login guidance for humans
+    * `login_instructions/1` — the one-time login guidance for humans, naming the
+      provider-agnostic `genesis connect chatgpt` / `genesis connect claude` command
 
   Everything that touches the filesystem is fault-isolated: `ensure_credentials/2`
   NEVER raises, whatever the vendor files, the config directory or the managed
@@ -208,7 +209,10 @@ defmodule EvoGit.Auth do
   Returns the one-time login guidance for humans (dashboard health messages).
 
   Each message is short, names the exact command and file, and never contains a
-  token. For an unsupported provider a neutral message is returned.
+  token. Humans connect subscriptions with the provider-agnostic command —
+  `genesis connect chatgpt` for ChatGPT/SIWC sign-in, `genesis connect claude`
+  for the Claude subscription credential. For an unsupported provider a neutral
+  message is returned.
 
   `login_instructions(provider, credential_error)` appends
   `managed_file_unwritable_remedy/2` when the error is
@@ -222,13 +226,13 @@ defmodule EvoGit.Auth do
   def login_instructions(provider, nil) do
     case normalize_provider(provider) do
       :openai_codex ->
-        "Connect your ChatGPT account with `genesis chatgpt login` on the selected node, then recheck."
+        "Connect your ChatGPT account with `genesis connect chatgpt` on the selected node, then recheck."
 
       :anthropic ->
         """
-        Run `claude` and log in once — it writes ~/.claude/.credentials.json.
-        Alternatively run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN.
-        Genesis imports the file credentials on the next run.\
+        Run `genesis connect claude` on the selected node to import the Claude subscription credential.
+        It imports the credential file written by the `claude` CLI, or the CLAUDE_CODE_OAUTH_TOKEN environment token.
+        If you have not signed in yet, run `claude` and log in once — it writes ~/.claude/.credentials.json — or run `claude setup-token` and export CLAUDE_CODE_OAUTH_TOKEN, then recheck.\
         """
 
       _other ->
