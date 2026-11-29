@@ -177,6 +177,20 @@ defmodule EvoDash.ConnectCLITest do
       end
     end
 
+    test "a leading help flag wins over the words that follow it" do
+      for args <- [["help", "chatgpt"], ["-h", "chatgpt"], ["--help", "claude", "import"]] do
+        printed = ExUnit.CaptureIO.capture_io(fn -> assert :ok = ConnectCLI.run(args) end)
+        assert printed =~ "Usage: genesis connect"
+        refute printed =~ "Connectable providers:"
+      end
+
+      {result, printed} = ExUnit.CaptureIO.with_io(fn -> ConnectCLI.run(["help", "chatgpt"]) end)
+
+      assert printed =~ "Usage: genesis connect"
+      assert result == :ok
+      refute match?({:error, {:unknown_provider, _}}, result)
+    end
+
     test "an unknown provider prints the usage and returns the typed error" do
       printed =
         ExUnit.CaptureIO.capture_io(fn ->

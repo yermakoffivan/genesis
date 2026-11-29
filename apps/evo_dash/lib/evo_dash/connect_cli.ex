@@ -63,7 +63,7 @@ defmodule EvoDash.ConnectCLI do
     usage()
   end
 
-  def run([flag], _opts) when flag in ["help", "-h", "--help"], do: usage()
+  def run([flag | _rest], _opts) when flag in ["help", "-h", "--help"], do: usage()
 
   def run([name | rest], opts) do
     case provider(name) do
