@@ -1,6 +1,6 @@
 defmodule EvoDash.ChatGPTLogin do
   @moduledoc """
-  The ONE Sign in with ChatGPT (SIWC) loopback login flow, shared by the terminal CLI (`EvoDash.ChatGPTCLI`) and the dashboard LiveViews.
+  The ONE Sign in with ChatGPT (SIWC) loopback login flow, shared by the terminal CLI (`EvoDash.ConnectCLI.ChatGPT`) and the dashboard LiveViews.
   Each attempt is ONE `EvoDash.ChatGPTLogin.Flow` process: it binds `127.0.0.1:<port>`, mints the authorization URL against the REAL bound port, waits for the browser callback, exchanges the code through `EvoGit.Auth.ChatGPT.exchange/2` and installs the registration through `EvoGit.Auth.ChatGPT.Store`, then stops — every exit path closes its listener.
   This module is the registry on top of those flows: it issues an opaque id per attempt, keeps ONE live flow per account (a second `begin/2` SUPERSEDES the first), records exactly ONE terminal result per id for a bounded retention window, and is the ONLY party that notifies a registered `:caller`.
   A flow whose loopback listener cannot be bound degrades to `mode: :manual` instead of failing, and `submit_callback/2` hands a pasted redirect URL (or query string, or bare code) back to the SAME attempt — the manual (remote-host) path of the same PKCE verifier, `state` and install.
@@ -106,7 +106,7 @@ defmodule EvoDash.ChatGPTLogin do
   @doc false
   # Starts the supervisor and the facade when nothing has started them yet: the
   # dashboard's own supervision tree always has them, but a standalone
-  # `mix genesis.chatgpt login` (from a source checkout) boots no application.
+  # `mix genesis.connect chatgpt login` (from a source checkout) boots no application.
   @spec ensure_started() :: :ok | {:error, term()}
   def ensure_started do
     with :ok <- ensure_supervisor(), do: ensure_facade()

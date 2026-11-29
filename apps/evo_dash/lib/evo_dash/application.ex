@@ -83,7 +83,7 @@ defmodule EvoDash.Application do
       # EvoGit.PubSub's "updates" topic.
       EvoDash.UpdateStatus,
       # Sign in with ChatGPT: ONE loopback login implementation shared by the
-      # terminal CLI (`EvoDash.ChatGPTCLI`) and the dashboard. The
+      # terminal CLI (`EvoDash.ConnectCLI.ChatGPT`) and the dashboard. The
       # DynamicSupervisor owns the short-lived `:temporary` flow processes (each
       # binds its own 127.0.0.1 callback listener and stops it on every exit
       # path); the facade owns the flow registry, the one-flow-per-account rule
