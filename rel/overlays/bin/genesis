@@ -43,17 +43,29 @@ Commands:
   upgrade               Alias for `update`
   logs [-f]             Show recent logs (-f follows)
   url                   Print the dashboard URL
-  chatgpt <command>     Connect a ChatGPT subscription
+  connect <provider>    Connect or inspect a model provider (see below)
   version               Print the release version
   remote <command>      Toggle SSH remote development on the server instance
                         (start|stop|status|logs; see `genesis remote help`)
   help, -h, --help      Show this help
+
+Connect (`genesis connect`):
+  genesis connect       List connectable providers and their commands
+  genesis connect <provider> [command] [options]
+
+  Providers and commands:
+    chatgpt              login (default), status, models, logout, import FILE
+    claude (anthropic)   import|connect (default), status
 
 Options (serve/start/restart/status/url):
   --ip ADDR             Bind address (default 127.0.0.1)
   --port N              HTTP port (default 9999)
   --host NAME           Optional external hostname for generated URLs (PHX_HOST)
   --no-linger           Do not offer to enable systemd lingering (start)
+
+Options (connect):
+  --account NAME        Provider account to select
+  --port N              Loopback port for the provider login callback
 
 Options (update/upgrade):
   --check               Only check for a newer release (exit 10 when there is
@@ -2589,9 +2601,9 @@ main() {
       require_launcher
       cmd_url "$@"
       ;;
-    chatgpt)
+    connect)
       require_launcher
-      exec "$LAUNCHER" eval 'EvoDash.ChatGPTCLI.main(System.argv())' "$@"
+      exec "$LAUNCHER" eval 'EvoDash.ConnectCLI.main(System.argv())' "$@"
       ;;
     remote)
       cmd_remote "$@"
@@ -2607,6 +2619,9 @@ main() {
     *)
       usage >&2
       printf 'genesis: unknown command: %s\n' "$_cmd" >&2
+      if [ "$_cmd" = chatgpt ]; then
+        printf 'hint: ChatGPT commands live under `genesis connect chatgpt`.\n' >&2
+      fi
       exit 2
       ;;
   esac

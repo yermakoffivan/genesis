@@ -1037,7 +1037,7 @@ defmodule EvoDashWeb.SettingsLive.AuthStatusTest do
       # node) — never the terminal command the remote path shows.
       assert has_element?(view, "#settings-chatgpt-sign-in")
       refute has_element?(view, "#settings-chatgpt-manual-hint")
-      refute html =~ "genesis chatgpt login"
+      refute html =~ "genesis connect chatgpt"
       # Nothing is connected yet, so the step cannot be left.
       assert has_element?(view, ~s(button[phx-click="provider_wizard_next"][disabled]))
       refute html =~ ~s(phx-value-mode="api_key")

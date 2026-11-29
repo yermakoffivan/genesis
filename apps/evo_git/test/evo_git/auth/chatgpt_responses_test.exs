@@ -58,7 +58,7 @@ defmodule EvoGit.Auth.ChatGPTResponsesTest do
     EvoGit.TestSupport.ConfigDir.isolate!("evogit-siwc-request")
     assert {:ok, ChatGPTResponses} = ReqLLM.Providers.get(:openai_codex)
     assert {:error, reason} = ReqLLM.stream_text("openai_codex:gpt-5.6-terra", "test")
-    assert inspect(reason) =~ "genesis chatgpt login --account default"
+    assert inspect(reason) =~ "genesis connect chatgpt --account default"
   end
 
   test "an interrupted stream reports an error at EOF" do

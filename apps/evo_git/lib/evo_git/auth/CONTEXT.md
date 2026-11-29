@@ -27,6 +27,7 @@ Entries for OTHER providers are preserved — the document is merged key-wise, n
 ## Source Files
 - `:anthropic` — `<home>/.claude/.credentials.json`, written by `claude`; accepted shape `{"claudeAiOauth": {"accessToken", "refreshToken", "expiresAt"}}` (`expiresAt` is taken as-is).
 - A missing/blank access token is `{:skipped, :no_usable_tokens}` from `import/2` (`{:error, :no_access_token}` from the parser).
+`genesis connect claude` imports that file — or the `CLAUDE_CODE_OAUTH_TOKEN` environment token — into the managed OAuth file, while `genesis connect chatgpt` runs the SIWC registration flow.
 
 ## Freshness Rule (never clobber ReqLLM's rotation)
 ReqLLM refreshes expired credentials and persists the rotated tokens into the managed file, so an import happens ONLY when the managed file has no entry for the provider OR the source file's mtime is NEWER than the managed file's mtime (whole-second posix mtimes).

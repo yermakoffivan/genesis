@@ -55,7 +55,7 @@ defmodule EvoGit.LLM.ChatGPTResponses do
               :reauthorization_required,
               :plan_not_authorized
             ] do
-    "Reconnect this ChatGPT subscription on the execution node using genesis chatgpt login --account #{account}"
+    "Reconnect this ChatGPT subscription on the execution node using genesis connect chatgpt --account #{account}"
   end
 
   defp credential_error(:model_not_available_for_chatgpt_account, _account),

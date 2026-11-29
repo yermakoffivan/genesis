@@ -14,7 +14,7 @@ defmodule EvoGit.Config.Watcher do
   `<config_dir>/chatgpt/` (`account-<alias>.json`, `host-id`) — the same
   signature `EvoGit.Config.build_snapshot/1` folds into its fingerprint — so
   the `chatgpt/` directory (when it exists) is watched too and those events run
-  the SAME debounced reload. A `genesis chatgpt login` run out of process, or a
+  the SAME debounced reload. A `genesis connect chatgpt` run out of process, or a
   second node writing the files, therefore converges on this one handler.
 
   The debounced file-event reload and the save event `notify_change/2` — which

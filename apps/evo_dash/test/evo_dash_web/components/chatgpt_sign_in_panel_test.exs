@@ -174,7 +174,7 @@ defmodule EvoDashWeb.SettingsComponents.ChatGPTSignInPanelTest do
 
       hint = one(tree, "#acct-manual-hint")
       assert text(hint) =~ "run this command on the execution node."
-      assert text(hint) =~ "genesis chatgpt login"
+      assert text(hint) =~ "genesis connect chatgpt"
       assert text(hint) =~ "same machine as the execution node"
       # The CLI route also accepts a pasted redirect URL.
       assert text(hint) =~ "accepts a pasted redirect URL"
@@ -188,14 +188,14 @@ defmodule EvoDashWeb.SettingsComponents.ChatGPTSignInPanelTest do
     end
 
     test "an explicit command replaces the CLI line, a blank one falls back to the default" do
-      overridden = panel(manual: true, command: "genesis chatgpt login --account work")
+      overridden = panel(manual: true, command: "genesis connect chatgpt --account work")
 
       assert text(one(overridden, "#acct-manual-hint code")) ==
-               "genesis chatgpt login --account work"
+               "genesis connect chatgpt --account work"
 
       for command <- [nil, "", "   "] do
         tree = panel(manual: true, command: command)
-        assert text(one(tree, "#acct-manual-hint code")) == "genesis chatgpt login"
+        assert text(one(tree, "#acct-manual-hint code")) == "genesis connect chatgpt"
       end
     end
   end

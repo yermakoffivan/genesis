@@ -933,7 +933,7 @@ defmodule EvoDashWeb.ProviderWizardTest do
       assert attr(button, "phx-click") == "chatgpt_sign_in"
       assert text(button) == "Sign in with ChatGPT"
 
-      refute text(tree) =~ "genesis chatgpt login"
+      refute text(tree) =~ "genesis connect chatgpt"
       assert nodes(tree, "#wizard-manual-hint") == []
 
       assert [refresh] = nodes(tree, "#wizard-refresh")
@@ -1140,7 +1140,7 @@ defmodule EvoDashWeb.ProviderWizardTest do
 
       hint = one(tree, "#wizard-manual-hint")
       assert text(hint) =~ "run this command on the execution node."
-      assert text(hint) =~ "genesis chatgpt login"
+      assert text(hint) =~ "genesis connect chatgpt"
       assert text(hint) =~ "same machine as the execution node"
 
       assert nodes(tree, "#wizard-sign-in") == []
@@ -1201,7 +1201,7 @@ defmodule EvoDashWeb.ProviderWizardTest do
         )
 
       assert [hint] = nodes(tree, "#wizard-manual-hint")
-      assert text(hint) =~ "genesis chatgpt login"
+      assert text(hint) =~ "genesis connect chatgpt"
       assert nodes(tree, "#wizard-sign-in") == []
       assert nodes(tree, "#wizard-waiting") == []
       assert [_refresh] = nodes(tree, "#wizard-refresh")

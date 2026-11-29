@@ -189,15 +189,17 @@ defmodule EvoGit.AuthTest do
   end
 
   describe "login_instructions/1" do
-    test "names the Genesis ChatGPT authorization command" do
-      assert Auth.login_instructions(:openai_codex) =~ "genesis chatgpt login"
-      assert Auth.login_instructions(:openai) =~ "genesis chatgpt login"
+    test "names the provider-agnostic connect command" do
+      assert Auth.login_instructions(:openai_codex) =~ "genesis connect chatgpt"
+      assert Auth.login_instructions(:openai) =~ "genesis connect chatgpt"
     end
 
-    test "names the Claude CLI" do
+    test "names the Claude subscription import command" do
       instructions = Auth.login_instructions(:anthropic)
-      assert instructions =~ "claude"
+      assert instructions =~ "genesis connect claude"
       assert instructions =~ "CLAUDE_CODE_OAUTH_TOKEN"
+      assert instructions =~ "`claude`"
+      assert instructions =~ "claude setup-token"
     end
 
     test "returns a neutral message for an unsupported provider" do
@@ -274,7 +276,7 @@ defmodule EvoGit.AuthTest do
       extended =
         Auth.login_instructions(:anthropic, {:error, {:managed_file_unwritable, :erofs}})
 
-      assert extended =~ "claude"
+      assert extended =~ "genesis connect claude"
       assert extended =~ "oauth_file"
       assert extended =~ ":erofs"
     end

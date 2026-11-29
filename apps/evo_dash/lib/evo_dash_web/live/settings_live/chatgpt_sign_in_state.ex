@@ -278,7 +278,7 @@ defmodule EvoDashWeb.SettingsLive.ChatGPTSignInState do
   # ── Presentation verdict ───────────────────────────────────────────────────
 
   @doc """
-  Whether this page must offer the `genesis chatgpt login` HINT instead of a
+  Whether this page must offer the `genesis connect chatgpt` HINT instead of a
   sign-in button — TRUE for a remote viewed node.
 
   The in-browser flow binds a loopback listener on the BEAM running THIS page, so

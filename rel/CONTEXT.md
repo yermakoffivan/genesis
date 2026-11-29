@@ -33,7 +33,7 @@ The toggle is owned by `EvoGit.DaemonControl` inside that BEAM: the CLI writes `
 
 | File | Purpose |
 |------|---------|
-| `overlays/bin/genesis` | POSIX `sh` CLI copied to `<release>/bin/genesis`: `serve`/`run`, `start`, `stop`, `restart`, `status`, `logs`, `url`, `version`, `update`/`upgrade`, `help`, plus the runtime-distribution family `remote start`/`remote stop`/`remote status`/`remote logs`/`remote help`, which toggles Erlang distribution on the shared instance (see "Genesis Server CLI"). |
+| `overlays/bin/genesis` | POSIX `sh` CLI copied to `<release>/bin/genesis`: `serve`/`run`, `start`, `stop`, `restart`, `status`, `logs`, `url`, `connect <provider>`, `version`, `update`/`upgrade`, `help`, plus the runtime-distribution family `remote start`/`remote stop`/`remote status`/`remote logs`/`remote help`, which toggles Erlang distribution on the shared instance (see "Genesis Server CLI"). |
 
 ### Per-Release Directories (documentation only — NOT applied by Mix)
 
@@ -51,6 +51,7 @@ This directory exists as documentation of the intended per-release configuration
 - `vm.args.eex` must NOT set an `inet_dist_listen_*` range for `genesis_server`: its distribution port comes from the toggle request at runtime (`EvoGit.Distribution.enable_runtime/3` pins `:kernel inet_dist_listen_min/max` right before starting `:net_kernel`), and a launch-time pin cannot override a vm-args key (a file value wins over `ELIXIR_ERL_OPTIONS`, and a second `-kernel` flag cannot override an earlier one), so a boot-time range would silently fight the port the SSH tunnel forwards to.
 - `overlays/bin/genesis` must stay POSIX `sh` (no bash arrays/`local`/`[[ ]]`), `set -eu`, quoted expansions, and rely only on coreutils plus a curl-or-wget health probe.
 - `overlays/bin/genesis` is deliberately ONE self-contained file and its length (2500+ lines) is intentional: a release overlay is copied verbatim into `<release>/bin/` and cannot source siblings, so a new capability is a new section in this file, never a second script.
+- Provider commands are reached ONLY through `genesis connect <provider>`: one dispatch branch `exec`s `EvoDash.ConnectCLI.main(System.argv())`, and no provider has a top-level command of its own.
 - The updater never stops or replaces anything before the download, the checksum and the staged release version have been validated, and the previous tree is deleted only after the new version answers `/health` — a failed or interrupted update must leave a bootable install behind.
 - The remote control plane never sources or `eval`s `control.request`/`dist.env` (each key is read with `sed` and validated) and never writes the cookie anywhere but `control.request` (0600); the only thing it sends is a `SIGHUP` to the instance's own main pid.
 - Linger handling is systemd-only and best-effort: never probe or invoke `loginctl` on the `launchd`/`fallback` backends or from `serve`, never prompt when stdin is not a TTY, and never fail (or `die`/`exit`) `start` because of a declined, impossible or failed linger — the server must still start.
@@ -80,7 +81,11 @@ This directory exists as documentation of the intended per-release configuration
 Server mode is detected in `../config/runtime.exs` from that baked `server_release` flag (or `EVOGIT_SERVER=1`); the CLI only exports `PHX_IP` and `PORT` (plus `PHX_HOST` when `--host` is given) and execs `<release>/bin/genesis_server start`.
 The CLI is POSIX `sh` with `set -eu` and never needs a running BEAM for lifecycle commands.
 
-Commands: bare `genesis` == `genesis serve`; `serve`/`run [--ip ADDR] [--port N]` runs in the foreground (prints the URL, then `exec`s the release; a wildcard bind is annotated); `start [--ip] [--port] [--foreground|-f] [--no-linger]` daemonizes; `stop`, `restart`, `status`, `logs [-f]`, `url`, `version`, `update` (alias `upgrade`), `help`; an unknown command prints usage and exits 2.
+Commands: bare `genesis` == `genesis serve`; `serve`/`run [--ip ADDR] [--port N]` runs in the foreground (prints the URL, then `exec`s the release; a wildcard bind is annotated); `start [--ip] [--port] [--foreground|-f] [--no-linger]` daemonizes; `stop`, `restart`, `status`, `logs [-f]`, `url`, `connect [<provider> [command]] [--account NAME] [--port N]`, `version`, `update` (alias `upgrade`), `help`; an unknown command prints usage and exits 2.
+`connect` is the provider-agnostic entry point: with no provider it lists the connectable providers plus the grammar (the only way to discover them), and `connect <provider> [command] [options]` runs that provider's command.
+`chatgpt` takes `login` (default), `status`, `models`, `logout` and `import FILE`; `claude` (alias `anthropic`) takes `import`/`connect` (default) and `status`; `--account NAME` selects the provider account and `--port N` the login callback port.
+Every provider command is handed to the BEAM as `EvoDash.ConnectCLI.main(System.argv())` (the provider name is the first `System.argv()` element), after the usual `require_launcher` check.
+There is no top-level `chatgpt` command: the retired spelling falls into the generic unknown-command path (exit 2), which adds a hint pointing at `genesis connect chatgpt`.
 `--no-linger` is a global flag (parsed by `parse_flags`, so `restart` inherits it).
 `--ip`/`--port` accept both `--flag value` and `--flag=value`.
 

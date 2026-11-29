@@ -780,7 +780,7 @@ defmodule EvoDashWeb.SettingsLive.ChatGPTSignInSurfacesTest do
       refute has_element?(view, "#settings-chatgpt-sign-in")
       assert has_element?(view, "#settings-chatgpt-manual-hint")
       hint = view |> element("#settings-chatgpt-manual-hint") |> render()
-      assert hint =~ "genesis chatgpt login"
+      assert hint =~ "genesis connect chatgpt"
       assert hint =~ "same machine as the execution node"
     end
   end

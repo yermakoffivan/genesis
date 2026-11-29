@@ -425,7 +425,7 @@ defmodule EvoDashWeb.LLMSetup.ChatGPTSignInTest do
     test "the local-sign-in failures point at the CLI alternative" do
       for reason <- [:loopback_listener_unavailable, :sign_in_unavailable, :unreachable] do
         assert %{kind: :error, text: text} = ChatGPTSignIn.message(reason)
-        assert text =~ "genesis chatgpt login"
+        assert text =~ "genesis connect chatgpt"
         assert text =~ "execution node"
       end
     end
