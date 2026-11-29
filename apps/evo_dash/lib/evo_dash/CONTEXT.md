@@ -12,7 +12,7 @@ One entry per source file/dir; the API Surface section below states each module'
 - `./application.ex` → `EvoDash.Application`
 - `./chat_history.ex` → `EvoDash.ChatHistory`
 - `./chatgpt_login.ex` + `./chatgpt_login/` → `EvoDash.ChatGPTLogin` + `EvoDash.ChatGPTLogin.{Flow,Callback}`
-- `./chatgpt_cli.ex` → `EvoDash.ChatGPTCLI`
+- `./connect_cli.ex` + `./connect_cli/` → `EvoDash.ConnectCLI` (registry + dispatch) + `EvoDash.ConnectCLI.ChatGPT` / `EvoDash.ConnectCLI.Claude`
 - `./node_context.ex` → `EvoDash.NodeContext`
 - `./project_directories.ex` → `EvoDash.ProjectDirectories`
 - `./project_git.ex` → `EvoDash.ProjectGit`
@@ -63,15 +63,17 @@ ONE flow per account: a repeat `begin/2` supersedes the old (terminal `{:error, 
 Every exit path (success, failure, timeout, cancel, supersede, facade `DOWN`) stops the Bandit listener; flows are `:temporary` children of `EvoDash.ChatGPTLogin.Supervisor` monitored by the facade, so a crash is `{:error, {:flow_crashed, reason}}` and never takes the facade or the app down.
 `chatgpt_login/callback.ex` serves only `GET /auth/callback` on a loopback host, validates `state`, and returns a self-contained HTML page (no params/tokens echoed, `cache-control: no-store`, `referrer-policy: no-referrer`); `error=` denies (`{:error, :authorization_denied}`) WITHOUT calling the exchange.
 Call-time seams: `opts[:exchange] || Application.get_env(:evo_dash, :chatgpt_login_exchange, &EvoGit.Auth.ChatGPT.exchange/2)` and `opts[:store] || Application.get_env(:evo_dash, :chatgpt_login_store, EvoGit.Auth.ChatGPT.Store)`; a `:store` provides `path/1`, `registration/1`, `host_id/0`, `install/2`, `status/1`.
-The store's install lock owns persistence and cross-process serialization (CLI and a running dashboard cannot corrupt each other); `ensure_started/0` (`@doc false`) boots supervisor + facade on demand, so `mix genesis.chatgpt login` works from a checkout without an application boot.
+The store's install lock owns persistence and cross-process serialization (CLI and a running dashboard cannot corrupt each other); `ensure_started/0` (`@doc false`) boots supervisor + facade on demand, so `mix genesis.connect chatgpt login` works from a checkout without an application boot.
 A successful sign-in is ONE side effect — the store's credential JSON under `<config_dir>/chatgpt/` — with no `config.toml`/`credentials.toml` write, no config-snapshot refresh and no PubSub broadcast; the resulting model list lives only in the terminal `%{models: …}` status map handed to `:caller`/`status/1` (detail: `chatgpt_login/CONTEXT.md`).
 
-### `EvoDash.ChatGPTCLI` (`chatgpt_cli.ex`)
+### `EvoDash.ConnectCLI` (`connect_cli.ex`) + `EvoDash.ConnectCLI.ChatGPT` / `.Claude` (`connect_cli/`)
 
-Thin terminal client for `genesis chatgpt <login|status|models|logout|import FILE> [--account NAME] [--port PORT]` (default port 1455): `EvoDash.ChatGPTLogin.begin(account, port: port, caller: self())`, then a bounded wait for `{:chatgpt_login, id, result}` with a `status/1` fallback.
-`login` prints the URL, "Waiting for ChatGPT authorization." and, on success, "Connected ChatGPT account <name>." plus the model list; the usage text and the `ChatGPT: <inspect>` / exit-code-1 error contract are unchanged.
+Terminal entry point for `genesis connect [provider] [command] [options]` (mix task `Mix.Tasks.Genesis.Connect`, release launcher `EvoDash.ConnectCLI.main/1`): `EvoDash.ConnectCLI` owns the provider registry (`chatgpt`, `claude`; `anthropic` is an alias for `claude`), the dispatch (`run/1`, `run/2` → `:ok | {:error, reason}`, `main/1` → stderr + `System.halt(1)`), `usage/0` and `render_error/1` (`{:managed_file_unwritable, _}` → `EvoGit.Auth.managed_file_unwritable_remedy/1`, everything else `inspect/1`).
+`genesis connect` alone prints the roster — one line per provider with the provider module's `status_line/1` — then the usage block; `genesis connect <provider>` with no command runs that provider's DEFAULT action; an unknown provider prints the usage and returns `{:error, {:unknown_provider, name}}`.
+`EvoDash.ConnectCLI.ChatGPT` is the thin client for `login` (the default action) plus `status`/`models`/`logout`/`import FILE` with `--account NAME`/`--port PORT` (default port 1455): `EvoDash.ChatGPTLogin.begin(account, port: port, caller: self())`, then a bounded wait for `{:chatgpt_login, id, result}` with a `status/1` fallback; `login` prints the URL, "Waiting for ChatGPT authorization." and, on success, "Connected ChatGPT account <name>." plus the model list.
 Because a browser on another machine cannot reach this host's loopback listener, `login` ALSO reads stdin: a pasted redirect address (or just the code) goes through `ChatGPTLogin.submit_callback/2` to the SAME attempt, a rejected paste prints a retry hint and restarts the bounded wait, and a `mode: :manual` attempt says up front that only the pasted link can complete it.
-`status`/`models`/`logout`/`import` stay store-backed through the same call-time `:store` seam, which makes every command hermetically testable.
+`status`/`models`/`logout`/`import` stay store-backed through the same call-time `:store` seam (default `EvoGit.Auth.ChatGPT.Store`), which makes every command hermetically testable; `status_line/1` is the one-line summary the roster and `status` share.
+`EvoDash.ConnectCLI.Claude` covers `import` (the default action, `connect` accepted as the same action) and `status` over the Claude Code CLI credential file: `import` reads `credential_status/2` FIRST (never imports) so an already-usable entry prints the "already available / nothing to import" line, otherwise calls `ensure_credentials/2` — `:ok` prints "Connected Claude (Anthropic) via the Claude Code CLI credentials.", `{:error, :no_credentials}` prints the `claude` / `claude setup-token` + `CLAUDE_CODE_OAUTH_TOKEN` guidance and returns `:ok` (an absent vendor login is information, not an error), any other error is returned unchanged. The auth module is the call-time seam `opts[:auth]` (default `EvoGit.Auth`, also used by the roster's claude line), the command never calls `Application.ensure_all_started/1`, and no credential file can make it raise.
 
 ### `EvoDash.ChatHistory` (`chat_history.ex`)
 
