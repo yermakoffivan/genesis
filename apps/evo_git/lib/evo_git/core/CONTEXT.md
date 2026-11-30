@@ -2,12 +2,12 @@
 
 ## Intent
 
-Foundational domain models: **Spatial Dimension** (ContextNode — directory/file tree with CONTEXT.md contracts), **Temporal Dimension** (PhyloGraphNode — evolutionary git operations), **multi-repo references** (ForeignRepo — legacy cross-repository reference, kept as an input adapter) and the ONE extra-root funnel (**LinkedRoot** — foreign repos and VCT workspace members converge on one read-only-root list).
+Foundational domain models: **Spatial Dimension** (ContextNode — directory/file tree with CONTEXT.md contracts), **Temporal Dimension** (PhyloGraphNode — evolutionary git operations), **multi-repo references** (ForeignRepo — legacy cross-repository reference, kept as an input adapter), the ONE extra-root funnel (**LinkedRoot** — foreign repos and VCT workspace members converge on one read-only-root list) and the **project unit** (**Workspace** — one workspace point plus its ordered member repositories, the value a workspace run is admitted on).
 All git operations delegate to `EvoGit.Adapters.Git`.
 
 ## Routing Table
 
-None — leaf directory (modules: `context_node.ex`, `context_scope.ex`, `phylo_graph_node.ex`, `foreign_repo.ex`, `linked_root.ex`).
+None — leaf directory (modules: `context_node.ex`, `context_scope.ex`, `phylo_graph_node.ex`, `foreign_repo.ex`, `linked_root.ex`, `workspace.ex`).
 The persisted task struct is NOT here: `EvoGit.TaskInfo` is `lib/evo_git/task_info.ex` (owning detail: `lib/evo_git/CONTEXT.md` + `store/`).
 Of this directory's four structs, only `ForeignRepo` is persisted (as JSON nested in `TaskInfo.opts[:foreign_repos]`, so it round-trips string-keyed); `ContextNode`, `PhyloGraphNode` and `LinkedRoot` are runtime-only and never touch the store.
 
@@ -142,11 +142,32 @@ Every VCT read behind this module is total, so a dead/unlinked VCT costs a `poin
 `kind` has exactly ONE branch site outside this file — `EvoGit.Agent.ContextBuilder.root_cell/1` renders the persistent-worktree path only for `%{writable: true, kind: :foreign_repo}` — while `access_cell/1` and `writable_note/1` branch on `writable` alone, so a `writable: true` WORKSPACE member would render the `writable` marker with no worktree path.
 Callers: `EvoGit.Runtime.VirtualNode.build_spec/2` (a workspace point → `:linked_roots`/`:linked_missing` spec opts) and `EvoGit.Agent.ContextBuilder.build_linked_projects_section/1` (the `# Linked Projects` table, re-funnelling `:foreign_repos` and merging `:linked_roots`).
 
+### `EvoGit.Core.Workspace` (`workspace.ex`) — the project unit of a workspace run
+
+Struct `point` (`"vct:///workspaces/<slug>"`), `slug` (immutable last segment), `name` (editable display name), `description` (`String.t() | nil`), `path` (the materialized directory | `nil`), `members` (`[%Member{}]`, stored order); `@enforce_keys [:point, :slug, :name]`.
+Nested `%EvoGit.Core.Workspace.Member{}` (`@enforce_keys [:id, :role, :name]`): `id` (stable for the life of the membership, names the member's workspace symlink), `role` (`"primary"` for the first member, else `"member"`), `name`, `path` (absolute repository path | `nil`), `point` (the member's VCT link point | `nil`).
+
+| Function | Description |
+|---|---|
+| `from_entry/1` | `EvoGit.VCT.workspace_entry()` map (atom- or string-keyed) or an already-built `%Workspace{}` → `%Workspace{}`; a member with a `nil` path (an UNRESOLVED member) is dropped, a stored non-`"primary"`/`"member"` role is re-derived from position, a missing slug/name is derived from the point |
+| `to_map/1` | STRING-keyed map for the task opt / JSON: `"point"`, `"slug"`, `"name"`, `"description"`, `"path"`, `"members"` (each `"id"`, `"role"`, `"name"`, `"path"`, `"point"`) |
+| `from_opts/1` | `nil` / `%Workspace{}` / atom-keyed map / string-keyed map → `%Workspace{} | nil`, TOTAL — anything without a usable point is `nil`, so `nil` unambiguously means "not a workspace run" |
+| `primary/1` | the `"primary"` member, else the first member, else `nil` |
+| `member/2` | the member with that stable `id`, else `nil` |
+| `member_ids/1` | every member `id`, in stored order |
+| `members_for_node_path/2` | the members a workspace-relative node path reaches: `nil`/`""`/`"."`/`"./"` or a first segment that is not a member `id` → ALL members, `"./<member-id>"` / `"./<member-id>/…"` → that member only (separators normalized, so a Windows-style path scopes the same way) |
+| `point?/1` | TOTAL, PROCESS-FREE delegate to `EvoGit.VCT.Table.workspace_point?/1` |
+| `describe/1` | short human label `workspace '<name>' (vct:///workspaces/<slug>)` for prompts/logs |
+
+The module is PURE: no filesystem, no process, no VCT server call — the values come from `EvoGit.VCT.workspace_entries/1,2`, from a persisted task opt (`to_map/1` → `from_opts/1`) or from a caller building one by hand.
+Admission owns the wiring: `EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1` resolves a workspace point into `:path` (the workspace directory), `:vct_point`, `:workspace` (`to_map/1`) and `:workspace_point`, and forces `:persistent_state: false`.
+
 ## Constraints
 
 - All git operations must go through `EvoGit.Adapters.Git` — no direct `System.cmd` or shell calls.
 - `ContextNode.build_context/2` truncates CONTEXT.md content at `context_max_bytes` (default 64 KB, resolved via `EvoGit.Config.resolve([:truncation, :context_max_bytes])`), appending `"\n... [Content Truncated] ..."`. Truncation is UTF-8-safe via `String.byte_slice/3` (works on bytes, adjusts to eliminate truncated codepoints — never splits a multi-byte char). **Any truncation site must use `String.byte_slice/3` — never raw `binary_part/3` on potentially-multibyte content** (same approach in `EvoGit.Sandbox.Helpers.truncate_output/2` and `read_truncated/3`).
 - No third way to express an extra root: new code goes through `EvoGit.Core.LinkedRoot.for_task/2` instead of reading `foreign_repos` directly.
+- `EvoGit.Core.Workspace` stays PURE and TOTAL: no filesystem/process access and no VCT server call (only the process-free `EvoGit.VCT.Table.workspace_point?/1`), and a workspace run is identified by the `:workspace` task opt alone.
 - `PhyloGraphNode`: `base_commit` is immutable after creation; only `current_commit` advances.
 - All `ContextNode` paths use `"./"` convention; `hierarchy_nodes/3` rejects absolute and raw `..`-prefixed inputs (`normalize_relpath/1` raises on absolute, `load/2,3` does neither).
 - File names mirror module names (`context_node.ex` → `ContextNode`).
