@@ -127,4 +127,5 @@ The VCT root is a REAL git repository at `<data_dir>/vct`: `EvoGit.VCT.Root.ensu
 - `put_global_context/1` runs `Root.ensure/1` and its stage/status/commit synchronously inside this server (and `Table.register/4` stats candidate paths), and `init/1` runs `Root.ensure/1` plus a FULL `Materialize.reconcile/2` (one lstat per link plus one pass over the managed directories), so an unrelated link read queues behind them for up to the 30 s call timeout.
 - Materialization is best-effort, so the physical tree can lag the table until the next `reconcile/0` — or stay metadata-only where `File.ln_s/2` fails — and nothing compares the two.
 - A nested point (more than two segments) only gets its PARENT directories, so a nested point whose ancestor link is absent from the table leaves a REAL directory where that ancestor's symlink would later go — the ancestor's next materialization warns and leaves the directory untouched.
-- `EvoGit.VCT.Link.git?/1` is a storage-class spelling with no production caller, retained only because the test suite pins it; the project/workspace/reserved split is defined by `Table.project_link?/1` / `workspace_point?/1` / `reserved?/1` alone.
+- The project/workspace/reserved split is defined by `Table.project_link?/1` / `workspace_point?/1` / `reserved?/1` alone; `kind` is a storage-class label and has no `git?/1`-style predicate.
+
