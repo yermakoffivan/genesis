@@ -1,9 +1,9 @@
 defmodule EvoGit.Agent.Tools.SharedTest do
   @moduledoc """
   `async: true` — pure `EvoGit.Agent.Tools.Shared` functions plus process-local
-  `:foreign_repos` / virtual-node state (set and cleared within each test); no
-  BEAM-global state or shared ETS. The virtual-node path-confinement cases use
-  the per-test `:tmp_dir` tag.
+  `:foreign_repos` / `:member_worktrees` / `:workspace_context_root` state (set
+  and cleared within each test); no BEAM-global state or shared ETS. The
+  workspace path-confinement cases use the per-test `:tmp_dir` tag.
   """
 
   use ExUnit.Case, async: true
@@ -552,61 +552,27 @@ defmodule EvoGit.Agent.Tools.SharedTest do
     end
   end
 
-  describe "validate_file_scope/4 - virtual node confinement" do
-    setup %{tmp_dir: tmp_dir} do
+  describe "validate_file_scope/4 - ordinary (non-workspace) node confinement" do
+    test "refuses an absolute target outside the repository root", %{tmp_dir: tmp_dir} do
       node_dir = Path.join(tmp_dir, "node")
-      File.mkdir_p!(node_dir)
-
-      Process.put(:virtual_node, true)
-      Process.put(:repo_path, node_dir)
-
-      on_exit(fn ->
-        Process.delete(:virtual_node)
-        Process.delete(:repo_path)
-      end)
-
-      %{node_dir: node_dir}
-    end
-
-    test "refuses an absolute target outside the node directory", %{tmp_dir: tmp_dir} do
       outside = Path.join(tmp_dir, "outside")
+      File.mkdir_p!(node_dir)
       File.mkdir_p!(outside)
 
-      result =
-        Shared.validate_file_scope(
-          Path.join(outside, "CONTEXT.md"),
-          ".",
-          Process.get(:repo_path),
-          &Shared.format_context_scope_error/2
-        )
+      assert {:error, message} =
+               Shared.validate_file_scope(
+                 Path.join(outside, "CONTEXT.md"),
+                 ".",
+                 node_dir,
+                 &Shared.format_context_scope_error/2
+               )
 
-      assert {:error, message} = result
-      assert message =~ "READ-ONLY"
-      assert message =~ Process.get(:repo_path)
+      assert message =~ "outside the repository root"
+      assert message =~ Path.join(outside, "CONTEXT.md")
     end
 
-    test "refuses a lexical child that escapes through a symlinked member", %{
-      tmp_dir: tmp_dir,
-      node_dir: node_dir
-    } do
-      linked_project = Path.join(tmp_dir, "linked_project")
-      File.mkdir_p!(linked_project)
-      File.ln_s!(linked_project, Path.join(node_dir, "lib"))
-
-      result =
-        Shared.validate_file_scope(
-          Path.join([node_dir, "lib", "CONTEXT.md"]),
-          ".",
-          node_dir,
-          &Shared.format_context_scope_error/2
-        )
-
-      assert {:error, message} = result
-      assert message =~ "READ-ONLY"
-      assert message =~ node_dir
-    end
-
-    test "allows a target inside the node directory", %{node_dir: node_dir} do
+    test "allows a target inside the node directory", %{tmp_dir: tmp_dir} do
+      node_dir = Path.join(tmp_dir, "node")
       File.mkdir_p!(Path.join(node_dir, "src"))
 
       assert Shared.validate_file_scope(
@@ -617,11 +583,49 @@ defmodule EvoGit.Agent.Tools.SharedTest do
              ) == :ok
     end
 
-    test "allows a not-yet-existing nested target inside the node directory", %{
-      node_dir: node_dir
-    } do
+    test "allows a not-yet-existing nested target inside the node directory", %{tmp_dir: tmp_dir} do
+      node_dir = Path.join(tmp_dir, "node")
+      File.mkdir_p!(node_dir)
+
       assert Shared.validate_file_scope(
                Path.join([node_dir, "deep", "new", "CONTEXT.md"]),
+               ".",
+               node_dir,
+               &Shared.format_context_scope_error/2
+             ) == :ok
+    end
+
+    test "a target outside the ASSIGNED node uses the caller's context formatter", %{
+      tmp_dir: tmp_dir
+    } do
+      node_dir = Path.join(tmp_dir, "node")
+      File.mkdir_p!(Path.join(node_dir, "other"))
+
+      assert {:error, message} =
+               Shared.validate_file_scope(
+                 Path.join([node_dir, "other", "CONTEXT.md"]),
+                 "./lib",
+                 node_dir,
+                 &Shared.format_context_scope_error/2
+               )
+
+      assert message =~ "Cannot modify CONTEXT.md"
+      assert message =~ "./lib"
+    end
+
+    test "the ordinary scope stays LEXICAL — a symlinked child is allowed", %{tmp_dir: tmp_dir} do
+      node_dir = Path.join(tmp_dir, "node")
+      File.mkdir_p!(node_dir)
+
+      linked_project = Path.join(tmp_dir, "linked_project")
+      File.mkdir_p!(linked_project)
+      File.ln_s!(linked_project, Path.join(node_dir, "lib"))
+
+      # No `:member_worktrees` marker: the pre-existing lexical node-scope math
+      # runs. A WORKSPACE agent is the one that RESOLVES symlinks — see the
+      # workspace-scope describe below.
+      assert Shared.validate_file_scope(
+               Path.join([node_dir, "lib", "CONTEXT.md"]),
                ".",
                node_dir,
                &Shared.format_context_scope_error/2

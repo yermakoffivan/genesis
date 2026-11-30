@@ -2,8 +2,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
   @moduledoc """
   Pure-function unit tests for `EvoGit.Agent.ContextBuilder`'s turn-tagging and
   creation-time timestamp stamping helpers, plus its prompt section builders
-  (virtual-context-tree, linked-projects, repo-notes and
-  delegation-authority sections).
+  (workspace, linked-projects, repo-notes and delegation-authority sections).
 
   Timestamps are Unix seconds (`System.system_time(:second)`). Idempotence
   assertions use deterministic pre-stamped values so they never race with `now`.
@@ -218,102 +217,6 @@ defmodule EvoGit.Agent.ContextBuilderTest do
     end
   end
 
-  describe "build_virtual_context_tree_section/1" do
-    test "project task: renders the concept, the explicit point and the physical path" do
-      section =
-        ContextBuilder.build_virtual_context_tree_section(%{
-          vct_point: "vct:///projects/genesis",
-          repo_path: "/home/me/Source/genesis"
-        })
-
-      assert String.starts_with?(section, "# Virtual Context Tree\n\n")
-      assert section =~ "LOCATION NAME in the Virtual Context Tree"
-      assert section =~ "symlink"
-      assert section =~ "This task runs at point `vct:///projects/genesis`"
-      assert section =~ "physical path is `/home/me/Source/genesis`"
-      # A project task gets NO read-only paragraph and no member roster.
-      refute section =~ "READ-ONLY"
-      refute section =~ "Linked projects:"
-      refute section =~ "Missing linked projects"
-    end
-
-    test "virtual node: adds the READ-ONLY paragraph, the member roster and the missing note" do
-      node_path = "/data/vct/workspaces/foobar"
-
-      section =
-        ContextBuilder.build_virtual_context_tree_section(%{
-          virtual_node: true,
-          vct_point: "vct:///workspaces/foobar",
-          repo_path: node_path,
-          linked_roots: [
-            %LinkedRoot{
-              id: "genesis",
-              root: "/home/me/Source/genesis",
-              point: "vct:///projects/genesis",
-              kind: :workspace_member
-            },
-            %LinkedRoot{
-              id: "docs",
-              root: "/home/me/Source/genesis-doc",
-              point: "vct:///projects/docs",
-              kind: :workspace_member
-            }
-          ],
-          linked_missing: ["vct:///projects/gone"]
-        })
-
-      assert section =~ "This task runs at point `vct:///workspaces/foobar`"
-      assert section =~ node_path
-      assert section =~ "READ-ONLY"
-      assert section =~ "only `write_context` / `edit_context`"
-      assert section =~ "Linked projects:"
-      assert section =~ "- `vct:///projects/genesis` — `/home/me/Source/genesis`"
-      assert section =~ "- `vct:///projects/docs` — `/home/me/Source/genesis-doc`"
-      assert section =~ "Missing linked projects"
-      assert section =~ "`vct:///projects/gone`"
-    end
-
-    test "virtual node with no members renders no empty roster" do
-      section =
-        ContextBuilder.build_virtual_context_tree_section(%{
-          virtual_node: true,
-          vct_point: "vct:///workspaces/empty",
-          repo_path: "/data/vct/workspaces/empty",
-          linked_roots: [],
-          linked_missing: []
-        })
-
-      assert section =~ "READ-ONLY"
-      refute section =~ "Linked projects:"
-      refute section =~ "Missing linked projects"
-    end
-
-    test "is omitted entirely when no point resolves" do
-      # Repo-less task, an empty map and an explicit blank point all degrade to
-      # "" — never a section with empty fields.
-      assert ContextBuilder.build_virtual_context_tree_section(%{}) == ""
-      assert ContextBuilder.build_virtual_context_tree_section(%{repo_path: nil}) == ""
-      assert ContextBuilder.build_virtual_context_tree_section(%{vct_point: "   "}) == ""
-
-      unlinked =
-        Path.join(System.tmp_dir!(), "evogit_unlinked_#{System.unique_integer([:positive])}")
-
-      assert ContextBuilder.build_virtual_context_tree_section(%{repo_path: unlinked}) == ""
-    end
-
-    test "a blank :vct_point falls back to the point containing :repo_path" do
-      # No live VCT link exists for a temp dir, so the fallback resolves nothing
-      # and the section degrades exactly like an absent point.
-      unlinked =
-        Path.join(System.tmp_dir!(), "evogit_unlinked_#{System.unique_integer([:positive])}")
-
-      assert ContextBuilder.build_virtual_context_tree_section(%{
-               vct_point: "",
-               repo_path: unlinked
-             }) == ""
-    end
-  end
-
   describe "build_workspace_section/1" do
     defp workspace_facts do
       %{
@@ -386,7 +289,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       assert ContextBuilder.build_workspace_section(%{workspace: %{}}) == ""
     end
 
-    test "a workspace run replaces BOTH virtual-tree sections in the context block" do
+    test "a workspace run replaces the linked-projects section in the context block" do
       repo = temp_repo("# View\nview body\n", "# Docs\ndocs body\n")
 
       workspace_root =
@@ -402,7 +305,6 @@ defmodule EvoGit.Agent.ContextBuilderTest do
           repo_path: repo,
           parent_id: nil,
           repo_less: false,
-          virtual_node: true,
           vct_point: "vct:///workspaces/acme",
           foreign_repos: [ForeignRepo.new("ref", "/tmp/ref", description: "A reference")],
           workspace: %{workspace_facts() | "path" => workspace_root},
@@ -820,6 +722,29 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       refute baseline =~ "Background Jobs"
     end
 
+    test "keeps the block BYTE-IDENTICAL when :workspace is absent, nil or empty" do
+      repo = temp_repo("# Root\n", "# Docs\n")
+
+      state = %{
+        node_path: "./docs",
+        repo_path: repo,
+        parent_id: nil,
+        repo_less: false,
+        foreign_repos: [],
+        repo_notes: nil,
+        quality_level: nil,
+        now: ~U[2025-06-14 09:32:00Z]
+      }
+
+      baseline = ContextBuilder.build_context_block(state)
+
+      # The workspace section is rendered ONLY for a real workspace facts map;
+      # an absent/nil/empty `:workspace` must leave an ordinary run unchanged.
+      assert baseline == ContextBuilder.build_context_block(Map.put(state, :workspace, nil))
+      assert baseline == ContextBuilder.build_context_block(Map.put(state, :workspace, %{}))
+      refute baseline =~ "# Workspace"
+    end
+
     test "renders the background-jobs section BEFORE the clock line" do
       repo = temp_repo("# Root\n", "# Docs\n")
 
@@ -850,7 +775,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
              )
     end
 
-    test "renders the virtual context tree BEFORE the authority and linked-projects sections" do
+    test "renders the linked-projects table AFTER the authority line and BEFORE the clock" do
       repo = temp_repo("# Root\n", "# Docs\n")
 
       block =
@@ -859,8 +784,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
           repo_path: repo,
           parent_id: nil,
           repo_less: false,
-          virtual_node: true,
-          vct_point: "vct:///workspaces/foobar",
+          vct_point: "vct:///projects/foobar",
           foreign_repos: [ForeignRepo.new("ref", "/tmp/ref", description: "A reference")],
           linked_roots: [
             %LinkedRoot{
@@ -876,21 +800,21 @@ defmodule EvoGit.Agent.ContextBuilderTest do
           now: ~U[2025-06-14 09:32:00Z]
         })
 
-      # The teaching section names the node and its read-only rule.
-      assert block =~ "# Virtual Context Tree"
-      assert block =~ "This task runs at point `vct:///workspaces/foobar`"
-      assert block =~ "READ-ONLY"
+      # A foreign_repos run (no workspace facts) keeps the linked-projects
+      # table: the retired virtual-tree section is NEVER rendered, and no
+      # workspace section replaces it.
+      refute block =~ "# Virtual Context Tree"
+      refute block =~ "# Workspace"
       # The neutral linked-projects table carries BOTH funnel inputs.
       assert block =~ "# Linked Projects"
       assert block =~ "| :ref | /tmp/ref |"
       assert block =~ "vct:///projects/genesis"
       refute block =~ "Foreign Repositories"
-      # Pinned order: context tree, virtual context tree, delegation authority,
-      # linked projects, …, clock LAST.
+      # Pinned order: context tree, delegation authority, linked projects,
+      # …, clock LAST.
       order =
         [
           "# Context Tree",
-          "# Virtual Context Tree",
           "Delegation authority",
           "# Linked Projects",
           "Current local time:"
@@ -908,7 +832,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
              )
     end
 
-    test "omits the virtual context tree and linked projects for an unlinked single-repo task" do
+    test "omits the workspace and linked-projects sections for an unlinked single-repo task" do
       repo = temp_repo("# Root\n", "# Docs\n")
 
       block =
@@ -924,6 +848,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
         })
 
       refute block =~ "# Virtual Context Tree"
+      refute block =~ "# Workspace"
       refute block =~ "# Linked Projects"
       assert block =~ "# Context Tree"
 
