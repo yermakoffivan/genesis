@@ -47,11 +47,11 @@ defmodule EvoGit.Sandbox do
 
   A caller-supplied `:write_roots` is REPLACED by the member roots (the grant is
   what the workspace run means), `read_only_cwd` is NOT forced, and every other
-  key (observability such as `:execution_id`) is preserved. A VCT VIRTUAL NODE
-  keeps its read-only narrowing, which is strictly narrower and therefore wins
-  if both markers were ever present. On `EvoGit.Sandbox.None` the same one-time
-  notice names the workspace case: the member worktrees are writable by the TOOLS
-  but protected only by them.
+  key (observability such as `:execution_id`) is preserved: the grant is exactly
+  every member's worktree as a write root, with every member's git metadata dir
+  as a LIST, and the view directory is never one of them. On `EvoGit.Sandbox.None`
+  the same one-time notice names the workspace case: the member worktrees are
+  writable by the TOOLS but protected only by them.
   """
 
   require Logger

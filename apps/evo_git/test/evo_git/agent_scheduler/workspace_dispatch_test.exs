@@ -248,7 +248,12 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
       # A subagent's phylo node carries its WORKTREE path; the repo root is the
       # literal `/.genesis/workers/` split, never the workspace arm.
       worktree = "/tmp/repo/.genesis/workers/worker_T7_A3"
-      phylo = %EvoGit.Core.PhyloGraphNode{repo: worktree, base_commit: "abc", current_commit: "abc"}
+
+      phylo = %EvoGit.Core.PhyloGraphNode{
+        repo: worktree,
+        base_commit: "abc",
+        current_commit: "abc"
+      }
 
       spec =
         AgentSpec.new(

@@ -215,9 +215,9 @@ defmodule EvoGit.Sandbox.NoneTest do
     test "read_only_reason/0 names the platform and the tool-only enforcement" do
       reason = None.read_only_reason()
 
-      assert reason =~ "read-only working directory"
-      assert reason =~ "tool-enforced only on #{EvoGit.Platform.os()}"
-      assert reason =~ "no OS-level sandbox"
+      assert reason =~ "#{EvoGit.Platform.os()} has no OS-level sandbox"
+      assert reason =~ "member worktrees are writable but protected only by the tool layer"
+      assert reason =~ "view directory stays read-only by tool policy alone"
     end
 
     test "warn_read_only_cwd/0 logs exactly ONE line per BEAM" do
@@ -228,8 +228,8 @@ defmodule EvoGit.Sandbox.NoneTest do
           assert None.warn_read_only_cwd() == :ok
         end)
 
-      assert log =~ "read-only working directory"
-      assert length(Regex.scan(~r/read-only working directory/, log)) == 1
+      assert log =~ "no OS-level sandbox"
+      assert length(Regex.scan(~r/no OS-level sandbox/, log)) == 1
     end
 
     test "after a reset it logs again (the reset seam itself works)" do
@@ -238,7 +238,7 @@ defmodule EvoGit.Sandbox.NoneTest do
 
       log = capture_log(fn -> None.warn_read_only_cwd() end)
 
-      assert log =~ "read-only working directory"
+      assert log =~ "no OS-level sandbox"
     end
   end
 

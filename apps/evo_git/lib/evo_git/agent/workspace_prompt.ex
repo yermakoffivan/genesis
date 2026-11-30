@@ -8,9 +8,10 @@ defmodule EvoGit.Agent.WorkspacePrompt do
   the members THIS agent may touch, supplied by the execution cluster) plus the
   optional `:parent_id` used for the role authority statement.
 
-  It REPLACES both `EvoGit.Agent.ContextBuilder.build_virtual_context_tree_section/1`
-  and `build_linked_projects_section/1` for a workspace run (a workspace run
-  never carries `:virtual_node`). Content: the display name, the VCT point, the
+  It occupies the SAME prompt slot as
+  `EvoGit.Agent.ContextBuilder.build_linked_projects_section/1` and REPLACES it
+  for a workspace run (a workspace run renders one or the other, never both).
+  Content: the display name, the VCT point, the
   physical path, the ordered member table (`id | role | repo path |
   cwd-relative path`), the per-member git rule and write authority
   (`EvoGit.Agents.PromptFragments.workspace_clause/0`), the ROOT/NESTED
