@@ -43,8 +43,12 @@ Surface: `get_file_content/3`, `list_commits/2`, `load_review_data/2`, `load_rev
 
 `RemoteAPI.projects/0` → PROJECT links only, newest first (`[]` when none or the VCT is down); `link_project/2` → `{:ok, link} | {:error, reason}` (a `%EvoGit.VCT.Link{}`); `forget_project/1` → `:ok | {:error, reason}` over a point, OS path or bare workspace name (atom sets: `../../CONTEXT.md`).
 The legacy detection of an OLDER server still matches the atom literal `:mount_project` — the ONE surviving "mount" in VCT code, because it names the RPC an older server exposes (so a version-skewed client can detect it and fall back/degrade; it is not a live API name).
-Workspaces: `workspaces/0`, `create_workspace/3` (idempotent slug-keyed upsert), `workspace_members/1` → `{:ok, %{workspace:, members:, missing:, nested:}} | {:error, :not_found | :not_a_workspace | :invalid_point | :vct_unavailable}`, `workspace_entries/1,2` (all members resolved in ONE round trip) and `workspaces_for/1`.
-`RemoteNode` mirrors each with a leading `node`, degrading to `[]` for list reads and `{:error, {kind, reason}}` otherwise; every mutation still emits its ONE `{:vct_updated, node}` (`../vct/CONTEXT.md`).
+`RemoteAPI.workspaces/0`, `workspaces_for/1` and the `%Link{}`-based `workspace_members/1` (`{:ok, %{workspace:, members:, missing:, nested:}} | {:error, :not_found | :not_a_workspace | :invalid_point | :vct_unavailable}`, used by `Runtime.VirtualNode`/`Core.LinkedRoot`/`ShowWorkspace`) are unchanged.
+`RemoteAPI.workspace_entries/0,1` answer the FLAT entry `%{slug, name, description, point, path, members, missing, nested}` (no outer `:workspace` key; `members` = `[%{id, role, name, path, point}]` in stored order, resolved in ONE round trip; `[]` when the VCT is down), and the single-workspace form is `EvoGit.VCT.workspace_entries/2`.
+`RemoteAPI.workspace_for_path/1` → the owning workspace entry.
+Mutations (one-line `EvoGit.VCT` delegates): `create_workspace/3` (name, description, members) and `/4` (+ opts, incl. `:slug`), `rename_workspace/2`, `set_workspace_description/2`, `add_workspace_member/3` (point, ref, opts), `remove_workspace_member/2`, `reorder_workspace_members/2`, `delete_workspace/1` (`:ok`).
+`RemoteNode` mirrors each with the node FIRST: `workspace_entries/1,2`, `workspace_for_path/2`, `create_workspace/4,5`, `rename_workspace/3`, `set_workspace_description/3`, `add_workspace_member/4`, `remove_workspace_member/3`, `reorder_workspace_members/3`, `delete_workspace/2`; list reads degrade to `[]`, everything else to `{:error, {kind, reason}}`, and every mutation still emits its ONE `{:vct_updated, node}` (`../vct/CONTEXT.md`).
+The OLD `create_workspace/3` = (name, members, opts) shape is GONE from BOTH RPC modules (it survives only on `EvoGit.VCT` for the `mix vct.workspace` CLI), so no RPC caller may re-add it.
 
 ### Push-only streaming watch surface (cross-node)
 
@@ -131,14 +135,11 @@ The repo-less self-reflective agent (`EvoGit.Agents.SelfReflective`, `spec.opts[
 
 ## VCT Virtual Node Execution (WAVE 1)
 
-A VCT VIRTUAL NODE (`opts[:virtual_node] == true`, mirrored on `%AgentSpec{virtual_node}`) runs in a REAL directory — the workspace's physical directory (`spec.context_node.repo`) — that is NOT its own git repository, is READ-ONLY, and has NO worktree, NO branch, NO merge and NO git init.
-`AgentSpec.new/5` sets the `virtual_node: false` struct field from `Keyword.get(opts, :virtual_node, false) == true`; every seam reads BOTH channels (the struct field OR the `:virtual_node` spec opt in atom AND string form — a decoded persisted row is string-keyed) and the runtime marker `Process.get(:virtual_node) == true` where a process flag already exists.
-`Dispatch.resolve_agent_repo_root/2` answers `spec.context_node.repo` VERBATIM for a virtual node (no worktree-suffix strip, no `spec.phylo_node` dereference — it is `nil`).
-`Dispatch.do_try_dispatch/4` records a SYNTHETIC worktree path `<vct_root>/.genesis/virtual/worker_T<n>_A<id>` (`EvoGit.VCT.root_dir/0`, falling back to `System.tmp_dir!()` when the VCT root cannot be resolved), stored in sched_meta ONLY for cancel lookup — it is never created or materialized, so the node's physical directory stays free of `.genesis/` artifacts; the path deliberately sits outside `.genesis/workers/`, so `repo_root_from_worktree/1` leaves it unchanged and any cleanup can never derive the VCT root repository from it.
+A VCT VIRTUAL NODE (`opts[:virtual_node] == true`, mirrored on `%AgentSpec{virtual_node}` and `Process.get(:virtual_node)`; `AgentSpec.new/5` defaults it to `false`) runs in the workspace's READ-ONLY physical directory (`spec.context_node.repo`) with NO worktree, branch, merge or git init, and every seam reads the struct field OR the atom/string spec opt.
+`Dispatch.resolve_agent_repo_root/2` answers that directory VERBATIM for a virtual node (no worktree-suffix strip; the nil `spec.phylo_node` is never dereferenced), and `Dispatch.do_try_dispatch/4` records a SYNTHETIC `<vct_root>/.genesis/virtual/worker_T<n>_A<id>` path (`EvoGit.VCT.root_dir/0`, else `System.tmp_dir!()`) ONLY for cancel lookup — never created, so the node stays free of `.genesis/` artifacts and `repo_root_from_worktree/1` leaves it unchanged.
 `Dispatch.commit_pending_in_worktree/0` short-circuits on `Process.get(:virtual_node)` alongside `Process.get(:repo_less)` — `git add --all` there would commit the whole VCT repository.
-`SpawnFacts.build_dispatch_ctx/6` appends `virtual_node: true` + `vct_point: spec.opts[:vct_point]` on top of the ordinary ctx (mirroring `append_repo_less_ctx/2`) and NEVER adds the repo-less keys; `repo_root` is the node's physical directory and `worktree_path` is the synthetic path, and a CHILD spec carrying `opts[:virtual_node] == true` gets exactly the same treatment.
-A virtual node is never pausable/persistent: `Dispatch.resume_plan/5` answers the plain first-attempt plan and `dispatch_base_commit/1` stays `nil` (nil phylo node).
-Pinned by `test/evo_git/agent_scheduler/virtual_node_dispatch_test.exs`, `session_opts_test.exs`, `dispatch_test.exs` and `worktrees_test.exs`.
+`SpawnFacts.build_dispatch_ctx/6` appends `virtual_node: true` + `vct_point: spec.opts[:vct_point]` (never the repo-less keys) with `repo_root` = the physical directory and `worktree_path` = the synthetic path, and a CHILD spec with `opts[:virtual_node]` gets the same treatment.
+A virtual node is never pausable/persistent: `Dispatch.resume_plan/5` answers the plain first-attempt plan and `dispatch_base_commit/1` stays `nil` (nil phylo node); pinned by `virtual_node_dispatch_test.exs`, `session_opts_test.exs`, `dispatch_test.exs` and `worktrees_test.exs`.
 
 ## Provider/account selections and resource pools
 
@@ -286,17 +287,17 @@ A crash RETRY sleeps `30_000 * retries` in the session's start task (`agent/sess
    `task_number` comes from `Dispatch.next_task_number/1` (`File.ls` for `worker_T<n>_` maxima, `1` when missing) ONCE per task from the ROOT's repo root and every subagent inherits it — each repo owns its own `.genesis/workers`, so dir and branch names REPEAT across repos (unique per repo, never task-globally).
 
 ## Single-Repo Coupling Points (ONE repo root, worktree and branch per agent)
-The dispatch contract is scalar in repo identity: `Dispatch.do_try_dispatch/4` resolves `repo_root` ONCE (`resolve_agent_repo_root/2`, `dispatch.ex:993`), derives `worktree_path` ONCE (`dispatch_worktree_path/4`, `dispatch.ex:918`) and stores `%SchedMeta{worktree: …}` (`dispatch.ex:357`).
-`SpawnFacts.build_dispatch_ctx/6` (`spawn_facts.ex:130`) carries scalar `:repo_root`, `:repo_id` and `:worktree_path`, and the session binds `Process.put(:repo_path, worktree_path)` (`agent/session/setup.ex:144`) — one cwd per agent.
-`WorktreeManager`'s per-agent registration is `%{worktree_path, repo_root, branch_name, base_sha}` (`worktree_manager.ex:743-750`) and reclaim deletes exactly ONE branch (`destroy_worktree/3`, `worktree_manager.ex:923`).
-`%AgentState{repo_id, repo_root}` (`agent_state.ex:80-81`) are single-valued summary fields, so an agent working in several repos has no summary representation.
-`Worktrees.repo_root_from_worktree/1` (`worktrees.ex:34`) infers repo identity from the literal `/.genesis/workers/` split, so any change to the worktree path SHAPE breaks repo-root derivation for cleanup and salvage.
-`ResumePlan.plan/5` verifies every base candidate with `Salvage.commit_exists?(repo_root, sha)` against ONE `repo_root` (`resume_plan.ex:186-203`) and only `apply_base/3` (`resume_plan.ex:245`) rewrites it — a nil phylo node (virtual node) never gets a base.
-`Worktrees.assign_and_prepare_worktree/3` binds ONE commit and ONE branch (`worktrees.ex:525-530`), so per-repo bases for a single agent are not expressible.
-`run_init_script/3` runs for the PRIMARY repo only (`worktrees.ex:154`) and `maybe_init_repo/3`'s destructive wipe keys on `ForeignRepo.primary?(spec.repo_id)` (`worktree_manager.ex:298,307`), i.e. repo identity is a fixed primary/foreign split, not a member list.
-`resolve_source_path/2` (`worktrees.ex:473`) picks ONE CoW source (the parent's worktree, else the repo root) — an agent rooted above N member repos would need one source per member.
-`SchedMeta.foreign_repo_commits` (`sched_meta.ex:128`) is the only cross-repo commit map, written ONLY by `Subagents.roll_up_foreign_repo_commits/3` (`subagents.ex:527`) gated on `writable_foreign_repo_agent?/1` and injected into the result by `Lifecycle.inject_foreign_repo_commits/2` (`lifecycle.ex:458`).
-`InteractiveRoot.session_meta?/3` (`interactive_root.ex:63`) requires `repo_id: "primary"`, `foreign_repos: []`, `phylo_node: nil` and a repo-less SelfReflective module, so a workspace-scoped interactive root fails both the `elixir_eval` authorization and `CommandApproval.request_eval/5` admission until that shape check learns about workspaces.
+The dispatch contract is scalar in repo identity: `Dispatch.do_try_dispatch/4` resolves `repo_root` ONCE (`resolve_agent_repo_root/2`), derives `worktree_path` ONCE (`dispatch_worktree_path/4`) and stores `%SchedMeta{worktree: …}`.
+`SpawnFacts.build_dispatch_ctx/6` carries scalar `:repo_root`, `:repo_id` and `:worktree_path`, and the session binds `Process.put(:repo_path, worktree_path)` — one cwd per agent.
+`WorktreeManager`'s per-agent registration is `%{worktree_path, repo_root, branch_name, base_sha}` and reclaim deletes exactly ONE branch (`destroy_worktree/3`).
+`%AgentState{repo_id, repo_root}` are single-valued summary fields, so an agent working in several repos has no summary representation.
+`Worktrees.repo_root_from_worktree/1` infers repo identity from the literal `/.genesis/workers/` split, so any change to the worktree path SHAPE breaks repo-root derivation for cleanup and salvage.
+`ResumePlan.plan/5` verifies every base candidate with `Salvage.commit_exists?(repo_root, sha)` against ONE `repo_root` and only `apply_base/3` rewrites it — a nil phylo node (virtual node) never gets a base.
+`Worktrees.assign_and_prepare_worktree/3` binds ONE commit and ONE branch, so per-repo bases for a single agent are not expressible.
+`run_init_script/3` runs for the PRIMARY repo only and `maybe_init_repo/3`'s destructive wipe keys on `ForeignRepo.primary?(spec.repo_id)`, i.e. repo identity is a fixed primary/foreign split, not a member list.
+`resolve_source_path/2` picks ONE CoW source (the parent's worktree, else the repo root) — an agent rooted above N member repos would need one source per member.
+`SchedMeta.foreign_repo_commits` is the only cross-repo commit map, written ONLY by `Subagents.roll_up_foreign_repo_commits/3` gated on `writable_foreign_repo_agent?/1` and injected into the result by `Lifecycle.inject_foreign_repo_commits/2`.
+`InteractiveRoot.session_meta?/3` requires `repo_id: "primary"`, `foreign_repos: []`, `phylo_node: nil` and a repo-less SelfReflective module, so a workspace-scoped interactive root fails both the `elixir_eval` authorization and `CommandApproval.request_eval/5` admission until that shape check learns about workspaces.
 ## Known Issues
 
 - A hung create leaks its admission slot: `creating_count` drops only when the create task reports back, so a task that never returns stalls the creation queue until the manager restarts.
