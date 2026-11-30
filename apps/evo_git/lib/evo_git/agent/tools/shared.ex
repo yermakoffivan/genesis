@@ -23,6 +23,7 @@ defmodule EvoGit.Agent.Tools.Shared do
   ]
 
   alias EvoGit.Agent.Tools.Failure
+  alias EvoGit.Agent.Tools.WorkspaceScope
   alias EvoGit.Platform
 
   @doc """
@@ -436,12 +437,15 @@ defmodule EvoGit.Agent.Tools.Shared do
   `EvoGit.Agent.Tools`) any path that resolves to a READ-ONLY foreign repo —
   read-only foreign repos are for investigation only.
 
+  A WORKSPACE agent (`Process.get(:member_worktrees)` a non-empty map) is
+  scoped to the member worktrees THIS agent owns — see
+  `EvoGit.Agent.Tools.WorkspaceScope`; that check REPLACES the node/repo math.
+  Every other agent is unaffected, byte-identically.
+
   The optional `formatter` (arity 2: `(target_path, node_path)`) renders the
-  out-of-node rejection message. It defaults to `format_scope_error/2`, which is
-  the wording the file-mutating tools use; a caller whose target is not a plain
-  file (e.g. a DIRECTORY whose CONTEXT.md is being written) passes its own
-  formatter so the rejection teaches the right remedy. The scope math itself
-  lives ONLY here — never duplicate it in a caller.
+  out-of-node rejection message and defaults to `format_scope_error/2`; a caller
+  whose target is a DIRECTORY whose CONTEXT.md is being written passes its own so
+  the rejection teaches the right remedy. The scope math lives ONLY here.
   """
   def validate_file_scope(
         expanded_path,
@@ -452,24 +456,75 @@ defmodule EvoGit.Agent.Tools.Shared do
 
   def validate_file_scope(expanded_path, node_path, repo_path, formatter)
       when is_binary(node_path) do
-    # A VIRTUAL context-tree node is READ-ONLY and owns no repository: the
-    # context-tool pair is the only writer allowed there, and even that may
-    # never leave the node's own physical directory. Checked BEFORE the
-    # ordinary node/repo scope rules (which would otherwise accept a lexical
-    # child that is really a member symlink into a linked project).
-    case virtual_node_escape_error(expanded_path) do
-      nil -> validate_node_scope(expanded_path, node_path, repo_path, formatter)
-      message -> {:error, message}
+    # A WORKSPACE agent is scoped to THIS agent's member worktrees — decided
+    # FIRST, because its view directory is `:repo_path` and the ordinary
+    # node-scope math would reject a real member path. The member-root check IS
+    # the decision.
+    case WorkspaceScope.check_scope(expanded_path) do
+      :workspace_allowed ->
+        :ok
+
+      {:workspace_denied, message} ->
+        {:error, message}
+
+      :not_workspace ->
+        # A VIRTUAL context-tree node is READ-ONLY and owns no repository: the
+        # context-tool pair is the only writer allowed there, and even that may
+        # never leave the node's own physical directory. Checked BEFORE the
+        # ordinary node/repo scope rules (which would otherwise accept a lexical
+        # child that is really a member symlink into a linked project).
+        case virtual_node_escape_error(expanded_path) do
+          nil -> validate_node_scope(expanded_path, node_path, repo_path, formatter)
+          message -> {:error, message}
+        end
     end
   end
 
   def validate_file_scope(expanded_path, node_path, _repo_path, _formatter)
       when not is_binary(node_path) do
     # If no node_path assigned, allow all (backward compatibility) — EXCEPT a
-    # virtual node, which is still confined to its own physical directory.
-    case virtual_node_escape_error(expanded_path) do
-      nil -> :ok
-      message -> {:error, message}
+    # workspace agent (member-root scoped) and a virtual node (confined to its
+    # own physical directory).
+    case WorkspaceScope.check_scope(expanded_path) do
+      :workspace_allowed ->
+        :ok
+
+      {:workspace_denied, message} ->
+        {:error, message}
+
+      :not_workspace ->
+        case virtual_node_escape_error(expanded_path) do
+          nil -> :ok
+          message -> {:error, message}
+        end
+    end
+  end
+
+  @doc """
+  Validates a CONTEXT.md target for a WORKSPACE agent, and everything else.
+
+  A workspace agent's anchor is `Process.get(:workspace_context_root)` (its
+  physical dir, inside the VCT root repository), NOT its view directory, and the
+  target must RESOLVE under it — see `EvoGit.Agent.Tools.WorkspaceScope`.
+  Otherwise the ordinary `validate_file_scope/4` rules apply byte-identically.
+  """
+  def validate_workspace_context_scope(
+        expanded_path,
+        node_path,
+        formatter,
+        repo_path \\ nil
+      ) do
+    case Process.get(:workspace_context_root) do
+      root when is_binary(root) and root != "" ->
+        WorkspaceScope.validate_context_scope(expanded_path, root)
+
+      _absent ->
+        validate_file_scope(
+          expanded_path,
+          node_path,
+          repo_path || Process.get(:repo_path),
+          formatter
+        )
     end
   end
 
@@ -534,7 +589,13 @@ defmodule EvoGit.Agent.Tools.Shared do
     end
   end
 
-  defp path_inside_real_root?(path, root) do
+  @doc """
+  True when `path` RESOLVES inside `root`: both are expanded, every symlink
+  component followed through the ONE realpath walk in this module, then compared
+  with `EvoGit.Platform.path_under?/2` — shared with
+  `EvoGit.Agent.Tools.WorkspaceScope`, never re-implemented elsewhere.
+  """
+  def path_inside_real_root?(path, root) do
     expanded = Path.expand(path)
     expanded_root = Path.expand(root)
 

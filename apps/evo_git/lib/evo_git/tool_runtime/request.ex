@@ -26,7 +26,10 @@ defmodule EvoGit.ToolRuntime.Request do
     * `:agent_module` — the receiving role module.
     * `:role` — the ROLE-GUARD inputs `EvoGit.Agent.Tools.execute/5` consults
       (`:repo_less`, `:foreign_repos`, `:repo_id`, `:virtual_node`,
-      `:vct_point`).
+      `:vct_point`) plus the WORKSPACE-run facts (`:workspace`,
+      `:workspace_view`, `:member_worktrees`, `:workspace_context_root`,
+      `:workspace_primary_worktree`, `:workspace_point`). Absent workspace
+      facts are `nil`/`%{}`, so an ordinary agent's tool tasks are unchanged.
   """
 
   alias EvoGit.Agent.DelegationHints
@@ -50,7 +53,13 @@ defmodule EvoGit.ToolRuntime.Request do
           foreign_repos: list(),
           repo_id: String.t() | nil,
           virtual_node: boolean(),
-          vct_point: String.t() | nil
+          vct_point: String.t() | nil,
+          workspace: map() | nil,
+          workspace_view: String.t() | nil,
+          member_worktrees: %{optional(String.t()) => String.t()},
+          workspace_context_root: String.t() | nil,
+          workspace_primary_worktree: String.t() | nil,
+          workspace_point: String.t() | nil
         }
 
   @type t :: %__MODULE__{
@@ -75,7 +84,10 @@ defmodule EvoGit.ToolRuntime.Request do
   Absent keys fall back to their defaults: `:max_timeout` to
   `EvoGit.Agent.DelegationHints.max_tool_timeout/0`, `:delegation_level` to
   `:high` (the `EvoGit.Agent` behaviour default) and `:role` to
-  `%{repo_less: false, foreign_repos: [], repo_id: nil, virtual_node: false, vct_point: nil}`.
+  `%{repo_less: false, foreign_repos: [], repo_id: nil, virtual_node: false, vct_point: nil}`
+  plus the absent workspace facts (`workspace: nil`, `workspace_view: nil`,
+  `member_worktrees: %{}`, `workspace_context_root: nil`,
+  `workspace_primary_worktree: nil`, `workspace_point: nil`).
   Every other field defaults to `nil`.
   """
   @spec new(map() | keyword()) :: t()
@@ -103,16 +115,52 @@ defmodule EvoGit.ToolRuntime.Request do
       foreign_repos: Map.get(role, :foreign_repos) || [],
       repo_id: Map.get(role, :repo_id),
       virtual_node: Map.get(role, :virtual_node) == true,
-      vct_point: normalize_point(Map.get(role, :vct_point))
+      vct_point: normalize_path(Map.get(role, :vct_point)),
+      workspace: normalize_workspace(Map.get(role, :workspace)),
+      workspace_view: normalize_path(Map.get(role, :workspace_view)),
+      member_worktrees: normalize_member_worktrees(Map.get(role, :member_worktrees)),
+      workspace_context_root: normalize_path(Map.get(role, :workspace_context_root)),
+      workspace_primary_worktree: normalize_path(Map.get(role, :workspace_primary_worktree)),
+      workspace_point: normalize_path(Map.get(role, :workspace_point))
     }
   end
 
   defp normalize_role(_role), do: default_role()
 
   defp default_role do
-    %{repo_less: false, foreign_repos: [], repo_id: nil, virtual_node: false, vct_point: nil}
+    %{
+      repo_less: false,
+      foreign_repos: [],
+      repo_id: nil,
+      virtual_node: false,
+      vct_point: nil,
+      workspace: nil,
+      workspace_view: nil,
+      member_worktrees: %{},
+      workspace_context_root: nil,
+      workspace_primary_worktree: nil,
+      workspace_point: nil
+    }
   end
 
-  defp normalize_point(point) when is_binary(point) and point != "", do: point
-  defp normalize_point(_point), do: nil
+  defp normalize_path(path) when is_binary(path) and path != "", do: path
+  defp normalize_path(_path), do: nil
+
+  # The workspace facts stay a PLAIN STRING-KEYED MAP (never a struct): they are
+  # read as data (`member_worktrees` ids, the `"path"`/`"point"`/`"members"`
+  # keys) and must survive the spawned-task boundary unchanged.
+  defp normalize_workspace(workspace) when is_map(workspace) and map_size(workspace) > 0,
+    do: workspace
+
+  defp normalize_workspace(_workspace), do: nil
+
+  # Only binary worktree paths are usable; a malformed entry is dropped rather
+  # than allowed to widen or crash the write scope.
+  defp normalize_member_worktrees(worktrees) when is_map(worktrees) do
+    worktrees
+    |> Enum.filter(fn {_member_id, path} -> is_binary(path) end)
+    |> Map.new()
+  end
+
+  defp normalize_member_worktrees(_absent), do: %{}
 end

@@ -69,21 +69,48 @@ defmodule EvoGit.ToolRuntime do
   # request role or the calling process says so, and `:vct_point` falls back to
   # the caller's point. A normal agent has neither, so the role stays
   # `virtual_node: false, vct_point: nil`.
+  #
+  # The WORKSPACE-run facts are forwarded the same way and stay absent
+  # (`nil`/`%{}`) for an ordinary agent: the request role wins, and a caller
+  # value fills a gap the request builder left.
   defp install_caller_role(%Request{role: role} = request) do
     %{
       request
       | role: %{
           role
           | virtual_node: role.virtual_node == true or Process.get(:virtual_node) == true,
-            vct_point: role.vct_point || caller_vct_point()
+            vct_point: role.vct_point || caller_vct_point(),
+            workspace: role.workspace || caller_map(:workspace),
+            workspace_view: role.workspace_view || caller_path(:workspace_view),
+            member_worktrees: member_worktrees(role.member_worktrees),
+            workspace_context_root:
+              role.workspace_context_root || caller_path(:workspace_context_root),
+            workspace_primary_worktree:
+              role.workspace_primary_worktree || caller_path(:workspace_primary_worktree),
+            workspace_point: role.workspace_point || caller_path(:workspace_point)
         }
     }
   end
 
-  defp caller_vct_point do
-    case Process.get(:vct_point) do
-      point when is_binary(point) and point != "" -> point
+  defp caller_vct_point, do: caller_path(:vct_point)
+
+  defp caller_path(key) do
+    case Process.get(key) do
+      value when is_binary(value) and value != "" -> value
       _absent -> nil
     end
   end
+
+  defp caller_map(key) do
+    case Process.get(key) do
+      value when is_map(value) and map_size(value) > 0 -> value
+      _absent -> nil
+    end
+  end
+
+  defp member_worktrees(role_worktrees)
+       when is_map(role_worktrees) and map_size(role_worktrees) > 0,
+       do: role_worktrees
+
+  defp member_worktrees(_absent), do: caller_map(:member_worktrees) || %{}
 end

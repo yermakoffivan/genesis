@@ -1125,6 +1125,88 @@ defmodule EvoGit.Agent.ToolDispatch do
   defp virtual_role_marker(_state, :virtual_node), do: Process.get(:virtual_node) == true
   defp virtual_role_marker(_state, :vct_point), do: Process.get(:vct_point)
 
+  # The WORKSPACE-run role facts. All are ABSENT for an ordinary agent (the
+  # `%State{}` fields arrive with the workspace run, a parallel change), so every
+  # reader below degrades to `nil`/`%{}` through `Map.get/2` and the ordinary
+  # role is byte-identical. The OWNED state wins; a direct/unit caller with no
+  # struct falls back to this process's dictionary (which
+  # `EvoGit.ToolRuntime.execute_batch/2` folds in anyway).
+  defp workspace_fact(role_state, key) do
+    case role_state do
+      %State{} = state ->
+        case Map.get(state, key) do
+          nil -> Process.get(key)
+          %{} = empty when map_size(empty) == 0 -> Process.get(key) || empty
+          value -> value
+        end
+
+      _direct ->
+        Process.get(key)
+    end
+  end
+
+  defp workspace_role_map(role_state) do
+    case workspace_fact(role_state, :workspace) do
+      workspace when is_map(workspace) -> workspace
+      _absent -> nil
+    end
+  end
+
+  defp workspace_member_worktrees(role_state) do
+    case workspace_fact(role_state, :member_worktrees) do
+      worktrees when is_map(worktrees) -> worktrees
+      _absent -> %{}
+    end
+  end
+
+  defp workspace_role_path(role_state, key) do
+    case workspace_fact(role_state, key) do
+      path when is_binary(path) and path != "" -> path
+      _absent -> nil
+    end
+  end
+
+  # The workspace's own CONTEXT anchor: its physical `"path"` from the workspace
+  # map (the plain string-keyed facts installed in the process dictionary).
+  defp workspace_context_root(role_state) do
+    workspace_map_path(workspace_role_map(role_state), "path")
+  end
+
+  defp workspace_map_path(%{} = workspace, key) do
+    case Map.get(workspace, key) do
+      path when is_binary(path) and path != "" -> path
+      _absent -> nil
+    end
+  end
+
+  defp workspace_map_path(_workspace, _key), do: nil
+  # The PRIMARY member's worktree: the entry whose role is `"primary"`, else the
+  # FIRST member, resolved through the agent's own `member_worktrees` map (ids
+  # are stable per membership), with the lexicographically-first worktree as the
+  # last resort so the fact is never `nil` when any worktree exists.
+  defp workspace_primary_worktree(role_state) do
+    worktrees = workspace_member_worktrees(role_state)
+
+    if map_size(worktrees) > 0 do
+      Map.get(worktrees, primary_member_id(workspace_role_map(role_state))) ||
+        worktrees |> Map.values() |> Enum.sort() |> List.first()
+    end
+  end
+
+  defp primary_member_id(%{"members" => members}) when is_list(members) do
+    primary =
+      Enum.find(members, fn member ->
+        is_map(member) and Map.get(member, "role") == "primary"
+      end) || List.first(members)
+
+    case primary do
+      %{"id" => id} when is_binary(id) and id != "" -> id
+      _absent -> nil
+    end
+  end
+
+  defp primary_member_id(_workspace), do: nil
+
   @doc false
   # `role_state` is the caller's OWNED `%EvoGit.Agent.State{}` when there is one
   # (the turn loop always passes it): the VCT virtual-node role markers are then
@@ -1188,12 +1270,22 @@ defmodule EvoGit.Agent.ToolDispatch do
         # markers are copied from the OWNED state (not only from this process's
         # dictionary): the role is what a tool task inherits, so a read-only node
         # stays read-only even if a caller's process context was rebuilt.
+        # The WORKSPACE-run facts ride along the same way: absent for an
+        # ordinary agent (nil / %{}), so its tool tasks are unchanged.
         role: %{
           repo_less: Process.get(:repo_less) == true,
           foreign_repos: Process.get(:foreign_repos, []),
           repo_id: Process.get(:evogit_repo_id),
           virtual_node: virtual_role_marker(role_state, :virtual_node),
-          vct_point: virtual_role_marker(role_state, :vct_point)
+          vct_point: virtual_role_marker(role_state, :vct_point),
+          workspace: workspace_role_map(role_state),
+          workspace_view: workspace_role_path(role_state, :workspace_view),
+          member_worktrees: workspace_member_worktrees(role_state),
+          workspace_context_root: workspace_context_root(role_state),
+          workspace_primary_worktree: workspace_primary_worktree(role_state),
+          workspace_point:
+            workspace_role_path(role_state, :workspace_point) ||
+              workspace_map_path(workspace_role_map(role_state), "point")
         }
       })
 
