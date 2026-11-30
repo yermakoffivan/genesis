@@ -28,6 +28,11 @@ defmodule EvoGit.VCT.Backfill do
   @doc """
   Plans one single-member workspace spec per UNCOVERED project link.
 
+  Input must be a list of ALREADY-DECODED `%EvoGit.VCT.Link{}` structs:
+  `EvoGit.VCT.Links.load_links/1` is the decoding step that turns raw
+  STRING-KEYED `EvoGit.Store` rows into them. A non-`%Link{}` element is
+  ignored (never raised on), and a non-list input plans nothing.
+
   Returns a list of `%{slug: String.t(), point: String.t(), name: String.t(),
   members: [member_ref()]}` in project-link table order. A project link is
   already covered when ANY workspace member names it — by point or by normalized
@@ -37,7 +42,7 @@ defmodule EvoGit.VCT.Backfill do
   `vct:///workspaces/<slug>` (including a spec planned earlier in the same pass)
   is skipped rather than rewritten.
   """
-  @spec plan([Link.t()] | term()) :: [map()]
+  @spec plan(term()) :: [map()]
   def plan(links) when is_list(links) do
     initial = %{
       points: MapSet.new(),
@@ -69,12 +74,17 @@ defmodule EvoGit.VCT.Backfill do
   @doc """
   Applies the plan to `links`, APPENDING one workspace `%Link{}` per spec.
 
+  Like `plan/1`, input must be a list of ALREADY-DECODED `%EvoGit.VCT.Link{}`
+  structs (`EvoGit.VCT.Links.load_links/1` decodes raw store rows); a
+  non-`%Link{}` element is ignored, and a non-list input is returned unchanged
+  with `false`.
+
   Builds each workspace with `kind: "workspace"`, `path: nil`, no description
   and `last_opened_at: nil`, and skips a spec whose point already exists.
   Returns `{links, changed?}`; re-running on its own output is the strict no-op
   `{links, false}`.
   """
-  @spec apply([Link.t()] | term()) :: {[Link.t()], boolean()}
+  @spec apply(term()) :: {term(), boolean()}
   def apply(links) when is_list(links) do
     Enum.reduce(plan(links), {links, false}, fn spec, {acc, changed?} ->
       if Table.find_by_point(acc, spec.point) do
@@ -93,7 +103,7 @@ defmodule EvoGit.VCT.Backfill do
   A backfill failure is logged once and answers `{links, false}` so the link
   table stays usable and boot never fails.
   """
-  @spec apply_safe([Link.t()] | term()) :: {[Link.t()], boolean()}
+  @spec apply_safe(term()) :: {term(), boolean()}
   def apply_safe(links) do
     apply(links)
   rescue

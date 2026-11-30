@@ -992,11 +992,14 @@ defmodule EvoGit.AgentScheduler.RemoteAPI do
   `workspace_members/1`.
   This runs on the REMOTE node when called via `:erpc.call/5`, returning native
   `t:EvoGit.VCT.workspace_entry/0` maps.
-  Returns `[EvoGit.VCT.workspace_entry()]` — each one
-  `%{workspace: link, members: [member_entry], missing: [member_ref],
-  nested: [member_ref]}` — degrading to `[]` when no workspace exists or the
-  VCT is unavailable. The members of EVERY workspace are already resolved in
-  ONE round trip, so a caller never pays one call per entry.
+  Returns `[EvoGit.VCT.workspace_entry()]` — each one the FLAT map
+  `%{slug, name, description, point, path, members: [%{id, role, name, path,
+  point}], missing, nested}` — degrading to `[]` when no workspace exists or
+  the VCT is unavailable. `members` come in STORED order, `missing`/`nested`
+  carry the normalized STORED refs, and `path` is the materialized workspace
+  directory (`nil` when the point cannot be resolved). The members of EVERY
+  workspace are already resolved in ONE round trip, so a caller never pays one
+  call per entry.
   """
   @spec workspace_entries() :: [EvoGit.VCT.workspace_entry()]
   def workspace_entries do
