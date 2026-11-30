@@ -252,7 +252,7 @@ defmodule EvoGit.Sandbox.Linux do
     # caller-supplied list), the system temp folders, the resolved
     # `[sandbox] write_paths` cache dirs, nix store/var, the managed per-task
     # tmpdir (when installed — an ADDITIONAL writable path alongside the
-    # always-present system tmp dirs) and the git metadata dir. The "-" prefix
+    # always-present system tmp dirs) and every git metadata dir. The "-" prefix
     # ensures systemd won't crash if a directory doesn't exist yet.
     read_write_paths =
       spec.write_roots ++
@@ -260,7 +260,7 @@ defmodule EvoGit.Sandbox.Linux do
         spec.cache_write_paths ++
         spec.nix_paths ++
         List.wrap(spec.task_tmpdir) ++
-        List.wrap(spec.git_metadata_dir)
+        spec.git_metadata_dirs
 
     read_write_args =
       Enum.flat_map(read_write_paths, fn path ->

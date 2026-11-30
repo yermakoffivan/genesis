@@ -398,14 +398,14 @@ defmodule EvoGit.Sandbox.Bwrap do
     # Writable binds: the spec's structural write roots (the worktree cwd by
     # default, `[]` for a read-only working directory such as a VCT virtual
     # node, or a caller-supplied list), the resolved `[sandbox] write_paths`
-    # cache dirs, nix store/var (when enabled) and the git metadata dir
+    # cache dirs, nix store/var (when enabled) and every git metadata dir
     # (resolved through linked-worktree `gitdir:` pointers by the spec, so
     # `git commit` works in worktrees whose `.git` is a pointer file into a
-    # common dir). A path outside `write_roots` keeps only the `--ro-bind / /`
-    # read access above.
+    # common dir; a multi-repo agent supplies one per member worktree). A path
+    # outside `write_roots` keeps only the `--ro-bind / /` read access above.
     writable_bind_args =
       (spec.write_roots ++
-         spec.cache_write_paths ++ spec.nix_paths ++ List.wrap(spec.git_metadata_dir))
+         spec.cache_write_paths ++ spec.nix_paths ++ spec.git_metadata_dirs)
       |> Enum.flat_map(fn path -> ["--bind-try", path, path] end)
 
     # The managed per-task tmpdir (when installed) is an ADDITIONAL writable

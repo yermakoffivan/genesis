@@ -567,6 +567,35 @@ defmodule EvoGit.Sandbox.BwrapTest do
       refute Enum.any?(binds, &(&1 == repo or String.starts_with?(&1, repo <> "/"))),
              "expected no writable bind inside the node, got: #{inspect(binds)}"
     end
+
+    test "git_metadata_dir: a list grants EVERY metadata dir" do
+      cwd = System.tmp_dir!()
+      dirs = ["/spec/member-a/.git", "/spec/member-b/.git"]
+
+      args = Bwrap.args(cwd, "/usr/bin/env", [], nil, git_metadata_dir: dirs)
+
+      for dir <- dirs do
+        assert has_subsequence?(args, ["--bind-try", dir, dir])
+      end
+    end
+
+    test "a workspace-shaped spec grants every member worktree and its git metadata" do
+      cwd = "/spec/workspace/view"
+      worktrees = ["/spec/workspace/workers/a", "/spec/workspace/workers/b"]
+      git_dirs = Enum.map(worktrees, &Path.join(&1, ".git"))
+
+      args =
+        Bwrap.args(cwd, "/usr/bin/env", [], nil,
+          write_roots: worktrees,
+          git_metadata_dir: git_dirs
+        )
+
+      for dir <- worktrees ++ git_dirs do
+        assert has_subsequence?(args, ["--bind-try", dir, dir])
+      end
+
+      refute has_subsequence?(args, ["--bind-try", cwd, cwd])
+    end
   end
 
   describe "args/4 — deny list" do

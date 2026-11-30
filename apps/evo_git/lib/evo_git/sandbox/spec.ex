@@ -41,10 +41,15 @@ defmodule EvoGit.Sandbox.Spec do
       narrows NOTHING else — the temp dirs, the package-manager cache dirs and
       the managed per-task tmpdir stay writable, because a build cache outside
       the node is not a write through the node.
-    * `:git_metadata_dir` — overrides the derived git metadata write path (a
-      binary). An explicit `nil` grants NO git metadata path, which a virtual
-      node needs: neither the node's own `.git` nor a linked member's may be
-      writable through the node.
+    * `:git_metadata_dir` — overrides the derived git metadata write paths.
+      Accepts a binary, a list of binaries or an explicit `nil`/`[]`; the
+      result is the deduplicated list of non-blank binaries in
+      `:git_metadata_dirs`, so a multi-repo agent (a view directory with one
+      worktree per member repo) can make EVERY member worktree's git metadata
+      writable. An explicit `nil`/`[]` grants NO git metadata path, which a
+      virtual node needs: neither the node's own `.git` nor a linked member's
+      may be writable through the node. `:git_metadata_dir` (the struct field)
+      stays a derived read of the FIRST dir (or `nil`).
 
   ## Injection seams (test seams)
 
@@ -118,7 +123,12 @@ defmodule EvoGit.Sandbox.Spec do
       (absolute; the built-in default list when the config value is unset).
     * `tmp_paths` — system temp dirs (read+write).
     * `nix_paths` — `/nix/store` + `/nix/var` when nix is enabled, else `[]`.
-    * `git_metadata_dir` — git metadata dir that must be writable, or `nil`.
+    * `git_metadata_dirs` — every git metadata dir that must be writable
+      (deduplicated, non-blank; `[]` grants none). One entry for an ordinary
+      single-repo agent; several for a multi-repo agent whose view directory
+      spans one worktree per member repo.
+    * `git_metadata_dir` — derived read of the FIRST `git_metadata_dirs` entry
+      (`nil` when empty), kept for backwards-compatible callers/tests.
     * `task_tmpdir` — managed per-task tmpdir that must be writable, or `nil`.
     * `config_dir` / `data_dir` — Genesis runtime dirs (read+write).
     * `host_tmpdir` — macOS host `$TMPDIR` read source, `nil` elsewhere.
@@ -149,6 +159,7 @@ defmodule EvoGit.Sandbox.Spec do
           cache_write_paths: [String.t()],
           tmp_paths: [String.t()],
           nix_paths: [String.t()],
+          git_metadata_dirs: [String.t()],
           git_metadata_dir: String.t() | nil,
           task_tmpdir: String.t() | nil,
           config_dir: String.t(),
@@ -175,6 +186,7 @@ defmodule EvoGit.Sandbox.Spec do
             cache_write_paths: [],
             tmp_paths: [],
             nix_paths: [],
+            git_metadata_dirs: [],
             git_metadata_dir: nil,
             task_tmpdir: nil,
             config_dir: nil,
@@ -368,6 +380,7 @@ defmodule EvoGit.Sandbox.Spec do
     # An explicitly threaded value (the detached caller already resolved it in
     # the per-task process); otherwise resolve live here.
     tmpdir = Keyword.get(opts, :tmpdir) || EvoGit.Sandbox.resolve_tmpdir()
+    git_metadata_dirs = git_metadata_dirs(opts, cwd, repo_root)
 
     %__MODULE__{
       backend: backend,
@@ -384,7 +397,8 @@ defmodule EvoGit.Sandbox.Spec do
       cache_write_paths: cache_write_paths(opts, home),
       tmp_paths: Keyword.get(opts, :tmp_paths) || Platform.tmp_paths(),
       nix_paths: if(nix_enabled?(opts), do: @nix_paths, else: []),
-      git_metadata_dir: git_metadata_dir(opts, cwd, repo_root),
+      git_metadata_dirs: git_metadata_dirs,
+      git_metadata_dir: List.first(git_metadata_dirs),
       task_tmpdir: Keyword.get_lazy(opts, :task_tmpdir, &Helpers.task_tmpdir_path/0),
       config_dir: Keyword.get(opts, :config_dir) || Platform.config_dir(),
       data_dir: Keyword.get(opts, :data_dir) || Platform.data_dir(),
@@ -449,13 +463,19 @@ defmodule EvoGit.Sandbox.Spec do
     end
   end
 
-  # `:git_metadata_dir` is the real-API override (a binary, or an explicit
-  # `nil` for "grant NOTHING"), so it wins over the historical `:git_metadata`
-  # call-site pin, which in turn wins over live resolution.
+  # `:git_metadata_dir` is the real-API override (a binary, a list of binaries,
+  # or an explicit `nil`/`[]` for "grant NOTHING"), so it wins over the
+  # historical `:git_metadata` call-site pin, which in turn wins over live
+  # resolution.
   # `:git_metadata` pins the EXACT historical input of a call site (a binary, a
   # one-element list or `nil`); absent means "resolve it here", the shared
   # default used by the macOS and bwrap renderers.
-  defp git_metadata_dir(opts, cwd, repo_root) do
+  #
+  # The result is ALWAYS a deduplicated list of non-blank binaries: a list
+  # input retains every path (a multi-repo agent grants one metadata dir per
+  # member worktree), while a non-list/non-binary input degrades to `[]` (the
+  # module's totality contract) instead of raising.
+  defp git_metadata_dirs(opts, cwd, repo_root) do
     value =
       case Keyword.fetch(opts, :git_metadata_dir) do
         {:ok, value} ->
@@ -468,10 +488,10 @@ defmodule EvoGit.Sandbox.Spec do
           end
       end
 
-    case List.wrap(value) do
-      [] -> nil
-      [path | _rest] -> path
-    end
+    value
+    |> List.wrap()
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
   end
 
   defp host_tmpdir(:macos, opts) do

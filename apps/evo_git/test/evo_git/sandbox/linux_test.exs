@@ -625,6 +625,35 @@ defmodule EvoGit.Sandbox.LinuxTest do
 
       assert "ReadWritePaths=-/tmp" in args
     end
+
+    test "git_metadata_dir: a list grants EVERY metadata dir" do
+      cwd = System.tmp_dir!()
+      dirs = ["/spec/member-a/.git", "/spec/member-b/.git"]
+
+      args = Linux.args(cwd, "/usr/bin/env", [], nil, git_metadata_dir: dirs)
+
+      for dir <- dirs do
+        assert "ReadWritePaths=-#{dir}" in args
+      end
+    end
+
+    test "a workspace-shaped spec grants every member worktree and its git metadata" do
+      cwd = "/spec/workspace/view"
+      worktrees = ["/spec/workspace/workers/a", "/spec/workspace/workers/b"]
+      git_dirs = Enum.map(worktrees, &Path.join(&1, ".git"))
+
+      args =
+        Linux.args(cwd, "/usr/bin/env", [], nil,
+          write_roots: worktrees,
+          git_metadata_dir: git_dirs
+        )
+
+      for dir <- worktrees ++ git_dirs do
+        assert "ReadWritePaths=-#{dir}" in args
+      end
+
+      refute "ReadWritePaths=-#{cwd}" in args
+    end
   end
 
   describe "inject_unit/2" do

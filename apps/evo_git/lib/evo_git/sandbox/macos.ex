@@ -312,14 +312,15 @@ defmodule EvoGit.Sandbox.MacOS do
       end)
       |> Enum.join("\n    ")
 
-    # Repo access: the git metadata dir (the worktree/cwd is the write root
+    # Repo access: every git metadata dir (the worktree/cwd is the write root
     # above). Resolved by `EvoGit.Sandbox.Spec` through
     # `Helpers.git_metadata_dir/2`, which follows linked-worktree `gitdir:`
     # pointer files so the common git dir is covered even when the caller
-    # passes a worktree root or nil repo_root. Read+write pair per spelling.
+    # passes a worktree root or nil repo_root. A multi-repo agent supplies
+    # several (one per member worktree); each gets a read+write pair per
+    # spelling.
     git_metadata_rules =
-      spec.git_metadata_dir
-      |> List.wrap()
+      spec.git_metadata_dirs
       |> Enum.flat_map(&spellings(&1, spellings_fun))
       |> Enum.map_join("\n    ", &rw_rule/1)
 
