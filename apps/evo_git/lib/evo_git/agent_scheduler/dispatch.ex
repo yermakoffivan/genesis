@@ -949,7 +949,8 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   # directory, so it records the ordinary synthetic repo-less path — never
   # materialized, sched_meta bookkeeping only.
   defp dispatch_worktree_path(agent_repo_root, meta, task_local_id, spec) do
-    if WorkspaceDispatch.spec(spec) and not WorkspaceScope.read_only_session?(spec) do
+    # `&&` (not `and`): `spec/1` answers `nil` for a non-workspace spec.
+    if WorkspaceDispatch.spec(spec) && not WorkspaceScope.read_only_session?(spec) do
       WorkspaceDispatch.view_path(meta, task_local_id)
     else
       Path.join([
