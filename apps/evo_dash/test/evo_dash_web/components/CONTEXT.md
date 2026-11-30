@@ -244,6 +244,15 @@ OAuth field tests distinguish all four credential verdicts, atom/string-keyed st
 
 Pure units for `SettingsComponents.CategoryMetadata`: `category_display_name/1`, `category_icon/1`, `category_description/1`, `sort_categories/1` (pinned on the `:data` category).
 
+## Workspace / multi-repo coverage boundary
+- `project_components_test.exs` is the ONLY file in this node that references `ForeignRepo` (`alias EvoGit.Core.ForeignRepo`, line 7): it builds every writable/base_sha and legacy-wording fixture and pins the whole foreign-repo panel contract through `project_settings_tab/1`.
+- `task_card_components_test.exs` never references the `ForeignRepo` struct; it carries `opts[:foreign_repos]` only inside fixtures (lines 153, 1271, 1411) while pinning `result_repos/1`, `task_repos/2` and the multi-repo indicator over the RESULT's `repos` map.
+- `task_form_components_test.exs` has NO `foreign_repos` / repo-path coverage at all; the task-option surface it pins is `node_path` / `starting_commit` / `resume_from`, `archive`, persist-agent-state and the genesis-only build-system select.
+- No component test renders the palette's Workspaces section, a New Workspace form, workspace members or `create_workspace` payloads; that surface lives only in the mounted Projects suites (`live/projects_live/`).
+- `ProjectComponents.project_settings_body/1` has no direct render test: the settings body is exercised through `project_settings_tab/1` and `project_settings_panel/1` only, and the `worktree_script` / `commands` assigns those fixtures pass are never asserted.
+- `project_git_test.exs` pins a SINGLE-repo Source Control surface (one `@project` OS path with one snapshot / branch / commit view), including the "This project does not have a Git repository." error state; it has no multi-repo or workspace-member contract.
+- `layouts_test.exs`'s only workspace pin is tab-rail heading precedence (`workbench_context_name` beats the execution member path, line 363), and `layouts_sidebar_test.exs` has none.
+- `virtual_node_facts_test.exs` plus `task_card_components_test.exs`'s "task_card/1 — VCT virtual node" describe pin a workspace-point virtual node as a task that owns NO repository (`repos: %{}`, no branch/worktree/task commit, Pause refused) and whose only repo-shaped result fact is the labelled VCT root commit.
 ## Known Issues / Notes for Agents
 
 - `EvoDashWeb.ProjectComponentsTest`'s `palette project rows and Forget action` describe renders the open palette WITH a populated project list, so the row's primary/secondary lines and its Forget sibling are pinned there; the trigger's own label/path lines are pinned by `trigger_label/1` + `trigger_secondary/1`.
