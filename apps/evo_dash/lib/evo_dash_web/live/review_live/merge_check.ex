@@ -21,6 +21,7 @@ defmodule EvoDashWeb.ReviewLive.MergeCheck do
   import Phoenix.Component, only: [assign: 3]
 
   alias EvoDashWeb.Helpers
+  alias EvoDashWeb.ReviewLive.State
 
   @doc """
   Whether the reviewed repo at `repo_path` is accessible on the socket's node.
@@ -45,9 +46,15 @@ defmodule EvoDashWeb.ReviewLive.MergeCheck do
   each repo's `repo_id`.
   """
   def maybe_start(socket) do
-    Enum.reduce(socket.assigns.review_repos, socket, fn repo, socket ->
-      maybe_start_repo(socket, repo)
-    end)
+    if State.virtual_node?(socket) do
+      # A virtual node has no branch, worktree or merge target, so there is no
+      # dry-run merge to perform: never issue the check RPC.
+      socket
+    else
+      Enum.reduce(socket.assigns.review_repos, socket, fn repo, socket ->
+        maybe_start_repo(socket, repo)
+      end)
+    end
   end
 
   @doc """
@@ -56,6 +63,15 @@ defmodule EvoDashWeb.ReviewLive.MergeCheck do
   and re-runs the async merge check against the new target.
   """
   def handle_target_change(socket, params) do
+    if State.virtual_node?(socket) do
+      # A virtual node has no merge target to change: no state mutation, no RPC.
+      socket
+    else
+      do_handle_target_change(socket, params)
+    end
+  end
+
+  defp do_handle_target_change(socket, params) do
     target = params["target_branch"]
     repo_id = repo_id_param(params)
 

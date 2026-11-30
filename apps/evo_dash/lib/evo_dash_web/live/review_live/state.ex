@@ -27,6 +27,13 @@ defmodule EvoDashWeb.ReviewLive.State do
       not RepoCards.repo_has_changes?(repo)
   end
 
+  # The SINGLE source of the virtual-node predicate used by the event guards:
+  # a task started on a VCT workspace point has no branch, worktree or commit to
+  # act on, so every merge/reject/PR/resume/merge-check handler must refuse
+  # (server-side, independently of the markup). Keyed off the LoadData-owned
+  # `:is_virtual_node` assign.
+  def virtual_node?(socket), do: Map.get(socket.assigns, :is_virtual_node, false)
+
   # Monotonic action-ref counter (mirrors `load_generation`): every spawned
   # action carries the current sequence in its ref.
   def next_action_seq(socket) do

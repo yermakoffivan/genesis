@@ -49,6 +49,11 @@ defmodule EvoDashWeb.ReviewComponents.Stats do
   attr(:active_repo_id, :string, default: "primary")
   attr(:task_id, :string, required: true)
   attr(:node_id, :string, default: nil)
+  # A VCT virtual-node task: its only possible "commit" is the VCT ROOT commit
+  # recorded in the result, which has no task branch and therefore no
+  # `:commit` route of its own — rows render STATIC (no links).
+  attr(:virtual_node?, :boolean, default: false)
+  attr(:vct_point, :string, default: nil)
 
   def commits_list(assigns) do
     ~H"""
@@ -89,42 +94,80 @@ defmodule EvoDashWeb.ReviewComponents.Stats do
                 count: length(@commits)
               )}
             </span>
+            <span
+              :if={@virtual_node? && @vct_point}
+              class="ml-auto min-w-0 max-w-[16rem] truncate font-mono text-xs bg-base-200 rounded-md px-1.5 py-0.5 leading-none"
+              title={@vct_point}
+            >
+              {@vct_point}
+            </span>
           </div>
         </div>
-        <p
-          :if={@commits == []}
-          id="review-empty-commits"
-          class="px-4 py-6 text-center text-sm text-base-content/75"
-        >
-          {gettext("No commits to review.")}
-        </p>
-        <ul :if={@commits != []} id="review-commits" class="divide-y divide-base-300">
-          <li :for={commit <- @commits}>
-            <.link
-              patch={commit_path(@task_id, commit.sha, @node_id, @active_repo_id)}
-              class="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 text-left min-h-[var(--row-h-tall)] w-full hover:bg-base-200/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-standalone transition-colors"
-            >
-              <span class="badge badge-sm bg-base-200 border-0 font-mono rounded-md shrink-0">
-                {commit.short_sha}
-              </span>
-              <span class="min-w-0 flex-1">
+        <%= if @virtual_node? do %>
+          <%!-- A virtual node has no task branch, so its only recorded commit is
+               the VCT ROOT commit — rendered as a STATIC row (never a link to
+               the :commit route, which needs a repo to read from). --%>
+          <p
+            :if={@commits == []}
+            id="review-vct-no-commit"
+            class="px-4 py-6 text-center text-sm text-base-content/75"
+          >
+            {gettext("No VCT root commit was recorded for this task.")}
+          </p>
+          <ul :if={@commits != []} id="review-vct-commits" class="divide-y divide-base-300">
+            <li :for={commit <- @commits}>
+              <div class="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 min-h-[var(--row-h-tall)] w-full">
                 <span
-                  class="block text-sm font-medium [overflow-wrap:anywhere]"
-                  title={commit.message}
+                  class="badge badge-sm bg-base-200 border-0 font-mono rounded-md shrink-0"
+                  title={commit.sha}
                 >
-                  {commit.message}
+                  {commit.short_sha}
                 </span>
-                <span class="block text-xs text-base-content/70 truncate" title={commit.author_name}>
-                  {commit.author_name}
+                <span class="min-w-0 flex-1">
+                  <%!-- zh_CN: VCT 根仓库提交（不是任务分支上的提交） --%>
+                  <span class="block text-sm font-medium [overflow-wrap:anywhere]" title={commit.sha}>
+                    {gettext("VCT root commit")}
+                  </span>
                 </span>
-              </span>
-              <span class="text-xs text-base-content/70 shrink-0 hidden sm:inline">
-                {relative_time(commit.date)}
-              </span>
-              <.icon name="hero-chevron-right" class="size-4 text-base-content/60 shrink-0" />
-            </.link>
-          </li>
-        </ul>
+              </div>
+            </li>
+          </ul>
+        <% else %>
+          <p
+            :if={@commits == []}
+            id="review-empty-commits"
+            class="px-4 py-6 text-center text-sm text-base-content/75"
+          >
+            {gettext("No commits to review.")}
+          </p>
+          <ul :if={@commits != []} id="review-commits" class="divide-y divide-base-300">
+            <li :for={commit <- @commits}>
+              <.link
+                patch={commit_path(@task_id, commit.sha, @node_id, @active_repo_id)}
+                class="flex items-center gap-2 sm:gap-3 px-3 sm:px-4 py-2.5 text-left min-h-[var(--row-h-tall)] w-full hover:bg-base-200/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary-standalone transition-colors"
+              >
+                <span class="badge badge-sm bg-base-200 border-0 font-mono rounded-md shrink-0">
+                  {commit.short_sha}
+                </span>
+                <span class="min-w-0 flex-1">
+                  <span
+                    class="block text-sm font-medium [overflow-wrap:anywhere]"
+                    title={commit.message}
+                  >
+                    {commit.message}
+                  </span>
+                  <span class="block text-xs text-base-content/70 truncate" title={commit.author_name}>
+                    {commit.author_name}
+                  </span>
+                </span>
+                <span class="text-xs text-base-content/70 shrink-0 hidden sm:inline">
+                  {relative_time(commit.date)}
+                </span>
+                <.icon name="hero-chevron-right" class="size-4 text-base-content/60 shrink-0" />
+              </.link>
+            </li>
+          </ul>
+        <% end %>
       </div>
     </div>
     """
