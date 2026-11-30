@@ -291,9 +291,9 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
     :ok
   end
 
-  # Forgets every mount of THIS test's own, already-isolated VCT instance
+  # Forgets every link of THIS test's own, already-isolated VCT instance
   # (`EvoDash.Test.IsolatedVCT`), so the palette is provably empty for tests
-  # that assert on list CONTENT — several call it right after mounting, or
+  # that assert on list CONTENT — several call it right after linking, or
   # after `seed_project/2` seeded a fixture they want gone.
   #
   # It cannot destroy a concurrent test's fixtures: the table it sweeps belongs
@@ -361,25 +361,25 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
     end
   end
 
-  # Mounts a project in THIS test's own VCT instance (returns the
-  # `%EvoGit.VCT.Mount{}` so callers can assert its `point` instead of
+  # Links a project in THIS test's own VCT instance (returns the
+  # `%EvoGit.VCT.Link{}` so callers can assert its `point` instead of
   # hardcoding `vct:///projects/<name>`) and registers on_exit cleanup so the
-  # row does not even outlive the test's own table. `EvoGit.VCT.mount/2` is
+  # row does not even outlive the test's own table. `EvoGit.VCT.link/2` is
   # called from the TEST process, which carries the instance designation
   # (`EvoDash.Test.IsolatedVCT`), so it lands in the private table.
   def seed_project(path, name) do
-    assert {:ok, mount} = EvoGit.VCT.mount(path, name: name)
+    assert {:ok, link} = EvoGit.VCT.link(path, name: name)
 
     on_exit(fn ->
       # Cleanup in on_exit: rescue so teardown failures don't mask real test failures.
       try do
-        EvoGit.VCT.forget(mount.point)
+        EvoGit.VCT.forget(link.point)
       rescue
         _ -> :ok
       end
     end)
 
-    mount
+    link
   end
 
   # Extracts the inner HTML of the edit-mode path-suggestion datalist so
@@ -393,8 +393,8 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
 
   # Extracts ONE palette ROW's markup from the rendered palette.
   #
-  # The whole-page HTML contains every mounted project (this file's suite runs
-  # concurrently with others that seed their own mounts), so a page-wide
+  # The whole-page HTML contains every linked project (this file's suite runs
+  # concurrently with others that seed their own links), so a page-wide
   # `string_index/2` comparison cannot say anything about the ORDER of a single
   # row's identity lines. Each row is wrapped in `<div class="relative group">`,
   # so splitting on that wrapper yields one chunk per row; the chunk carrying
@@ -1622,33 +1622,33 @@ defmodule EvoDashWeb.ProjectsLiveTest do
   end
 
   # The task-form draft identity is `{node, EvoDashWeb.DraftScope.token(...)}`:
-  # the project's VCT point when mounted, the raw OS path otherwise. The
+  # the project's VCT point when linked, the raw OS path otherwise. The
   # `StatePersistence` JS hook reads it from `data-task-draft-scope`;
   # `data-task-draft-project` stays the LEGACY path identity it adopts an
   # old path-keyed draft from.
   describe "task form draft scope" do
-    test "renders the VCT point as the draft scope for a mounted project", %{
+    test "renders the VCT point as the draft scope for a linked project", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
       project = Path.join(tmp_dir, "draft-scope-point-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project)
-      mount = seed_project(project, Path.basename(project))
+      link = seed_project(project, Path.basename(project))
       {:ok, view, _html} = live(conn, ~p"/projects?project=#{URI.encode(project)}")
       wait_assigns(view, &(&1[:active_project_path] == project))
-      # The point lookup is pure over the ASYNC-loaded mount list, so wait for
+      # The point lookup is pure over the ASYNC-loaded link list, so wait for
       # that batch instead of assuming the first frame already carries it.
       wait_for_projects(view, [project])
-      assert is_binary(mount.point)
-      assert String.starts_with?(mount.point, "vct:///projects/")
+      assert is_binary(link.point)
+      assert String.starts_with?(link.point, "vct:///projects/")
       html = render(view)
-      assert html =~ ~s(data-task-draft-scope="#{mount.point}")
+      assert html =~ ~s(data-task-draft-scope="#{link.point}")
       # The legacy path identity is untouched (the hook still adopts the
       # path-keyed entry through it).
       assert html =~ ~s(data-task-draft-project="#{project}")
     end
 
-    test "falls back to the raw OS path when the project has no mount", %{
+    test "falls back to the raw OS path when the project has no link", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
@@ -1684,7 +1684,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     end
 
     # Point-wins separation, asserted at the helper boundary: the core keeps ONE
-    # mount row per OS path (`EvoGit.VCT.mount/2` re-points instead of adding a
+    # link row per OS path (`EvoGit.VCT.link/2` re-points instead of adding a
     # second row), so two points over one path cannot be seeded in the registry.
     test "different points scope the same OS path separately" do
       project =
@@ -1707,9 +1707,9 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert one == "vct:///projects/one"
       assert two == "vct:///projects/two"
       assert one != two
-      # Unmounted, the same path is its own token — never a point.
+      # Unlinked, the same path is its own token — never a point.
       assert EvoDashWeb.ProjectsLive.StatePersistence.draft_scope(assigns) == project
-      # The active project's own point wins over the mount list …
+      # The active project's own point wins over the link list …
       assert EvoDashWeb.ProjectsLive.StatePersistence.draft_scope(
                Map.put(assigns, :active_project, %{
                  path: project,
@@ -1736,7 +1736,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     } do
       project = Path.join(tmp_dir, "draft-restore-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project)
-      mount = seed_project(project, Path.basename(project))
+      link = seed_project(project, Path.basename(project))
       {:ok, view, _html} = live(conn, ~p"/projects?project=#{URI.encode(project)}")
       wait_assigns(view, &(&1[:active_project_path] == project))
 
@@ -1751,7 +1751,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # handler gates on node + project, never on the token.
       render_hook(view, "restore_state", %{
         "project" => project,
-        "scope_token" => mount.point,
+        "scope_token" => link.point,
         "task_prompt" => "scoped draft"
       })
 
@@ -2038,7 +2038,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ ~s(phx-value-path="#{project_a}")
     end
 
-    # A project's DISPLAY identity is the mount's friendly `name` (the basename
+    # A project's DISPLAY identity is the link's friendly `name` (the basename
     # it was registered with), with the OS path as the secondary line; the VCT
     # `point` stays the registry/search/forget identity. Row EVENTS stay
     # OS-path-keyed. Unique basenames keep the VCT's `-N` dedup suffix out of
@@ -2050,26 +2050,26 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     } do
       project_a = Path.join(tmp_dir, "vct-identity-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project_a)
-      mount = seed_project(project_a, Path.basename(project_a))
+      link = seed_project(project_a, Path.basename(project_a))
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       wait_for_projects(view, [project_a])
 
-      assert is_binary(mount.point)
-      assert String.starts_with?(mount.point, "vct:///projects/")
+      assert is_binary(link.point)
+      assert String.starts_with?(link.point, "vct:///projects/")
 
       # The point is DERIVED from the registry, never hardcoded.
       entry = Enum.find(EvoGit.VCT.projects(), &(&1.path == project_a))
-      assert entry.point == mount.point
+      assert entry.point == link.point
       assert entry.name == Path.basename(project_a)
 
       html = render_click(view, "open_project_palette", %{})
 
       # SCOPED to this project's own row: the page also renders other suites'
-      # mounts, so a page-wide index comparison would compare unrelated rows.
+      # links, so a page-wide index comparison would compare unrelated rows.
       row = palette_row(html, project_a)
 
-      # The row's PRIMARY identity line is the mount display name and the
+      # The row's PRIMARY identity line is the link display name and the
       # SECONDARY line is the OS path: the name is the content of the row
       # button's first line div, immediately followed by the path line (whose
       # `title` attribute is the OS path and whose text is the OS path).
@@ -2089,7 +2089,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
     # Newest-opened first: `EvoGit.VCT.projects/1` sorts by `last_opened_at`
     # DESC, so the row seeded LAST must render ABOVE the earlier one. Other
-    # suites may have mounted their own projects concurrently, so the
+    # suites may have linked their own projects concurrently, so the
     # assertion compares the RELATIVE positions of this test's own two rows.
     test "palette_menu lists the newest VCT project first", %{conn: conn, tmp_dir: tmp_dir} do
       unique = System.unique_integer([:positive])
@@ -2099,7 +2099,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       File.mkdir_p!(project_b)
 
       seed_project(project_a, Path.basename(project_a))
-      # Seed b LAST so it is the newest-opened mount.
+      # Seed b LAST so it is the newest-opened link.
       seed_project(project_b, Path.basename(project_b))
 
       {:ok, view, _html} = live(conn, ~p"/projects")
@@ -2122,19 +2122,19 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       project_b = Path.join(tmp_dir, "vct-search-bravo-#{unique}")
       File.mkdir_p!(project_a)
       File.mkdir_p!(project_b)
-      mount_a = seed_project(project_a, Path.basename(project_a))
+      link_a = seed_project(project_a, Path.basename(project_a))
       seed_project(project_b, Path.basename(project_b))
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       wait_for_projects(view, [project_a, project_b])
 
-      assert is_binary(mount_a.point)
+      assert is_binary(link_a.point)
 
       render_click(view, "open_project_palette", %{})
 
       html =
         render_change(view, "palette_search", %{
-          "palette_search" => mount_a.point,
+          "palette_search" => link_a.point,
           "_target" => ["palette_search"]
         })
 
@@ -2202,19 +2202,19 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     } do
       project_a = Path.join(tmp_dir, "vct-topbar-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project_a)
-      mount = seed_project(project_a, Path.basename(project_a))
+      link = seed_project(project_a, Path.basename(project_a))
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       wait_for_projects(view, [project_a])
 
-      assert is_binary(mount.point)
+      assert is_binary(link.point)
 
       render_click(view, "open_project_palette", %{})
       _ = render_click(view, "select_project", %{"path" => project_a})
 
       # The data identity is unchanged (the VCT point still keys the registry).
       assert assigns(view)[:active_project_path] == project_a
-      assert assigns(view)[:active_project].point == mount.point
+      assert assigns(view)[:active_project].point == link.point
 
       # Step into the composer: the top-bar/omnibox identity assertions below
       # describe the COMPOSER chrome (the overview deliberately names the VCT
@@ -2222,15 +2222,15 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       html = enter_composer(view)
 
       # The palette is closed, so the project identity shown in the omnibox
-      # trigger is the mount's display name (bold label) beside the OS path
+      # trigger is the link's display name (bold label) beside the OS path
       # (mono secondary span) — the VCT point is not rendered as the identity.
       refute html =~ ~s(id="palette-search-input")
       assert html =~ Path.basename(project_a)
       assert html =~ project_a
       # The point appears ONLY as the draft-scope data attribute (its one
       # legitimate rendering), never as element text.
-      refute html =~ ~r{>\s*#{Regex.escape(mount.point)}\s*<}
-      assert html =~ ~s(data-task-draft-scope="#{mount.point}")
+      refute html =~ ~r{>\s*#{Regex.escape(link.point)}\s*<}
+      assert html =~ ~s(data-task-draft-scope="#{link.point}")
     end
 
     test "palette_menu renders a per-entry forget button wired to the VCT point", %{
@@ -2239,7 +2239,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     } do
       project_a = Path.join(tmp_dir, "my-alpha-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project_a)
-      mount = seed_project(project_a, Path.basename(project_a))
+      link = seed_project(project_a, Path.basename(project_a))
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       wait_for_projects(view, [project_a])
@@ -2250,7 +2250,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # stops propagation, so clicking it can never trigger select_project.
       # It carries the VCT POINT, not the OS path.
       assert html =~ ~s(phx-click="forget_project")
-      assert html =~ ~s(phx-value-point="#{mount.point}")
+      assert html =~ ~s(phx-value-point="#{link.point}")
       assert html =~ ~s(phx-stop-propagation)
       assert html =~ "hero-trash"
       assert html =~ "Forget project"
@@ -2266,7 +2266,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       project_b = Path.join(tmp_dir, "my-beta-#{unique}")
       File.mkdir_p!(project_a)
       File.mkdir_p!(project_b)
-      mount_a = seed_project(project_a, Path.basename(project_a))
+      link_a = seed_project(project_a, Path.basename(project_a))
       # Seed b LAST so the mount auto-load activates project_b, not project_a
       seed_project(project_b, Path.basename(project_b))
 
@@ -2281,11 +2281,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       render_click(view, "open_project_palette", %{})
 
-      html = render_click(view, "forget_project", %{"point" => mount_a.point})
+      html = render_click(view, "forget_project", %{"point" => link_a.point})
 
       # Removed from the palette UI OPTIMISTICALLY (this render)
       refute html =~ ~s(phx-value-path="#{project_a}")
-      refute html =~ mount_a.point
+      refute html =~ link_a.point
       # The row's open-project action did NOT fire — project_b is still active
       assert assigns(view)[:active_project_path] == project_b
       # The palette stays open so more entries can be managed
@@ -2304,7 +2304,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
     # Covers the SEED-FREE half of `palette_keydown` clamping: the index bound
     # is derived from the view's OWN loaded list (`n` rows + 3 action rows), so
-    # concurrent mounts elsewhere in the BEAM cannot skew it.
+    # concurrent links elsewhere in the BEAM cannot skew it.
     test "forget_project resets the selection index for keyboard nav", %{
       conn: conn,
       tmp_dir: tmp_dir
@@ -2314,7 +2314,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       project_b = Path.join(tmp_dir, "my-beta-#{unique}")
       File.mkdir_p!(project_a)
       File.mkdir_p!(project_b)
-      mount_a = seed_project(project_a, Path.basename(project_a))
+      link_a = seed_project(project_a, Path.basename(project_a))
       seed_project(project_b, Path.basename(project_b))
 
       {:ok, view, _html} = live(conn, ~p"/projects")
@@ -2336,11 +2336,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       render_click(view, "palette_keydown", %{"key" => "ArrowUp"})
       assert assigns(view)[:palette_selected_index] == n + 1
 
-      html = render_click(view, "forget_project", %{"point" => mount_a.point})
+      html = render_click(view, "forget_project", %{"point" => link_a.point})
 
       assert assigns(view)[:palette_selected_index] == 0
       refute html =~ ~s(phx-value-path="#{project_a}")
-      refute html =~ mount_a.point
+      refute html =~ link_a.point
     end
 
     test "palette_menu shows Create New Project and Open by Path actions", %{conn: conn} do
@@ -3000,7 +3000,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # captured local node + nil path still match (a `:connecting` target
       # keeps `current_node` local and the switch clears the active path back
       # to nil), so a late arrival would re-populate the just-cleared
-      # `projects` with the local mounts registered below. Draining it
+      # `projects` with the local links registered below. Draining it
       # first makes the cleared-state assertions deterministic.
       await_async_loads(view)
 
@@ -3092,7 +3092,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     } do
       project_a = Path.join(tmp_dir, "my-alpha-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project_a)
-      mount = seed_project(project_a, "my-alpha")
+      link = seed_project(project_a, "my-alpha")
 
       id = save_target!()
       remote_node = :"genesis_remote@127.0.0.1"
@@ -3114,7 +3114,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       send(
         view.pid,
-        {:projects_loaded, seq, id, remote_node, {:ok, [%{mount | path: mount.path}]}}
+        {:projects_loaded, seq, id, remote_node, {:ok, [%{link | path: link.path}]}}
       )
 
       assert [injected] = assigns(view)[:projects]
@@ -3135,7 +3135,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert assigns(view)[:palette_selected_index] == 0
 
       # No local leak: forgetting on a remote node never touches the LOCAL
-      # mount registry.
+      # link registry.
       assert Enum.any?(EvoGit.VCT.projects(), &(&1.point == injected.point))
 
       await_async_loads(view)
@@ -3496,7 +3496,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       entry = Enum.find(socket.assigns[:projects], &(&1.path == tmp_dir))
 
-      # The activation MOUNTED the project, so the assigned project list (the
+      # The activation LINKED the project, so the assigned project list (the
       # authoritative VCT row set this continuation assigns) carries its
       # registry-owned point.
       assert is_binary(Map.get(entry, :point))
@@ -6286,7 +6286,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert has_element?(view, "[data-overview-member-option]")
 
       # A member's select VALUE is its VCT point (`member_options/1` keys on the
-      # point and only falls back to the raw path for an unmounted member).
+      # point and only falls back to the raw path for an unlinked member).
       assert has_element?(
                view,
                ~s(select#overview-member-select option[value="#{second.point}"]),
@@ -6473,7 +6473,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
   # (the click's own patch), never this landing navigation.
   defp open_overview!(conn, path) do
     # The open event registers this child path, not the parent tmp_dir that
-    # setup_temp_dir cleans up. Forget only the mount this fixture creates.
+    # setup_temp_dir cleans up. Forget only the link this fixture creates.
     on_exit(fn -> forget_quietly(path) end)
 
     {:ok, view, _html} = live(conn, ~p"/projects")
@@ -6535,7 +6535,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
 
   defp unique(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
-  # A workspace MEMBER mounted at a RESERVED point (`vct:///<name>` — outside
+  # A workspace MEMBER linked at a RESERVED point (`vct:///<name>` — outside
   # both `vct:///projects/…` and `vct:///workspaces/…`).
   # The table this fixture writes to belongs to THIS test alone
   # (`EvoDash.Test.IsolatedVCT`), so a concurrent `clear_projects/0` can no
@@ -6544,19 +6544,19 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
   # choice that keeps the member out of the project list this module reads,
   # and the member-resolution semantics under test (`point`-first lookup, an
   # option value = the member's point, the first resolvable member as the
-  # execution target) are identical to a project mount's.
+  # execution target) are identical to a project link's.
   defp seed_member!(tmp_dir, basename) do
     path = Path.join(tmp_dir, basename)
     File.mkdir_p!(path)
     point = "vct:///overview-member-" <> basename
-    assert {:ok, mount} = VCT.ensure_mount(point, path, name: basename)
-    mount
+    assert {:ok, link} = VCT.ensure_link(point, path, name: basename)
+    link
   end
 
   defp seed_workspace!(name, members, description) do
-    assert {:ok, mount} = VCT.create_workspace(name, members, description: description)
-    on_exit(fn -> forget_quietly(mount.point) end)
-    mount
+    assert {:ok, link} = VCT.create_workspace(name, members, description: description)
+    on_exit(fn -> forget_quietly(link.point) end)
+    link
   end
 
   defp member_ref(%{point: point, path: path}), do: %{"point" => point, "path" => path}

@@ -83,7 +83,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
 
     test "absolute project entries match once, relative entries are filtered" do
       # `/tmp` also triggers filesystem suggestions — assert membership and
-      # uniqueness rather than exact equality (project mounts win on dedup).
+      # uniqueness rather than exact equality (project links win on dedup).
       result =
         Project.path_suggestions("/tmp", [
           %{path: "/tmp", name: "tmp"},
@@ -126,7 +126,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
       refute home in result
     end
 
-    test "project mounts match by substring of the full path" do
+    test "project links match by substring of the full path" do
       result =
         Project.path_suggestions("proj", [%{path: "/home/test/sources/project", name: "project"}])
 
@@ -454,13 +454,13 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
   end
 
   describe "AsyncLoad.filter_absolute_projects/1" do
-    test "keeps POSIX, Windows-drive, UNC and VCT mount entries; drops relative and junk" do
+    test "keeps POSIX, Windows-drive, UNC and VCT link entries; drops relative and junk" do
       kept = [
         %{path: "/home/user/proj", name: "proj"},
         %{path: "C:\\work\\repo", name: "repo"},
         %{path: "D:/stuff", name: "stuff"},
         %{path: "\\\\server\\share", name: "share"},
-        %EvoGit.VCT.Mount{
+        %EvoGit.VCT.Link{
           point: "vct:///projects/proj",
           path: "/home/user/proj",
           name: "proj"
@@ -494,7 +494,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
         %{path: "C:\\work\\repo"},
         %{path: "D:/stuff"},
         %{path: "\\\\server\\share"},
-        %EvoGit.VCT.Mount{
+        %EvoGit.VCT.Link{
           point: "vct:///projects/proj",
           path: "/home/user/proj",
           name: "proj"
@@ -535,7 +535,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
     end
   end
 
-  describe "ProjectFlow.mount_point_for/2" do
+  describe "ProjectFlow.link_point_for/2" do
     test "returns the point of the first matching project and nil otherwise" do
       projects = [
         %{path: "/a", point: nil},
@@ -543,21 +543,21 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
         %{path: "/c", point: "vct:///projects/c"}
       ]
 
-      assert ProjectFlow.mount_point_for(projects, "/b") == "vct:///projects/b"
+      assert ProjectFlow.link_point_for(projects, "/b") == "vct:///projects/b"
       # A matching path with a nil point is skipped, never returned.
-      assert ProjectFlow.mount_point_for(projects, "/a") == nil
-      assert ProjectFlow.mount_point_for(projects, "/missing") == nil
-      assert ProjectFlow.mount_point_for(projects, nil) == nil
+      assert ProjectFlow.link_point_for(projects, "/a") == nil
+      assert ProjectFlow.link_point_for(projects, "/missing") == nil
+      assert ProjectFlow.link_point_for(projects, nil) == nil
     end
 
-    test "accepts real VCT mount structs" do
-      mount = %EvoGit.VCT.Mount{
+    test "accepts real VCT link structs" do
+      link = %EvoGit.VCT.Link{
         point: "vct:///projects/x",
         path: "/home/user/x",
         name: "x"
       }
 
-      assert ProjectFlow.mount_point_for([mount], "/home/user/x") == "vct:///projects/x"
+      assert ProjectFlow.link_point_for([link], "/home/user/x") == "vct:///projects/x"
     end
 
     test "ignores absent, nil and non-binary points, and non-list collections" do
@@ -566,61 +566,61 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
             [%{path: "/x", point: nil}],
             [%{path: "/x", point: 123}]
           ] do
-        assert ProjectFlow.mount_point_for(bad, "/x") == nil
+        assert ProjectFlow.link_point_for(bad, "/x") == nil
       end
 
-      assert ProjectFlow.mount_point_for(nil, "/x") == nil
-      assert ProjectFlow.mount_point_for(%{"path" => "/x"}, "/x") == nil
+      assert ProjectFlow.link_point_for(nil, "/x") == nil
+      assert ProjectFlow.link_point_for(%{"path" => "/x"}, "/x") == nil
     end
   end
 
-  describe "path_suggestions/2 — VCT mount entries" do
-    test "a mount whose path contains the query substring is suggested" do
+  describe "path_suggestions/2 — VCT link entries" do
+    test "a link whose path contains the query substring is suggested" do
       token = "vctflow#{System.unique_integer([:positive, :monotonic])}"
       # A NONEXISTENT absolute path: filesystem suggestions stay empty, so the
-      # result is exactly the mount's path.
+      # result is exactly the link's path.
       path = "/nonexistent/#{token}/proj"
 
-      mount = %EvoGit.VCT.Mount{
+      link = %EvoGit.VCT.Link{
         point: "vct:///projects/#{token}",
         path: path,
         name: token
       }
 
-      assert Project.path_suggestions(token, [mount]) == [path]
+      assert Project.path_suggestions(token, [link]) == [path]
     end
 
     test "caps matching project entries at 8" do
       token = "vctflow#{System.unique_integer([:positive, :monotonic])}"
 
-      mounts =
+      links =
         for index <- 1..10 do
-          %EvoGit.VCT.Mount{
+          %EvoGit.VCT.Link{
             point: "vct:///projects/#{token}-#{index}",
             path: "/nonexistent/#{token}/proj-#{index}",
             name: "#{token}-#{index}"
           }
         end
 
-      result = Project.path_suggestions(token, mounts)
+      result = Project.path_suggestions(token, links)
 
       assert length(result) == 8
-      assert result == Enum.map(Enum.take(mounts, 8), & &1.path)
+      assert result == Enum.map(Enum.take(links, 8), & &1.path)
     end
 
     @tag :tmp_dir
-    test "a mount also produced by filesystem suggestions appears once", %{tmp_dir: tmp_dir} do
+    test "a link also produced by filesystem suggestions appears once", %{tmp_dir: tmp_dir} do
       token = "vctdedupe#{System.unique_integer([:positive, :monotonic])}"
       path = Path.join(tmp_dir, token)
       File.mkdir_p!(path)
 
-      mount = %EvoGit.VCT.Mount{
+      link = %EvoGit.VCT.Link{
         point: "vct:///projects/#{token}",
         path: path,
         name: token
       }
 
-      result = Project.path_suggestions(path, [mount])
+      result = Project.path_suggestions(path, [link])
 
       assert Enum.count(result, &(&1 == path)) == 1
     end
@@ -640,10 +640,10 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowVctTest do
   @moduledoc """
   DB-backed Virtual Context Tree (VCT) project-registry coverage.
 
-  Kept `async: false` on purpose: the `EvoGit.VCT` mount table is a BEAM-global
+  Kept `async: false` on purpose: the `EvoGit.VCT` link table is a BEAM-global
   singleton GenServer persisted on the run-wide test store, so registering or
-  forgetting a mount mutates state every mounted page in the VM reads. This
-  module never clears the whole mount table and only forgets the row it created.
+  forgetting a link mutates state every mounted page in the VM reads. This
+  module never clears the whole link table and only forgets the row it created.
   """
 
   use ExUnit.Case, async: false
@@ -651,43 +651,43 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowVctTest do
   alias EvoDashWeb.ProjectsLive.AsyncLoad
   alias EvoDashWeb.ProjectsLive.ProjectFlow
 
-  test "a mounted path is exposed by the registry once and re-mount keeps its point" do
+  test "a linked path is exposed by the registry once and re-linking keeps its point" do
     unique = System.unique_integer([:positive])
     path = Path.join(System.tmp_dir!(), "genesis-vct-flow-#{unique}")
     name = "genesis-vct-flow-#{unique}"
 
-    assert {:ok, %EvoGit.VCT.Mount{} = mount} = EvoGit.VCT.mount(path, name: name)
+    assert {:ok, %EvoGit.VCT.Link{} = link} = EvoGit.VCT.link(path, name: name)
 
     # Only ever forget the row THIS test created — other suites own rows on the
     # shared store, so the table is never cleared wholesale.
-    on_exit(fn -> EvoGit.VCT.forget(mount.point) end)
+    on_exit(fn -> EvoGit.VCT.forget(link.point) end)
 
-    assert mount.path == path
-    assert mount.name == name
-    assert is_binary(mount.point)
+    assert link.path == path
+    assert link.name == name
+    assert is_binary(link.point)
 
     projects = EvoGit.VCT.projects()
 
-    assert Enum.any?(projects, &(&1.point == mount.point and &1.path == path)),
-           "expected the mount to appear in the project registry"
+    assert Enum.any?(projects, &(&1.point == link.point and &1.path == path)),
+           "expected the link to appear in the project registry"
 
-    # Re-mounting the same OS path refreshes it and KEEPS the point; the
+    # Re-linking the same OS path refreshes it and KEEPS the point; the
     # registry must not accumulate a duplicate row for that path.
-    assert {:ok, remounted} = EvoGit.VCT.mount(path, name: name)
-    assert remounted.point == mount.point
+    assert {:ok, relinked} = EvoGit.VCT.link(path, name: name)
+    assert relinked.point == link.point
 
-    assert [%EvoGit.VCT.Mount{point: point}] =
+    assert [%EvoGit.VCT.Link{point: point}] =
              Enum.filter(EvoGit.VCT.projects(), &(&1.path == path))
 
-    assert point == mount.point
+    assert point == link.point
 
     # The dashboard's pure lookup and absolute filter operate on the REAL rows.
-    assert ProjectFlow.mount_point_for(EvoGit.VCT.projects(), path) == mount.point
-    assert ProjectFlow.mount_point_for([mount], path) == mount.point
+    assert ProjectFlow.link_point_for(EvoGit.VCT.projects(), path) == link.point
+    assert ProjectFlow.link_point_for([link], path) == link.point
 
     assert Enum.any?(
              AsyncLoad.filter_absolute_projects(EvoGit.VCT.projects()),
-             &(&1.point == mount.point)
+             &(&1.point == link.point)
            )
   end
 end

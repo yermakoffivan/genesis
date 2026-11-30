@@ -12,7 +12,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
   marks unresolvable refs as missing, and is never activatable as a project.
 
   `async: true` — nothing here mutates a BEAM-global another concurrently
-  running module asserts on. The VCT mount table IS run-wide shared, so every
+  running module asserts on. The VCT link table IS run-wide shared, so every
   project/workspace this file seeds carries a `System.unique_integer/1`
   basename/name plus an `on_exit` `EvoGit.VCT.forget/1`, and every assertion is
   scoped to THIS test's own unique points (row markup is extracted between row
@@ -94,7 +94,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       assert row =~ "2 members"
       assert row =~ ~s(aria-expanded="false")
 
-      # Collapsed: no member rows for THIS workspace (a fresh mount expands
+      # Collapsed: no member rows for THIS workspace (a fresh link expands
       # nothing, so nothing else in the palette renders one either).
       refute row =~ "data-workspace-member"
 
@@ -193,14 +193,14 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
           expected_point in workspace_points(assigns[:workspaces])
       end)
 
-      [mount] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
-      on_exit(fn -> forget_quietly(mount.point) end)
+      [link] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
+      on_exit(fn -> forget_quietly(link.point) end)
 
       # The point derives from the name; the members are stored verbatim in
       # click order.
-      assert mount.name == name
-      assert mount.description == description
-      assert Enum.map(mount.members, & &1["point"]) == [beta.point, alpha.point]
+      assert link.name == name
+      assert link.description == description
+      assert Enum.map(link.members, & &1["point"]) == [beta.point, alpha.point]
 
       html = render(view)
 
@@ -299,10 +299,10 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       refute row =~ ~s(data-workspace-member="#{alpha.point}")
       refute row =~ ~s(data-workspace-member="#{beta.point}")
 
-      # The registry agrees: one mount for the point, newest values only.
-      [mount] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
-      assert mount.description == "second description"
-      assert Enum.map(mount.members, & &1["point"]) == [gamma.point]
+      # The registry agrees: one link for the point, newest values only.
+      [link] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
+      assert link.description == "second description"
+      assert Enum.map(link.members, & &1["point"]) == [gamma.point]
     end
 
     test "project rows keep their actions while a workspace row offers none", %{
@@ -355,29 +355,29 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
 
   defp unique(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
-  # Mounts `path` under a per-test-unique name and forgets that point on exit —
-  # the mount table is store-backed and run-wide, so mounts outlive the test.
+  # Links `path` under a per-test-unique name and forgets that point on exit —
+  # the link table is store-backed and run-wide, so links outlive the test.
   defp seed_project!(tmp_dir, basename) do
     path = Path.join(tmp_dir, basename)
     File.mkdir_p!(path)
 
-    assert {:ok, mount} = VCT.mount(path, name: basename)
+    assert {:ok, link} = VCT.link(path, name: basename)
 
-    on_exit(fn -> forget_quietly(mount.point) end)
+    on_exit(fn -> forget_quietly(link.point) end)
 
-    mount
+    link
   end
 
   defp seed_workspace!(name, members, description) do
-    assert {:ok, mount} = VCT.create_workspace(name, members, description: description)
+    assert {:ok, link} = VCT.create_workspace(name, members, description: description)
 
-    on_exit(fn -> forget_quietly(mount.point) end)
+    on_exit(fn -> forget_quietly(link.point) end)
 
-    mount
+    link
   end
 
   # The stored member-ref shape the palette submits (`"point"` + this node's
-  # OS path for that mount).
+  # OS path for that link).
   defp member_ref(%{point: point, path: path}), do: %{"point" => point, "path" => path}
 
   defp forget_quietly(key) do

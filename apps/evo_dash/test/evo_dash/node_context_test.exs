@@ -1150,13 +1150,13 @@ defmodule EvoDash.NodeContextConfigTest do
   end
 end
 
-# `async: false` — the forcing global is the `EvoGit.VCT` mount table: a
+# `async: false` — the forcing global is the `EvoGit.VCT` link table: a
 # BEAM-global singleton GenServer (`EvoGit.VCT`, started by `EvoGit.Application`)
-# whose whole mount list is persisted on the run-wide test store
-# (`vct_mounts`) and is a read cache of it. Other concurrently running modules
+# whose whole link list is persisted on the run-wide test store
+# (`vct_links`) and is a read cache of it. Other concurrently running modules
 # observe and mutate that SAME table (the evo_git tool/command-shell suites
-# mount their own rows), so these tests must not run in the async phase; they
-# assert only their own per-test-unique mounts and never clear the table.
+# link their own rows), so these tests must not run in the async phase; they
+# assert only their own per-test-unique links and never clear the table.
 defmodule EvoDash.NodeContextVctTest do
   use EvoDashWeb.ConnCase, async: false
 
@@ -1167,23 +1167,23 @@ defmodule EvoDash.NodeContextVctTest do
   # remote transport-failure path `NodeContext` must degrade through.
   @remote_node :"genesis_remote@127.0.0.1"
 
-  # Mounts ONE unique absolute path (unique basename => unique VCT point, so it
+  # Links ONE unique absolute path (unique basename => unique VCT point, so it
   # can never collide with another suite's row) and forgets it on teardown.
-  # The mount table caps at `EvoGit.VCT.max_projects/0`, so keeping every test
-  # at ≤3 mounts and forgetting them is what keeps this module a good citizen.
-  defp mount_unique!(name_prefix) do
+  # The link table caps at `EvoGit.VCT.max_projects/0`, so keeping every test
+  # at ≤3 links and forgetting them is what keeps this module a good citizen.
+  defp link_unique!(name_prefix) do
     unique = System.unique_integer([:positive])
     path = "/tmp/node_context_vct_#{name_prefix}_#{unique}"
     name = "NodeContext #{name_prefix} #{unique}"
-    assert {:ok, %EvoGit.VCT.Mount{} = mount} = EvoGit.VCT.mount(path, name: name)
-    on_exit(fn -> EvoGit.VCT.forget(mount.point) end)
-    mount
+    assert {:ok, %EvoGit.VCT.Link{} = link} = EvoGit.VCT.link(path, name: name)
+    on_exit(fn -> EvoGit.VCT.forget(link.point) end)
+    link
   end
 
   # A unique WORKSPACE name: alphanumeric only, so the SLUGIFIED point segment
   # (`EvoGit.VCT.Table.point_segment/1`) is the very same string and a bare-name
   # resolution can match nothing else. Workspaces are UNCAPPED, so this is not
-  # about the project cap — unique names keep the shared mount table readable for
+  # about the project cap — unique names keep the shared link table readable for
   # peer suites, and every created workspace is forgotten on teardown.
   defp unique_workspace_name(label) do
     "ctxws#{label}#{System.unique_integer([:positive])}"
@@ -1194,7 +1194,7 @@ defmodule EvoDash.NodeContextVctTest do
   defp workspace!(label, members, opts \\ []) do
     name = unique_workspace_name(label)
 
-    assert {:ok, %EvoGit.VCT.Mount{} = workspace} =
+    assert {:ok, %EvoGit.VCT.Link{} = workspace} =
              EvoDash.NodeContext.create_workspace(node(), name, members, opts)
 
     on_exit(fn -> EvoGit.VCT.forget(workspace.point) end)
@@ -1202,16 +1202,16 @@ defmodule EvoDash.NodeContextVctTest do
   end
 
   describe "projects/1 (VCT project-registry delegate)" do
-    test "includes a newly mounted local project with its point/path/name" do
-      mount = mount_unique!("projects")
+    test "includes a newly linked local project with its point/path/name" do
+      link = link_unique!("projects")
 
       projects = EvoDash.NodeContext.projects(node())
-      assert Enum.all?(projects, &match?(%EvoGit.VCT.Mount{}, &1))
+      assert Enum.all?(projects, &match?(%EvoGit.VCT.Link{}, &1))
 
-      found = Enum.find(projects, &(&1.point == mount.point))
-      assert %EvoGit.VCT.Mount{} = found
-      assert found.path == mount.path
-      assert found.name == mount.name
+      found = Enum.find(projects, &(&1.point == link.point))
+      assert %EvoGit.VCT.Link{} = found
+      assert found.path == link.path
+      assert found.name == link.name
     end
 
     test "degrades to [] on a remote node" do
@@ -1222,48 +1222,48 @@ defmodule EvoDash.NodeContextVctTest do
     end
   end
 
-  describe "mount_project/3 (VCT project-registry delegate)" do
-    test "mounts a unique absolute path and re-mounting keeps the same point" do
+  describe "link_project/3 (VCT project-registry delegate)" do
+    test "links a unique absolute path and re-linking keeps the same point" do
       unique = System.unique_integer([:positive])
-      path = "/tmp/node_context_vct_mount_#{unique}"
-      name = "NodeContext mount #{unique}"
+      path = "/tmp/node_context_vct_link_#{unique}"
+      name = "NodeContext link #{unique}"
 
-      assert {:ok, %EvoGit.VCT.Mount{} = mount} =
-               EvoDash.NodeContext.mount_project(node(), path, name)
+      assert {:ok, %EvoGit.VCT.Link{} = link} =
+               EvoDash.NodeContext.link_project(node(), path, name)
 
-      on_exit(fn -> EvoGit.VCT.forget(mount.point) end)
-      assert mount.path == path
-      assert mount.name == name
+      on_exit(fn -> EvoGit.VCT.forget(link.point) end)
+      assert link.path == path
+      assert link.name == name
 
-      # Mounting is idempotent: the same OS path refreshes the mount and keeps
+      # Linking is idempotent: the same OS path refreshes the link and keeps
       # its point instead of accumulating a second row.
-      assert {:ok, %EvoGit.VCT.Mount{point: same_point}} =
-               EvoDash.NodeContext.mount_project(node(), path, name)
+      assert {:ok, %EvoGit.VCT.Link{point: same_point}} =
+               EvoDash.NodeContext.link_project(node(), path, name)
 
-      assert same_point == mount.point
+      assert same_point == link.point
     end
 
     test "rejects a relative path with the core contract error" do
-      assert EvoDash.NodeContext.mount_project(node(), "relative/repo", "rel") ==
+      assert EvoDash.NodeContext.link_project(node(), "relative/repo", "rel") ==
                {:error, :relative_path}
     end
 
     test "surfaces a remote transport failure as an error tuple" do
       {result, _log} =
-        with_log(fn -> EvoDash.NodeContext.mount_project(@remote_node, "/tmp/x", "x") end)
+        with_log(fn -> EvoDash.NodeContext.link_project(@remote_node, "/tmp/x", "x") end)
 
       assert {:error, {_kind, _reason}} = result
     end
   end
 
   describe "forget_project/2 (VCT project-registry delegate)" do
-    test "forgets a local mount by point, then reports :not_found" do
-      mount = mount_unique!("forget")
+    test "forgets a local link by point, then reports :not_found" do
+      link = link_unique!("forget")
 
-      assert :ok = EvoDash.NodeContext.forget_project(node(), mount.point)
-      refute Enum.any?(EvoGit.VCT.projects(), &(&1.point == mount.point))
+      assert :ok = EvoDash.NodeContext.forget_project(node(), link.point)
+      refute Enum.any?(EvoGit.VCT.projects(), &(&1.point == link.point))
 
-      assert EvoDash.NodeContext.forget_project(node(), mount.point) == {:error, :not_found}
+      assert EvoDash.NodeContext.forget_project(node(), link.point) == {:error, :not_found}
     end
 
     test "distinguishes an unknown local point from a non-local VCT authority" do
@@ -1275,7 +1275,7 @@ defmodule EvoDash.NodeContextVctTest do
              ) == {:error, :not_found}
 
       # A non-empty authority is reserved for a future remote form and is
-      # rejected as a bad point, never treated as a local mount.
+      # rejected as a bad point, never treated as a local link.
       assert EvoDash.NodeContext.forget_project(node(), "vct://host/x") ==
                {:error, :invalid_point}
     end
@@ -1289,13 +1289,13 @@ defmodule EvoDash.NodeContextVctTest do
   end
 
   describe "VCT workspaces (node-aware passthroughs)" do
-    test "creates a workspace mount with ordered members/description and lists it" do
-      project = mount_unique!("ws_create")
+    test "creates a workspace link with ordered members/description and lists it" do
+      project = link_unique!("ws_create")
       unique = System.unique_integer([:positive])
       missing_path = "/tmp/node_context_ws_missing_#{unique}"
       name = unique_workspace_name("create")
 
-      assert {:ok, %EvoGit.VCT.Mount{} = workspace} =
+      assert {:ok, %EvoGit.VCT.Link{} = workspace} =
                EvoDash.NodeContext.create_workspace(
                  node(),
                  name,
@@ -1317,10 +1317,10 @@ defmodule EvoDash.NodeContextVctTest do
       assert member_point == project.point
 
       listed = EvoDash.NodeContext.workspaces(node())
-      assert Enum.all?(listed, &match?(%EvoGit.VCT.Mount{}, &1))
+      assert Enum.all?(listed, &match?(%EvoGit.VCT.Link{}, &1))
 
       found = Enum.find(listed, &(&1.point == workspace.point))
-      assert %EvoGit.VCT.Mount{kind: "workspace", path: nil} = found
+      assert %EvoGit.VCT.Link{kind: "workspace", path: nil} = found
       assert found.name == name
 
       # Workspaces live outside vct:///projects/…, so they never surface as
@@ -1329,11 +1329,11 @@ defmodule EvoDash.NodeContextVctTest do
     end
 
     test "re-creating the same name replaces members/description without a duplicate row" do
-      first = mount_unique!("ws_replace_a")
-      second = mount_unique!("ws_replace_b")
+      first = link_unique!("ws_replace_a")
+      second = link_unique!("ws_replace_b")
       workspace = workspace!("replace", [%{"point" => first.point}], description: "first")
 
-      assert {:ok, %EvoGit.VCT.Mount{} = replaced} =
+      assert {:ok, %EvoGit.VCT.Link{} = replaced} =
                EvoDash.NodeContext.create_workspace(
                  node(),
                  workspace.name,
@@ -1356,16 +1356,16 @@ defmodule EvoDash.NodeContextVctTest do
     end
 
     test "workspace_members/2 resolves by point and by bare name, reporting missing members" do
-      project = mount_unique!("ws_members")
+      project = link_unique!("ws_members")
       missing_point = "vct:///projects/node-ctx-absent-#{System.unique_integer([:positive])}"
 
       workspace =
         workspace!("members", [%{"point" => project.point}, %{"point" => missing_point}])
 
       assert {:ok, by_point} = EvoDash.NodeContext.workspace_members(node(), workspace.point)
-      assert %EvoGit.VCT.Mount{point: workspace_point} = by_point.workspace
+      assert %EvoGit.VCT.Link{point: workspace_point} = by_point.workspace
       assert workspace_point == workspace.point
-      assert [%EvoGit.VCT.Mount{point: member_point}] = by_point.members
+      assert [%EvoGit.VCT.Link{point: member_point}] = by_point.members
       assert member_point == project.point
       # A member need not exist: the STORED ref is reported, not dropped.
       assert [%{"point" => ^missing_point}] = by_point.missing
@@ -1379,7 +1379,7 @@ defmodule EvoDash.NodeContextVctTest do
     end
 
     test "workspaces_for/2 covers its member project and [] for an unrelated project" do
-      project = mount_unique!("ws_for")
+      project = link_unique!("ws_for")
       unrelated = "/tmp/node_context_ws_unrelated_#{System.unique_integer([:positive])}"
       workspace = workspace!("for", [%{"point" => project.point}])
 

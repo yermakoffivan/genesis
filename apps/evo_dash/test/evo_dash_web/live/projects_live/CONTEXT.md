@@ -12,7 +12,7 @@ This directory has no child subdirectories.
 ## API Surface
 
 - `project_test.exs` covers legacy `Project.load_model_profiles/0,1` and the injected-config seam `Project.load_model_profiles_from_config/2`.
-- `project_flow_test.exs` covers local/remote path normalization, node-aware foreign-repo construction/restoration, and path suggestions over the loaded VCT mounts. Its sync `ProjectFlowVctTest` mounts a real per-test-unique VCT row and pins `mount_point_for/2` plus `AsyncLoad.filter_absolute_projects/1` against actual `%EvoGit.VCT.Mount{}` rows.
+- `project_flow_test.exs` covers local/remote path normalization, node-aware foreign-repo construction/restoration, and path suggestions over the loaded VCT links. Its sync `ProjectFlowVctTest` links a real per-test-unique VCT row and pins `link_point_for/2` plus `AsyncLoad.filter_absolute_projects/1` against actual `%EvoGit.VCT.Link{}` rows.
 - `state_persistence_test.exs` covers `StatePersistence.maybe_restore_foreign_repos/2` and `serialize_foreign_repos/1` on minimal LiveView sockets.
 - `launch_options_test.exs` covers the shared normal/GitHub launch boundary, explicit canonical `model_spec` locking, Auto stripping carried locks, default selection with rules enabled, reasoning omission without an inventory, custom agent/quality options, owned-ready remote launches, and strict stale/unloaded/pending/unowned/unavailable-selection errors.
 - `model_selection_persistence_test.exs` covers canonical-field-only serialization, pending canonical/legacy restore precedence, explicit Auto, invalid input, pending-remote isolation, reconciliation, owned-ready remote persistence and blocked pending/unowned/unavailable bundles, and separate full-state versus node-scoped partial-selection push events.
@@ -26,8 +26,8 @@ This directory has no child subdirectories.
 ## Constraints
 
 Tests default to `async: true`.
-`ProjectFlowVctTest` is synchronous because it writes the shared `EvoGit.VCT` mount table and only forgets its own fixture.
-`AssistantComposerTest` is synchronous because its connected Assistant mount writes `EvoDash.ChatHistory` and it seeds a VCT mount for draft scope.
+`ProjectFlowVctTest` is synchronous because it writes the shared `EvoGit.VCT` link table and only forgets its own fixture.
+`AssistantComposerTest` is synchronous because its connected Assistant mount writes `EvoDash.ChatHistory` and it seeds a VCT link for draft scope.
 The manual composer and inline settings mounts select projects through the URL without changing VCT or launching a task.
 The canonical-selection suites use in-memory config maps and sockets, never app-env runner overrides, task launches, network calls or global state mutations.
 Canonical bundle fixtures call the public `Project.load_model_selection_from_config/2` API rather than mocking the core resolver.
@@ -77,11 +77,11 @@ The three positive remote URL/resume fixtures use distinct fake BEAM identities 
 `install_remote_activation_fixture!/2` installs the arity-2 `:remote_project_load_runner` (`node, path`) and `:remote_resume_task_runner` (`node, task_id`) through `EvoDash.Test.Seam.put_all/1` and proves the real supervised children receive the exact remote identity.
 The tilde fixture lives in the async module like the other remote fixtures: its seam override is chain-scoped, so it cannot reach another module's page.
 Focused remote validation targets the three named positive URL/resume tests and establishes focused coverage only, never full-suite validation; never bypass the pending-remote guard to make them pass.
-Mounted project fixtures are VCT mounts: `Helpers.seed_project/2` asserts `{:ok, %EvoGit.VCT.Mount{}} = EvoGit.VCT.mount(path, name: name)` and forgets that mount in `on_exit`, `clear_projects/0` forgets every row, and page assertions read `%Mount{}` rows (`point`/`path`/`name`) off the `projects` assign.
+Linked project fixtures are VCT links: `Helpers.seed_project/2` asserts `{:ok, %EvoGit.VCT.Link{}} = EvoGit.VCT.link(path, name: name)` and forgets that link in `on_exit`, `clear_projects/0` forgets every row, and page assertions read `%Link{}` rows (`point`/`path`/`name`) off the `projects` assign.
 The async module mounts per-test-unique basenames and asserts only its own rows; whole-registry and global-quiet assertions live in `ProjectsLiveSyncTest`.
 
 ### Async mount batch
-`:projects_async_load_runner` is a 0-arity fun returning the results map the batch applies: `projects` (the node's VCT mounts), `terminal_ids` (`MapSet` seed or `nil`), `auto_activate?`, `model_selection` + `model_selection_enabled` and `custom_agents`, plus the remote-only extras; every key the apply step does not consume is assigned verbatim.
+`:projects_async_load_runner` is a 0-arity fun returning the results map the batch applies: `projects` (the node's VCT links), `terminal_ids` (`MapSet` seed or `nil`), `auto_activate?`, `model_selection` + `model_selection_enabled` and `custom_agents`, plus the remote-only extras; every key the apply step does not consume is assigned verbatim.
 A LEGACY payload carrying `model_profiles` must also carry `default_selected_model_id`; canonical batches carry `model_selection` instead.
 Success message: `{:async_project_load, node, prev_node_id, path, results}`; a runner that exits/raises sends NOTHING, so the page keeps the mount defaults `projects: []` / `notified_task_ids_ready?: false`.
 `install_projects_async_load_runner/1` writes the fixture with `EvoDash.Test.Seam.put/2`, so exactly this test's page and its supervised batch resolve it; `EvoDash.Seam.get/2` reads it before app env.

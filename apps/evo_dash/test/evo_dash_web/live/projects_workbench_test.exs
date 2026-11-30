@@ -193,7 +193,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       second = make_project_dir!("evogit_workbench_second")
       first_id = seed_task!(path: first, objective: unique_phrase("first"), status: :completed)
       second_id = seed_task!(path: second, objective: unique_phrase("second"), status: :failed)
-      {view, _html} = mount_project_page!(conn, first)
+      {view, _html} = link_project_page!(conn, first)
 
       wait_for(view, fn -> history_row_ids(view) == [first_id] end)
 
@@ -242,7 +242,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       conn: conn,
       tmp_dir: tmp_dir
     } do
-      {view, html} = mount_project_page!(conn, tmp_dir)
+      {view, html} = link_project_page!(conn, tmp_dir)
 
       # The open/close animation is JS+CSS only, so the SERVER-rendered initial
       # markup IS the closed state — that is the correct thing to pin here.
@@ -270,7 +270,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
   describe "history filters" do
     test "one server-side form places the project and status filters before search",
          %{conn: conn, tmp_dir: tmp_dir} do
-      {view, _html} = mount_project_page!(conn, tmp_dir)
+      {view, _html} = link_project_page!(conn, tmp_dir)
 
       assert has_element?(
                view,
@@ -352,7 +352,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       current_id = seed_task!(path: tmp_dir, objective: "#{prefix} current", status: :completed)
       other_id = seed_task!(path: other_dir, objective: "#{prefix} other", status: :completed)
 
-      {view, _html} = mount_project_page!(conn, tmp_dir)
+      {view, _html} = link_project_page!(conn, tmp_dir)
 
       # Default scope = the project being viewed.
       wait_for(view, fn -> has_element?(view, row_selector(current_id)) end)
@@ -390,7 +390,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       alpha_id = seed_task!(path: tmp_dir, objective: "#{prefix} alpha", status: :completed)
       beta_id = seed_task!(path: tmp_dir, objective: "#{prefix} beta", status: :completed)
 
-      {view, _html} = mount_project_page!(conn, tmp_dir)
+      {view, _html} = link_project_page!(conn, tmp_dir)
 
       wait_for(view, fn ->
         has_element?(view, row_selector(alpha_id)) and has_element?(view, row_selector(beta_id))
@@ -421,7 +421,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
 
       failed_id = seed_task!(path: tmp_dir, objective: unique_phrase("broke"), status: :failed)
 
-      {view, _html} = mount_project_page!(conn, tmp_dir)
+      {view, _html} = link_project_page!(conn, tmp_dir)
 
       wait_for(view, fn ->
         has_element?(view, row_selector(completed_id)) and
@@ -444,7 +444,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
     } do
       task_id = seed_task!(path: tmp_dir, objective: unique_phrase("kind"), status: :completed)
 
-      {view, _html} = mount_project_page!(conn, tmp_dir)
+      {view, _html} = link_project_page!(conn, tmp_dir)
 
       wait_for(view, fn -> has_element?(view, row_selector(task_id)) end)
       assert_history_kind(view, "task")
@@ -488,7 +488,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       objective = unique_phrase("row")
       id = seed_task!(path: tmp_dir, objective: objective, status: :completed)
 
-      {view, _html} = mount_project_page!(conn, tmp_dir)
+      {view, _html} = link_project_page!(conn, tmp_dir)
       wait_for(view, fn -> has_element?(view, row_selector(id)) end)
 
       assert has_element?(view, "#{row_selector(id)}[data-workbench-item='task']")
@@ -541,7 +541,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
           {status, seed_task!(path: tmp_dir, objective: "#{prefix} #{status}", status: status)}
         end
 
-      {view, _html} = mount_project_page!(conn, tmp_dir)
+      {view, _html} = link_project_page!(conn, tmp_dir)
 
       view
       |> element("#workbench-history-filters")
@@ -606,7 +606,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
           seed_task!(path: tmp_dir, objective: "#{prefix} #{index}", status: :completed)
         end
 
-      {view, _html} = mount_project_page!(conn, tmp_dir)
+      {view, _html} = link_project_page!(conn, tmp_dir)
 
       view
       |> element("#workbench-history-filters")
@@ -631,7 +631,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
 
   # -- fixtures -------------------------------------------------------------
 
-  defp mount_project_page!(conn, project_path) do
+  defp link_project_page!(conn, project_path) do
     {:ok, view, html} = live(conn, ~p"/projects?#{%{project: project_path, wb_home: "1"}}")
 
     # The panel's first read runs through `start_async` inside the live
@@ -739,7 +739,7 @@ end
 
 defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
   # ProjectsLiveTest clears the process-global VCT registry. Run serially so
-  # those clears neither delete a fixture mount nor mask an unexpected mount.
+  # those clears neither delete a fixture link nor mask an unexpected link.
   use EvoDashWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
@@ -1021,9 +1021,9 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
     assert {:error, :not_found} = VCT.resolve(path)
 
     on_exit(fn ->
-      # Clean up the exact test mount even when the navigation assertion fails.
+      # Clean up the exact test link even when the navigation assertion fails.
       case VCT.resolve(path) do
-        {:ok, mount} -> assert :ok = VCT.forget(mount.point)
+        {:ok, link} -> assert :ok = VCT.forget(link.point)
         {:error, :not_found} -> :ok
       end
     end)
@@ -1047,9 +1047,9 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
   end
 
   defp register_project!(path) do
-    assert {:ok, mount} = EvoGit.VCT.mount(path)
-    on_exit(fn -> EvoGit.VCT.forget(mount.point) end)
-    mount.point
+    assert {:ok, link} = EvoGit.VCT.link(path)
+    on_exit(fn -> EvoGit.VCT.forget(link.point) end)
+    link.point
   end
 
   defp connecting_target!(name) do

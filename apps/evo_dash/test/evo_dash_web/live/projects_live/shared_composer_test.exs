@@ -72,8 +72,8 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
     EvoGit.Config.VersionState.complete_onboarding()
     project = Path.join(root, "project with spaces")
     File.mkdir!(project)
-    assert {:ok, mount} = EvoGit.VCT.mount(project, name: "Composer fixture")
-    on_exit(fn -> EvoGit.VCT.forget(mount.point) end)
+    assert {:ok, link} = EvoGit.VCT.link(project, name: "Composer fixture")
+    on_exit(fn -> EvoGit.VCT.forget(link.point) end)
 
     {:ok, projects, _} = live(conn, ~p"/projects?#{%{project: project}}")
     assert has_element?(projects, "#workbench-project-overview [data-overview-path]", project)
@@ -92,7 +92,7 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
     refute Map.has_key?(params, "session")
 
     on_exit(fn ->
-      for token <- [project, mount.point] do
+      for token <- [project, link.point] do
         EvoDash.ChatHistory.delete_draft({:workbench, {nil, node(), token, draft}})
       end
     end)
@@ -113,7 +113,7 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
     assert has_element?(assistant, "#{@input}:not([disabled])")
     assert has_element?(assistant, "#{@shell} #chat-llm-selection")
     assert has_element?(assistant, "#{@shell} button[type=submit][form=chat-form]", "Send")
-    assert has_element?(assistant, ~s(#chat-header p[title="#{project}"]), mount.name)
+    assert has_element?(assistant, ~s(#chat-header p[title="#{project}"]), link.name)
 
     assert has_element?(
              assistant,
@@ -142,7 +142,7 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
   # The overview's Assistant entry point, awaited as the page's OWN rendered
   # evidence. `Overview.assistant_path/1` stays nil until the connected mount's
   # async VCT batch has APPLIED this project's registry row — `confirmed_scope?/2`
-  # matches the mount in `assigns[:projects]` and the mount seeds `projects: []`
+  # matches the link in `assigns[:projects]` and the mount seeds `projects: []`
   # (`{:async_project_load, …}` fills it a frame later) — so the overview first
   # renders a DISABLED `button#overview-chat-assistant` beside the "Open this
   # project through the project picker" hint. The enabled link IS the claim.
