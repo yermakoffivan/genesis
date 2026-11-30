@@ -16,6 +16,12 @@ defmodule EvoGit.Agent.Completion do
     which every downstream consumer (task persistence, `merge_and_report/3,4`,
     the `genesis/agent_*` review branch, the dashboard) reads unchanged.
 
+  For a WORKSPACE run the result additionally carries `member_commits`: the
+  per-member commit map the scheduler's per-member commit step installed in the
+  process dictionary (`:workspace_member_commits`, `member_id => commit_sha`).
+  Every other run reads that key as absent and gets `%{}`, so a single-repo
+  result is unchanged.
+
   The side effects are identical regardless of how the report text was produced,
   so every downstream consumer is oblivious to the completion route.
   """
@@ -31,7 +37,10 @@ defmodule EvoGit.Agent.Completion do
   Returns a `%EvoGit.Agent.Result{}` struct with :result, :commit_sha, :branch, and :repo_id.
 
   The `repo_id` field is automatically populated from the process dictionary
-  key `:evogit_repo_id` (set at dispatch time).
+  key `:evogit_repo_id` (set at dispatch time). `member_commits` is populated
+  from the process dictionary key `:workspace_member_commits` (a
+  `member_id => commit_sha` map the scheduler's per-member commit step installs
+  for a WORKSPACE run) and is `%{}` for every other run.
 
   ## Options
     - `:base_commit` - The commit SHA the agent started on (required for metadata)
@@ -102,8 +111,20 @@ defmodule EvoGit.Agent.Completion do
       commit_sha: commit_sha,
       branch: branch_name,
       repo_id: Process.get(:evogit_repo_id),
-      usage: Keyword.get(opts, :usage)
+      usage: Keyword.get(opts, :usage),
+      member_commits: workspace_member_commits()
     }
+  end
+
+  # The per-member commits of a WORKSPACE run, installed in THIS process by the
+  # scheduler's per-member commit step (`EvoGit.AgentScheduler.Dispatch`). A
+  # single-repo / repo-less run never sets the key, so it answers `%{}` and its
+  # `%Result{}` is byte-identical to before.
+  defp workspace_member_commits do
+    case Process.get(:workspace_member_commits, %{}) do
+      commits when is_map(commits) -> commits
+      _malformed -> %{}
+    end
   end
 
   defp lookup_task_info(agent_id) do
