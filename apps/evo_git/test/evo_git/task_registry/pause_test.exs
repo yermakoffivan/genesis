@@ -363,6 +363,67 @@ defmodule EvoGit.TaskRegistry.PauseTest do
       refute ControlPlane.task_pausing?(decoded_id)
     end
 
+    test "a task that is BOTH a virtual node AND an interactive session is refused on every arity" do
+      # A task running on a workspace point AND driven as an interactive session
+      # hits BOTH refusals at once (`Pause.interactive?/1` OR
+      # `Pause.virtual_node?/1`). The row is seeded with both markers and a
+      # durable ROOT run, so `dirty_pausable?/2` reaches its in-memory clause
+      # instead of short-circuiting on the root gate — otherwise the refusals
+      # below could not distinguish the markers from a missing root row.
+      unique = System.unique_integer([:positive])
+      both_id = "pause_virtual_interactive_#{unique}"
+      twin_id = "pause_virtual_interactive_twin_#{unique}"
+
+      seed_task!(both_id, :running,
+        opts: [
+          path: "/physical/node",
+          vct_point: "vct:///workspaces/foo",
+          virtual_node: true,
+          session_mode: "interactive"
+        ]
+      )
+
+      seed_task!(twin_id, :running, opts: [path: "/physical/node"])
+      seed_durable_run!(both_id)
+      seed_durable_run!(twin_id)
+
+      # The row really does carry all three markers after the round-trip
+      # (`:virtual_node`/`:vct_point` are atomized on decode, `:session_mode` is
+      # STRING-keyed), so the refusals below cannot pass vacuously.
+      row = reload(both_id)
+      assert {:virtual_node, true} in row.opts
+      assert {:vct_point, "vct:///workspaces/foo"} in row.opts
+      assert {"session_mode", "interactive"} in row.opts
+
+      # BOTH tasks hold a durable ROOT row, so the markers alone decide.
+      assert {:ok, _root} = AgentState.load(both_id, 1)
+      assert {:ok, _root} = AgentState.load(twin_id, 1)
+
+      subscribe_tasks!()
+
+      assert {:error, :not_pausable} = TaskRegistry.pause_task(both_id)
+
+      assert reload(both_id).status == :running
+      refute_receive {:task_updated, ^both_id, _, _}, 0
+      refute ControlPlane.task_pausing?(both_id)
+
+      # Every `dirty_pausable?` arity agrees — the `true` arity is the one the
+      # batched restart classification calls once it has proven the root row,
+      # and it must still refuse on the markers.
+      refute Pause.dirty_pausable?(reload(both_id))
+      refute Pause.dirty_pausable?(reload(both_id), true)
+      refute Pause.dirty_pausable?(reload(both_id), false)
+      assert Pause.pause_kind_for_restart(reload(both_id)) == nil
+
+      # The layout-equivalent twin (same path, same durable ROOT run,
+      # `persistent_state` defaulting on) IS dirty-pausable, so only the two
+      # markers can be responsible for the refusals above.
+      twin = reload(twin_id)
+      assert Pause.dirty_pausable?(twin)
+      assert Pause.dirty_pausable?(twin, true)
+      assert Pause.pause_kind_for_restart(twin) == :dirty
+    end
+
     test ":persistent_state false (or a non-boolean) is refused — nothing durable to restore" do
       unique = System.unique_integer([:positive])
       off_id = "pause_no_persist_#{unique}"
