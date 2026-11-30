@@ -139,6 +139,52 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
 
       refute Keyword.has_key?(runtime_opts, :foreign_repos)
     end
+
+    test "carries the VCT location keys of a continued task into runtime_opts" do
+      resume_from = "missing_task_#{System.unique_integer([:positive])}"
+
+      {_objective, runtime_opts} =
+        ResumeContext.apply_resume_context(
+          [
+            path: "/physical/vct-node",
+            mode: "simple",
+            objective: "Continue the work.",
+            vct_point: "vct:///workspaces/foo",
+            virtual_node: true,
+            resume_from: resume_from
+          ],
+          "task_1",
+          resume_from
+        )
+
+      # `:resume_from` is stripped; the location admission recorded survives, so
+      # a continued virtual node stays a read-only virtual node (and stays
+      # non-persistent, which is what `admit_persistent_state/1` forced).
+      refute Keyword.has_key?(runtime_opts, :resume_from)
+      assert Keyword.get(runtime_opts, :repo_path) == "/physical/vct-node"
+      assert Keyword.get(runtime_opts, :vct_point) == "vct:///workspaces/foo"
+      assert Keyword.get(runtime_opts, :virtual_node) == true
+    end
+
+    test "carries the DECODED (string-keyed) spelling of the location keys too" do
+      prev = insert_prev_task!()
+
+      {_objective, runtime_opts} =
+        ResumeContext.apply_resume_context(
+          [
+            {:path, "/physical/vct-node"},
+            {:mode, "simple"},
+            {:objective, "Continue the work."},
+            {"vct_point", "vct:///projects/foo"},
+            {:resume_from, prev.id}
+          ],
+          "task_1",
+          prev.id
+        )
+
+      assert Keyword.get(runtime_opts, :vct_point) == "vct:///projects/foo"
+      refute Keyword.has_key?(runtime_opts, :virtual_node)
+    end
   end
 
   # --- fixtures ---

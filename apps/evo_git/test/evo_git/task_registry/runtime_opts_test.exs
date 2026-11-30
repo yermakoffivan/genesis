@@ -377,6 +377,38 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
                  {:error, :invalid_persistent_state}
       end
     end
+
+    test "a VIRTUAL NODE forces persistent_state false — it can never claim restorability" do
+      # A virtual node (a task on a workspace point) owns no worktree and no
+      # branch, so there is nothing to restore; admission records that honestly
+      # whatever the caller asked for.
+      for opts <- [
+            [path: "/physical/node", vct_point: "vct:///workspaces/foo", virtual_node: true],
+            [
+              path: "/physical/node",
+              vct_point: "vct:///workspaces/foo",
+              virtual_node: true,
+              persistent_state: true
+            ],
+            # The DECODED spelling a persisted row carries (`:virtual_node` is
+            # not in `EvoGit.Store.Codec`'s atomized set).
+            [
+              {:path, "/physical/node"},
+              {"vct_point", "vct:///workspaces/foo"},
+              {"virtual_node", true}
+            ]
+          ] do
+        assert {:ok, result} = RuntimeOpts.admit_persistent_state(opts)
+        assert Keyword.fetch!(result, :persistent_state) == false
+
+        # A virtual node's forced false beats an invalid value too: the honest
+        # answer is "not restorable", never a validation error.
+        assert {:ok, result} =
+                 RuntimeOpts.admit_persistent_state(opts ++ [persistent_state: "yes"])
+
+        assert Keyword.fetch!(result, :persistent_state) == false
+      end
+    end
   end
 
   describe "build_common_runtime_opts/3 — :persistent_state" do
@@ -491,6 +523,55 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
         refute Keyword.has_key?(runtime_opts, key),
                "expected #{inspect(key)} to be ABSENT for a normal run"
       end
+    end
+  end
+
+  describe "build_common_runtime_opts/3 — VCT location keys" do
+    test "threads :vct_point / :virtual_node from an admitted node (both spellings)" do
+      atom_keyed = [
+        path: "/physical/node",
+        vct_point: "vct:///workspaces/foo",
+        virtual_node: true
+      ]
+
+      # `:vct_point` / `:virtual_node` are NOT in `EvoGit.Store.Codec`'s atomized
+      # set, so a resumed task's decoded opts spell them as strings.
+      decoded = [
+        {:path, "/physical/node"},
+        {"vct_point", "vct:///workspaces/bar"},
+        {"virtual_node", true}
+      ]
+
+      for {opts, point} <- [
+            {atom_keyed, "vct:///workspaces/foo"},
+            {decoded, "vct:///workspaces/bar"}
+          ] do
+        {nil, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, "task-vct-1", :evolve)
+
+        assert runtime_opts[:repo_path] == "/physical/node"
+        assert runtime_opts[:vct_point] == point
+        assert runtime_opts[:virtual_node] == true
+      end
+    end
+
+    test "a project link carries :vct_point and NO :virtual_node" do
+      {nil, runtime_opts} =
+        RuntimeOpts.build_common_runtime_opts(
+          [path: "/tmp/repo", vct_point: "vct:///projects/foo"],
+          "task-vct-2",
+          :evolve
+        )
+
+      assert runtime_opts[:vct_point] == "vct:///projects/foo"
+      refute Keyword.has_key?(runtime_opts, :virtual_node)
+    end
+
+    test "a plain run carries neither key" do
+      {nil, runtime_opts} =
+        RuntimeOpts.build_common_runtime_opts([path: "/tmp/repo"], "task-vct-3", :evolve)
+
+      refute Keyword.has_key?(runtime_opts, :vct_point)
+      refute Keyword.has_key?(runtime_opts, :virtual_node)
     end
   end
 

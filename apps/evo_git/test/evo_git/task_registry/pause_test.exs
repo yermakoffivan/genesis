@@ -325,6 +325,43 @@ defmodule EvoGit.TaskRegistry.PauseTest do
       refute ControlPlane.task_pausing?(task_id)
     end
 
+    test "a VIRTUAL NODE task is refused too (:not_pausable) — no worktree to freeze" do
+      # A task running on a workspace point owns no worktree and no branch, so a
+      # pause has nothing to snapshot or restore: the SAME verdict an interactive
+      # session gets. Both key spellings are covered — admission writes the atom
+      # key, a DECODED row carries the string key.
+      unique = System.unique_integer([:positive])
+      atom_id = "pause_virtual_node_#{unique}"
+      decoded_id = "pause_virtual_node_decoded_#{unique}"
+
+      seed_task!(atom_id, :running,
+        opts: [path: "/physical/node", vct_point: "vct:///workspaces/foo", virtual_node: true]
+      )
+
+      seed_task!(decoded_id, :running,
+        opts: [
+          {:path, "/physical/node"},
+          {"vct_point", "vct:///workspaces/foo"},
+          {"virtual_node", true}
+        ]
+      )
+
+      subscribe_tasks!()
+
+      assert {"virtual_node", true} in reload(atom_id).opts
+      assert {"virtual_node", true} in reload(decoded_id).opts
+
+      assert {:error, :not_pausable} = TaskRegistry.pause_task(atom_id)
+      assert {:error, :not_pausable} = TaskRegistry.pause_task(decoded_id)
+
+      assert reload(atom_id).status == :running
+      assert reload(decoded_id).status == :running
+      refute_receive {:task_updated, ^atom_id, _, _}, 0
+      refute_receive {:task_updated, ^decoded_id, _, _}, 0
+      refute ControlPlane.task_pausing?(atom_id)
+      refute ControlPlane.task_pausing?(decoded_id)
+    end
+
     test ":persistent_state false (or a non-boolean) is refused — nothing durable to restore" do
       unique = System.unique_integer([:positive])
       off_id = "pause_no_persist_#{unique}"
@@ -1151,6 +1188,40 @@ defmodule EvoGit.TaskRegistry.PauseTest do
       # lease sweep actually hold is re-read once through `get_task_lite/2`.
       assert Pause.pause_kind_for_restart(store(), interactive_id) == nil
       assert Pause.pause_kind_for_restart(store(), oneshot_id) == :dirty
+    end
+  end
+
+  ## A virtual node is never dirty-pausable either
+
+  describe "dirty_pausable?/1 — a virtual node is never resumable" do
+    test "a ROOT row makes the layout-equivalent twin dirty, never the virtual node (both arities)" do
+      unique = System.unique_integer([:positive])
+      node_id = "restart_dirty_virtual_node_#{unique}"
+      twin_id = "restart_dirty_virtual_twin_#{unique}"
+
+      seed_task!(node_id, :running,
+        opts: [path: "/physical/node", vct_point: "vct:///workspaces/foo", virtual_node: true]
+      )
+
+      seed_task!(twin_id, :running, opts: [path: "/physical/node"])
+      seed_durable_run!(node_id)
+      seed_durable_run!(twin_id)
+
+      # BOTH hold a durable ROOT row, so the virtual-node marker alone decides —
+      # and the row really does carry the string-keyed spelling after the
+      # round-trip.
+      assert {:ok, _root} = AgentState.load(node_id, 1)
+      assert {:ok, _root} = AgentState.load(twin_id, 1)
+      assert {"virtual_node", true} in reload(node_id).opts
+
+      refute Pause.dirty_pausable?(reload(node_id))
+      assert Pause.dirty_pausable?(reload(twin_id))
+
+      assert Pause.pause_kind_for_restart(reload(node_id)) == nil
+      assert Pause.pause_kind_for_restart(reload(twin_id)) == :dirty
+
+      assert Pause.pause_kind_for_restart(store(), node_id) == nil
+      assert Pause.pause_kind_for_restart(store(), twin_id) == :dirty
     end
   end
 

@@ -3,10 +3,11 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   Runtime options builder for `EvoGit.TaskRegistry`.
 
   Builds the `runtime_opts` keyword list passed to `EvoGit.Runtime.*` modules
-  when executing genesis, evolve, or skill extraction tasks, and owns the three
-  task-option admissions (`:model_spec` / legacy `:model_id`, the optional
-  `:session_mode` driver selection, and the optional `:persistent_state`
-  per-agent-state opt-out).
+  when executing genesis, evolve, or skill extraction tasks, and owns the four
+  task-option admissions (`:path` — including the resolution of a `vct:///…`
+  point into the OS path its task runs in —, `:model_spec` / legacy `:model_id`,
+  the optional `:session_mode` driver selection, and the optional
+  `:persistent_state` per-agent-state opt-out).
   """
 
   # The task-opt keys that carry a resumed ROOT run's durable facts from the
@@ -170,6 +171,12 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   and persisted — the non-raising counterpart of `persistent_state/1`, because
   it runs inside the registry GenServer (a raise there would kill the registry).
 
+  - a VIRTUAL NODE task (`:virtual_node`, set by `admit_task_path/1` when the
+    task runs on a workspace point) → `{:ok, opts}` with `persistent_state:
+    false`, whatever was asked for: a virtual node owns no worktree and no
+    branch, so there is no restorable run — the task must never claim
+    restorability (`EvoGit.TaskRegistry.Pause` refuses pausing it for the same
+    reason);
   - absent → `{:ok, opts}` unchanged; the default `true` applies at build time,
     so the opt is never required and no existing caller changes;
   - `nil` → `{:ok, opts}` unchanged (`nil` means "unset", i.e. the default);
@@ -180,40 +187,56 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   @spec admit_persistent_state(keyword()) ::
           {:ok, keyword()} | {:error, :invalid_persistent_state}
   def admit_persistent_state(opts) do
-    case Keyword.fetch(opts, :persistent_state) do
-      :error -> {:ok, opts}
-      {:ok, nil} -> {:ok, opts}
-      {:ok, value} when is_boolean(value) -> {:ok, Keyword.put(opts, :persistent_state, value)}
-      {:ok, _other} -> {:error, :invalid_persistent_state}
+    if virtual_node?(opts) do
+      {:ok, Keyword.put(opts, :persistent_state, false)}
+    else
+      case Keyword.fetch(opts, :persistent_state) do
+        :error -> {:ok, opts}
+        {:ok, nil} -> {:ok, opts}
+        {:ok, value} when is_boolean(value) -> {:ok, Keyword.put(opts, :persistent_state, value)}
+        {:ok, _other} -> {:error, :invalid_persistent_state}
+      end
     end
   end
 
   ## Task path (`:path`)
+
   @doc """
-  Admits a task's `:path` — a task executes in an OS path, NEVER in a Virtual
-  Context Tree point.
-  A VCT point (`vct:///…`) is metadata that BINDS a point to an OS path; it is
-  not a filesystem of its own, so it can never be a task's execution path. A
-  WORKSPACE link (`vct:///workspaces/<slug>`) is the strictest case: it is a
-  pure grouping point with NO OS path at all, so there is no worktree to run in.
+  Admits a task's `:path`, RESOLVING a Virtual Context Tree point into the OS
+  path the task runs in (`docs/vct-links.md` §3, §6).
+
+  A `vct:///…` point is a location name: a WORKSPACE point is an executable,
+  read-only VIRTUAL NODE (its physical directory inside the VCT root), while a
+  project or reserved link point executes in the OS path it binds. Admission
+  keeps the data-plane contract — `:path` is an OS path before enqueue — by
+  REWRITING it, and records where it came from so the runtime knows the task's
+  location (`:vct_point`, and `:virtual_node: true` for a workspace).
+
   Non-raising by contract — it runs inside the registry GenServer, where a raise
-  would kill the registry (`executable_repo_path!/1` is the raising counterpart
-  for direct callers).
+  would kill the registry (`build_common_runtime_opts/3` is the raising
+  counterpart for direct callers).
+
   - absent, or `nil` → `{:ok, opts}` unchanged (the repo-less `:reflect` task has
     no path, and that must stay valid);
-  - a binary starting with `"vct:"` → `{:error, :workspace_not_executable}` for
-    a workspace point, else `{:error, :vct_point_not_executable}` — covering a
-    project point, a reserved point (`vct:///genesis-source`) and even an
-    unparseable `"vct:garbage"`;
+  - a binary starting with `"vct:"` → resolved through `EvoGit.VCT`:
+    - a WORKSPACE point → `{:ok, opts}` with `:path` rewritten to the point's
+      physical directory, `:vct_point` set to the canonical point and
+      `:virtual_node` set to `true` (the tree is reconciled, best effort, first);
+    - any other point (project, reserved system link) → `{:ok, opts}` with
+      `:path` rewritten to the link's OS target and `:vct_point` set (NO
+      `:virtual_node`: it is an ordinary repository task);
+    - an unresolvable point (no row, unparseable `"vct:garbage"`, a dead VCT
+      server) → `{:error, :vct_link_unresolvable}` — a point that names nothing
+      has nowhere to execute;
   - any other present, non-binary value (atom, number, map, …) →
     `{:error, :invalid_path}`;
-  - every ordinary binary → `{:ok, opts}` UNCHANGED. Absoluteness and existence
-    are deliberately NOT validated here: this gate only rejects VCT points, so
-    no existing caller's path handling changes.
+  - every ordinary binary → `{:ok, opts}` UNCHANGED (its `:vct_point` /
+    `:virtual_node` keys, if a resumed row carries them, are preserved).
+    Absoluteness and existence are deliberately NOT validated here: this gate
+    only resolves VCT points, so no existing caller's path handling changes.
   """
   @spec admit_task_path(keyword()) ::
-          {:ok, keyword()}
-          | {:error, :workspace_not_executable | :vct_point_not_executable | :invalid_path}
+          {:ok, keyword()} | {:error, :vct_link_unresolvable | :invalid_path}
   def admit_task_path(opts) do
     case Keyword.fetch(opts, :path) do
       :error ->
@@ -223,11 +246,7 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
         {:ok, opts}
 
       {:ok, path} when is_binary(path) ->
-        cond do
-          not vct_point?(path) -> {:ok, opts}
-          EvoGit.VCT.workspace_point?(path) -> {:error, :workspace_not_executable}
-          true -> {:error, :vct_point_not_executable}
-        end
+        if vct_point?(path), do: admit_vct_point(opts, path), else: {:ok, opts}
 
       {:ok, _other} ->
         {:error, :invalid_path}
@@ -236,29 +255,78 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
 
   # ONE spelling of "this binary is a VCT point": the canonical `vct:` scheme
   # prefix. Deliberately prefix-based, not parse-based, so an unparseable
-  # `"vct:garbage"` is still refused rather than treated as an OS path.
+  # `"vct:garbage"` is still routed through the resolver (and refused) rather
+  # than treated as an OS path.
   defp vct_point?(path), do: String.starts_with?(path, "vct:")
-  # The RAISING counterpart of `admit_task_path/1`, for direct builders that
-  # bypass the registry admission gate. A normal OS path (binary or not) is
-  # returned untouched, so every existing caller stays byte-identical.
-  defp executable_repo_path!(path) when is_binary(path) do
-    cond do
-      not vct_point?(path) ->
-        path
 
-      EvoGit.VCT.workspace_point?(path) ->
-        raise ArgumentError,
-              "invalid task path #{inspect(path)}: a workspace VCT point is not an " <>
-                "executable path (a workspace has no OS path and no worktree)"
+  # Admission of a `vct:` point: the point must RESOLVE (a row exists) and
+  # resolve to a location the task can run in. Both halves answer the SAME
+  # refusal, because a point that cannot name an executable location is one
+  # fact from the caller's point of view.
+  defp admit_vct_point(opts, point) do
+    case resolve_point_location(point) do
+      {:ok, canonical_point, os_path, virtual_node?} ->
+        opts =
+          opts
+          |> Keyword.put(:path, os_path)
+          |> Keyword.put(:vct_point, canonical_point)
 
-      true ->
-        raise ArgumentError,
-              "invalid task path #{inspect(path)}: VCT points are metadata-only, so a " <>
-                "task path must be an OS path"
+        {:ok, if(virtual_node?, do: Keyword.put(opts, :virtual_node, true), else: opts)}
+
+      {:error, _unresolvable} ->
+        {:error, :vct_link_unresolvable}
     end
   end
 
-  defp executable_repo_path!(path), do: path
+  # The ONE point resolution both gates share: the link row (whose `point` is
+  # the canonical spelling), the OS path the task runs in, and whether the point
+  # is a VIRTUAL NODE.
+  defp resolve_point_location(point) when is_binary(point) do
+    with {:ok, link} <- EvoGit.VCT.resolve(point),
+         {:ok, os_path, virtual_node?} <- point_location(point) do
+      {:ok, link.point, os_path, virtual_node?}
+    end
+  end
+
+  defp resolve_point_location(_point), do: {:error, :invalid_point}
+
+  # The OS location a resolved point executes in, plus whether it is a VIRTUAL
+  # NODE. A workspace point is executable but owns no repository, so it runs in
+  # its PHYSICAL path (the tree is reconciled first — best effort, total); every
+  # other link point executes in the OS path it binds.
+  defp point_location(point) when is_binary(point) do
+    if EvoGit.VCT.workspace_point?(point) do
+      _ = EvoGit.VCT.reconcile()
+
+      with {:ok, dir} <- EvoGit.VCT.physical_path(point), do: {:ok, dir, true}
+    else
+      with {:ok, target} <- EvoGit.VCT.link_target(point), do: {:ok, target, false}
+    end
+  end
+
+  # The RAISING counterpart of the point resolution inside `admit_task_path/1`,
+  # for direct builders that bypass the registry admission gate. Returns the OS
+  # path to run in plus the location facts, and turns an unresolvable point into
+  # a descriptive `ArgumentError` (a spec error) rather than a silent run in a
+  # nonexistent location. A non-point path is returned untouched, so every
+  # existing caller stays byte-identical.
+  defp executable_location!(path) when is_binary(path) do
+    if vct_point?(path) do
+      case resolve_point_location(path) do
+        {:ok, canonical_point, os_path, virtual_node?} ->
+          {os_path, canonical_point, virtual_node?}
+
+        {:error, _reason} ->
+          raise ArgumentError,
+                "invalid task path #{inspect(path)}: the VCT point does not resolve to an " <>
+                  "executable OS path (no link row names it, or the VCT is unavailable)"
+      end
+    else
+      {path, nil, false}
+    end
+  end
+
+  defp executable_location!(path), do: {path, nil, false}
 
   @doc """
   Builds common runtime options for genesis and evolve tasks.
@@ -271,6 +339,13 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   separately). `:persistent_state` is ALWAYS present as a boolean (`true` when
   the task did not opt out); every other optional key is omitted when unset.
 
+  A task whose `:path` is still a `vct:` point (a direct caller that bypassed
+  `admit_task_path/1`) is resolved here — `:repo_path` becomes the OS path it
+  names — and an unresolvable point raises a descriptive `ArgumentError`. The
+  location facts (`:vct_point`, and `:virtual_node: true` for a workspace) are
+  carried on for an ADMITTED point, from the point itself when it was just
+  resolved and from the task opts otherwise.
+
   The PAIR is load-bearing: EVERY caller discards element 0, but ~20 tests
   pattern-match the tuple, so the arity and shape must not change. Element 0 is
   a reserved placeholder no caller may consume; dropping it (returning the
@@ -280,10 +355,20 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
           {nil, keyword()}
   def build_common_runtime_opts(opts, task_id, task_type) do
     # Defense in depth: `admit_task_path/1` is the NON-raising registry gate that
-    # refuses a VCT point before a task is enqueued; a direct caller of this
-    # builder never saw that gate, so it raises instead of silently running a
-    # task in a point that is metadata (or a workspace, which has no OS path).
-    repo_path = executable_repo_path!(Keyword.fetch!(opts, :path))
+    # RESOLVES a VCT point before a task is enqueued; a direct caller of this
+    # builder never saw that gate, so it resolves the point here and raises
+    # instead of silently running a task in a location that names nothing.
+    {repo_path, derived_point, derived_virtual} =
+      executable_location!(Keyword.fetch!(opts, :path))
+
+    # The location facts of an admitted point: the point just resolved wins
+    # (it is the authoritative spelling), otherwise the task opts carry them from
+    # admission — atom-keyed from a caller, string-keyed from a DECODED row
+    # (`:vct_point` / `:virtual_node` are not in `EvoGit.Store.Codec`'s atomized
+    # set, so a resumed task re-decodes them string-keyed).
+    vct_point = derived_point || point_opt(opts, :vct_point)
+    virtual_node = derived_virtual or virtual_node?(opts)
+
     mode = Keyword.get(opts, :mode, "simple")
 
     Application.ensure_all_started(:evo_git)
@@ -368,6 +453,8 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
       |> put_if(:attachments, attachments, fn value -> value not in [nil, []] end)
       |> put_if(:quality_level, quality_level, fn value -> value != "balanced" end)
       |> put_if(:session_mode, session_mode, fn value -> value != "oneshot" end)
+      |> put_if(:vct_point, vct_point, fn value -> is_binary(value) and value != "" end)
+      |> put_if_true(:virtual_node, virtual_node)
       |> put_if(:resume_kind, resume_kind, fn value ->
         value in [:clean_pause, :dirty_pause]
       end)
@@ -375,6 +462,29 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
 
     {nil, runtime_opts}
   end
+
+  # Reads a task opt under EITHER spelling: `:vct_point` / `:virtual_node` are
+  # set by `admit_task_path/1` with atom keys, but `EvoGit.Store.Codec` does not
+  # atomize them, so a DECODED persisted row hands them back string-keyed — a
+  # resumed or continued task must still find them.
+  defp point_opt(opts, key) when is_list(opts) do
+    case Keyword.fetch(opts, key) do
+      {:ok, value} ->
+        value
+
+      :error ->
+        case List.keyfind(opts, Atom.to_string(key), 0) do
+          {_key, value} -> value
+          nil -> nil
+        end
+    end
+  end
+
+  defp point_opt(_opts, _key), do: nil
+
+  # `true` only for the literal `true` (the marker `admit_task_path/1` sets for a
+  # workspace point); both key spellings are accepted, as above.
+  defp virtual_node?(opts), do: point_opt(opts, :virtual_node) == true
 
   # Forwards the resume facts (see `resume_fact_keys/0`) PRESENCE-based: a key
   # present on the task opts is put with its value (`nil` included), an absent

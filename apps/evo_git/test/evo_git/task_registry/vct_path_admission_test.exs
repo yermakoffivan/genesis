@@ -1,30 +1,35 @@
 defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
   @moduledoc """
-  A VCT point is METADATA, never an execution path — the task-admission guard
-  that says so.
+  A VCT point is an EXECUTABLE LOCATION — the task-admission gate that resolves
+  it (`docs/vct-links.md` §3, §6).
 
-  A `vct:///…` point binds a point to an OS path; it is not a filesystem and it
-  never names a worktree. A WORKSPACE link (`vct:///workspaces/<slug>`) is the
-  strictest case: it is a pure grouping point with NO OS path at all, so a task
-  whose `:path` is a workspace point has nowhere to execute. This module pins
-  the three layers of the guard:
+  A task still runs in an OS path: admission REWRITES a `vct:///…` `:path` into
+  the OS path the point names and records where it came from. A WORKSPACE point
+  is a read-only VIRTUAL NODE — the task runs in its physical directory under
+  the VCT root (`virtual_node: true`); a project or reserved link point runs in
+  the absolute OS path it binds. A point that names nothing is refused.
+
+  This module pins the four layers:
     * `EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1` — the non-raising
-      registry gate (absent/`nil` path stays valid for the repo-less `:reflect`
-      task, a VCT point is refused, a non-binary path is refused, and every
-      ordinary binary keeps passing UNCHANGED — absoluteness is deliberately
-      still not validated);
+      registry gate (absent/`nil` passes for the repo-less `:reflect` task, an
+      ordinary binary passes UNCHANGED — absoluteness is still not validated,
+      a non-binary is `:invalid_path`, a point is resolved or refused with
+      `:vct_link_unresolvable`);
     * `EvoGit.TaskRegistry.RuntimeOpts.build_common_runtime_opts/3` — the
-      raising defense-in-depth helper for direct callers that bypass admission;
+      raising twin for direct callers: it resolves a raw `vct:` path and carries
+      `:vct_point` / `:virtual_node` into the runtime opts;
     * the two registry call sites, `start_task/2` and `resume_task/1`, which
-      refuse before anything is enqueued, spawned or persisted.
+      refuse an unresolvable point before anything is enqueued or persisted;
+    * re-admission: an already-ADMITTED point (an OS `:path`) passes through
+      with its location keys intact, which is what a resumed/continued task
+      needs.
 
   Runs `async: true`: every test gets its OWN isolated `EvoGit.Store` +
   `EvoGit.VCT` + `EvoGit.TaskRegistry` from `EvoGit.TaskRegistryCase`, and the
-  two registry tests never reach an app-global resource — the admission gate
-  runs BEFORE the config read, the durable-roster read and the wrapper spawn, so
-  no scheduler, agent-state or PubSub state is touched (every assertion is
-  scoped to this test's own isolated store and registry). No `Process.sleep/1`
-  is used: `GenServer.call` replies are the barrier.
+  registry tests never reach a spawn — the path gate runs BEFORE the config
+  read, the durable-roster read and the wrapper spawn (every assertion is scoped
+  to this test's own isolated store and registry). No `Process.sleep/1` is used:
+  `GenServer.call` replies are the barrier.
   """
   use EvoGit.TaskRegistryCase, async: true
 
@@ -32,15 +37,16 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
   alias EvoGit.VCT.Table
 
   @workspace "vct:///workspaces/foo"
+  @workspace_slug "foo"
   @project "vct:///projects/foo"
   @reserved "vct:///genesis-source"
 
-  describe "the workspace-point predicate the guard relies on" do
+  describe "the workspace-point predicate the gate relies on" do
     test "is TOTAL and PROCESS-FREE: no VCT server is needed to answer" do
-      # The guard must never depend on a running `EvoGit.VCT` GenServer (task
-      # admission runs inside the registry, which may precede or outlive it), so
-      # the predicate lives in the pure `EvoGit.VCT.Table` rules module: no I/O,
-      # no process, no data directory. Answering here — without ever calling the
+      # The gate must never depend on a running `EvoGit.VCT` GenServer to
+      # CLASSIFY a point (the resolution itself is the server's job), so the
+      # predicate lives in the pure `EvoGit.VCT.Table` rules module: no I/O, no
+      # process, no data directory. Answering here — without ever calling the
       # server — is the proof.
       assert Table.workspace_point?(@workspace)
       assert Table.workspace_point?("vct:///workspaces/foo/sub")
@@ -55,7 +61,7 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
     end
   end
 
-  describe "RuntimeOpts.admit_task_path/1" do
+  describe "RuntimeOpts.admit_task_path/1 — unchanged inputs" do
     test "an ABSENT path is admitted unchanged (the repo-less :reflect task)" do
       opts = [objective: "introspect the runtime", session_mode: "oneshot"]
       assert {:ok, ^opts} = RuntimeOpts.admit_task_path(opts)
@@ -67,20 +73,6 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
       assert {:ok, ^opts} = RuntimeOpts.admit_task_path(opts)
     end
 
-    test "a workspace point is refused: a workspace has no OS path and no worktree" do
-      assert RuntimeOpts.admit_task_path(path: @workspace) == {:error, :workspace_not_executable}
-
-      assert RuntimeOpts.admit_task_path(path: "vct:///workspaces/foo/sub/dir") ==
-               {:error, :workspace_not_executable}
-    end
-
-    test "every OTHER vct: binary is refused as a metadata-only point" do
-      for point <- [@project, @reserved, "vct:garbage", "vct:", "vct:///workspaces"] do
-        assert RuntimeOpts.admit_task_path(path: point) == {:error, :vct_point_not_executable},
-               "expected :vct_point_not_executable for #{inspect(point)}"
-      end
-    end
-
     test "a present NON-BINARY path is refused as :invalid_path" do
       for path <- [:nowhere, 42, %{dir: "/tmp"}, ["/tmp"], {:ok, "/tmp"}] do
         assert RuntimeOpts.admit_task_path(path: path) == {:error, :invalid_path},
@@ -89,7 +81,7 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
     end
 
     test "ordinary binaries pass UNCHANGED — absoluteness and existence stay unvalidated" do
-      # Out of scope on purpose: this gate only refuses VCT points, so no
+      # Out of scope on purpose: this gate only RESOLVES VCT points, so no
       # existing caller's path handling changes (a relative path is passed to the
       # runtime exactly like an absolute one).
       for path <- [
@@ -108,78 +100,197 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
     end
   end
 
-  describe "RuntimeOpts.build_common_runtime_opts/3" do
-    test "raises for a WORKSPACE point, naming the point and the missing worktree" do
-      error =
-        assert_raise ArgumentError, fn ->
-          RuntimeOpts.build_common_runtime_opts([path: @workspace], "task_1", :evolve)
-        end
+  describe "RuntimeOpts.admit_task_path/1 — a WORKSPACE point is a virtual node" do
+    test "rewrites :path to the physical directory and marks :virtual_node" do
+      assert {:ok, workspace} = EvoGit.VCT.create_workspace(@workspace_slug, [])
+      assert workspace.point == @workspace
 
-      assert error.message =~ @workspace
-      assert error.message =~ "workspace"
-      assert error.message =~ "not an executable path"
+      assert {:ok, physical} = EvoGit.VCT.physical_path(@workspace)
+      assert File.dir?(physical)
+
+      opts = [path: @workspace, mode: "simple", objective: "read across the projects"]
+
+      assert {:ok, admitted} = RuntimeOpts.admit_task_path(opts)
+
+      assert admitted[:path] == physical
+      assert admitted[:vct_point] == @workspace
+      assert admitted[:virtual_node] == true
+      # Unrelated opts survive the rewrite.
+      assert admitted[:mode] == "simple"
+      assert admitted[:objective] == "read across the projects"
     end
 
-    test "raises for any OTHER VCT point: points are metadata-only" do
-      for point <- [@project, @reserved] do
-        error =
-          assert_raise ArgumentError, fn ->
-            RuntimeOpts.build_common_runtime_opts([path: point], "task_1", :evolve)
-          end
-
-        assert error.message =~ point
-        assert error.message =~ "metadata-only"
-        assert error.message =~ "OS path"
+    test "a workspace point with NO row is unresolvable, not an executable name" do
+      # Only points are stored: a named-but-absent workspace and a SUB-PATH of a
+      # workspace both name no row, so neither may become an execution path.
+      for point <- ["vct:///workspaces/nope", "vct:///workspaces/foo/sub/dir"] do
+        assert RuntimeOpts.admit_task_path(path: point) == {:error, :vct_link_unresolvable},
+               "expected :vct_link_unresolvable for #{inspect(point)}"
       end
     end
+  end
 
-    test "an ordinary path still builds the usual runtime opts" do
+  describe "RuntimeOpts.admit_task_path/1 — a project/reserved LINK point" do
+    test "rewrites :path to the link target and sets ONLY :vct_point", %{data_dir: data_dir} do
+      target = Path.join(data_dir, "linked-project")
+      File.mkdir_p!(target)
+
+      assert {:ok, link} = EvoGit.VCT.link(target)
+      assert link.path == target
+
+      opts = [path: link.point, mode: "simple"]
+
+      assert {:ok, admitted} = RuntimeOpts.admit_task_path(opts)
+
+      assert admitted[:path] == target
+      assert admitted[:vct_point] == link.point
+      # A project task is an ORDINARY repository task: no virtual-node marker.
+      refute Keyword.has_key?(admitted, :virtual_node)
+    end
+
+    test "a RESERVED system link resolves the same way", %{data_dir: data_dir} do
+      target = Path.join(data_dir, "source-checkout")
+      File.mkdir_p!(target)
+
+      assert {:ok, reserved} = EvoGit.VCT.ensure_link(@reserved, target)
+      assert reserved.point == @reserved
+
+      assert {:ok, admitted} = RuntimeOpts.admit_task_path(path: @reserved)
+
+      assert admitted[:path] == target
+      assert admitted[:vct_point] == @reserved
+      refute Keyword.has_key?(admitted, :virtual_node)
+    end
+
+    test "a project point with NO row is unresolvable" do
+      for point <- [@project, "vct:///projects/nope"] do
+        assert RuntimeOpts.admit_task_path(path: point) == {:error, :vct_link_unresolvable},
+               "expected :vct_link_unresolvable for #{inspect(point)}"
+      end
+    end
+  end
+
+  describe "RuntimeOpts.admit_task_path/1 — unparseable points" do
+    test "every garbage vct: binary is refused as unresolvable" do
+      for point <- ["vct:garbage", "vct:", "vct:///workspaces", "vct://other-host/projects/x"] do
+        assert RuntimeOpts.admit_task_path(path: point) == {:error, :vct_link_unresolvable},
+               "expected :vct_link_unresolvable for #{inspect(point)}"
+      end
+    end
+  end
+
+  describe "RuntimeOpts.admit_task_path/1 — re-admission" do
+    test "an ADMITTED point passes through with its location keys intact" do
+      # This is the shape a resumed/continued task rebuilds from its PERSISTED
+      # opts: `:path` is already the OS path, so the gate must not touch it and
+      # must not strip the keys admission wrote.
+      opts = [
+        path: "/tmp/some-vct-node",
+        vct_point: @workspace,
+        virtual_node: true,
+        persistent_state: false,
+        mode: "simple"
+      ]
+
+      assert {:ok, ^opts} = RuntimeOpts.admit_task_path(opts)
+    end
+  end
+
+  describe "RuntimeOpts.build_common_runtime_opts/3 — carrying the location" do
+    test "persists :vct_point and :virtual_node for an admitted workspace node" do
+      assert {:ok, _workspace} = EvoGit.VCT.create_workspace(@workspace_slug, [])
+      assert {:ok, physical} = EvoGit.VCT.physical_path(@workspace)
+
+      assert {:ok, admitted} = RuntimeOpts.admit_task_path(path: @workspace, mode: "simple")
+
+      assert {nil, runtime_opts} =
+               RuntimeOpts.build_common_runtime_opts(admitted, "task_1", :evolve)
+
+      assert runtime_opts[:repo_path] == physical
+      assert runtime_opts[:vct_point] == @workspace
+      assert runtime_opts[:virtual_node] == true
+      assert runtime_opts[:task_id] == "task_1"
+    end
+
+    test "persists :vct_point only for an admitted project link", %{data_dir: data_dir} do
+      target = Path.join(data_dir, "built-project")
+      File.mkdir_p!(target)
+      assert {:ok, link} = EvoGit.VCT.link(target)
+
+      assert {:ok, admitted} = RuntimeOpts.admit_task_path(path: link.point, mode: "simple")
+
+      assert {nil, runtime_opts} =
+               RuntimeOpts.build_common_runtime_opts(admitted, "task_1", :evolve)
+
+      assert runtime_opts[:repo_path] == target
+      assert runtime_opts[:vct_point] == link.point
+      refute Keyword.has_key?(runtime_opts, :virtual_node)
+    end
+
+    test "a DECODED (string-keyed) row still threads both keys" do
+      # `:vct_point` / `:virtual_node` are not in `EvoGit.Store.Codec`'s atomized
+      # set, so a resumed task's opts carry them STRING-keyed. Losing them there
+      # would silently turn a read-only virtual node into an ordinary writable
+      # task.
+      opts = [{:path, "/tmp/some-vct-node"}, {"vct_point", @workspace}, {"virtual_node", true}]
+
+      assert {nil, runtime_opts} =
+               RuntimeOpts.build_common_runtime_opts(opts, "task_1", :evolve)
+
+      assert runtime_opts[:repo_path] == "/tmp/some-vct-node"
+      assert runtime_opts[:vct_point] == @workspace
+      assert runtime_opts[:virtual_node] == true
+    end
+
+    test "an ordinary path carries neither key" do
       assert {nil, runtime_opts} =
                RuntimeOpts.build_common_runtime_opts([path: "/tmp/test"], "task_1", :evolve)
 
       assert runtime_opts[:repo_path] == "/tmp/test"
-      assert runtime_opts[:mode] == :simple
-      assert runtime_opts[:task_id] == "task_1"
-      assert runtime_opts[:persistent_state] == true
+      refute Keyword.has_key?(runtime_opts, :vct_point)
+      refute Keyword.has_key?(runtime_opts, :virtual_node)
     end
 
-    test "a RELATIVE path is still built (absoluteness is not this guard's job)" do
-      assert {nil, runtime_opts} =
-               RuntimeOpts.build_common_runtime_opts(
-                 [path: "relative/dir", mode: "existing"],
-                 "task_1",
-                 :genesis
-               )
+    test "a RAW workspace point is resolved for a direct caller that bypassed admission" do
+      assert {:ok, _workspace} = EvoGit.VCT.create_workspace(@workspace_slug, [])
+      assert {:ok, physical} = EvoGit.VCT.physical_path(@workspace)
 
-      assert runtime_opts[:repo_path] == "relative/dir"
+      assert {nil, runtime_opts} =
+               RuntimeOpts.build_common_runtime_opts([path: @workspace], "task_1", :evolve)
+
+      assert runtime_opts[:repo_path] == physical
+      assert runtime_opts[:vct_point] == @workspace
+      assert runtime_opts[:virtual_node] == true
+    end
+
+    test "a raw unresolvable point raises, naming the point" do
+      error =
+        assert_raise ArgumentError, fn ->
+          RuntimeOpts.build_common_runtime_opts(
+            [path: "vct:///workspaces/gone"],
+            "task_1",
+            :evolve
+          )
+        end
+
+      assert error.message =~ "vct:///workspaces/gone"
+      assert error.message =~ "does not resolve"
     end
   end
 
   describe "TaskRegistry.start_task/2" do
-    test "a workspace point is refused, nothing is enqueued or persisted, registry stays alive",
+    test "an unresolvable point is refused, nothing is enqueued or persisted, registry stays alive",
          %{registry: registry} do
       assert TaskRegistry.start_task(:evolve,
                path: @workspace,
                mode: "simple",
                objective: "must never run"
-             ) == {:error, :workspace_not_executable}
+             ) == {:error, :vct_link_unresolvable}
 
       assert TaskRegistry.list_tasks() == []
       assert EvoGit.Store.safe_select_all_tasks(store()) == []
       # No wrapper task was left behind, and the refusal did not take the
       # registry down with it (a raise here would have killed it).
-      assert :sys.get_state(registry).task_refs == %{}
-      assert Process.whereis(registry) != nil
-    end
-
-    test "any other VCT point is refused the same way", %{registry: registry} do
-      for point <- [@project, @reserved] do
-        assert TaskRegistry.start_task(:evolve, path: point, mode: "simple") ==
-                 {:error, :vct_point_not_executable},
-               "expected :vct_point_not_executable for #{inspect(point)}"
-      end
-
-      assert TaskRegistry.list_tasks() == []
       assert :sys.get_state(registry).task_refs == %{}
       assert Process.whereis(registry) != nil
     end
@@ -194,13 +305,13 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
   end
 
   describe "TaskRegistry.resume_task/1" do
-    test "a paused row whose persisted path is a VCT point is refused and stays :paused" do
+    test "a paused row whose persisted path is an unresolvable point keeps :paused" do
       task_id = "resume_vct_#{System.unique_integer([:positive])}"
       seed_paused!(task_id, path: @workspace)
 
       # The path gate runs BEFORE the durable-roster gate, so a row with no
       # durable ROOT run answers the path reason — never `:not_resumable`.
-      assert TaskRegistry.resume_task(task_id) == {:error, :workspace_not_executable}
+      assert TaskRegistry.resume_task(task_id) == {:error, :vct_link_unresolvable}
 
       fetched = reload(task_id)
       assert fetched.status == :paused
@@ -209,14 +320,6 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
       assert Keyword.get(fetched.opts, :path) == @workspace
       # Admission wrote nothing: no lease was granted to the refused resume.
       assert fetched.lease_expires_at == nil
-    end
-
-    test "a resumed row carrying any other VCT point is refused too" do
-      task_id = "resume_vct_project_#{System.unique_integer([:positive])}"
-      seed_paused!(task_id, path: @project)
-
-      assert TaskRegistry.resume_task(task_id) == {:error, :vct_point_not_executable}
-      assert reload(task_id).status == :paused
     end
   end
 

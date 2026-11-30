@@ -126,9 +126,11 @@ defmodule EvoGit.TaskRegistry.Pause do
     * `:pausing` / `:paused` → `{:ok, :already_pausing} | {:ok, :already_paused}`
       — IDEMPOTENT: no write, no scheduler call, and the caller must not
       broadcast;
-    * `:awaiting_input`, or a task whose persisted `:session_mode` is
-      `"interactive"` → `{:error, :not_pausable}` (an interactive session has no
-      resumable one-shot run, and its lifecycle is user-driven);
+    * `:awaiting_input`, a task whose persisted `:session_mode` is
+      `"interactive"`, or a VIRTUAL NODE task (`:virtual_node`, a task running on
+      a workspace point) → `{:error, :not_pausable}` (an interactive session has
+      no resumable one-shot run and its lifecycle is user-driven; a virtual node
+      has no worktree and no branch to freeze or restore);
     * `:persistent_state` stored as `false` (or as any non-boolean) →
       `{:error, :not_resumable}` (nothing durable to restore; read the RAW value,
       never `RuntimeOpts.persistent_state/1`, which raises);
@@ -165,6 +167,7 @@ defmodule EvoGit.TaskRegistry.Pause do
   defp classify(store, task_id, :running, opts) do
     cond do
       interactive?(opts) -> {:error, :not_pausable}
+      virtual_node?(opts) -> {:error, :not_pausable}
       persistent_state_on?(opts) -> request_pause(store, task_id)
       true -> {:error, :not_resumable}
     end
@@ -451,11 +454,12 @@ defmodule EvoGit.TaskRegistry.Pause do
   @doc """
   `true` when a task that lost its wrapper is RESUMABLE from durable state:
   `:persistent_state` is on for it (`true`/absent/`nil`; `false` or any
-  non-boolean refuses), it is NOT an interactive session (`interactive?/1`, the
-  SAME rule the clean pause refuses with `:not_pausable`, because an interactive
-  session's lifecycle is user-driven and a resumed one would have no client),
-  AND the durable tree snapshot holds a ROOT run for the task
-  (`read_snapshot/2`: ONE bounded, offloaded
+  non-boolean refuses), it is NOT an interactive session (`interactive?/1`) and
+  NOT a VIRTUAL NODE (`virtual_node?/1`) — the SAME rules the clean pause
+  refuses with `:not_pausable`, because an interactive session's lifecycle is
+  user-driven (a resumed one would have no client) and a virtual node has no
+  worktree to restore — AND the durable tree snapshot holds a ROOT run for the
+  task (`read_snapshot/2`: ONE bounded, offloaded
   `EvoGit.TaskRegistry.AgentStateRead.roster/2` read, so this classification can
   never block the registry).
 
@@ -477,19 +481,20 @@ defmodule EvoGit.TaskRegistry.Pause do
   @doc """
   The ONE pure RESUMABILITY rule: `durable_root?` (whether the task's durable
   ROOT agent run exists) AND `:persistent_state` on AND not an interactive
-  session.
+  session AND not a virtual node.
 
   This is the in-memory half of `dirty_pausable?/1`, split out for
   `EvoGit.TaskRegistry.Restart.classify/2`, which resolves `durable_root?` for
   MANY tasks in one batched durable read and then classifies each row here —
-  so the rule itself is never re-derived. The two option predicates are the
-  SAME ones `pause/2` refuses with (`interactive?/1`, `persistent_state_on?/1`).
+  so the rule itself is never re-derived. The three option predicates are the
+  SAME ones `pause/2` refuses with (`interactive?/1`, `virtual_node?/1`,
+  `persistent_state_on?/1`).
   """
   @spec dirty_pausable?(map(), boolean()) :: boolean()
   def dirty_pausable?(%{id: _id} = task, true) do
     opts = Map.get(task, :opts)
 
-    persistent_state_on?(opts) and not interactive?(opts)
+    persistent_state_on?(opts) and not interactive?(opts) and not virtual_node?(opts)
   end
 
   def dirty_pausable?(_task, _durable_root?), do: false
@@ -637,6 +642,22 @@ defmodule EvoGit.TaskRegistry.Pause do
   end
 
   defp interactive?(_opts), do: false
+
+  # `:virtual_node` marks a task running on a WORKSPACE point
+  # (`RuntimeOpts.admit_task_path/1`): it owns no worktree and no branch, so
+  # there is nothing to freeze and nothing to restore — the SAME
+  # `:not_pausable` verdict an interactive session gets. Both key spellings are
+  # accepted for the SAME reason as `:session_mode` above: the atom form is what
+  # `admit_task_path/1` writes, the string form is what a DECODED row carries
+  # (the key is not in `EvoGit.Store.Codec`'s atomized set).
+  defp virtual_node?(opts) when is_list(opts) do
+    Enum.find_value(opts, false, fn
+      {key, value} when key in [:virtual_node, "virtual_node"] -> value == true
+      _other -> nil
+    end)
+  end
+
+  defp virtual_node?(_opts), do: false
 
   # `:persistent_state` is absent by default and then means TRUE. `nil` means
   # "unset" as well. The admission would reject a non-boolean at start time, so a

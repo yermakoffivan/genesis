@@ -978,9 +978,12 @@ defmodule EvoGit.TaskRegistry do
         # would kill the registry); an invalid value never enqueues a task.
         # `:persistent_state` is admitted the same way: it turns durable
         # per-run agent-state checkpoints on for this task.
-        # `:path` is admitted the same way: a task runs in an OS path, never in a
-        # VCT point (a workspace point has no OS path at all), so such a start
-        # replies `{:error, reason}` and enqueues nothing.
+        # `:path` is admitted the same way: a VCT point is RESOLVED here to the
+        # OS path its task runs in (a workspace point to its physical directory,
+        # a project/reserved link to its target), so the opts that are enqueued,
+        # spawned and PERSISTED below already carry the rewritten `:path` plus
+        # `:vct_point` (and `:virtual_node` for a workspace); an unresolvable
+        # point replies `{:error, :vct_link_unresolvable}` and enqueues nothing.
         with {:ok, opts} <- RuntimeOpts.admit_task_path(opts),
              {:ok, opts} <- RuntimeOpts.admit_model_selection(opts, EvoGit.Config.resolve()),
              {:ok, opts} <- RuntimeOpts.admit_session_mode(opts),
