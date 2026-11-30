@@ -16,10 +16,10 @@ defmodule EvoGit.Core.ContextNode do
 
   The `vct_path` field carries the canonical Virtual Context Tree URL of the
   node (`vct:///projects/foo/src/auth`, see `EvoGit.VCT.Path`) when the node's
-  repository root is mounted in the VCT, and `nil` otherwise. It is INTERNAL
+  repository root is linked in the VCT, and `nil` otherwise. It is INTERNAL
   metadata: `path` stays the byte-identical in-repo relative `"./…"` string and
   is never derived from `vct_path`. The VCT read is total, so a missing VCT
-  server or an unmounted repository simply yields `nil`. A single node reads its
+  server or an unlinked repository simply yields `nil`. A single node reads its
   own path (`load/2,3`), while a whole chain is resolved by ONE batched read
   (`hierarchy_nodes/2,3`).
 
@@ -139,7 +139,7 @@ defmodule EvoGit.Core.ContextNode do
   `repo_path` must be the absolute path to the repository root.
   The chain is purely SYNTACTIC: nodes that do not exist in the filesystem are still returned (existence is decided at READ time by `build_context/2`).
   `vct_path` for the WHOLE chain comes from ONE batched `EvoGit.VCT.vct_paths_for/2` read, never one VCT call per level.
-  A missing, dead or unmounted VCT degrades only `vct_path` to `nil`; the nodes themselves are always returned.
+  A missing, dead or unlinked VCT degrades only `vct_path` to `nil`; the nodes themselves are always returned.
   """
   @spec hierarchy_nodes(String.t(), String.t()) :: {:ok, [t()]} | {:error, :invalid_path}
   def hierarchy_nodes(relative_path, repo_path) do

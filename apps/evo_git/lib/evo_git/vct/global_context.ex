@@ -8,9 +8,13 @@ defmodule EvoGit.VCT.GlobalContext do
   Every function takes the CONTEXT FILE path (or a value) as its argument and
   reads no `GenServer` state, which keeps it unit-testable in isolation.
 
+  The repository itself comes from `EvoGit.VCT.Root` (the root git repository
+  at `<data_dir>/vct`), which this module relies on instead of initializing one
+  itself; this module only stages and commits the global context inside it.
+
   `read/1` is TOTAL (`""` when the file is absent or unreadable), `write/2`
-  writes verbatim and then — only for NON-BLANK content — lazily `git init`s the
-  directory, writes a `.gitignore`, stages and commits. Every git failure is
+  writes verbatim and then — only for NON-BLANK content — ensures the root
+  repository through `EvoGit.VCT.Root`, stages and commits. Every git failure is
   logged and NEVER loses the written file, and `sync_boot/1` is the same
   best-effort sync at boot for a context file that already exists and is
   non-blank (an absent or blank file initializes nothing).
@@ -18,16 +22,10 @@ defmodule EvoGit.VCT.GlobalContext do
 
   require Logger
 
+  alias EvoGit.VCT.Root
+
   @file_name "CONTEXT.md"
   @commit_message "Update global context"
-
-  # Any atomic-write temporaries must never enter the global context's git
-  # history. The mount table itself is task-store state, not a file here.
-  @gitignore_entries [
-    "# Temporary files, never committed.",
-    "*.tmp",
-    "*.tmp.*"
-  ]
 
   @doc false
   @spec default_path() :: String.t()
@@ -95,10 +93,11 @@ defmodule EvoGit.VCT.GlobalContext do
   ## Lazy local git repository
 
   # Best effort: a git failure is logged and must NEVER lose the written file.
+  # The root repository (`.git` + `.gitignore`) is ensured by `EvoGit.VCT.Root`.
   defp sync_repository(vct_dir) do
-    with :ok <- ensure_git_repository(vct_dir),
-         :ok <- ensure_gitignore(vct_dir),
-         :ok <- stage_context(vct_dir),
+    :ok = Root.ensure(vct_dir)
+
+    with :ok <- stage_context(vct_dir),
          {:ok, status} <- context_status(vct_dir) do
       maybe_commit_context(vct_dir, status)
     else
@@ -107,30 +106,6 @@ defmodule EvoGit.VCT.GlobalContext do
     end
 
     :ok
-  end
-
-  defp ensure_git_repository(vct_dir) do
-    if File.exists?(Path.join(vct_dir, ".git")) do
-      :ok
-    else
-      case EvoGit.Adapters.Git.init(vct_dir) do
-        {:ok, _output} -> :ok
-        {:error, reason} -> {:error, {:git_init, reason}}
-      end
-    end
-  end
-
-  defp ensure_gitignore(vct_dir) do
-    path = Path.join(vct_dir, ".gitignore")
-
-    if File.exists?(path) do
-      :ok
-    else
-      case File.write(path, Enum.join(@gitignore_entries, "\n") <> "\n") do
-        :ok -> :ok
-        {:error, reason} -> {:error, {:gitignore, reason}}
-      end
-    end
   end
 
   defp stage_context(vct_dir) do

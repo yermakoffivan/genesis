@@ -3,8 +3,8 @@ defmodule Mix.Tasks.Vct.Workspace do
   Seed and inspect Virtual Context Tree (VCT) workspaces in the task database.
 
   A **workspace** is the VCT's one grouping layer: a `vct:///workspaces/<name>`
-  mount with NO OS path, an ORDERED member list and an optional description
-  (`EvoGit.VCT.create_workspace/3`). Members are project mount points
+  link with NO OS path, an ORDERED member list and an optional description
+  (`EvoGit.VCT.create_workspace/3`). Members are project link points
   (`vct:///projects/<name>`) or absolute OS paths, kept in the order they were
   given, and workspaces never nest.
 
@@ -30,10 +30,12 @@ defmodule Mix.Tasks.Vct.Workspace do
   ## `list`
 
   Prints every workspace, newest first (`last_opened_at` descending), as one
-  block per workspace: its point, name, description, then one `- <point>` line
-  per RESOLVED member in stored order and one `MISSING: <stored ref>` line per
-  member ref that resolves to nothing (plus `NESTED:` for a legacy
-  nested-workspace ref). A missing member is reported, never silently dropped.
+  block per workspace: its point, name, description, its materialized
+  `physical path` (`<unavailable>` when it cannot be computed), then one
+  `- <point>` line per RESOLVED member in stored order and one
+  `MISSING: <stored ref>` line per member ref that resolves to nothing (plus
+  `NESTED:` for a legacy nested-workspace ref). A missing member is reported,
+  never silently dropped.
 
   ## `create`
 
@@ -41,7 +43,8 @@ defmodule Mix.Tasks.Vct.Workspace do
   relative path is expanded against the home / current working directory) and
   must be repeated at least once; the repeats build the ordered member list.
   `--description` is optional free-form text. The command prints the resulting
-  point, name, description and STORED members (in order).
+  point, name, description, materialized `physical path` and STORED members
+  (in order).
 
   The point is derived from the SLUGIFIED name (its separators fold into the
   point segment), so `create "Web / App"` writes `vct:///workspaces/Web - App`
@@ -49,7 +52,7 @@ defmodule Mix.Tasks.Vct.Workspace do
 
   ## `show`
 
-  Resolves one workspace (by point or bare name) against the CURRENT mount
+  Resolves one workspace (by point or bare name) against the CURRENT link
   table and prints the same block as `create`, but with the resolved members
   and their `MISSING:` / `NESTED:` lines. A name that is not a workspace raises
   with the real reason instead of printing an empty block.
@@ -82,7 +85,7 @@ defmodule Mix.Tasks.Vct.Workspace do
   @requirements ["app.config"]
 
   alias EvoGit.VCT
-  alias EvoGit.VCT.Mount
+  alias EvoGit.VCT.Link
 
   @switches [member: :keep, description: :string, data_dir: :string]
 
@@ -210,7 +213,7 @@ defmodule Mix.Tasks.Vct.Workspace do
     end
   end
 
-  defp print_list_entry(%Mount{} = workspace) do
+  defp print_list_entry(%Link{} = workspace) do
     shell().info("")
     print_workspace_header(workspace)
 
@@ -228,7 +231,7 @@ defmodule Mix.Tasks.Vct.Workspace do
       end
 
     case VCT.create_workspace(name, ctx.members, opts) do
-      {:ok, %Mount{} = workspace} ->
+      {:ok, %Link{} = workspace} ->
         print_workspace_header(workspace)
         print_stored_members(workspace)
 
@@ -255,15 +258,25 @@ defmodule Mix.Tasks.Vct.Workspace do
 
   ## Printing
 
-  defp print_workspace_header(%Mount{} = workspace) do
+  defp print_workspace_header(%Link{} = workspace) do
     shell().info("Workspace: #{workspace.point}")
     shell().info("  name: #{workspace.name}")
     shell().info("  description: #{describe_description(workspace.description)}")
+    shell().info("  physical path: #{describe_physical_path(workspace.point)}")
   end
 
-  defp print_stored_members(%Mount{members: []}), do: shell().info("  members: (none)")
+  # The materialized path inside the VCT root, computed WITHOUT requiring it to
+  # exist; an unavailable point prints a placeholder instead of failing the block.
+  defp describe_physical_path(point) do
+    case VCT.physical_path(point) do
+      {:ok, path} -> path
+      {:error, _reason} -> "<unavailable>"
+    end
+  end
 
-  defp print_stored_members(%Mount{members: members}) do
+  defp print_stored_members(%Link{members: []}), do: shell().info("  members: (none)")
+
+  defp print_stored_members(%Link{members: members}) do
     shell().info("  members (stored order):")
     Enum.each(members, fn ref -> shell().info("    - #{ref_label(ref)}") end)
   end
@@ -274,7 +287,7 @@ defmodule Mix.Tasks.Vct.Workspace do
 
   defp print_resolved_members(%{members: members, missing: missing, nested: nested}) do
     shell().info("  members (resolved, stored order):")
-    Enum.each(members, fn mount -> shell().info("    - #{mount.point}") end)
+    Enum.each(members, fn link -> shell().info("    - #{link.point}") end)
     Enum.each(missing, fn ref -> shell().info("    MISSING: #{ref_label(ref)}") end)
     Enum.each(nested, fn ref -> shell().info("    NESTED: #{ref_label(ref)}") end)
   end
@@ -397,7 +410,7 @@ defmodule Mix.Tasks.Vct.Workspace do
 
   defp describe_error(:not_a_workspace),
     do:
-      "that key resolves to a mount that is NOT a workspace (workspaces are vct:///workspaces/<name>)"
+      "that key resolves to a link that is NOT a workspace (workspaces are vct:///workspaces/<name>)"
 
   defp describe_error(:invalid_point),
     do: "that key is neither a vct:///workspaces/<name> point nor a bare workspace name"

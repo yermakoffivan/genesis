@@ -31,7 +31,7 @@ None — leaf directory (all modules at this level).
 
 `EvoGit.TaskRegistry.server/0` resolves the registry name for the CURRENT process AT CALL TIME (`:evogit_task_registry_server` pdict, else `__MODULE__`); every client function routes through it EXCEPT `put_task_archive/1`, which only uses it to find that instance's store.
 An isolated pair is `EvoGit.Store.start_link(name:, data_dir:)` + `EvoGit.TaskRegistry.start_link(name:, task_store:, data_dir:)`; the app-global singletons are never started or stopped, Store clients take an explicit `store`, and several instances need explicit `id:`/`:name`.
-An `:agent_state_server` pid option lands under `:evogit_agent_state_server`, so an isolated registry reads, flushes and cascades against its OWN `EvoGit.AgentState`; there is NO mount state, so `task_store` alone isolates it.
+An `:agent_state_server` pid option lands under `:evogit_agent_state_server`, so an isolated registry reads, flushes and cascades against its OWN `EvoGit.AgentState`; there is NO VCT link state, so `task_store` alone isolates it.
 `init/1` passes the registered name as the 4th wrapper-spawn argument and publishes `name => task_store` into the APP-OWNED ETS table `:evogit_task_registry_stores` (created in `EvoGit.Application.start/2`, survives registry restarts) — how `put_task_archive/1` resolves a store without touching the mailbox (unpublished → `EvoGit.Store`).
 Processes not descending from the wrapper (self-reflective `agent/tools/*`, `agent_scheduler/remote_api.ex`, evo_dash callers) never inherit the key, so their suites stay serialized against the global singleton.
 

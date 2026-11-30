@@ -2,13 +2,16 @@ defmodule EvoGit.VCT.Path do
   @moduledoc """
   Canonical value object for Virtual Context Tree (VCT) URLs.
 
-  A VCT path is a pure in-memory namespace address — it is NOT a filesystem
-  path and never implies a symlink, mount or junction. The canonical forms are:
+  A VCT path is a pure NAMESPACE address — it is never an execution path and
+  never a prompt path. The VCT root still materializes every point as a
+  filesystem object addressed by `physical_path/2` (a symlink for a project or
+  reserved link, a real directory for a workspace); that object is best effort,
+  so a point's OS target is never required to exist. The canonical forms are:
 
       vct:///                     # the VCT root
       vct:///projects             # the projects folder
-      vct:///projects/foo         # a project mount point
-      vct:///projects/foo/bar     # a nested node under a mount
+      vct:///projects/foo         # a project link point
+      vct:///projects/foo/bar     # a nested node under a link
 
   Only LOCAL addressing is supported: the authority must be empty, so
   `vct://host/projects/foo` is rejected with `{:error, :non_local_authority}`
@@ -27,7 +30,7 @@ defmodule EvoGit.VCT.Path do
   @typedoc """
   A canonical VCT point — the formatted `vct:///…` URL.
 
-  This is the ONE spelling used for a mount's `point`, a workspace point and a
+  This is the ONE spelling used for a link's `point`, a workspace point and a
   member ref's `point`.
   """
   @type point :: String.t()
@@ -68,7 +71,7 @@ defmodule EvoGit.VCT.Path do
   @doc """
   Returns the workspaces folder (`vct:///workspaces`).
 
-  A WORKSPACE mount point sits below it (`vct:///workspaces/<slug>`); it is a
+  A WORKSPACE link point sits below it (`vct:///workspaces/<slug>`); it is a
   grouping point like the projects folder itself, never an OS path.
 
   ## Examples
@@ -249,6 +252,58 @@ defmodule EvoGit.VCT.Path do
       {:error, :not_under}
     end
   end
+
+  @doc """
+  Returns the PHYSICAL path of `point` inside the materialized VCT root.
+
+  The physical path of a point is its segments joined under `root_dir`, so
+  `vct:///workspaces/foo` maps to `<root>/workspaces/foo`,
+  `vct:///projects/genesis` to `<root>/projects/genesis`, and
+  `vct:///genesis-source` to `<root>/genesis-source`. The root point
+  (`vct:///`, zero segments) maps to `root_dir` itself.
+
+  TOTAL and never raising: a non-binary `root_dir`, a non-binary/non-struct
+  `point`, an unparseable `vct:` URL, or a struct carrying an invalid segment
+  yields `{:error, :invalid_point}`. The answer never requires the path to
+  exist — materialization is best effort.
+
+  ## Examples
+
+      iex> EvoGit.VCT.Path.physical_path("/data/vct", "vct:///projects/genesis")
+      {:ok, "/data/vct/projects/genesis"}
+
+      iex> EvoGit.VCT.Path.physical_path("/data/vct", EvoGit.VCT.Path.root())
+      {:ok, "/data/vct"}
+
+      iex> EvoGit.VCT.Path.physical_path("/data/vct", nil)
+      {:error, :invalid_point}
+  """
+  @spec physical_path(String.t(), t() | String.t() | term()) ::
+          {:ok, String.t()} | {:error, :invalid_point}
+  def physical_path(root_dir, point) when is_binary(root_dir) do
+    with {:ok, segments} <- point_segments(point) do
+      {:ok, Path.join([root_dir | segments])}
+    end
+  end
+
+  def physical_path(_root_dir, _point), do: {:error, :invalid_point}
+
+  defp point_segments(%__MODULE__{segments: segments}) when is_list(segments) do
+    if Enum.all?(segments, &valid_segment?/1) do
+      {:ok, segments}
+    else
+      {:error, :invalid_point}
+    end
+  end
+
+  defp point_segments(url) when is_binary(url) do
+    case parse(url) do
+      {:ok, %__MODULE__{segments: segments}} -> {:ok, segments}
+      {:error, _reason} -> {:error, :invalid_point}
+    end
+  end
+
+  defp point_segments(_point), do: {:error, :invalid_point}
 
   ## Parsing helpers
 
