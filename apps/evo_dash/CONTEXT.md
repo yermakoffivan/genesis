@@ -290,6 +290,14 @@ EvoDash uses **Gettext** (`EvoDashWeb.Gettext`, `use Gettext, otp_app: :evo_dash
 
 ## Local: release-time, packaging & research detail
 
+### Project identity & naming (current state)
+
+- A project's display name is DERIVED, never stored: `Path.basename(path)` at link time (`live/projects_live/project_flow.ex:388` local, `:698` remote), rendered read-only by `ProjectComponents.display_name/1` (`components/project_components.ex:55-64`) and `Overview`'s title; NO rename/edit-name UI exists anywhere in production code.
+- A workspace's `name` IS its slugged VCT point segment (the `create_workspace/4` UPSERT key) and its `description` is writable ONLY by re-submitting that same slug-keyed upsert (`#new-workspace-form`); there is no rename that preserves a point, no per-member add/remove RPC and no delete-workspace RPC — `NodeContext` exposes only `workspaces/1`, `workspace_entries/1`, `create_workspace/4`, `workspace_members/2`, `workspaces_for/2` (`lib/evo_dash/node_context.ex:1083-1166`).
+- `DraftScope.exec_path/1` (`live/draft_scope.ex:93-98`) is the ONE admission value (task start, interactive session start, `link_project`): the OS path for a git link, the workspace point for a workspace; drafts are keyed `{node, token}` (`store_key/2`), so changing a point identity orphans every saved draft.
+- `foreign_repos` is the ONLY declared-member source on the card and review sides (`TaskCardComponents.Repos.task_repos/2`, `ReviewLive.LoadData.build_review_repos/6`), so a repo with no commits is invisible; a task result's `repos` map only ever contains writable repos that produced commits, keyed `"primary"` + caller ids.
+- Legacy `foreign_repos` has NO durable write path: `EvoGit.ProjectConfig` exposes only `read/1` plus worktree-script writes, so the sessionStorage snapshot and `opts[:foreign_repos]` are the only copies.
+
 ### Mix Tasks
 
 - `mix translate` — (release-time only) AI POT translation via `deepseek-v4-flash`; `mix translate <pot_file> <lang1|all> [lang2] ... [--force] [--prefix <prefix>]`.
