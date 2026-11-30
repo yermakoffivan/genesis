@@ -110,6 +110,10 @@ defmodule EvoGit.Store.StoreInvariantsTest do
     ],
     quality_level: "fast",
     persistent_state: false,
+    # VCT location facts: set by `RuntimeOpts.admit_task_path/1` for a `vct:///`
+    # point, read back with `Keyword.get(opts, :vct_point | :virtual_node)`.
+    vct_point: "vct:///workspaces/foobar",
+    virtual_node: true,
     # Only the outer opt key is atomized; canonical selection fields stay strings.
     model_spec: %{
       "provider_profile_id" => "account-a",

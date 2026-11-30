@@ -328,8 +328,9 @@ defmodule EvoGit.TaskRegistry.PauseTest do
     test "a VIRTUAL NODE task is refused too (:not_pausable) — no worktree to freeze" do
       # A task running on a workspace point owns no worktree and no branch, so a
       # pause has nothing to snapshot or restore: the SAME verdict an interactive
-      # session gets. Both key spellings are covered — admission writes the atom
-      # key, a DECODED row carries the string key.
+      # session gets. Both input spellings are covered — admission writes the atom
+      # key, and `:virtual_node` is in `Store.Codec`'s atomized set, so a DECODED
+      # row carries the atom key too.
       unique = System.unique_integer([:positive])
       atom_id = "pause_virtual_node_#{unique}"
       decoded_id = "pause_virtual_node_decoded_#{unique}"
@@ -348,8 +349,8 @@ defmodule EvoGit.TaskRegistry.PauseTest do
 
       subscribe_tasks!()
 
-      assert {"virtual_node", true} in reload(atom_id).opts
-      assert {"virtual_node", true} in reload(decoded_id).opts
+      assert {:virtual_node, true} in reload(atom_id).opts
+      assert {:virtual_node, true} in reload(decoded_id).opts
 
       assert {:error, :not_pausable} = TaskRegistry.pause_task(atom_id)
       assert {:error, :not_pausable} = TaskRegistry.pause_task(decoded_id)
@@ -1208,11 +1209,12 @@ defmodule EvoGit.TaskRegistry.PauseTest do
       seed_durable_run!(twin_id)
 
       # BOTH hold a durable ROOT row, so the virtual-node marker alone decides —
-      # and the row really does carry the string-keyed spelling after the
-      # round-trip.
+      # and the row really does carry the marker after the round-trip
+      # (`:virtual_node` is in `Store.Codec`'s atomized set, so it decodes to the
+      # atom key).
       assert {:ok, _root} = AgentState.load(node_id, 1)
       assert {:ok, _root} = AgentState.load(twin_id, 1)
-      assert {"virtual_node", true} in reload(node_id).opts
+      assert {:virtual_node, true} in reload(node_id).opts
 
       refute Pause.dirty_pausable?(reload(node_id))
       assert Pause.dirty_pausable?(reload(twin_id))

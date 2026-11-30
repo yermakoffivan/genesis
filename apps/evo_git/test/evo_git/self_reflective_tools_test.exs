@@ -359,8 +359,10 @@ defmodule EvoGit.SelfReflectiveToolsTest do
 
     assert prompt =~ "Several matches or no match mean you ask"
 
-    assert prompt =~ "it is never a repository and never a task path"
-    assert prompt =~ ":workspace_not_executable"
+    assert prompt =~ "owns no repository, only an ordered member list"
+    assert prompt =~ "but it IS executable as a READ-ONLY VIRTUAL NODE"
+    assert prompt =~ "marks the task `:virtual_node`"
+    assert prompt =~ "is not pausable"
     assert prompt =~ "a task runs against exactly one repository path"
 
     assert prompt =~
