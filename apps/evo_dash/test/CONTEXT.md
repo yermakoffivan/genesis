@@ -276,6 +276,15 @@ Coverage splits by surface: the pure fact readers in `evo_dash_web/components/vi
 A workspace with zero resolvable members is still startable, because its point IS the execution target.
 The dash vocabulary is link-based everywhere (link point, linked project, physical path, virtual node), and `evo_dash_web/components/project_components_test.exs` refutes the retired "mount" spelling in the rendered project-settings identity rows.
 
+## Multi-repo / foreign_repos coverage map
+
+`foreign_repos` is pinned ONLY at the dashboard boundary: `evo_dash/` (domain layer) has zero references and no `NodeContext.start_task/3` test, so every opt-threading pin is LiveView- or component-level.
+Form + submission: Project Settings foreign-repo forms/validation in `live/projects_live/inline_settings_test.exs` and `components/project_components_test.exs` (writable badge, `base_sha` `<code>`, the `primary` row not editable/removable), `TaskSubmit` opt threading and the ASYNC `?resume_from=` restore in `live/projects_live_test.exs`, `StatePersistence` round-trip plus raw remote roots in `live/projects_live/state_persistence_test.exs` + `project_flow_test.exs`, `LaunchOptions` verbatim forwarding in `launch_options_test.exs`, and the virtual-node wording swap in `live/projects_live/remote_view_test.exs`.
+Per-repo RESULT: the `repos` map (STRING keys, `"primary"` always present, read-only repos ABSENT, top-level `commit_sha`/`branch_name` are the primary's) is pinned in `components/task_card_components_test.exs` (`Repos.result_repos/1`, `task_repos/2`), `live/tasks_live_test.exs` ("task result repos dimension") and `live/review_test_helper.exs` (`seed_multi_repo_task!/5` seeds string-keyed `foreign_repos` opts + a string-keyed result `repos` map).
+Review surfaces: repo cards, per-repo merge/reject/conflict/`merge_target`, `switch_repo`, `merge_all` and aggregate stats are in `live/review_live_test.exs`; exactly-one-repo refutations sit there and in the virtual-node review suites.
+Workspace submits carry NO `:foreign_repos` (`live/projects_live/task_submit_workspace_test.exs`, `live/projects_live_test.exs` incl. the launched task's stored opts) and `live/projects_workbench_workspace_test.exs` refutes every foreign-repo control on a virtual-node settings body.
+Archive export ships each record's `foreign_repos` verbatim (string-keyed) in `controllers/task_export_controller_test.exs`; no test asserts task-level export opts.
+
 ## Provider-profile redesign regression coverage
 
 Per-suite contract detail is owned by the child docs (components, Projects, Assistant, Welcome, Settings) routed from the table above.
