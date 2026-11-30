@@ -37,6 +37,16 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
   end
 
   def merge(socket, params) do
+    # Server-side defense: a virtual node has no branch, worktree or commit to
+    # act on — refuse before any validation, core call or spawned task.
+    if State.virtual_node?(socket) do
+      {:noreply, socket}
+    else
+      do_merge(socket, params)
+    end
+  end
+
+  defp do_merge(socket, params) do
     # Dispatched ONLY by a per-repo merge form submit: the hidden `repo_id`
     # names the ONE repo this submit acts on. Whitelist against the known
     # review-repo ids (never String.to_atom on client input); an unknown id, a
@@ -70,7 +80,17 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
     end
   end
 
-  def merge_all(socket, _params) do
+  def merge_all(socket, params) do
+    # Server-side defense: a virtual node has no branch, worktree or commit to
+    # act on — no batch merge either.
+    if State.virtual_node?(socket) do
+      {:noreply, socket}
+    else
+      do_merge_all(socket, params)
+    end
+  end
+
+  defp do_merge_all(socket, _params) do
     # Batch shortcut on a multi-repo review (rendered only when >= 2
     # CHANGE-BEARING repos are still unresolved): merge EVERY unresolved repo
     # that HAS changes into its own target, BEST-EFFORT per repo. A no-change
@@ -135,7 +155,17 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
     {:noreply, State.project_active_repo(socket)}
   end
 
-  def auto_resolve(socket, _params) do
+  def auto_resolve(socket, params) do
+    # Server-side defense: a virtual node has no branch, worktree or commit to
+    # act on — no merge-resolution task either.
+    if State.virtual_node?(socket) do
+      {:noreply, socket}
+    else
+      do_auto_resolve(socket, params)
+    end
+  end
+
+  defp do_auto_resolve(socket, _params) do
     # Starts a merge-resolution task (guarded on a detected conflict) — the
     # pure payload comes from MergeCheck.auto_resolve_payload/1, the I/O runs
     # off-process (Actions.auto_resolve/3).
@@ -176,6 +206,15 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
   end
 
   def reject(socket, params) do
+    # Server-side defense: a virtual node has no branch to delete.
+    if State.virtual_node?(socket) do
+      {:noreply, socket}
+    else
+      do_reject(socket, params)
+    end
+  end
+
+  defp do_reject(socket, params) do
     # Dispatched ONLY by a per-repo reject button: `repo_id` names the ONE repo
     # this click acts on (whitelisted; unknown/Terminal/no-changes → no-op).
     # Never fan out to the other repos. The branch deletion runs off-process

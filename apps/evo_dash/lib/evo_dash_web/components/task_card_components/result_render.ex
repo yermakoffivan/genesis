@@ -9,7 +9,8 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
   use EvoDashWeb, :html
 
   alias EvoDashWeb.TaskCardComponents
-  alias EvoDashWeb.TaskCardComponents.Repos
+  alias EvoDashWeb.TaskCardComponents.{Repos, VirtualNode}
+  alias EvoDashWeb.VirtualNodeFacts
 
   # ---------------------------------------------------------------------------
   # Public helpers — render_result/2
@@ -19,9 +20,8 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
     render_result(data, [])
   end
 
-  def render_result({:ok, %{result: result} = data}, opts) when is_binary(result) do
-    render_result(data, opts)
-  end
+  # `{:ok, data}` envelope — unwrap and dispatch on the inner result map.
+  def render_result({:ok, data}, opts) when is_map(data), do: render_result(data, opts)
 
   def render_result({:error, reason}, opts) do
     # `truncate: true` = expanded-card body (capped preview of the inspected
@@ -85,7 +85,114 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
     """
   end
 
-  def render_result(%{result: result, no_changes: true} = data, opts) when is_binary(result) do
+  # Plain map result (atom- or string-keyed, in-memory or Codec-decoded): a VCT
+  # virtual-node result carries `vct: %{point:, commit_sha:}` and renders the
+  # dedicated VCT view; `virtual_node: true` in `opts` forces that view for a
+  # caller that knows the task shape. No branch/PR/repository badge is ever
+  # rendered for a virtual node, and the VCT root commit is always LABELLED so
+  # it cannot be read as a task-branch commit. Every legacy shape keeps its
+  # historical template byte-for-byte.
+  def render_result(data, opts) when is_map(data) do
+    if virtual_result?(data, opts) do
+      render_virtual_result(data, opts)
+    else
+      render_ordinary_result(data, opts)
+    end
+  end
+
+  # Fallthrough for a non-map, non-tagged result value: a pretty-inspected
+  # preview (the historical behaviour). Kept AFTER the map dispatcher so a map
+  # result is never swallowed here.
+  def render_result(result, opts) do
+    truncate = Keyword.get(opts, :truncate, true)
+    size_class = if truncate, do: "text-xs", else: "text-sm"
+    scroll_class = if truncate, do: "max-h-48 overflow-y-auto", else: ""
+
+    wrapper_class =
+      if truncate,
+        do: "bg-base-100 p-3 rounded-xl border border-base-200 overflow-x-auto shadow-inner",
+        else: "bg-base-200 rounded-xl p-4 max-h-[70vh] overflow-y-auto"
+
+    assigns = %{
+      result:
+        TaskCardComponents.text_preview(inspect(result, pretty: true, limit: :infinity), truncate),
+      size_class: size_class,
+      wrapper_class: wrapper_class,
+      scroll_class: scroll_class
+    }
+
+    ~H"""
+    <pre class={["overflow-x-auto", @size_class, @wrapper_class, @scroll_class]}><%= @result.text %></pre>
+    <EvoDashWeb.TaskCardComponents.preview_limit_note preview={@result} />
+    """
+  end
+
+  # ---------------------------------------------------------------------------
+  # Private — VCT virtual-node result view
+  # ---------------------------------------------------------------------------
+
+  defp render_virtual_result(data, opts) do
+    truncate = Keyword.get(opts, :truncate, true)
+
+    assigns = %{
+      result: TaskCardComponents.text_preview(result_text(data), truncate),
+      truncate: truncate,
+      point: VirtualNodeFacts.vct_root_point(data),
+      root_commit: VirtualNodeFacts.vct_root_commit(data)
+    }
+
+    ~H"""
+    <div class={if @truncate, do: "space-y-3", else: "space-y-4"}>
+      <div class={
+        if @truncate,
+          do: "bg-base-100 p-3 rounded-xl border border-base-200 shadow-inner",
+          else: "bg-success/10 border border-success/20 rounded-xl p-4 max-h-[70vh] overflow-y-auto"
+      }>
+        <%= if !@truncate do %>
+          <h5 class="text-2xs font-semibold text-base-content/70 mb-2 uppercase tracking-wide flex items-center gap-1.5">
+            <.icon name="hero-chat-bubble-left-ellipsis" class="size-3" /> {gettext("Agent Message")}
+          </h5>
+        <% end %>
+        <%= if @truncate do %>
+          <div class="text-sm whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
+            {@result.text}
+          </div>
+          <EvoDashWeb.TaskCardComponents.preview_limit_note preview={@result} />
+        <% else %>
+          <pre class="text-sm whitespace-pre-wrap break-words"><%= @result.text %></pre>
+        <% end %>
+      </div>
+      <VirtualNode.result_vct_facts
+        point={@point}
+        root_commit={@root_commit}
+        size_class={if @truncate, do: "text-xs", else: "text-sm"}
+      />
+    </div>
+    """
+  end
+
+  # The `vct` fact map of a virtual-node result, or an empty map.
+  defp result_vct(data) do
+    case Map.get(data, :vct) || Map.get(data, "vct") do
+      vct when is_map(vct) -> vct
+      _ -> %{}
+    end
+  end
+
+  defp virtual_result?(data, opts) do
+    Keyword.get(opts, :virtual_node, false) == true or map_size(result_vct(data)) > 0
+  end
+
+  defp result_text(data) do
+    case Map.get(data, :result) || Map.get(data, "result") do
+      text when is_binary(text) -> text
+      nil -> ""
+      other -> inspect(other, pretty: true, limit: :infinity)
+    end
+  end
+
+  defp render_ordinary_result(%{result: result, no_changes: true} = data, opts)
+       when is_binary(result) do
     truncate = Keyword.get(opts, :truncate, true)
 
     assigns = %{
@@ -150,8 +257,8 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
     """
   end
 
-  def render_result(%{result: result, commit_sha: commit_sha} = data, opts)
-      when is_binary(result) do
+  defp render_ordinary_result(%{result: result, commit_sha: commit_sha} = data, opts)
+       when is_binary(result) do
     truncate = Keyword.get(opts, :truncate, true)
 
     assigns = %{
@@ -275,7 +382,7 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
     """
   end
 
-  def render_result(%{result: result}, opts) do
+  defp render_ordinary_result(%{result: result}, opts) do
     truncate = Keyword.get(opts, :truncate, true)
     size_class = if truncate, do: "text-xs", else: "text-sm"
     scroll_class = if truncate, do: "max-h-48 overflow-y-auto", else: ""
@@ -284,30 +391,6 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
       if truncate,
         do: "bg-base-100 p-3 rounded-xl border border-base-200",
         else: "bg-success/10 border border-success/20 rounded-xl p-4 max-h-[70vh] overflow-y-auto"
-
-    assigns = %{
-      result:
-        TaskCardComponents.text_preview(inspect(result, pretty: true, limit: :infinity), truncate),
-      size_class: size_class,
-      wrapper_class: wrapper_class,
-      scroll_class: scroll_class
-    }
-
-    ~H"""
-    <pre class={["overflow-x-auto", @size_class, @wrapper_class, @scroll_class]}><%= @result.text %></pre>
-    <EvoDashWeb.TaskCardComponents.preview_limit_note preview={@result} />
-    """
-  end
-
-  def render_result(result, opts) do
-    truncate = Keyword.get(opts, :truncate, true)
-    size_class = if truncate, do: "text-xs", else: "text-sm"
-    scroll_class = if truncate, do: "max-h-48 overflow-y-auto", else: ""
-
-    wrapper_class =
-      if truncate,
-        do: "bg-base-100 p-3 rounded-xl border border-base-200 overflow-x-auto shadow-inner",
-        else: "bg-base-200 rounded-xl p-4 max-h-[70vh] overflow-y-auto"
 
     assigns = %{
       result:

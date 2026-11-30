@@ -3,8 +3,8 @@ defmodule EvoDashWeb.ReviewComponents do
   Components for the code review page — GitHub PR-style tab layout with split diff viewer.
 
   Facade module: delegates to the `ReviewComponents.*` sub-modules (Header, Actions,
-  Stats, DiffViewer, RepoCards) and locally owns the page-level tab bar (`page_tabs/1`)
-  and the archive tree (`archive_review_section/1`).
+  Stats, DiffViewer, RepoCards, VirtualNode) and locally owns the page-level tab bar
+  (`page_tabs/1`) and the archive tree (`archive_review_section/1`).
   """
 
   # zh_CN: Commit → "提交", Agent → "智能体", Token → "词元"
@@ -19,6 +19,8 @@ defmodule EvoDashWeb.ReviewComponents do
   defdelegate agent_summary(assigns), to: EvoDashWeb.ReviewComponents.Header
   defdelegate objective_section(assigns), to: EvoDashWeb.ReviewComponents.Header
   defdelegate repo_cards(assigns), to: EvoDashWeb.ReviewComponents.RepoCards
+  defdelegate virtual_node_card(assigns), to: EvoDashWeb.ReviewComponents.VirtualNode
+  defdelegate virtual_node_no_diff(assigns), to: EvoDashWeb.ReviewComponents.VirtualNode
   defdelegate task_actions(assigns), to: EvoDashWeb.ReviewComponents.Actions
   defdelegate extract_skills_modal(assigns), to: EvoDashWeb.ReviewComponents.Actions
   defdelegate diff_stats_bar(assigns), to: EvoDashWeb.ReviewComponents.Stats

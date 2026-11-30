@@ -33,6 +33,10 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
   # may use) — pure and total, computed from the already-fetched task below.
   alias EvoDashWeb.ReviewLive.Outcome
 
+  # The ONE spelling of the facts a VCT VIRTUAL-NODE task carries (opts +
+  # result `vct` entry) — shared with the task card, tasks page and agents page.
+  alias EvoDashWeb.VirtualNodeFacts
+
   @doc """
   Loads all review-page data for `task_id` on `node`.
 
@@ -61,10 +65,23 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
 
         assigns =
           if live_action == :commit do
-            Map.merge(
-              assigns,
-              commit_inspection(node, assigns.review_repos, repo_id, inspect_commit_sha)
-            )
+            if assigns.is_virtual_node do
+              # A virtual node has no worktree/branch, so there is no commit
+              # file list to read: render the VCT root commit header only (the
+              # template suppresses the diff layout and states the no-diff
+              # fact).
+              Map.merge(assigns, %{
+                inspect_commit_sha: inspect_commit_sha,
+                repo_path: nil,
+                commit_header: vct_commit_header(inspect_commit_sha),
+                commit_data: nil
+              })
+            else
+              Map.merge(
+                assigns,
+                commit_inspection(node, assigns.review_repos, repo_id, inspect_commit_sha)
+              )
+            end
           else
             active_repo = Enum.find(assigns.review_repos, &(&1.repo_id == repo_id))
             %{assigns | active_repo_id: (active_repo && repo_id) || "primary"}
@@ -125,8 +142,18 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
 
     commit_sha = commit_sha || task.commit_sha
 
+    # A VCT VIRTUAL-NODE task executed in the VCT tree itself: no branch, no
+    # worktree, no `commit_sha` and `repos: %{}`. Every git read below would
+    # answer `{:error, :no_branch}`, so the whole per-repo RPC path is skipped
+    # and a single minimal entry is built instead (see virtual_review_repos/1).
+    virtual_node? = VirtualNodeFacts.virtual_node?(task)
+
     review_repos =
-      build_review_repos(node, task, repos, repo_path, commit_sha, branch_name)
+      if virtual_node? do
+        virtual_review_repos(task)
+      else
+        build_review_repos(node, task, repos, repo_path, commit_sha, branch_name)
+      end
 
     # The primary entry is always first and always present (LEGACY tasks have
     # exactly one entry) — the flat assigns below are projected from it.
@@ -134,8 +161,11 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
 
     title = Enum.find([pr_title, objective, primary.branch_name, task_id], &present_text?/1)
 
+    # A virtual node owns no repo/branch/worktree, so there is nothing to
+    # resume from (explicit — `repo_available?/2` already answers false for its
+    # nil repo_path).
     can_resume =
-      repo_available?(node, primary.repo_path) &&
+      (not virtual_node? and repo_available?(node, primary.repo_path)) &&
         (primary.commit_sha != nil || primary.branch_name == nil)
 
     rs = task.review_status
@@ -167,6 +197,10 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
          primary.base_sha do
       EvoDash.NodeContext.set_review_metadata(node, task_id, primary.base_sha, primary.commit_sha)
     end
+
+    # The virtual-node point: the persisted `:vct_point` opt first, the
+    # result's `vct` entry as the fallback.
+    vct_point = VirtualNodeFacts.vct_point(task) || VirtualNodeFacts.vct_root_point(task.result)
 
     %{
       loading: false,
@@ -217,7 +251,19 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
       # uses them to render its outcome banner and to gate the action surface.
       outcome: Outcome.classify(task.status),
       task_error: normalize_task_error(task.error),
-      has_report: present_text?(agent_summary)
+      has_report: present_text?(agent_summary),
+      # VCT VIRTUAL-NODE presentation facts: the point (opts first, then the
+      # result's `vct` entry), the VCT ROOT commit recorded in the result, and
+      # the point's OS path on the viewed node (best-effort, nil when the VCT
+      # cannot resolve it — this load already runs off-process, so the call is a
+      # plain synchronous read, never a render-path RPC). The physical-path
+      # lookup runs ONLY for a virtual-node task: it is consumed solely by the
+      # virtual-node card, so an ordinary task that happens to carry a
+      # `:vct_point` must not issue it.
+      is_virtual_node: virtual_node?,
+      vct_point: vct_point,
+      vct_commit_sha: VirtualNodeFacts.vct_root_commit(task.result),
+      vct_physical_path: if(virtual_node?, do: physical_path(node, vct_point), else: nil)
     }
   end
 
@@ -226,6 +272,61 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
   # reads as "no failure record".
   defp normalize_task_error(error) when is_map(error), do: error
   defp normalize_task_error(_error), do: nil
+
+  # The ONE review-repo entry a VCT VIRTUAL-NODE task gets: no git reads at all
+  # (no branch, no worktree, no commit), so `@review_repos` is a minimal
+  # one-entry list the template can render honestly — no repo cards, no merge
+  # targets, no branch-existence check, no review-metadata RPC.
+  defp virtual_review_repos(task) do
+    [
+      %{
+        repo_id: "primary",
+        repo_path: nil,
+        branch_name: nil,
+        commit_sha: nil,
+        base_sha: nil,
+        branch_exists: false,
+        review_data: nil,
+        commits: vct_commits(task),
+        merge_targets: [],
+        default_merge_target: nil,
+        merge_status: nil,
+        resolution: nil,
+        virtual_node?: true
+      }
+    ]
+  end
+
+  # The Commits tab of a virtual node: at most ONE synthesized entry naming the
+  # VCT ROOT commit the task result recorded (a commit in the VCT root
+  # repository, never a task branch). No recorded binary sha → no rows.
+  defp vct_commits(task) do
+    case VirtualNodeFacts.vct_root_result(task.result) do
+      %{commit_sha: sha} when is_binary(sha) -> [vct_commit_header(sha)]
+      _ -> []
+    end
+  end
+
+  defp vct_commit_header(commit_sha) do
+    %EvoGit.Review.CommitInfo{
+      sha: commit_sha,
+      short_sha: commit_sha && String.slice(commit_sha, 0, 7),
+      message: gettext("VCT root commit")
+    }
+  end
+
+  # Best-effort OS path of a VCT point on the viewed node (`nil` point → no
+  # call at all, so a legacy task pays nothing). This runs inside the
+  # already-spawned async load — never on the render path and never polled — and
+  # every failure shape degrades to `nil` (the card then omits the line).
+  defp physical_path(_node, nil), do: nil
+
+  defp physical_path(node, point) do
+    case EvoDash.NodeContext.call_remote(node, EvoGit.VCT, :physical_path, [point]) do
+      {:ok, {:ok, path}} when is_binary(path) -> path
+      _ -> nil
+    end
+  end
 
   # Builds the `@review_repos` list — one entry per reviewable repo, PRIMARY
   # FIRST. The primary entry always exists (LEGACY tasks without a `repos`

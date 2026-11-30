@@ -8,6 +8,7 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
   use EvoDashWeb, :html
 
   alias EvoDashWeb.TaskCardComponents.ResultRender
+  alias EvoDashWeb.VirtualNodeFacts
 
   # ---------------------------------------------------------------------------
   # Public helpers — result_repos/1 (multi-repo "repos" result key)
@@ -34,6 +35,18 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
   def result_repos({:ok, data}) when is_map(data), do: result_repos(data)
 
   def result_repos(data) when is_map(data) do
+    # A VCT virtual-node result carries `vct: %{...}` and an EMPTY `repos` map:
+    # the node owns no repository, so no repo badge may ever render for it.
+    if vct_facts?(data) do
+      nil
+    else
+      result_repos_from_map(data)
+    end
+  end
+
+  def result_repos(_), do: nil
+
+  defp result_repos_from_map(data) do
     case Map.get(data, :repos) || Map.get(data, "repos") do
       repos when is_map(repos) and map_size(repos) > 0 ->
         entries =
@@ -61,7 +74,11 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
     end
   end
 
-  def result_repos(_), do: nil
+  # True when the result carries the virtual-node `vct` fact map (atom- or
+  # string-keyed — the Store round trip keeps it string-keyed).
+  defp vct_facts?(data) do
+    is_map(Map.get(data, :vct) || Map.get(data, "vct"))
+  end
 
   # `"primary"` first (contract: always present), then foreign repos sorted by
   # id for deterministic rendering.
@@ -100,6 +117,17 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
   non-maps, `detail` may be nil or `:loading`/`:error` — none of it raises.
   """
   def task_repos(task, detail) do
+    # A VCT virtual node owns no repository at all: there is no primary repo,
+    # no branch and no "no changes" line to report, so the collapsed
+    # multi-repo indicator is suppressed entirely.
+    if VirtualNodeFacts.virtual_node?(task) do
+      nil
+    else
+      task_repos_from(task, detail)
+    end
+  end
+
+  defp task_repos_from(task, detail) do
     task = if is_map(task), do: task, else: %{}
 
     summary_primary = %{

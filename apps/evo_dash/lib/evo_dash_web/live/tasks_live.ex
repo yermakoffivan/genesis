@@ -46,6 +46,8 @@ defmodule EvoDashWeb.TasksLive do
   alias EvoDash.SafeCall
   alias EvoDashWeb.TasksLive.PageLoad
   alias EvoDashWeb.TasksLive.TaskDetail
+  alias EvoDashWeb.TasksLive.VirtualNodePaths
+  alias EvoDashWeb.VirtualNodeFacts
 
   @default_page_size 25
 
@@ -482,6 +484,9 @@ defmodule EvoDashWeb.TasksLive do
                     current_node_id={@current_node_id}
                     session_agent_id={session_agent_id(@awaiting_sessions, task.id)}
                     action_busy={@action_busy}
+                    virtual_node_path={
+                      VirtualNodePaths.path(@virtual_node_paths, VirtualNodeFacts.vct_point(task))
+                    }
                   />
                 </div>
               </div>
@@ -827,6 +832,14 @@ defmodule EvoDashWeb.TasksLive do
         # per-entry stale guard) — deliberately its OWN key, independent of
         # :page_load_seq and of NodeAware's :tasks_load_seq.
         task_detail_seq: 0,
+        # Per-{node, point} PHYSICAL-PATH cache for VCT virtual nodes
+        # (`EvoDashWeb.TasksLive.VirtualNodePaths`): a virtual-node task owns no
+        # repository, so its card shows the workspace point's OS path instead.
+        # Filled off-process after a page load lands, cleared on a node switch.
+        virtual_node_paths: %{},
+        # Monotonic spawn counter for those path lookups (the per-entry stale
+        # guard) — its OWN key, independent of the load/detail counters.
+        virtual_node_path_seq: 0,
         selected_result: nil,
         selected_options: nil,
         confirm_cancel_task_id: nil,
@@ -969,6 +982,10 @@ defmodule EvoDashWeb.TasksLive do
         # expanded cards of the new node fetch their own rows (and stale
         # in-flight results are rejected by TaskDetail's node + entry guards).
         |> assign(:task_details, %{})
+        # Virtual-node physical paths are per NODE too: a remote node's VCT root
+        # must never paint a local card (VirtualNodePaths also guards on node,
+        # this is the deterministic reset).
+        |> assign(:virtual_node_paths, VirtualNodePaths.reset())
       else
         socket
       end
@@ -1089,6 +1106,9 @@ defmodule EvoDashWeb.TasksLive do
               |> TaskDetail.prune(visible)
               |> TaskDetail.ensure_expanded(visible)
               |> put_tasks_stream(visible)
+              # The ONE spawn site for the virtual-node physical-path lookups:
+              # after a page load lands, never per render.
+              |> VirtualNodePaths.maybe_start(visible)
 
             {:noreply, socket}
 
@@ -1204,6 +1224,21 @@ defmodule EvoDashWeb.TasksLive do
      socket
      |> TaskDetail.apply_archive_agent(seq, node, task_id, agent_id, result)
      |> refresh_stream_row(task_id)}
+  end
+
+  # Async VCT physical-path lookup for a virtual-node task's card
+  # (`EvoDashWeb.TasksLive.VirtualNodePaths`). The tag is sent VERBATIM by
+  # `EvoDash.SafeCall.start/4`, hence the NESTED shape; the module applies the
+  # point + seq + node guards and drops a stale or foreign-node result.
+  @impl true
+  def handle_info({{:virtual_node_path, point, seq, node}, result}, socket) do
+    {:noreply,
+     socket
+     |> VirtualNodePaths.apply_result(point, seq, node, result)
+     # A stream row is NOT re-rendered by a plain assign change (see
+     # `refresh_stream_row/2`), so the rows this point answers are re-inserted —
+     # they are the only consumers of the cache.
+     |> refresh_virtual_node_rows(point)}
   end
 
   # Sync-error fallback for initiate_remote_connect/2: the subsystem is
@@ -1613,14 +1648,23 @@ defmodule EvoDashWeb.TasksLive do
 
   # Task-level pause, step 1: open the confirmation modal. Every OTHER
   # confirmation modal is closed, so exactly one is ever open.
+  #
+  # A VCT VIRTUAL-NODE task (started on `vct:///workspaces/<slug>`) has no
+  # branch to freeze, so the page REFUSES the pause right here — no modal, no
+  # core call. The core would answer `{:error, :not_pausable}` anyway; this
+  # keeps the operator from ever opening a confirmation that cannot succeed.
   @impl true
   def handle_event("open_pause_modal", %{"task_id" => task_id}, socket) do
-    {:noreply,
-     socket
-     |> assign(:confirm_pause_task_id, task_id)
-     |> assign(:confirm_cancel_task_id, nil)
-     |> assign(:confirm_force_kill_task_id, nil)
-     |> assign(:confirm_close_session_task_id, nil)}
+    if virtual_node_task?(socket, task_id) do
+      {:noreply, put_flash(socket, :error, virtual_node_pause_refusal())}
+    else
+      {:noreply,
+       socket
+       |> assign(:confirm_pause_task_id, task_id)
+       |> assign(:confirm_cancel_task_id, nil)
+       |> assign(:confirm_force_kill_task_id, nil)
+       |> assign(:confirm_close_session_task_id, nil)}
+    end
   end
 
   @impl true
@@ -1634,6 +1678,11 @@ defmodule EvoDashWeb.TasksLive do
   # finish) — so the call can take a while and must NEVER block the LiveView.
   # The modal is closed, the card collapsed and the busy marker set immediately;
   # the outcome lands as `{{:pause_result, task_id}, result}`.
+  #
+  # Defensive twin of the `open_pause_modal` gate: if the confirmed id resolves
+  # to a virtual-node row (a row that became virtual while its modal was open),
+  # the page closes the modal, flashes the same refusal and NEVER calls
+  # `NodeContext.pause_task/2` — so no `:action_busy` marker is ever set.
   @impl true
   def handle_event("confirm_pause_task", _params, socket) do
     case socket.assigns[:confirm_pause_task_id] do
@@ -1642,17 +1691,27 @@ defmodule EvoDashWeb.TasksLive do
         {:noreply, socket}
 
       task_id ->
-        node = socket.assigns.current_node
+        if virtual_node_task?(socket, task_id) do
+          {:noreply,
+           socket
+           |> assign(:confirm_pause_task_id, nil)
+           |> put_flash(:error, virtual_node_pause_refusal())}
+        else
+          node = socket.assigns.current_node
 
-        EvoDash.SafeCall.start(self(), {:pause_result, task_id}, fn ->
-          EvoDash.NodeContext.pause_task(node, task_id)
-        end)
+          EvoDash.SafeCall.start(self(), {:pause_result, task_id}, fn ->
+            EvoDash.NodeContext.pause_task(node, task_id)
+          end)
 
-        {:noreply,
-         socket
-         |> assign(:confirm_pause_task_id, nil)
-         |> assign(:expanded_task_ids, MapSet.delete(socket.assigns.expanded_task_ids, task_id))
-         |> assign(:action_busy, Map.put(socket.assigns.action_busy, to_string(task_id), :pause))}
+          {:noreply,
+           socket
+           |> assign(:confirm_pause_task_id, nil)
+           |> assign(:expanded_task_ids, MapSet.delete(socket.assigns.expanded_task_ids, task_id))
+           |> assign(
+             :action_busy,
+             Map.put(socket.assigns.action_busy, to_string(task_id), :pause)
+           )}
+        end
     end
   end
 
@@ -1854,6 +1913,38 @@ defmodule EvoDashWeb.TasksLive do
   defp session_send_error(reason),
     do: gettext("Failed to send message: %{reason}", reason: inspect(reason))
 
+  # True when `task_id` names a row on this page that is a VCT VIRTUAL-NODE task
+  # (see `EvoDashWeb.VirtualNodeFacts`). Tolerant id compare — the page's rows
+  # carry the stored id and an event carries its string form — and FALSE for an
+  # id that is not on the current page, so no unrelated pause is ever refused.
+  defp virtual_node_task?(socket, task_id) do
+    case Map.get(socket.assigns, :tasks) do
+      tasks when is_list(tasks) ->
+        Enum.any?(tasks, fn
+          task when is_map(task) ->
+            id = Map.get(task, :id)
+
+            not is_nil(id) and to_string(id) == to_string(task_id) and
+              VirtualNodeFacts.virtual_node?(task)
+
+          _task ->
+            false
+        end)
+
+      _tasks ->
+        false
+    end
+  end
+
+  # The ONE refusal line for a pause on a VCT virtual node: the page declines it
+  # (no core call), because a workspace point has no branch to freeze.
+  # zh_CN: 虚拟节点任务在工作区点上运行，没有可冻结的分支，因此不可暂停
+  defp virtual_node_pause_refusal,
+    do:
+      gettext(
+        "This task runs on a VCT virtual node, which has no branch to freeze — it can't be paused."
+      )
+
   # Applies an async pause/resume outcome. The task's busy marker is cleared on
   # EVERY arm — success or failure — so a failed action can never leave a
   # permanently disabled/spinning control on the card. Success also collapses
@@ -1887,9 +1978,12 @@ defmodule EvoDashWeb.TasksLive do
   defp pause_resume_error(_action, :not_running),
     do: gettext("Only a running task can be paused.")
 
-  # zh_CN: 交互式会话任务不支持暂停（其生命周期由用户驱动）
+  # zh_CN: 交互式会话任务与 VCT 虚拟节点任务都不支持暂停（前者由用户驱动，后者没有可冻结的分支）
   defp pause_resume_error(_action, :not_pausable),
-    do: gettext("This task cannot be paused (interactive sessions can't be paused).")
+    do:
+      gettext(
+        "This task cannot be paused (interactive sessions and VCT virtual nodes can't be paused)."
+      )
 
   # zh_CN: 未开启持久化 agent 状态的任务没有可恢复的运行记录
   defp pause_resume_error(_action, :not_resumable),
@@ -2076,6 +2170,21 @@ defmodule EvoDashWeb.TasksLive do
 
     if Map.has_key?(streams, :tasks) and is_map(row) do
       stream_insert(socket, :tasks, row)
+    else
+      socket
+    end
+  end
+
+  # Re-emits every stream row whose VCT point `point` is, so a card whose
+  # physical path just landed is patched in place (a stream row is not
+  # re-rendered when a plain assign it reads changes — same rule as
+  # `refresh_stream_row/2`). Inert before the first page load created the stream.
+  defp refresh_virtual_node_rows(socket, point) do
+    if Map.has_key?(Map.get(socket.assigns, :streams, %{}), :tasks) do
+      socket.assigns
+      |> Map.get(:tasks, [])
+      |> Enum.filter(&(VirtualNodeFacts.vct_point(&1) == point))
+      |> Enum.reduce(socket, fn row, socket -> stream_insert(socket, :tasks, row) end)
     else
       socket
     end
