@@ -169,8 +169,30 @@ defmodule EvoGit.Agent.Session.PersistenceSessionTest do
 
       {:ok, pid, ref} =
         start_session(
-          dispatch_ctx(agent_id, task_id, tmp_dir, llm_call: completed_llm_call(), depth: 1)
+          dispatch_ctx(agent_id, task_id, tmp_dir,
+            llm_call: blocking_llm_call(self()),
+            depth: 1
+          )
         )
+
+      # The run's FIRST durable write is the INITIAL snapshot (system + first
+      # user, ONE chunk). Wait for it to LAND as its OWN store operation BEFORE
+      # the turn-1 checkpoint is enqueued: the writer COALESCES queued
+      # checkpoints for one run (a chained append folds into an earlier rewrite —
+      # see `EvoGit.AgentState.Entry.fold/1`), so without this barrier a busy
+      # writer could legitimately persist the whole run as a SINGLE chunk and
+      # the chunk-boundary assertion below would be a scheduling race. The
+      # worker is parked in its LLM seam, so no turn-1 write can be in flight.
+      assert_receive {:llm_blocked, worker}, 5_000
+
+      assert {:ok, initial} =
+               await_record(task_id, agent_id, fn record ->
+                 record.message_count == 2 and record.chunk_count == 1
+               end)
+
+      assert initial.fields[:status] == "running"
+      assert Enum.map(initial.messages, & &1.role) == [:system, :user]
+      send(worker, :release)
 
       # One-shot: a tool-free reply finishes the run, and the terminal fact is
       # delivered BEFORE the `:normal` stop (signal ordering), so awaiting the

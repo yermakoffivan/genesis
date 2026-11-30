@@ -359,10 +359,26 @@ defmodule EvoGit.SelfReflectiveToolsTest do
 
     assert prompt =~ "Several matches or no match mean you ask"
 
-    assert prompt =~ "owns no repository, only an ordered member list"
+    assert prompt =~ "owns no repository of its own, only an ordered member list"
     # A workspace run is executable through `RuntimeOpts.admit_task_path/1`, and
-    # the persona must name the concrete project the request is about instead of
-    # guessing a member.
+    # the persona must name its WRITABLE multi-repository, VIEW-directory,
+    # per-member-git contract before the user agrees to a workspace run.
+    assert prompt =~ "it IS executable as a WRITABLE multi-repository run"
+    assert prompt =~ "works in a private VIEW directory holding one directory symlink per member"
+    assert prompt =~ "Git commands run PER MEMBER"
+
+    assert prompt =~
+             "every member gets its own ordinary git worktree and all members share one branch name"
+
+    assert prompt =~ "the write scope is those member worktrees"
+
+    assert prompt =~
+             "the workspace's own `CONTEXT.md` is the only context file the root writes at the workspace point"
+
+    assert prompt =~ "Such a task is neither pausable nor persistent"
+
+    # ... and the persona must name the concrete project the request is about
+    # instead of guessing a member.
     assert prompt =~ "`members` are the resolved project links in stored order"
     assert prompt =~ "never expanded, because workspaces are one level deep"
     assert prompt =~ "Report missing members instead of filling them in"
