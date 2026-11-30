@@ -338,18 +338,22 @@ defmodule EvoDashWeb.ProjectComponents do
         </p>
       <% end %>
 
-      <%!-- Workspaces — a pure GROUPING surface, rendered after the project
-           rows AND the action buttons so the existing keyboard index math
-           above is untouched. A workspace has `path: nil` and is NEVER
-           activatable: it is not a runnable project. --%>
+      <%!-- Workspaces — rendered after the project rows AND the action buttons
+           so the existing keyboard index math above is untouched. Each row has
+           its own OPEN action (a workspace point is an executable READ-ONLY
+           VIRTUAL NODE) next to its member toggle, but neither button is an
+           indexed palette item: the keyboard list still covers projects and
+           the three actions only. --%>
       <%= if @workspace_view != [] do %>
         <div class="border-t border-base-200 my-1"></div>
         <p class="text-2xs font-semibold uppercase tracking-wide text-base-content/60 px-2 py-1">
           {gettext("Workspaces")}
         </p>
         <p class="text-xs text-base-content/60 px-2 pb-1">
-          <%!-- zh_CN: 工作区只是把项目分组，本身不是可运行的项目，不能作为任务执行路径 --%>
-          {gettext("A workspace groups projects; it is not a runnable project.")}
+          <%!-- zh_CN: 工作区作为只读虚拟节点，可读全部成员项目，仅能修改本节点的 CONTEXT.md --%>
+          {gettext(
+            "A workspace runs as a read-only node: agents can read every member project, but only its CONTEXT.md context can change here."
+          )}
         </p>
         <%= for ws <- @workspace_view do %>
           <div
@@ -371,22 +375,39 @@ defmodule EvoDashWeb.ProjectComponents do
                   </div>
                 <% end %>
               </div>
-              <%!-- Toggle only: never opens/activates anything. --%>
-              <button
-                type="button"
-                phx-click="toggle_workspace"
-                phx-value-point={ws.point}
-                aria-expanded={to_string(ws.expanded?)}
-                class="btn btn-ghost btn-sm gap-1 shrink-0"
-              >
-                <span class="text-xs font-normal">
-                  {gettext("%{count} members", count: ws.count)}
-                </span>
-                <.icon
-                  name={if ws.expanded?, do: "hero-chevron-up", else: "hero-chevron-down"}
-                  class="size-3"
-                />
-              </button>
+              <div class="flex items-center gap-1 shrink-0">
+                <%!-- Toggle only: this button expands/collapses the member
+                     list and never opens or activates anything (the Open
+                     action below is the row's own navigation). --%>
+                <button
+                  type="button"
+                  phx-click="toggle_workspace"
+                  phx-value-point={ws.point}
+                  aria-expanded={to_string(ws.expanded?)}
+                  class="btn btn-ghost btn-sm gap-1 shrink-0"
+                >
+                  <span class="text-xs font-normal">
+                    {gettext("%{count} members", count: ws.count)}
+                  </span>
+                  <.icon
+                    name={if ws.expanded?, do: "hero-chevron-up", else: "hero-chevron-down"}
+                    class="size-3"
+                  />
+                </button>
+                <%!-- Open the workspace POINT as a read-only virtual node. A row
+                     without a point renders no action at all. zh_CN: Open
+                     workspace → 打开工作区 --%>
+                <%= if is_binary(ws.point) do %>
+                  <button
+                    type="button"
+                    phx-click="open_workspace"
+                    phx-value-point={ws.point}
+                    class="btn btn-ghost btn-sm shrink-0"
+                  >
+                    <span class="text-xs font-normal">{gettext("Open workspace")}</span>
+                  </button>
+                <% end %>
+              </div>
             </div>
 
             <%= if ws.expanded? do %>

@@ -900,8 +900,9 @@ defmodule EvoDashWeb.WorkbenchComponent do
     }
   end
 
-  # A workspace has no OS path (`path: nil`) — it is a grouping point, never a
-  # project shortcut.
+  # A workspace point is a VIRTUAL NODE that owns no repository of its own
+  # (`path: nil`) — it executes through its point, never as a checkout, so it is
+  # not a project shortcut/recents row.
   defp project_entry(_entry), do: nil
 
   defp ensure_current_project(entries, _hosts, project, _node_id) when not is_binary(project),

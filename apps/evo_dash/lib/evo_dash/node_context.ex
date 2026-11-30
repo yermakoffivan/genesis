@@ -1065,15 +1065,17 @@ defmodule EvoDash.NodeContext do
     end
   end
 
-  # ── VCT workspaces (pure grouping points) ────────────────────────
+  # ── VCT workspaces (executable read-only virtual nodes) ──────────
 
   @doc """
   Lists the Virtual Context Tree WORKSPACE links of the given node, newest
   first.
 
   Delegates to `EvoGit.RemoteNode.workspaces/1`. Workspace links live OUTSIDE
-  `vct:///projects/…`, so they never appear in `projects/1`; a workspace is a
-  pure grouping point with no OS path and is never a task execution path.
+  `vct:///projects/…`, so they never appear in `projects/1`; a workspace point
+  owns no OS path, is EXECUTABLE as a read-only virtual node through its own
+  point (the core rewrites that point to the workspace's physical directory),
+  and is never a member/OS task execution path.
   Workspaces are uncapped (`EvoGit.VCT.max_projects/0` never evicts them). A
   failed remote call degrades to `[]` (the core turns a remote error into `[]`),
   so the dashboard never crashes or blocks on the workspace list.

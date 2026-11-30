@@ -1110,6 +1110,35 @@ defmodule EvoDashWeb.ProjectsLive do
 
   def handle_event("toggle_workspace", _params, socket), do: {:noreply, socket}
 
+  # Opens ONE workspace point as a READ-ONLY VIRTUAL NODE: `push_patch` to the
+  # overview URL whose `?project=` IS the point, so the resulting `handle_params`
+  # activates it through `VirtualNode.activate/2` and closes the palette. Only a
+  # point that is already in the LOADED workspace list is accepted — client input
+  # is never trusted, never turned into an atom, never expanded into a path.
+  @impl true
+  def handle_event("open_workspace", %{"point" => point}, socket) when is_binary(point) do
+    loaded = socket.assigns[:workspaces] || []
+
+    if Enum.any?(loaded, fn
+         %{workspace: %{point: ^point}} -> true
+         _ -> false
+       end) do
+      {:noreply,
+       push_patch(socket,
+         to:
+           EvoDashWeb.WorkbenchComponent.navigation_path(
+             "/projects",
+             socket.assigns[:current_node_id],
+             project: point
+           )
+       )}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("open_workspace", _params, socket), do: {:noreply, socket}
+
   # Adds/removes ONE project link in the New Workspace member selection. New
   # members APPEND, so `new_workspace_members` IS the click order (which the
   # workspace stores verbatim). A missing/blank point is accepted and ignored.
