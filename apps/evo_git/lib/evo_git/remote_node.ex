@@ -1117,7 +1117,7 @@ defmodule EvoGit.RemoteNode do
   (`commit_sha`/`branch_name` + result `"repos"` entries) seed the graph,
   `repo_path` is the absolute repository path, `live_tips` a list of live agent
   tip SHA/ref strings (nils allowed) and `opts` a keyword list (`:limit`,
-  optional `:base_sha`/`:foreign_repos`). Returns
+  optional `:base_sha`). Returns
   `{:ok, %{commits: [commit], refs: %{sha => [ref]}, truncated: boolean}}`
   (`truncated: true` when any tip range was cut at `opts[:limit]`, carried
   verbatim through the local and `:erpc` paths) or

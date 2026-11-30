@@ -23,7 +23,6 @@ defmodule EvoGit.AgentScheduler.RemoteAPITest do
   alias EvoGit.AgentScheduler.SchedMeta
   alias EvoGit.AgentSpec
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.PhyloGraphNode
   alias EvoGit.TaskInfo
   alias EvoGit.TestSupport.ConfigDir
@@ -671,7 +670,7 @@ defmodule EvoGit.AgentScheduler.RemoteAPITest do
     end
 
     test "returns the native RAW AgentState summary struct" do
-      state = agent_state(foreign_repos: [%ForeignRepo{id: "orig", root: "/tmp/orig"}])
+      state = agent_state()
       put_agent_state(1, state)
 
       result = RemoteAPI.get_agent_state(1)
@@ -710,21 +709,6 @@ defmodule EvoGit.AgentScheduler.RemoteAPITest do
       result = RemoteAPI.get_agent_state(1)
 
       assert is_nil(result.usage)
-    end
-
-    test "keeps foreign_repos as native structs" do
-      state = agent_state(foreign_repos: [%ForeignRepo{id: "orig", root: "/tmp/orig"}])
-      put_agent_state(1, state)
-
-      result = RemoteAPI.get_agent_state(1)
-
-      assert is_list(result.foreign_repos)
-      assert length(result.foreign_repos) == 1
-      [repo] = result.foreign_repos
-      # foreign_repos entries are native structs
-      assert %ForeignRepo{} = repo
-      assert repo.id == "orig"
-      assert repo.root == "/tmp/orig"
     end
 
     test "keeps llm_generation_params as a native keyword list" do

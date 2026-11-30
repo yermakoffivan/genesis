@@ -73,7 +73,8 @@ defmodule EvoGit.AgentScheduler.RemoteAPI do
 
     * `:id` — agent ID (integer)
     * `:task_local_id` — per-task agent number (integer | nil)
-    * `:repo_id` — repo identifier string (`"primary"` or a foreign id)
+    * `:repo_id` — repo identifier string (`"primary"`, or a workspace
+      member id)
     * `:status` — `:pending | :running | :waiting | :ready | :blocked`
     * `:depth` — recursion depth (integer)
     * `:parent_id` — parent agent ID (integer | nil)
@@ -1253,8 +1254,8 @@ defmodule EvoGit.AgentScheduler.RemoteAPI do
   Delegates to `EvoGit.TaskRegistry.start_task/2` (a `GenServer.call`).
   `task_type` is an atom (`:genesis` or `:evolve`), `opts` is a keyword list.
   Task-level opts include `:path`, `:mode`, `:node_path`, `:starting_commit`,
-  `:archive`, `:quality_level`, `:foreign_repos`, `:attachments`,
-  `:model_spec`/`:model_id` and `:persistent_state` — the last being a boolean
+  `:archive`, `:quality_level`, `:attachments`, `:model_spec`/`:model_id` and
+  `:persistent_state` — the last being a boolean
   (default `true`) that keeps each agent run's conversation and scalar state
   durable in the separate `agent_state.sqlite`; `false` opts the WHOLE task
   (root plus descendants) out of it, at the cost of losing a crashed run's
