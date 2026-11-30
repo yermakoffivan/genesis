@@ -421,6 +421,50 @@ defmodule EvoGit.Store.Operations.SummariesTest do
       assert ids(Summaries.select_tasks_summary_by_path(pid, "/proj/missing", [], nil)) == []
     end
 
+    test "a vct: point filter also matches the point persisted in opts" do
+      pid = start_repo!(:by_path_vct_point)
+
+      physical = "/workspaces/projects/virtual-x"
+      point = "vct:///workspaces/x"
+
+      # A VIRTUAL-NODE row: the resolved OS path is the `project_path` column,
+      # the point it was started on lives in the JSON `opts` (`$.vct_point`).
+      insert_task!(pid,
+        id: "vctp_node",
+        project_path: physical,
+        opts: [path: physical, objective: "virtual node", vct_point: point, virtual_node: true],
+        updated_at: "2024-01-01T00:00:00.000Z"
+      )
+
+      # An ORDINARY row in a different directory with no point at all.
+      insert_task!(pid,
+        id: "vctp_plain",
+        project_path: "/proj/plain",
+        opts: [path: "/proj/plain", objective: "plain"],
+        updated_at: "2024-02-01T00:00:00.000Z"
+      )
+
+      # 3. The POINT spelling finds exactly the virtual-node row.
+      assert ids(Summaries.select_tasks_summary_by_path(pid, point, [], nil)) == ["vctp_node"]
+
+      # The ordinary exact-path predicate is unchanged: the resolved physical
+      # directory still finds the virtual-node row…
+      assert ids(Summaries.select_tasks_summary_by_path(pid, physical, [], nil)) == ["vctp_node"]
+
+      # …and the ordinary row's own directory finds exactly it.
+      assert ids(Summaries.select_tasks_summary_by_path(pid, "/proj/plain", [], nil)) ==
+               ["vctp_plain"]
+
+      # 4. A point no row names matches nothing — the `json_valid`/`json_extract`
+      #    arm does not over-match.
+      assert Summaries.select_tasks_summary_by_path(
+               pid,
+               "vct:///workspaces/unclaimed",
+               [],
+               nil
+             ) == []
+    end
+
     test "project_path composes with statuses and since" do
       pid = start_repo!(:by_path_compose)
 

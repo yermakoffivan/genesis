@@ -11,7 +11,7 @@ Clean and tagged-release upgrades retain migration 5's archive fan-out, result-d
 Interrupted preservation objects fail closed before migrations rather than being restored or interpreted.
 
 ## Routing Table
-- `operations/` → typed-schema operation tests for tasks, lightweight reads, summaries, pages, safety, archives and VCT links.
+- `operations/` → typed-schema operation tests for tasks, lightweight reads, summaries (including the `select_tasks_summary_by_path` VCT-point `project_path` arm), pages, safety, archives and VCT links.
 - `operations/vct_links_test.exs` → `EvoGit.Store.Operations.VctLinks`: NEWEST-FIRST `list/1` with `nil` `last_opened_at` last, the transactional whole-state `save/2` reconcile (vanished points deleted, survivors upserted in ONE immediate transaction, a freed UNIQUE `path` reusable), the JSON `members` boundary (`NULL`/corrupt → `[]` with one warning per row), nullable `path`, plain `description` and the disk-full arm.
 `operations/safety_test.exs` also pins the LOAD-failure fallback of `safe_select_all_tasks/1`: 133 rows with 3 wrong-typed cells (`agent_count` TEXT via a side `Xqlite` connection, straddling both 100-id chunks) return the 130 good rows in insertion order with ONE skip warning per poisoned row plus the single batch-load warning.
 - `historical_sources_test.exs` → empty and unknown-shape `__genesis_historical_sources` markers, hidden `tasks.__genesis_preserved_archive_metadata`, hidden `__genesis_preserved_projects`, and combined remnants refuse `Boot.run_migrations/1` before ledger bootstrap or migration.
@@ -34,7 +34,7 @@ A second boot emits only the migrator's own schema_migrations bootstrap DDL and 
 - `repo_test.exs` → dynamic repo lifecycle, the eleven-version ledger, exact table/index inventory, idempotency, multi-instance isolation and connection PRAGMAs.
 - `repo_scope_test.exs` → dynamic binding, nesting and restore-on-raise/throw/exit.
 - `pool_size_test.exs` → default six-reader pool, explicit pool size, invalid-size rejection, checkout concurrency and migrated schema on every pooled connection.
-- `task_page_api_test.exs` → facade arities and exact page/lite return shapes on isolated stores.
+- `task_page_api_test.exs` → facade arities, exact page/lite return shapes on isolated stores, and the VCT-point `project_path` page filter (a `vct:///…` filter matches the point persisted in `opts.vct_point`, a plain path keeps exact-equality matching, an unclaimed point matches nothing).
 - `store_invariants_test.exs` → closed status/opt whitelists, atom/string data-plane key shapes, canonical model identity and unknown-status lease handling.
 - `types_test.exs` and `errors_test.exs` → database-free codec/type and disk-full classifier matrices.
 - `read_fault_isolation_test.exs` → read crash/deadline/spawn-failure documented degraded values, store survival and single facade log without OTP crash reports.

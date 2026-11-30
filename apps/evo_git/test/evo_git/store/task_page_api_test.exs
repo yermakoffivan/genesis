@@ -19,6 +19,7 @@ defmodule EvoGit.Store.TaskPageApiTest do
 
   alias EvoGit.Store
   alias EvoGit.TaskInfo
+  alias EvoGit.TaskRegistry
   alias EvoGit.TestSupport.StoreTemplate
 
   # ONE schema-complete template per module; each test copies it and boots its
@@ -54,6 +55,30 @@ defmodule EvoGit.Store.TaskPageApiTest do
       File.rm(data_dir)
       File.rm(data_dir <> "-wal")
       File.rm(data_dir <> "-shm")
+    end)
+
+    name
+  end
+
+  # A uniquely-named TaskRegistry bound to `store`, so the registry mirror
+  # (`TaskRegistry.list_tasks_page/1`) can be driven without touching the
+  # app-global singleton. `server/0` resolves the `:evogit_task_registry_server`
+  # process-dictionary key in the test process, so every call routes here.
+  defp start_registry!(store) do
+    unique =
+      "#{System.pid()}_#{System.system_time(:millisecond)}_" <>
+        "#{System.unique_integer([:positive, :monotonic])}_#{inspect(self())}"
+
+    data_dir = Path.join(System.tmp_dir!(), "evogit_page_api_registry_#{unique}")
+    name = :"page_api_registry_#{unique}"
+
+    {:ok, pid} = TaskRegistry.start_link(name: name, task_store: store, data_dir: data_dir)
+    Process.unlink(pid)
+    Process.put(:evogit_task_registry_server, name)
+
+    on_exit(fn ->
+      if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000), else: :ok
+      File.rm_rf(data_dir)
     end)
 
     name
@@ -170,6 +195,86 @@ defmodule EvoGit.Store.TaskPageApiTest do
       assert walked == Enum.uniq(walked),
              "a row was rendered on two pages for #{inspect(filters)}"
     end
+  end
+
+  # The ONE project-path predicate (`EvoGit.Store.Operations.Filters.where_project_path/2`)
+  # matches a task row two ways: exact `project_path` equality, PLUS — for a
+  # `vct:`-prefixed filter only — the point persisted in the JSON `opts` column
+  # (`$.vct_point`). A virtual-node task stores its RESOLVED OS path in
+  # `project_path` while the point it was started on lives in `opts`, so a plain
+  # equality-only filter would match nothing for the spelling the caller used.
+  test "the project_path filter matches a persisted VCT point; the plain path is unchanged" do
+    store = start_store!()
+    _registry = start_registry!(store)
+
+    uid = System.unique_integer([:positive, :monotonic])
+    vct_id = "vct-point-#{uid}-node"
+    ordinary_id = "vct-point-#{uid}-plain"
+
+    physical = "/workspaces/projects/virtual-x"
+    point = "vct:///workspaces/x"
+    ordinary_dir = "/workspaces/projects/ordinary"
+    base = ~U[2026-02-01 00:00:00.000Z]
+
+    # A VIRTUAL-NODE row: the resolved physical directory is the maintained
+    # `project_path` column, while `opts` carries the point it was started on.
+    :ok =
+      Store.put_task(
+        store,
+        task(vct_id, base,
+          project_path: physical,
+          opts: [
+            path: physical,
+            objective: "virtual node task",
+            vct_point: point,
+            virtual_node: true
+          ]
+        )
+      )
+
+    # An ORDINARY row in a different directory with no point at all.
+    :ok =
+      Store.put_task(
+        store,
+        task(ordinary_id, DateTime.add(base, 1, :second),
+          opts: [path: ordinary_dir, objective: "ordinary task"]
+        )
+      )
+
+    # 1. The POINT spelling finds exactly the virtual-node row (through
+    #    `opts.vct_point`), and the filtered total agrees.
+    assert %{rows: [vct_row], total: 1} =
+             TaskRegistry.list_tasks_page(project_path: point, limit: 50)
+
+    assert vct_row.id == vct_id
+    assert vct_row.project_path == physical
+    assert vct_row.opts[:vct_point] == point
+
+    # The same page read straight off the Store facade (the registry delegates
+    # to it) pins the STORE-level predicate.
+    assert %{rows: [%{id: ^vct_id}], total: 1} =
+             Store.select_tasks_page(store, project_path: point, limit: 50)
+
+    # 2. The ordinary path filter is unchanged: exact `project_path` equality
+    #    finds the virtual-node row by its resolved physical directory…
+    assert %{rows: [by_physical], total: 1} =
+             TaskRegistry.list_tasks_page(project_path: physical, limit: 50)
+
+    assert by_physical.id == vct_id
+
+    # …and the ordinary task's own directory finds exactly that task.
+    assert %{rows: [ordinary], total: 1} =
+             TaskRegistry.list_tasks_page(project_path: ordinary_dir, limit: 50)
+
+    assert ordinary.id == ordinary_id
+
+    # 4. A point no row names matches nothing — the `json_valid`/`json_extract`
+    #    arm does not over-match.
+    assert %{rows: [], total: 0} =
+             TaskRegistry.list_tasks_page(
+               project_path: "vct:///workspaces/unclaimed",
+               limit: 50
+             )
   end
 
   test "the archive roster's total agrees with its pages; include_total/include_settings pass through" do
