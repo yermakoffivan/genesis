@@ -2,7 +2,7 @@
 
 ## Intent
 
-Suites for the `:evo_dash` domain modules in `./apps/evo_dash/lib/evo_dash/`: ActiveTasks, ChatHistory, AttachedFile, NodeContext, DirectoryPicker, SafeCall, DesktopLifetime, UpdateStatus, SettingsUtils, MarkdownRender, ConnectionDiagnostics.
+Suites for the `:evo_dash` domain modules in `./apps/evo_dash/lib/evo_dash/`: ActiveTasks, ChatHistory, AttachedFile, NodeContext, DirectoryPicker, SafeCall, DesktopLifetime, UpdateStatus, SettingsUtils, MarkdownRender, ConnectionDiagnostics, ProjectGit, VCTScope, ChatGPTLogin (+ `chatgpt_login/`), ChatGPTStream, ConnectCLI, `MCP.Links`, plus the root `config/runtime.exs` evaluation.
 Store/TaskRegistry domain tests live in `:evo_git`; this directory only exercises the dashboard's thin wrappers.
 Counts below are statically declared `test` blocks.
 
@@ -18,10 +18,18 @@ Counts below are statically declared `test` blocks.
 | `directory_picker_test.exs` | `EvoDash.DirectoryPickerTest` | 12 | true |
 | `isolated_task_store_test.exs` | `EvoDash.Test.IsolatedTaskStoreTest` | 3 | false |
 | `markdown_render_test.exs` | `EvoDash.MarkdownRenderTest` | 3 | true |
-| `node_context_test.exs` | `EvoDash.NodeContextTest` (40) + `EvoDash.NodeContextConfigTest` (11) + `EvoDash.NodeContextVctTest` (8) + `EvoDash.NodeContextSessionTest` (6) | 65 | the first two `async: true` (`ConnCase`); `EvoDash.NodeContextVctTest` and `EvoDash.NodeContextSessionTest` are `async: false` |
-| `safe_call_test.exs` | `EvoDash.SafeCallTest` | 25 | true |
+| `node_context_test.exs` | `EvoDash.NodeContextTest` (52) + `EvoDash.NodeContextConfigTest` (11) + `EvoDash.NodeContextVctTest` (18) + `EvoDash.NodeContextSessionTest` (10), plus the top-level `EvoDash.NodeContextSessionTest.StubAgent` role | 91 | the first two `async: true` (`ConnCase`); `EvoDash.NodeContextVctTest` and `EvoDash.NodeContextSessionTest` are `async: false` |
+| `safe_call_test.exs` | `EvoDash.SafeCallTest` (+ `SlowServer` helper) | 25 | true |
 | `settings_utils_test.exs` | `EvoDash.SettingsUtilsTest` | 8 | true |
 | `update_status_test.exs` | `EvoDash.UpdateStatusTest` | 19 | true |
+| `project_git_test.exs` | `EvoDash.ProjectGitTest` | 6 | false |
+| `vct_scope_test.exs` | `EvoDash.VCTScopeTest` (+ `Probe` GenServer) | 7 | true |
+| `runtime_config_test.exs` | `EvoDash.RuntimeConfigTest` | 7 | false |
+| `connect_cli_test.exs` | `EvoDash.ConnectCLITest` (+ `StubStore`/`StubAuth` helpers) | 27 | true |
+| `chatgpt_login_test.exs` | `EvoDash.ChatGPTLoginTest` (+ `StubStore` helper) | 13 | true |
+| `chatgpt_login/paste_test.exs` | `EvoDash.ChatGPTLogin.PasteTest` | 13 | true |
+| `chatgpt_stream_test.exs` | `EvoDash.ChatGPTStreamTest` (+ `TitleRequestAdapter`) | 6 | false |
+| `mcp/links_test.exs` | `EvoDash.MCP.LinksTest` | 1 | true |
 
 Per-suite assertion inventories and the per-file sync inventory live in this file's Local scope.
 
@@ -83,11 +91,20 @@ An unknown/dead supervisor EXITS via `Task.Supervisor.start_child/2` rather than
 `update_status_test.exs` — the `EvoDash.UpdateStatus` hub: initial `:idle` defaults, `check_started/0`, `handle_check_result/1` transitions, `request_download?/0`, `handle_download_result/1`, `applying/0`+`apply_failed/1`, `check_failed/1`, `desktop?/0`/`visible?/1`, and the `"updates"` broadcast.
 It is `async: true` because no other async module WRITES the hub or the seams it mutates; the sync `live_hooks/update_status_test` owns `:update_notify_only_override` and `:desktop_quit_stop_fun` for the same reason (both keys have an async writer).
 Setup pins `:update_notify_only_override` to `false` (so the download flow is testable on any host) and `reset/0`s the shared hub, snapshot-restoring every seam in `on_exit`.
+`project_git_test.exs` — `EvoDash.ProjectGit` against ONE real temp git repo linked into the VCT as a project: `snapshot/2` (branch/subject, `:staged`/`:unstaged`/`:untracked`/renamed changes with paths containing spaces), `diff/3` per change kind, `switch_branch/3` (refuses a dirty conflicting switch, then succeeds), remote-tracking branches with `origin/HEAD` omitted, `commits/4` 30-row paging + `commit_diff/3` independent of the worktree, and the `:project_unavailable` / `:not_a_repository` gates (a path is only inspectable when `NodeContext.projects/1` carries it, and must then be a work-tree root).
+Its last test drives `EvoDashWeb.ProjectGit` (the Source Control LiveComponent) through two `update/2` visits and pins that a `{:start_task, …}` `handle_async` reply from the PREVIOUS visit's scope is ignored (no branch reset on return).
+`vct_scope_test.exs` — `EvoDash.VCTScope` (`server/0`, `scoped/1`) over the process-dictionary key `:evogit_vct_server`: the inert path is allocation-free, an own-process designation is honoured and restored (never dropped), an inner `scoped/1` nests, a `Task` child (`$callers`) and a `GenServer` child (`$ancestors`) inherit it while their own dictionary stays empty, and a dead pid / non-pid chain entry falls through.
+`mcp/links_test.exs` — `EvoDash.MCP.Links.enrich/1` only: the configured endpoint origin and percent-encoded task ids in `links.task` / per-row task links, and `links.agents` carrying no `task_id`.
+The VCT workspace describes in `node_context_test.exs` (the `EvoDash.NodeContextVctTest` `async: false` module) assert `create_workspace/4` (kind `"workspace"`, `path: nil`, ordered + normalized member refs, description), the slug-keyed UPSERT on re-create, `workspaces/1` listing them while `projects/1` never does, `workspace_members/2` by point AND by bare name (missing members reported, `nested: []`), `workspaces_for/2` by point and by OS path, `{:error, :invalid_name}` for a blank name, `{:error, :not_found}` for an unknown one, and the remote-node degradation (`workspaces/1` + `workspaces_for/2` → `[]`, `create_workspace/4` + `workspace_members/2` → `{:error, _}`).
+`physical_path/2` is pinned twice: as an envelope-unwrapping boundary over the call-time `:node_context_vct_rpc` seam (`{:ok, {:ok, path}}` unwrapped, an inner error and a transport failure handed over verbatim, any other shape → `:unexpected_result`, `nil` node → this BEAM, non-binary/`%EvoGit.VCT.Path{}` → `{:error, :invalid_point}` before the transport is consulted) and against the REAL VCT (workspace point → `<root>/workspaces/<slug>`, project point → `<root>/projects/<basename>`, pure location math for a nonexistent point, `:invalid_point` for a non-point binary and for a non-empty authority).
 
 ## Known Issues / Test Gaps
 
 No `NodeContext.start_task/3` test exists here; `:path`, `:foreign_repos`, `:mode`, `:agent` and `:model_id` threading has only LiveView-level coverage (`projects_live_test`, `home_live_test`).
 `foreign_repos` appears nowhere in this directory (zero matches), so multi-repo opt threading has no domain-layer regression test.
+`NodeContext.workspace_entries/1` has NO domain-layer test here: only `workspaces/1`, `workspaces_for/2`, `workspace_members/2` and `create_workspace/4` are covered, and every workspace fixture is flat, so a non-empty `nested` list is never exercised.
+VCT project-identity properties are NOT pinned in this directory: `link_project/3` cases assert only point/path/name and per-OS-path idempotency, so `last_opened_at` ordering and the `max_projects/0` cap/eviction have no coverage here, and no test asserts a `{:vct_updated, node}` broadcast (the `EvoGit.VCT` semantics are tested in `:evo_git`).
+`EvoDash.ProjectGit` is gated by the `projects/1` row set: `verify_repository/2` answers `:project_unavailable` for a path that is not a project-kind VCT link, so a workspace's member repo root is uninspectable through Source Control until it too carries a `projects/1` row (pinned behaviourally by "Git inspection requires an explicitly linked worktree root").
 The remote `:erpc` delegation envelope is exercised ONLY by `approval_response/3`; every other remote delegate is untested here (they run on the local path).
 `approval_response/3`'s documented `{:error, :nodedown}` branch is only reachable for a reachable-but-down node; `:"nonexistent-node@nowhere"` has an unresolvable host, so the `:noconnection` raise path is what is asserted.
 The picker has no `:cancelled` and no path normalization/existence coverage; downstream path handling is covered in `evo_dash_web/live/projects_live/project_flow_test.exs`.
@@ -95,13 +112,15 @@ The picker has no `:cancelled` and no path normalization/existence coverage; dow
 ## Notes for Agents — async policy (per-suite)
 
 Tests inside one module always run serially, so `async:` only decides whether a MODULE runs concurrently with other modules; ExUnit starts `async: false` modules only after every async module finished, so async-vs-sync overlap is impossible.
-The 13 files here hold 16 case modules: eleven `async: true` and five `async: false`.
+The 20 suite files here hold 23 case modules: sixteen `async: true` and seven `async: false`.
 The five sync modules, each blocked by a different process-global:
 `active_tasks_test.exs` — reads/writes the boot-created `:evo_dash_active_tasks` hub that `ConnCase` resets (a concurrent reset would wipe it) and writes junk sentinel shapes (`[:a, :b]`) that an async whole-page mount's sidebar seed would crash on; it resets the hub in setup + `on_exit`.
 `isolated_task_store_test.exs` — terminates and restores the process-global `EvoGit.Store`/`EvoGit.TaskRegistry` singletons and asserts ABSOLUTE properties of the replacement pair, by definition.
 `node_context_test.exs`'s `EvoDash.NodeContextVctTest` — the `EvoGit.VCT` link table is a BEAM-global singleton whose whole list lives on the run-wide store, so it asserts only its own links and forgets exactly those rows.
 `node_context_test.exs`'s `EvoDash.NodeContextSessionTest` — the app-env engine seam `:agent_exchange_llm_call` (read at CALL time by every session's exchange worker), the app-global `EvoGit.AgentScheduler` `model_profiles`/`llm_model` it installs in `setup_all` and restores on exit, and the BEAM-global `:evogit_sched_meta`/`:evogit_agent_summary` rows plus the `EvoGit.TaskRegistry` casts and `EvoGit.PubSub` broadcasts a yield → close cycle emits.
 `runtime_config_test.exs` — the OS process environment plus the `:evo_dash`/`:evo_git` app-env flags it evaluates; its forcing globals are inventoried in the parent `test/CONTEXT.md`.
+`project_git_test.exs` — real git subprocesses in a temp repo plus the BEAM-global `EvoGit.VCT` table it links/forgets, and `EvoDashWeb.ProjectGit` (the Source Control LiveComponent) mounted against that global link table.
+`chatgpt_stream_test.exs` — a BEAM-global `Application.put_env(:evo_git, :config_dir_fun, …)` write for the whole module (the one app-env form of the config-dir seam) plus the per-module `ReqLLM` request adapter.
 The config dir blocks nothing: `node_context_test.exs`'s config module isolates it PER PROCESS through `EvoDash.Test.ConfigDir.isolate!/1`, which the RPC code under test and everything it spawns reach via the `$callers` chain (proof: `test/support/config_dir_test.exs`).
 Async-safety facts for the async suites:
 `node_context_test.exs`'s async module writes only unique-id rows into the run-wide store, so no isolation is needed and no row can satisfy a "not_found" assertion.
