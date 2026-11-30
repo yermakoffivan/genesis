@@ -8,7 +8,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
       %{
         kind: :project | :workspace,
         point: String.t() | nil,      # the VCT point (draft-scope identity)
-        path: String.t(),             # the EXECUTION path, always an OS path
+        path: String.t(),             # the EXECUTION path (admission value)
         name: String.t(),
         node: node(),
         node_id: String.t() | nil,
@@ -16,15 +16,21 @@ defmodule EvoDashWeb.HomeLive.Workspace do
         missing: [%{point: _, path: _}]
       }
 
-  A PROJECT selection carries its own mount point and path. A WORKSPACE
-  selection is a pure GROUPING point (`vct:///workspaces/<slug>`, no OS path),
-  so `path` is its FIRST RESOLVED MEMBER's path — the concrete project a task
-  or agent session executes in — while `point` stays the workspace point. A
-  workspace with no resolvable member yields NO selection at all: the missing
-  refs are reported instead of silently substituting another project.
+  A PROJECT selection carries its own link point and its own absolute OS path.
+  A WORKSPACE selection (`vct:///workspaces/<slug>`) is executable but owns no
+  git repository: it is a READ-ONLY VIRTUAL NODE, so `path` IS the workspace
+  point — the execution/admission value a task start or an agent-session start
+  takes. The core rewrites that point to the workspace's physical directory
+  inside the VCT tree and runs it read-only. `members` are DISPLAY-ONLY
+  (resolved member projects) and are never used as an execution path. A
+  workspace with ZERO resolvable members stays selectable and still starts a
+  conversation; `missing` keeps reporting the unresolved refs.
 
-  `point` is a SCOPE identity only. Everything that reaches `mount_project`,
-  `start_task` or an agent-session start takes `path`, never `point`.
+  Everything that reaches `link_project`, `start_task` or an agent-session
+  start takes `DraftScope.exec_path/1` (the workspace point for a workspace,
+  the OS path for a project). No File, project-config or git read may run on a
+  `vct:` value — `DraftScope.path/1` answers nil for a point, which is why no
+  git surface ever receives a workspace selection (`git_project/1`).
   """
   use Gettext, backend: EvoDashWeb.Gettext
   import Phoenix.Component, only: [assign: 2]
@@ -49,16 +55,29 @@ defmodule EvoDashWeb.HomeLive.Workspace do
         assigns[:chat_status] in [:running, :cancelling]
 
   @doc """
-  The workbench link label: the EXECUTION path of the open workbench draft.
+  The workbench link label: the selection's tab/draft identity.
 
-  The workbench client compares this value with its active project path, so it
-  is always an OS path — a VCT point is never returned. Before the mount
-  resolves, a legacy path-keyed draft key still names the project; a
-  point-keyed one does not (nil).
+  A workspace is a read-only VIRTUAL NODE with no git repository of its own, so
+  its identity is its workspace POINT (the `wb_project` value) — the core
+  rewrites it to the workspace's physical directory. A project selection
+  contributes its absolute OS path. Before the link resolves, a legacy
+  path-keyed draft key still names the project; a point-keyed one does not
+  (nil).
   """
-  def draft_project(%{workspace: %{path: path}}) when is_binary(path), do: path
-
   def draft_project(assigns) do
+    case assigns[:workspace] do
+      %{kind: :workspace} = selection ->
+        DraftScope.workspace(selection) || legacy_draft_project(assigns)
+
+      %{path: path} when is_binary(path) ->
+        path
+
+      _ ->
+        legacy_draft_project(assigns)
+    end
+  end
+
+  defp legacy_draft_project(assigns) do
     case assigns[:workbench_draft_key] do
       {_, _, token, _} when is_binary(token) -> if(DraftScope.point?(token), do: nil, else: token)
       _ -> nil
@@ -69,18 +88,19 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   The optional workbench title of an already resolved project or workspace.
 
   Only the current target's settled selection can supply a name. An open draft
-  must also address the selection (a workspace matches by point, not by its
-  execution member's path). An attached conversation can use its scoped cached
-  selection without a draft key. Otherwise the shell owns the path/route fallback.
+  must also address the selection (a workspace matches by its own point; it
+  never aliases a member's path). An attached conversation can use its scoped
+  cached selection without a draft key. Otherwise the shell owns the
+  path/route fallback.
   """
   def context_name(assigns) do
     {target_id, target} = current_scope = scope(assigns)
 
     with false <- assigns[:workspace_loading] == true,
          false <- not is_nil(target_id) and target == node(),
-         %{node: ^target, path: path, name: name} = selection <- assigns[:workspace],
+         %{node: ^target, name: name} = selection <- assigns[:workspace],
          true <- Map.get(selection, :node_id) == target_id,
-         true <- ProjectFlow.absolute_path_for_node?(target, path),
+         true <- selection_identity?(selection, target),
          true <- is_binary(name) and Strings.present?(name),
          true <- context_matches_draft?(assigns[:workbench_draft_key], current_scope, selection) do
       name
@@ -88,6 +108,28 @@ defmodule EvoDashWeb.HomeLive.Workspace do
       _ -> nil
     end
   end
+
+  # A workspace is validated by its workspace POINT — the virtual node it is,
+  # which also carries its name and draft identity — while a project selection
+  # is validated by the absolute OS path it executes in.
+  defp selection_identity?(%{kind: :workspace, path: path}, _target),
+    do: DraftScope.workspace_point?(path)
+
+  defp selection_identity?(%{path: path}, target),
+    do: ProjectFlow.absolute_path_for_node?(target, path)
+
+  defp selection_identity?(_selection, _target), do: false
+
+  @doc """
+  The OS path a GIT surface may use: a project selection's own path, else nil.
+
+  A workspace selection is a read-only VIRTUAL NODE that owns no git
+  repository, so its point must never reach a git, branch or Source-Control
+  surface — those get nil and render as unavailable instead of running git on
+  a `vct:` value.
+  """
+  def git_project(%{kind: :project, path: path}) when is_binary(path), do: path
+  def git_project(_selection), do: nil
 
   defp context_matches_draft?(nil, _scope, _selection), do: true
 
@@ -146,7 +188,8 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   True when the open workbench tab already addresses `project` + `draft`.
 
   `project` is the URL path or point. A project path aliases its resolved
-  project point, never a workspace point whose first member shares that path.
+  project point; a workspace is addressed only by its own point (it never
+  aliases a member's path).
   """
   def open_tab?(assigns, project, draft) do
     case assigns[:workbench_draft_key] do
@@ -166,25 +209,48 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   Normalizes a persisted selection (total; nil for anything unusable).
 
   A map persisted BEFORE VCT points existed carries neither `:kind` nor
-  `:point` and restores as a plain project selection (path token). The path
-  must be absolute for the node, and `members`/`missing` are rebuilt into
-  their stable plain shapes.
+  `:point` and restores as a plain project selection (path token). A persisted
+  WORKSPACE selection is MIGRATED to the point execution model: its `path` is
+  rewritten to the workspace point (an older selection carried a member OS path
+  there), because a workspace is a read-only virtual node that executes at its
+  own point. A workspace shape without a workspace point falls back to a
+  project selection with its absolute path, and a project path must be
+  absolute for the node. `members`/`missing` are rebuilt into their stable
+  plain shapes; a workspace's members are display-only.
   """
   def normalize(%{path: path, node: target} = workspace)
       when is_binary(path) and is_atom(target) and target not in [nil, true, false] do
-    if ProjectFlow.absolute_path_for_node?(target, path) do
-      point = normalize_point(workspace[:point])
+    point = normalize_point(workspace[:point]) || workspace_point_from_path(path)
+    kind = normalize_kind(workspace[:kind], point)
 
-      %{
-        kind: normalize_kind(workspace[:kind], point),
-        point: point,
-        path: path,
-        node: target,
-        node_id: workspace[:node_id],
-        name: normalize_name(workspace[:name], path),
-        members: normalize_members(workspace[:members]),
-        missing: normalize_missing(workspace[:missing])
-      }
+    cond do
+      kind == :workspace and workspace_point?(point) ->
+        %{
+          kind: :workspace,
+          point: point,
+          # The workspace point IS its execution/admission path.
+          path: point,
+          node: target,
+          node_id: workspace[:node_id],
+          name: normalize_name(workspace[:name], point),
+          members: normalize_members(workspace[:members]),
+          missing: normalize_missing(workspace[:missing])
+        }
+
+      ProjectFlow.absolute_path_for_node?(target, path) ->
+        %{
+          kind: :project,
+          point: point,
+          path: path,
+          node: target,
+          node_id: workspace[:node_id],
+          name: normalize_name(workspace[:name], path),
+          members: normalize_members(workspace[:members]),
+          missing: normalize_missing(workspace[:missing])
+        }
+
+      true ->
+        nil
     end
   end
 
@@ -198,9 +264,9 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   end
 
   @doc """
-  Lists the node's project mounts and its VCT workspaces with members resolved.
+  Lists the node's project links and its VCT workspaces with members resolved.
 
-  Returns `%{projects: [mount], workspaces: [%{workspace: mount, members:
+  Returns `%{projects: [link], workspaces: [%{workspace: link, members:
   [%{point: point, name: name, path: path}], missing: [ref]}]}` — the whole
   workspace roster in ONE batched read
   (`EvoDash.NodeContext.workspace_entries/1`). A workspace without resolved
@@ -209,7 +275,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   """
   def list(node_id, target) do
     with :ok <- ready_target(node_id, target),
-         {:ok, projects} <- project_mounts(target) do
+         {:ok, projects} <- project_links(target) do
       {:ok, %{projects: projects, workspaces: workspace_entries(target)}}
     else
       _ -> {:error, gettext("Connect to the selected node before choosing a project.")}
@@ -221,9 +287,9 @@ defmodule EvoDashWeb.HomeLive.Workspace do
          {:ok, path} <- normalize_path(node_id, target, input),
          true <- ProjectFlow.absolute_path_for_node?(target, path),
          {:ok, true} <- SafeCall.run(fn -> NodeContext.dir?(target, path) end),
-         {:ok, {:ok, mount}} <-
-           SafeCall.run(fn -> NodeContext.mount_project(target, path, nil) end),
-         %{} = selection <- normalize(project_selection(node_id, target, mount)) do
+         {:ok, {:ok, link}} <-
+           SafeCall.run(fn -> NodeContext.link_project(target, path, nil) end),
+         %{} = selection <- normalize(project_selection(node_id, target, link)) do
       {:ok, selection}
     else
       {:error, :unavailable} ->
@@ -268,7 +334,12 @@ defmodule EvoDashWeb.HomeLive.Workspace do
     end
   end
 
-  @doc "Selects a VCT WORKSPACE: its first resolved member becomes the execution path."
+  @doc """
+  Selects a VCT WORKSPACE by its point.
+
+  The point is the execution/admission path: the workspace runs as a READ-ONLY
+  VIRTUAL NODE in its own VCT directory, never as a member project.
+  """
   def select_workspace(socket, point) do
     if locked?(socket.assigns) or socket.assigns.workspace_loading or not is_binary(point) do
       socket
@@ -302,19 +373,19 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   end
 
   @doc """
-  Resolves a mounted project or workspace by PATH or by VCT POINT.
+  Resolves a linked project or workspace by PATH or by VCT POINT.
 
-  An absolute path resolves against the project mounts (a vanished project
-  keeps the "no longer open" error); a project point resolves to that mount; a
+  An absolute path resolves against the project links (a vanished project
+  keeps the "no longer open" error); a project point resolves to that link; a
   workspace point resolves to the workspace selection.
   """
-  def select_mounted(socket, key) do
+  def select_linked(socket, key) do
     if locked?(socket.assigns) do
       assign(socket, workspace: restore(socket.assigns[:workspace], scope(socket.assigns)))
     else
       # The URL's identity wins over a cached selection that may have changed
-      # mounts or workspace members since the draft was last opened.
-      socket |> assign(workspace: nil) |> load({:mounted, key})
+      # links or workspace members since the draft was last opened.
+      socket |> assign(workspace: nil) |> load({:linked, key})
     end
   end
 
@@ -330,7 +401,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
             workspace_workspaces: Map.get(bundle, :workspaces) || []
           )
 
-        {loaded, {:ok, {:ok, workspace}}} when loaded in [:open, :browse, :mounted, :workspace] ->
+        {loaded, {:ok, {:ok, workspace}}} when loaded in [:open, :browse, :linked, :workspace] ->
           if locked?(socket.assigns) do
             socket
           else
@@ -355,7 +426,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
     )
   end
 
-  @doc "The display label of a member mount or an unresolved member ref."
+  @doc "The display label of a member link or an unresolved member ref."
   def member_label(ref) when is_map(ref) do
     Map.get(ref, :point) || Map.get(ref, "point") ||
       (Map.get(ref, :path) || Map.get(ref, "path")) || gettext("Unknown project")
@@ -401,7 +472,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   defp run_operation({kind, path}, node_id, target) when kind in [:open, :browse],
     do: open(node_id, target, path)
 
-  defp run_operation({:mounted, key}, node_id, target), do: mounted(node_id, target, key)
+  defp run_operation({:linked, key}, node_id, target), do: linked(node_id, target, key)
 
   defp run_operation({:workspace, point}, node_id, target),
     do: workspace_scope(node_id, target, point)
@@ -409,29 +480,29 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   defp operation_kind(:list), do: :list
   defp operation_kind({kind, _argument}), do: kind
 
-  defp mounted(node_id, target, key) when is_binary(key) do
+  defp linked(node_id, target, key) when is_binary(key) do
     if workspace_point?(key),
       do: workspace_scope(node_id, target, key),
-      else: mounted_project(node_id, target, key)
+      else: linked_project(node_id, target, key)
   end
 
-  defp mounted(_node_id, _target, _key), do: no_longer_open()
+  defp linked(_node_id, _target, _key), do: no_longer_open()
 
-  defp mounted_project(node_id, target, key) do
+  defp linked_project(node_id, target, key) do
     point? = DraftScope.point?(key)
 
     with :ok <- ready_target(node_id, target),
          true <- point? or ProjectFlow.absolute_path_for_node?(target, key),
-         {:ok, projects} <- project_mounts(target),
-         %{} = mount <- Enum.find(projects, &matches_mount?(&1, key, point?)) do
-      {:ok, project_selection(node_id, target, mount)}
+         {:ok, projects} <- project_links(target),
+         %{} = link <- Enum.find(projects, &matches_link?(&1, key, point?)) do
+      {:ok, project_selection(node_id, target, link)}
     else
       _ -> no_longer_open()
     end
   end
 
-  defp matches_mount?(mount, key, true), do: mount_point(mount) == key
-  defp matches_mount?(mount, key, false), do: mount.path == key
+  defp matches_link?(link, key, true), do: link_point(link) == key
+  defp matches_link?(link, key, false), do: link.path == key
 
   defp workspace_scope(node_id, target, point) do
     with :ok <- ready_target(node_id, target),
@@ -445,32 +516,29 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   end
 
   defp build_workspace_selection(node_id, target, entry) do
-    point = mount_point(Map.get(entry, :workspace))
+    point = link_point(Map.get(entry, :workspace))
 
-    with true <- is_binary(point) do
-      case entry.members do
-        [first | _] ->
-          {:ok,
-           %{
-             kind: :workspace,
-             point: point,
-             path: first.path,
-             name: mount_name(Map.get(entry, :workspace)),
-             node: target,
-             node_id: node_id,
-             members: entry.members,
-             missing: entry.missing
-           }}
-
-        [] ->
-          {:error, no_member_message(entry.missing)}
-      end
+    if is_binary(point) do
+      {:ok,
+       %{
+         kind: :workspace,
+         point: point,
+         # The point is the EXECUTION/ADMISSION path: the core rewrites it to
+         # the workspace's physical directory and runs it read-only. Members
+         # are DISPLAY-ONLY and never become an execution path.
+         path: point,
+         name: link_name(Map.get(entry, :workspace)),
+         node: target,
+         node_id: node_id,
+         members: entry.members,
+         missing: entry.missing
+       }}
     else
-      _ -> no_longer_available()
+      no_longer_available()
     end
   end
 
-  defp project_mounts(target) do
+  defp project_links(target) do
     with {:ok, projects} when is_list(projects) <-
            SafeCall.run(fn -> NodeContext.projects(target) end) do
       {:ok, Enum.filter(projects, &valid_project?(&1, target))}
@@ -521,14 +589,6 @@ defmodule EvoDashWeb.HomeLive.Workspace do
     }
   end
 
-  defp no_member_message([]), do: gettext("This workspace has no projects.")
-
-  defp no_member_message(missing) do
-    gettext("This workspace has no available project on the selected node. Missing: %{refs}",
-      refs: Enum.map_join(missing, ", ", &member_label/1)
-    )
-  end
-
   defp no_longer_open(),
     do: {:error, gettext("This project is no longer open on the selected node.")}
 
@@ -553,14 +613,14 @@ defmodule EvoDashWeb.HomeLive.Workspace do
 
   defp valid_project?(_, _), do: false
 
-  defp project_selection(node_id, target, mount) when is_map(mount) do
-    path = Map.get(mount, :path) || Map.get(mount, "path")
+  defp project_selection(node_id, target, link) when is_map(link) do
+    path = Map.get(link, :path) || Map.get(link, "path")
 
     %{
       kind: :project,
-      point: mount_point(mount),
+      point: link_point(link),
       path: path,
-      name: mount_name(mount),
+      name: link_name(link),
       node: target,
       node_id: node_id,
       members: [],
@@ -568,31 +628,35 @@ defmodule EvoDashWeb.HomeLive.Workspace do
     }
   end
 
-  defp project_selection(_node_id, _target, _mount), do: %{}
+  defp project_selection(_node_id, _target, _link), do: %{}
 
-  defp mount_point(mount) when is_map(mount) do
-    case Map.get(mount, :point) || Map.get(mount, "point") do
+  defp link_point(link) when is_map(link) do
+    case Map.get(link, :point) || Map.get(link, "point") do
       point when is_binary(point) and point != "" -> point
       _ -> nil
     end
   end
 
-  defp mount_point(_mount), do: nil
+  defp link_point(_link), do: nil
 
-  defp mount_name(mount) when is_map(mount) do
-    case Map.get(mount, :name) || Map.get(mount, "name") do
+  defp link_name(link) when is_map(link) do
+    case Map.get(link, :name) || Map.get(link, "name") do
       name when is_binary(name) and name != "" -> name
-      _ -> mount_point(mount) |> file_name(gettext("Workspace"))
+      _ -> link_point(link) |> file_name(gettext("Workspace"))
     end
   end
 
-  defp mount_name(_mount), do: gettext("Workspace")
+  defp link_name(_link), do: gettext("Workspace")
 
   defp file_name(nil, fallback), do: fallback
   defp file_name(path, _fallback), do: Path.basename(path)
 
   defp workspace_point?(point),
     do: is_binary(point) and String.starts_with?(point, @workspace_prefix)
+
+  # A new-shape workspace selection carries its point as `path`; when the
+  # `:point` key is absent, a workspace point found there IS the point.
+  defp workspace_point_from_path(path), do: if(workspace_point?(path), do: path)
 
   defp normalize_point(point) when is_binary(point) and point != "", do: point
   defp normalize_point(_point), do: nil

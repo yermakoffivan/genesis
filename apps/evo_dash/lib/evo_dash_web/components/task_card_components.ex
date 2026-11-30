@@ -18,7 +18,10 @@ defmodule EvoDashWeb.TaskCardComponents do
     * `TaskCardComponents.Archive` — the lazy archive-envelope readers;
     * `TaskCardComponents.Errors` — the structured failure-record readers;
     * `TaskCardComponents.Session` — the interactive-session reply panel
-      (`:awaiting_input` cards).
+      (`:awaiting_input` cards);
+    * `TaskCardComponents.VirtualNode` — the VCT VIRTUAL-NODE presentation
+      (badges, VCT point/path summary, expanded VCT panel, labelled VCT root
+      commit).
 
   Every public function of those submodules is re-exported here through
   `defdelegate`, so call sites keep using `EvoDashWeb.TaskCardComponents.<fun>`;
@@ -158,7 +161,8 @@ defmodule EvoDashWeb.TaskCardComponents do
   use EvoDashWeb, :html
 
   alias EvoDashWeb.ModelLabel
-  alias EvoDashWeb.TaskCardComponents.{Options, Repos, ResultRender}
+  alias EvoDashWeb.TaskCardComponents.{Options, Repos, ResultRender, VirtualNode}
+  alias EvoDashWeb.VirtualNodeFacts
 
   # Card readers implemented in the submodules and called directly by the
   # template below.
@@ -213,6 +217,11 @@ defmodule EvoDashWeb.TaskCardComponents do
   # status is `:awaiting_input`) the card renders the reply panel — see the
   # moduledoc's "Interactive sessions" section.
   attr(:session_agent_id, :any, default: nil)
+  # The physical OS path of a VCT VIRTUAL-NODE task's working directory, when
+  # the owning page knows it. Rendered only for a virtual node (see
+  # `EvoDashWeb.VirtualNodeFacts`); nil/blank renders nothing, so every
+  # existing caller keeps rendering byte-identically.
+  attr(:virtual_node_path, :string, default: nil)
   # Async pause/resume in-flight markers, keyed by the STRING form of a task id
   # with value `:pause` | `:resume` ("an async pause/resume call for that task
   # is in flight"). An entry disables BOTH of that task's pause/resume buttons
@@ -273,7 +282,15 @@ defmodule EvoDashWeb.TaskCardComponents do
     started_label = relative_time(@task.started_at)
     finished_at = Map.get(@task, :finished_at)
     finished_label = if finished_at, do: relative_time(finished_at)
-    agent_count = Map.get(@task, :agent_count) %>
+    agent_count = Map.get(@task, :agent_count)
+    # VCT virtual node — owns no repository, so the card shows the VCT point
+    # (opts first, then the result's `vct` fact) and the labelled VCT ROOT
+    # commit instead of any branch/repo indicator. `card_result` is the
+    # lazily-fetched full row's result (nil until the detail lands).
+    virtual_node = VirtualNodeFacts.virtual_node?(@task)
+    card_result = if is_map(lite), do: Map.get(lite, :result)
+    vct_point = VirtualNodeFacts.vct_point(@task) || VirtualNodeFacts.vct_root_point(card_result)
+    vct_root_commit = VirtualNodeFacts.vct_root_commit(card_result) %>
     <div
       class={[
         "task-card min-w-0 rounded-xl border relative z-10 group has-[[open]]:z-30",
@@ -296,6 +313,7 @@ defmodule EvoDashWeb.TaskCardComponents do
         <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div class="flex flex-wrap items-center gap-2.5 mt-1">
             <span class="text-2xs font-semibold tracking-widest uppercase text-base-content/70">{@task.type}</span>
+            <VirtualNode.virtual_node_badges :if={virtual_node} />
             <span :if={@task.opts[:mode]} class="text-xs text-base-content/70">
               {@task.opts[:mode]}
             </span>
@@ -400,6 +418,14 @@ defmodule EvoDashWeb.TaskCardComponents do
         <%= if collapsed_repos do %>
           <div class="-mt-3">
             <EvoDashWeb.TaskCardComponents.result_repos_badges repos={collapsed_repos} />
+          </div>
+        <% end %>
+
+        <%!-- VCT virtual node: the point (and the physical path when the page
+             hands it in) — NEVER a branch, a commit or a "no changes" line. --%>
+        <%= if virtual_node and not @show_details do %>
+          <div class="-mt-3">
+            <VirtualNode.vct_summary point={vct_point} path={@virtual_node_path} />
           </div>
         <% end %>
 
@@ -625,6 +651,16 @@ defmodule EvoDashWeb.TaskCardComponents do
                global reduced-motion backstop stills it). --%>
           <div class="animate-detail-enter border-t border-base-200 pt-3 mt-1">
             <div class="space-y-4">
+              <%!-- VCT virtual node: the compact VCT panel (point, physical
+                   path, labelled VCT ROOT commit) replaces every repository
+                   affordance the task cannot honour. --%>
+              <%= if virtual_node do %>
+                <VirtualNode.vct_panel
+                  point={vct_point}
+                  path={@virtual_node_path}
+                  root_commit={vct_root_commit}
+                />
+              <% end %>
               <!-- Full-detail structured failure block — EXPANDED failed card
                    only (the collapsed card shows the compact line instead).
                    Caption chips = kind + source labels (Helpers
@@ -705,7 +741,6 @@ defmodule EvoDashWeb.TaskCardComponents do
                 <%!-- The result lives on the lazily-fetched FULL TaskInfo
                      (`detail.task`), never on the summary map — so this grid
                      cell simply does not render until the detail load lands. --%>
-                <% card_result = if lite, do: Map.get(lite, :result), else: nil %>
                 <%= if card_result do %>
                   <!-- Agent Message card — full result content (scrollable) + badges -->
                   <div class="task-card-panel p-4 rounded-lg">
@@ -1080,14 +1115,17 @@ defmodule EvoDashWeb.TaskCardComponents do
   defp action_busy(_busy, _task_id), do: nil
 
   # Is the task in a status a pause could act on AND one the core will accept?
-  # `:running`/`:pausing` only, and never an INTERACTIVE-session task: the core
-  # refuses those with `{:error, :not_pausable}`, so rendering the control would
-  # offer an action that can never succeed. `session_mode` is read defensively
-  # (hand-built maps may lack it → `"oneshot"`). `persistent_state` is
-  # deliberately NOT consulted — the summary does not carry it, and the
+  # `:running`/`:pausing` only, and never an INTERACTIVE-session task or a VCT
+  # VIRTUAL NODE: the core refuses both with `{:error, :not_pausable}` (a
+  # virtual node owns no worktree/snapshot to freeze), so rendering the control
+  # would offer an action that can never succeed. `session_mode` is read
+  # defensively (hand-built maps may lack it → `"oneshot"`). `persistent_state`
+  # is deliberately NOT consulted — the summary does not carry it, and the
   # `:not_resumable` refusal is surfaced by the TasksLive flash line instead.
   defp pause_offered?(%{status: status} = task) when status in [:running, :pausing],
-    do: Map.get(task, :session_mode, "oneshot") != "interactive"
+    do:
+      Map.get(task, :session_mode, "oneshot") != "interactive" and
+        not VirtualNodeFacts.virtual_node?(task)
 
   defp pause_offered?(_task), do: false
 

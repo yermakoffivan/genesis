@@ -7,7 +7,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
   All project-opening paths are node-aware: in a remote context
   (`socket.assigns[:current_node_id] != nil`) directory checks, VCT project
-  mount registration, and project-list reload go through
+  link registration, and project-list reload go through
   `EvoDash.NodeContext` so they run on the remote daemon's filesystem/store.
   In pending contexts `@current_node` is still the local BEAM node, where
   NodeContext delegates to the local VCT/filesystem — the safe degradation
@@ -28,9 +28,11 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   import EvoDashWeb.Helpers, only: [mode_info_message: 1]
 
   alias EvoGit.Core.ForeignRepo
+  alias EvoGit.ProjectConfig
   alias EvoDash.NodeContext
   alias EvoDash.SafeCall
   alias EvoDashWeb.ProjectsLive.AsyncLoad
+  alias EvoDashWeb.ProjectsLive.GitHub
   alias EvoDashWeb.ProjectsLive.Project
   alias EvoDashWeb.WorkbenchComponent
 
@@ -189,8 +191,8 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   via `EvoGit.Platform.absolute_path?/1`) — the remote node's paths must not
   be judged by the dashboard's host OS: on a Windows dashboard
   `Path.type("/home/user/repo")` is `:volumerelative`, which would wrongly
-  drop remote POSIX project mounts from the palette (and a POSIX dashboard
-  would drop remote Windows mounts). Non-binary paths are always false.
+  drop remote POSIX project links from the palette (and a POSIX dashboard
+  would drop remote Windows links). Non-binary paths are always false.
   """
   @spec absolute_path_for_node?(node(), term()) :: boolean()
   def absolute_path_for_node?(node, path) when is_binary(path) do
@@ -250,36 +252,36 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   end
 
   # The one pure, in-memory lookup behind an activation path: the VCT point of
-  # the already-loaded project whose OS path matches, or nil (a missing mount
+  # the already-loaded project whose OS path matches, or nil (a missing link
   # degrades to rendering the plain OS path). No store/RPC call.
-  @spec mount_point_for([map()], String.t() | nil) :: String.t() | nil
-  def mount_point_for(projects, path) when is_list(projects) do
+  @spec link_point_for([map()], String.t() | nil) :: String.t() | nil
+  def link_point_for(projects, path) when is_list(projects) do
     Enum.find_value(projects, fn
       %{path: ^path, point: point} when is_binary(point) -> point
       _ -> nil
     end)
   end
 
-  def mount_point_for(_projects, _path), do: nil
+  def link_point_for(_projects, _path), do: nil
 
-  # The ONE mount-registration call shape of this module: mounts `path` in the
-  # node's VCT project registry and returns the registered mount (or nil when
+  # The ONE link-registration call shape of this module: links `path` in the
+  # node's VCT project registry and returns the registered link (or nil when
   # registration failed, which degrades to rendering the plain OS path).
   #
-  # `NodeContext.mount_project/3` ALREADY returns `{:ok, %EvoGit.VCT.Mount{}}`
+  # `NodeContext.link_project/3` ALREADY returns `{:ok, %EvoGit.VCT.Link{}}`
   # — it unwraps `EvoGit.AgentScheduler.RemoteAPI`'s own `{:ok, _}` for both the
   # local call and the remote `:erpc` round-trip — so `SafeCall.run/1` wraps it
-  # exactly ONCE MORE into `{:ok, {:ok, %EvoGit.VCT.Mount{}}}`. The success
+  # exactly ONCE MORE into `{:ok, {:ok, %EvoGit.VCT.Link{}}}`. The success
   # clause therefore has to unwrap one extra level; every failure shape
   # (`{:error, {kind, reason}}` from a failed RPC, `{:ok, {:error, reason}}`
-  # from the local/remote call itself, or a non-mount payload) falls through to
+  # from the local/remote call itself, or a non-link payload) falls through to
   # nil.
   #
   # The call stays inside `EvoDash.SafeCall`: a `GenServer.call` to a
   # dead/timed-out store EXITS the caller, which must never crash the page.
-  defp mount_project(node, path, name) do
-    case SafeCall.run(fn -> NodeContext.mount_project(node, path, name) end) do
-      {:ok, {:ok, %EvoGit.VCT.Mount{} = mount}} -> mount
+  defp link_project(node, path, name) do
+    case SafeCall.run(fn -> NodeContext.link_project(node, path, name) end) do
+      {:ok, {:ok, %EvoGit.VCT.Link{} = link}} -> link
       _ -> nil
     end
   end
@@ -347,13 +349,13 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
   @doc """
   The ONE local project-activation path: normalize/expand `path` for the LOCAL
-  node, mount the directory in the VCT project registry, assign the optimistic
+  node, link the directory in the VCT project registry, assign the optimistic
   `active_project`, close and reset the palette, and `push_patch` to the
   project URL so the selection survives navigation.
 
   `on_missing_message` is the ALREADY-FORMATTED (gettext-wrapped, `%{path}`
   interpolated) sentence to flash when the directory does not exist, so each
-  entry point keeps its own wording. On that branch nothing is mounted and no
+  entry point keeps its own wording. On that branch nothing is linked and no
   assign is touched.
 
   Every local entry point (`open_project/2`, `select_project/2`, and the
@@ -377,15 +379,15 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
       {:ok, expanded} ->
         if File.dir?(expanded) do
-          # Prime the patch with the mount returned by the write. The VCT
+          # Prime the patch with the link returned by the write. The VCT
           # broadcast and connected batch refresh the authoritative roster,
           # including evictions, without a second synchronous store call.
           projects = socket.assigns[:projects] || []
 
           projects =
-            case mount_project(node(), expanded, Path.basename(expanded)) do
-              %EvoGit.VCT.Mount{point: point} = mount ->
-                [mount | Enum.reject(projects, &match?(%{point: ^point}, &1))]
+            case link_project(node(), expanded, Path.basename(expanded)) do
+              %EvoGit.VCT.Link{point: point} = link ->
+                [link | Enum.reject(projects, &match?(%{point: ^point}, &1))]
 
               nil ->
                 projects
@@ -438,7 +440,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
   # Remote project activation — ASYNC — shared by open_project/select_project.
   # The synchronous part here is ONLY the gate guard + remote-aware path
-  # normalization; the RPC-heavy sequence (dir? validation, VCT project mount
+  # normalization; the RPC-heavy sequence (dir? validation, VCT project link
   # + reload, config/mode/foreign-repo loading) runs OUTSIDE the
   # LiveView process in a supervised EvoDash.TaskSupervisor task so the UI
   # never blocks on the 6-7 cross-node round-trips per activation click. The
@@ -571,7 +573,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
   @doc """
   Returns the ordinary overview URL for a successful explicit remote open or
-  palette selection, or nil when the activation came from the URL, the mount
+  palette selection, or nil when the activation came from the URL, the link
   failed, or the current URL is already the ordinary overview. The parent must
   clear the open request on navigation and after settling an owned result.
   """
@@ -685,15 +687,15 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
   # The RPC-heavy remote activation sequence, run in the supervised task.
   # Returns `{:ok, results_map}` (the assigns the sync flow applied: the VCT
-  # project registry mounted + reloaded + node-filtered, the display-only active
-  # project — carrying the mount point of the project just mounted, no extra
+  # project registry linked + reloaded + node-filtered, the display-only active
+  # project — carrying the link point of the project just linked, no extra
   # read — the auto-detected task mode + info, and the project config /
   # worktree script / commands / foreign repos) or `{:error, :not_a_directory}`.
   # NodeContext's graceful degradation handles transport failures — no
   # try/rescue.
   defp remote_project_load(node, expanded) do
     if NodeContext.dir?(node, expanded) do
-      mount = mount_project(node, expanded, nil)
+      link = link_project(node, expanded, nil)
 
       projects =
         AsyncLoad.filter_absolute_projects_for_node(node, NodeContext.projects(node))
@@ -718,9 +720,9 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
          active_project: %{
            path: expanded,
            name: Path.basename(expanded),
-           # Display-only mount point from the mount just registered above (no
+           # Display-only link point from the link just registered above (no
            # extra read); nil degrades to rendering the plain OS path.
-           point: mount && mount.point
+           point: link && link.point
          },
          active_project_path: expanded,
          task_mode: mode,
@@ -741,5 +743,71 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   """
   def overview_url(node_id, path) do
     WorkbenchComponent.navigation_path("/projects", node_id, project: path)
+  end
+
+  @doc """
+  Activates an ALREADY VALIDATED absolute OS path as the page's project: the
+  display-only VCT identity comes from the projects list already in assigns, the
+  task mode is auto-detected only when the path actually CHANGES (a manual
+  selection survives re-navigation), and `genesis.toml` is read ONCE and
+  threaded through every consumer (project config, worktree script, commands,
+  foreign repos). The GitHub issue state is reset on a project change and
+  re-detected.
+
+  Callers own path validation (`File.dir?`/normalization) — this function never
+  checks the filesystem beyond the bounded config read, and a VCT point (a
+  read-only virtual node) never reaches it.
+  """
+  @spec activate(map(), String.t()) :: map()
+  def activate(socket, path) do
+    name = Path.basename(path)
+    is_project_change = socket.assigns.active_project_path != path
+
+    # Only auto-detect mode when switching to a different project.
+    # Preserve the user's manual mode selection on re-navigation/reconnect.
+    {mode, mode_info} =
+      if is_project_change do
+        detected = Project.detect_mode(path)
+        {detected, mode_info_message(detected)}
+      else
+        current_mode = socket.assigns.task_mode
+        {current_mode, socket.assigns.task_mode_info}
+      end
+
+    # Load project settings eagerly — read genesis.toml once and thread
+    # through all consumers to avoid redundant disk reads.
+    config = ProjectConfig.read(path)
+    {project_config, worktree_script, commands} = Project.load_project_config(path, config)
+    foreign_repos = Project.load_foreign_repos(path, config)
+
+    socket
+    |> assign(
+      # The display-only VCT identity comes from the projects list ALREADY
+      # loaded in assigns (the VCT owns it) — a pure in-memory lookup, so no
+      # VCT/RPC call ever runs here.
+      active_project: %{
+        path: path,
+        name: name,
+        point: link_point_for(socket.assigns.projects, path)
+      },
+      active_project_path: path,
+      task_mode: mode,
+      task_mode_info: mode_info,
+      project_palette_open: false,
+      palette_mode: :menu,
+      palette_search: "",
+      palette_selected_index: 0,
+      show_project_settings: false,
+      project_config: project_config,
+      project_config_mtime: Project.project_config_mtime(path),
+      worktree_script: worktree_script,
+      commands: commands,
+      foreign_repos: foreign_repos,
+      show_add_foreign_repo_form: false
+    )
+    |> Project.maybe_put_flash_mode_info(mode_info)
+    # `is_project_change` is computed from the PRE-assign socket above.
+    |> GitHub.maybe_reset(is_project_change)
+    |> GitHub.maybe_check()
   end
 end

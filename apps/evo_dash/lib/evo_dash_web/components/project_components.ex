@@ -5,7 +5,7 @@ defmodule EvoDashWeb.ProjectComponents do
   `project_omnibox/1` renders a **Command Palette** (like VS Code Cmd+K,
   Spotlight, Raycast): a clickable trigger showing the active project that
   opens a centered modal overlay with a search-filtered list of the VCT
-  project registry (`%EvoGit.VCT.Mount{}` entries), an "Open by Path" action,
+  project registry (`%EvoGit.VCT.Link{}` entries), an "Open by Path" action,
   and a "Create New Project" action.
   Keyboard-first: search auto-focuses, arrow keys navigate, Enter activates,
   Escape closes.
@@ -24,7 +24,7 @@ defmodule EvoDashWeb.ProjectComponents do
   # ---------------------------------------------------------------------------
 
   @doc """
-  Filters `projects` by a search query, matching against the mount's display
+  Filters `projects` by a search query, matching against the link's display
   `name`, its OS `path` AND its VCT `point` (case-insensitive substring
   match). The VCT point is optional (`nil` for an unmapped entry).
   Returns the full list when the query is empty.
@@ -50,7 +50,7 @@ defmodule EvoDashWeb.ProjectComponents do
     end
   end
 
-  # The user-visible project identity: the mount's friendly display name,
+  # The user-visible project identity: the link's friendly display name,
   # falling back to the VCT point and then the OS path when name is nil/blank.
   defp display_name(project) do
     name = Map.get(project, :name)
@@ -83,7 +83,7 @@ defmodule EvoDashWeb.ProjectComponents do
   attr(:tauri_detected, :boolean, default: false)
   attr(:platform, :string, default: "linux")
   attr(:remote, :boolean, default: false)
-  # VCT WORKSPACE view maps (`%{workspace: mount, resolved: [mount], missing:
+  # VCT WORKSPACE view maps (`%{workspace: link, resolved: [link], missing:
   # [ref], nested: [ref]}`), the currently expanded workspace points, and the
   # ordered member refs already chosen in the New Workspace form.
   attr(:workspaces, :list, default: [])
@@ -338,18 +338,22 @@ defmodule EvoDashWeb.ProjectComponents do
         </p>
       <% end %>
 
-      <%!-- Workspaces — a pure GROUPING surface, rendered after the project
-           rows AND the action buttons so the existing keyboard index math
-           above is untouched. A workspace has `path: nil` and is NEVER
-           activatable: it is not a runnable project. --%>
+      <%!-- Workspaces — rendered after the project rows AND the action buttons
+           so the existing keyboard index math above is untouched. Each row has
+           its own OPEN action (a workspace point is an executable READ-ONLY
+           VIRTUAL NODE) next to its member toggle, but neither button is an
+           indexed palette item: the keyboard list still covers projects and
+           the three actions only. --%>
       <%= if @workspace_view != [] do %>
         <div class="border-t border-base-200 my-1"></div>
         <p class="text-2xs font-semibold uppercase tracking-wide text-base-content/60 px-2 py-1">
           {gettext("Workspaces")}
         </p>
         <p class="text-xs text-base-content/60 px-2 pb-1">
-          <%!-- zh_CN: 工作区只是把项目分组，本身不是可运行的项目，不能作为任务执行路径 --%>
-          {gettext("A workspace groups projects; it is not a runnable project.")}
+          <%!-- zh_CN: 工作区作为只读虚拟节点，可读全部成员项目，仅能修改本节点的 CONTEXT.md --%>
+          {gettext(
+            "A workspace runs as a read-only node: agents can read every member project, but only its CONTEXT.md context can change here."
+          )}
         </p>
         <%= for ws <- @workspace_view do %>
           <div
@@ -371,22 +375,39 @@ defmodule EvoDashWeb.ProjectComponents do
                   </div>
                 <% end %>
               </div>
-              <%!-- Toggle only: never opens/activates anything. --%>
-              <button
-                type="button"
-                phx-click="toggle_workspace"
-                phx-value-point={ws.point}
-                aria-expanded={to_string(ws.expanded?)}
-                class="btn btn-ghost btn-sm gap-1 shrink-0"
-              >
-                <span class="text-xs font-normal">
-                  {gettext("%{count} members", count: ws.count)}
-                </span>
-                <.icon
-                  name={if ws.expanded?, do: "hero-chevron-up", else: "hero-chevron-down"}
-                  class="size-3"
-                />
-              </button>
+              <div class="flex items-center gap-1 shrink-0">
+                <%!-- Toggle only: this button expands/collapses the member
+                     list and never opens or activates anything (the Open
+                     action below is the row's own navigation). --%>
+                <button
+                  type="button"
+                  phx-click="toggle_workspace"
+                  phx-value-point={ws.point}
+                  aria-expanded={to_string(ws.expanded?)}
+                  class="btn btn-ghost btn-sm gap-1 shrink-0"
+                >
+                  <span class="text-xs font-normal">
+                    {gettext("%{count} members", count: ws.count)}
+                  </span>
+                  <.icon
+                    name={if ws.expanded?, do: "hero-chevron-up", else: "hero-chevron-down"}
+                    class="size-3"
+                  />
+                </button>
+                <%!-- Open the workspace POINT as a read-only virtual node. A row
+                     without a point renders no action at all. zh_CN: Open
+                     workspace → 打开工作区 --%>
+                <%= if is_binary(ws.point) do %>
+                  <button
+                    type="button"
+                    phx-click="open_workspace"
+                    phx-value-point={ws.point}
+                    class="btn btn-ghost btn-sm shrink-0"
+                  >
+                    <span class="text-xs font-normal">{gettext("Open workspace")}</span>
+                  </button>
+                <% end %>
+              </div>
             </div>
 
             <%= if ws.expanded? do %>
@@ -679,7 +700,7 @@ defmodule EvoDashWeb.ProjectComponents do
           </div>
         <% end %>
 
-        <%!-- Member picker — one clickable row per project mount on this node. --%>
+        <%!-- Member picker — one clickable row per project link on this node. --%>
         <div class="max-h-48 overflow-y-auto rounded-lg border border-base-200">
           <%= if @projects == [] do %>
             <p class="text-xs text-base-content/60 px-2 py-3 text-center">
@@ -734,8 +755,8 @@ defmodule EvoDashWeb.ProjectComponents do
   #
   # A workspace entry reaching the palette is the view map built by
   # `EvoDashWeb.ProjectsLive.AsyncLoad.load_workspaces/3`
-  # (`%{workspace: mount, resolved: [mount], missing: [ref], nested: [ref]}`),
-  # but a bare `%EvoGit.VCT.Mount{}` (or a partially-built map) renders too.
+  # (`%{workspace: link, resolved: [link], missing: [ref], nested: [ref]}`),
+  # but a bare `%EvoGit.VCT.Link{}` (or a partially-built map) renders too.
   # Every field is treated as possibly nil.
   # ---------------------------------------------------------------------------
 
@@ -775,12 +796,12 @@ defmodule EvoDashWeb.ProjectComponents do
 
   defp workspace_member_row(_member), do: %{ref_key: nil, name: nil}
 
-  defp workspace_mount(%{workspace: %{} = mount}), do: mount
-  defp workspace_mount(%{} = entry), do: entry
-  defp workspace_mount(_entry), do: %{}
+  defp workspace_link(%{workspace: %{} = link}), do: link
+  defp workspace_link(%{} = entry), do: entry
+  defp workspace_link(_entry), do: %{}
 
   defp workspace_point(entry) do
-    case Map.get(workspace_mount(entry), :point) do
+    case Map.get(workspace_link(entry), :point) do
       point when is_binary(point) -> point
       _ -> nil
     end
@@ -788,8 +809,8 @@ defmodule EvoDashWeb.ProjectComponents do
 
   # Primary line: display name → point → point slug.
   defp workspace_name(entry) do
-    mount = workspace_mount(entry)
-    name = Map.get(mount, :name)
+    link = workspace_link(entry)
+    name = Map.get(link, :name)
 
     cond do
       is_binary(name) and String.trim(name) != "" -> name
@@ -799,7 +820,7 @@ defmodule EvoDashWeb.ProjectComponents do
   end
 
   defp workspace_description(entry) do
-    case Map.get(workspace_mount(entry), :description) do
+    case Map.get(workspace_link(entry), :description) do
       description when is_binary(description) ->
         if String.trim(description) == "", do: nil, else: description
 
@@ -943,11 +964,88 @@ defmodule EvoDashWeb.ProjectComponents do
   attr(:new_repo_base_sha, :string, default: "")
   attr(:editing_foreign_repo_id, :string, default: nil)
   attr(:foreign_repo_edit_form, :map, default: nil)
+  attr(:virtual_node?, :boolean, default: false)
+  attr(:point, :string, default: nil)
+  attr(:physical_path, :string, default: nil)
 
   def project_settings_tab(assigns) do
     ~H"""
-    <div class="space-y-4">
-      <.project_settings_body {assigns} />
+    <.project_link_identity point={@point} physical_path={@physical_path} />
+    <%= if @virtual_node? do %>
+      <.project_settings_virtual_node_note />
+    <% else %>
+      <div class="space-y-4">
+        <.project_settings_body {assigns} />
+      </div>
+    <% end %>
+    """
+  end
+
+  @doc """
+  Compact, read-only VCT identity for the active selection: its link point
+  (`vct:///…`, from the VCT registry — never computed here) and its physical
+  path (`<data_dir>/vct/<segments>`, resolved by the CORE through
+  `EvoDash.NodeContext.physical_path/2`).
+
+  Degrades to rendering NOTHING: no point means no row at all (an unlinked
+  project or an older remote node), and a failed/unavailable physical-path read
+  renders no physical-path row — never a placeholder or a stray label.
+  """
+  attr(:point, :string, default: nil)
+  attr(:physical_path, :string, default: nil)
+
+  def project_link_identity(assigns) do
+    ~H"""
+    <div
+      :if={is_binary(@point) and @point != ""}
+      id="project-link-identity"
+      class="space-y-1.5"
+    >
+      <div class="bg-base-200/40 rounded-lg p-2.5 border border-base-200">
+        <%!-- zh_CN: 链接点 = 该项目的 VCT 链接地址（vct:///…），规范的规范化位置名 --%>
+        <p class="text-2xs text-base-content/70 font-medium uppercase tracking-wide">
+          {gettext("Link point")}
+        </p>
+        <p data-project-link-point class="text-xs font-mono mt-0.5 truncate" title={@point}>
+          {@point}
+        </p>
+      </div>
+      <div
+        :if={is_binary(@physical_path) and @physical_path != ""}
+        class="bg-base-200/40 rounded-lg p-2.5 border border-base-200"
+      >
+        <%!-- zh_CN: 物理路径 = 链接点在磁盘上的实际位置（由核心解析，前端不拼接） --%>
+        <p class="text-2xs text-base-content/70 font-medium uppercase tracking-wide">
+          {gettext("Physical path")}
+        </p>
+        <p
+          data-project-physical-path
+          class="text-xs font-mono mt-0.5 truncate"
+          title={@physical_path}
+        >
+          {@physical_path}
+        </p>
+      </div>
+    </div>
+    """
+  end
+
+  # The one honest degrade for a virtual (`vct:///workspaces/<slug>`) node: it
+  # owns no repository, so no genesis.toml fields, foreign-repo editor or
+  # git/branch card apply — it only hosts context (CONTEXT.md).
+  attr(:class, :string, default: nil)
+
+  def project_settings_virtual_node_note(assigns) do
+    ~H"""
+    <div
+      id="project-settings-virtual-node"
+      role="status"
+      class={["text-sm text-base-content/70", @class]}
+    >
+      <%!-- zh_CN: 虚拟节点（vct:///workspaces/…）只承载上下文（CONTEXT.md），没有仓库。 --%>
+      {gettext(
+        "Project settings, foreign repositories and the branch/git card are not available for a virtual node: a vct:/// node owns no repository, it only hosts context (CONTEXT.md)."
+      )}
     </div>
     """
   end
@@ -1021,16 +1119,17 @@ defmodule EvoDashWeb.ProjectComponents do
 
     <!-- Foreign Repos -->
     <div class="border-t border-base-200 pt-3">
-      <h3 class="text-base font-semibold flex items-center gap-2 mb-2">
+      <h3 class="text-sm font-medium flex items-center gap-2 mb-1">
         <.icon name="hero-server-stack" class="size-4 text-secondary" /> {gettext(
           "Foreign Repositories"
         )}
-        <.tip text={
-          gettext(
-            "Foreign repos are additional codebases accessible to agents during task execution. Useful for referencing original code or related projects."
-          )
-        } />
       </h3>
+      <%!-- zh_CN: 旧机制（legacy）：外来仓库仍受支持，但已被 VCT 链接和工作区成员取代。 --%>
+      <p class="text-xs text-base-content/70 mb-2">
+        {gettext(
+          "Legacy: foreign repos are additional codebases accessible to agents during task execution, useful for referencing original code or related projects. Superseded by VCT links and workspace members, but still supported."
+        )}
+      </p>
 
       <%= if @foreign_repos == [] do %>
         <div class="border-2 border-dashed border-base-300 rounded-lg p-4 text-center text-base-content/60">

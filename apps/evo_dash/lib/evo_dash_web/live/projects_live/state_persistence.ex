@@ -19,7 +19,8 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
 
   @doc """
   Returns the task form's draft SCOPE TOKEN for the current project: its VCT
-  point (`vct:///projects/<name>`), else the raw absolute OS path, else nil.
+  point (`vct:///projects/<name>`), a workspace selection's own workspace point,
+  else the raw absolute OS path, else nil.
 
   This is the ONE computation behind both the `data-task-draft-scope` render
   attribute and the `scope_token` field of the `persist_state` /
@@ -30,19 +31,30 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   (`maybe_persist_state/1`): the URL/reconnect `"project"` param, else the
   active project path. The point lookup is PURE over already-loaded data — the
   active project's own point when it belongs to that path, else
-  `ProjectFlow.mount_point_for/2` over `@projects`, which arrives through the
+  `ProjectFlow.link_point_for/2` over `@projects`, which arrives through the
   page's async batch loader. No store/RPC read ever happens here, so the first
   frame may still carry the raw-path token; the JS hook migrates that path-keyed
   draft when the point lands (no server-side re-key needed).
+
+  A workspace selection yields its own point, so one draft per point is kept.
   """
   @spec draft_scope(map()) :: DraftScope.token() | nil
   def draft_scope(assigns) do
     path = draft_path(assigns)
 
-    case draft_point(assigns, path) do
-      nil -> DraftScope.project(path)
-      # A blank/invalid point degrades to the path token, never to nil.
-      point -> DraftScope.project(point) || DraftScope.project(path)
+    cond do
+      DraftScope.workspace_point?(assigns[:overview_workspace_point]) ->
+        assigns[:overview_workspace_point]
+
+      DraftScope.workspace_point?(path) ->
+        path
+
+      true ->
+        case draft_point(assigns, path) do
+          nil -> DraftScope.project(path)
+          # A blank/invalid point degrades to the path token, never to nil.
+          point -> DraftScope.project(point) || DraftScope.project(path)
+        end
     end
   end
 
@@ -51,7 +63,7 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   defp draft_point(assigns, path) do
     case assigns[:active_project] do
       %{path: ^path, point: point} when is_binary(point) -> point
-      _ -> ProjectFlow.mount_point_for(assigns[:projects] || [], path)
+      _ -> ProjectFlow.link_point_for(assigns[:projects] || [], path)
     end
   end
 

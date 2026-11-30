@@ -9,7 +9,15 @@ defmodule EvoDashWeb.AgentsLive.Loader do
   import Phoenix.LiveView, only: [connected?: 1]
 
   alias EvoDash.SafeCall
-  alias EvoDashWeb.AgentsLive.{AgentMerge, CommitGraphState, Inspector, LoadData, Scope}
+
+  alias EvoDashWeb.AgentsLive.{
+    AgentMerge,
+    CommitGraphState,
+    Inspector,
+    LoadData,
+    Scope,
+    VirtualNode
+  }
 
   def start_page_load(socket) do
     if connected?(socket) and Scope.available?(socket.assigns) do
@@ -160,8 +168,13 @@ defmodule EvoDashWeb.AgentsLive.Loader do
   defp apply_page(socket, {:ok, {:ok, %{agents: agents} = data}}) when is_list(agents) do
     socket =
       case Map.fetch(data, :task) do
-        {:ok, task} -> assign(socket, scoped_task: task, scoped_task_state: :ready)
-        :error -> socket
+        {:ok, task} ->
+          socket
+          |> assign(scoped_task: task, scoped_task_state: :ready)
+          |> assign_virtual_facts(task)
+
+        :error ->
+          socket
       end
 
     socket
@@ -180,6 +193,14 @@ defmodule EvoDashWeb.AgentsLive.Loader do
   defp apply_page(socket, {:ok, {:error, reason}}), do: fail_page(socket, reason)
   defp apply_page(socket, {:error, reason}), do: fail_page(socket, reason)
   defp apply_page(socket, _result), do: fail_page(socket, :invalid_load_result)
+
+  defp assign_virtual_facts(socket, task) do
+    %{virtual_node?: virtual?, vct_point: point, vct_root_commit: sha} = VirtualNode.facts(task)
+
+    socket
+    |> assign(virtual_node_task: virtual?, vct_point: point, vct_root_commit: sha)
+    |> then(&if virtual?, do: assign(&1, :left_view, :tree), else: &1)
+  end
 
   defp fail_page(socket, reason) do
     socket = assign(socket, agents_loading: false, agents_error: reason, scoped_page_load: nil)

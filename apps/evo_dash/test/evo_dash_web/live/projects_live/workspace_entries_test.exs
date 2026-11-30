@@ -8,9 +8,9 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
   `EvoGit.VCT.workspace_entries/1` — instead of a roster read plus one
   resolution call per workspace, while preserving the exact view shapes their
   components consume:
-    * Projects → `%{workspace: mount, resolved: [%{point:, name:, path:}],
+    * Projects → `%{workspace: link, resolved: [%{point:, name:, path:}],
       missing: [ref], nested: [ref]}`;
-    * Assistant → `%{workspace: mount, members: [%{point:, path:, name:}],
+    * Assistant → `%{workspace: link, members: [%{point:, path:, name:}],
       missing: [%{point:, path:}]}`.
 
   `async: true` — the `:evogit_vct_server` seam is PROCESS-LOCAL
@@ -23,7 +23,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
   alias EvoDash.NodeContext
   alias EvoDashWeb.HomeLive.Workspace
   alias EvoDashWeb.ProjectsLive.AsyncLoad
-  alias EvoGit.VCT.Mount
+  alias EvoGit.VCT.Link
 
   defmodule FakeVCT do
     @moduledoc """
@@ -60,7 +60,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
 
   describe "AsyncLoad.load_workspaces/3" do
     test "resolves the whole roster in ONE batched call" do
-      workspace = workspace_mount("ws-one", [stored_ref("vct:///projects/a", "/tmp/a")])
+      workspace = workspace_link("ws-one", [stored_ref("vct:///projects/a", "/tmp/a")])
       missing_ref = stored_ref("vct:///projects/gone", nil)
 
       entries = [
@@ -92,7 +92,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
 
     test "an entry without resolved members reports every stored ref as missing" do
       workspace =
-        workspace_mount("ws-degraded", [
+        workspace_link("ws-degraded", [
           stored_ref("vct:///projects/a", "/tmp/a"),
           stored_ref(nil, "/tmp/b")
         ])
@@ -107,7 +107,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
 
     test "a pending remote context never reads another node's workspaces" do
       use_fake_vct([
-        %{workspace: workspace_mount("ws-one", []), members: [], missing: [], nested: []}
+        %{workspace: workspace_link("ws-one", []), members: [], missing: [], nested: []}
       ])
 
       assert AsyncLoad.load_workspaces(false, "remote-target-id", node()) == []
@@ -118,7 +118,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
   describe "HomeLive.Workspace.list/2" do
     test "keeps stored member order and resolves from ONE batched call" do
       workspace =
-        workspace_mount("ws-two", [
+        workspace_link("ws-two", [
           stored_ref("vct:///projects/b", "/tmp/b"),
           stored_ref("vct:///projects/a", "/tmp/a"),
           stored_ref("vct:///projects/gone", nil)
@@ -169,8 +169,8 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
     name
   end
 
-  defp workspace_mount(name, members) do
-    %Mount{
+  defp workspace_link(name, members) do
+    %Link{
       point: "vct:///workspaces/#{name}",
       name: name,
       kind: "workspace",

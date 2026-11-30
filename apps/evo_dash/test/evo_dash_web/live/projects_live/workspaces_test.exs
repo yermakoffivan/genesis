@@ -4,15 +4,16 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
   palette's "Workspaces" section and the New Workspace form
   (`EvoDashWeb.ProjectComponents.palette_menu/1` + `palette_new_workspace/1`),
   the `workspaces` / `expanded_workspaces` / `new_workspace_members` assigns and
-  the `toggle_workspace`, `toggle_workspace_member` and `create_workspace`
-  events in `EvoDashWeb.ProjectsLive`, and the ASYNC
+  the `toggle_workspace`, `toggle_workspace_member`, `open_workspace` and
+  `create_workspace` events in `EvoDashWeb.ProjectsLive`, and the ASYNC
   `EvoDashWeb.ProjectsLive.AsyncLoad.load_workspaces/3` resolution.
 
-  A workspace is a pure GROUPING point (`path: nil`): it lists its members,
-  marks unresolvable refs as missing, and is never activatable as a project.
+  A workspace point (`path: nil`) runs as a READ-ONLY VIRTUAL NODE: it lists its
+  members, marks unresolvable refs as missing, and OPENS from the palette through
+  its own point (`?project=vct:///workspaces/<slug>`) — never through a member.
 
   `async: true` — nothing here mutates a BEAM-global another concurrently
-  running module asserts on. The VCT mount table IS run-wide shared, so every
+  running module asserts on. The VCT link table IS run-wide shared, so every
   project/workspace this file seeds carries a `System.unique_integer/1`
   basename/name plus an `on_exit` `EvoGit.VCT.forget/1`, and every assertion is
   scoped to THIS test's own unique points (row markup is extracted between row
@@ -82,7 +83,15 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       # The section header renders once workspaces exist, and the row carries
       # the name, the point and the description.
       assert html =~ "Workspaces"
-      assert html =~ "A workspace groups projects"
+
+      # The section line states the CURRENT contract: a workspace runs as a
+      # READ-ONLY virtual node (every member is readable, only its own
+      # CONTEXT.md may change) — NOT the retired "not a runnable project" copy.
+      assert html =~
+               "A workspace runs as a read-only node: agents can read every member project"
+
+      refute html =~ "A workspace groups projects"
+      refute html =~ "not a runnable project"
 
       row = workspace_row(html, workspace.point)
 
@@ -94,7 +103,12 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       assert row =~ "2 members"
       assert row =~ ~s(aria-expanded="false")
 
-      # Collapsed: no member rows for THIS workspace (a fresh mount expands
+      # The row's own OPEN action carries THIS workspace's point.
+      open = open_workspace_button(row)
+      assert open =~ ~s(phx-value-point="#{workspace.point}")
+      assert row =~ "Open workspace"
+
+      # Collapsed: no member rows for THIS workspace (a fresh link expands
       # nothing, so nothing else in the palette renders one either).
       refute row =~ "data-workspace-member"
 
@@ -193,14 +207,14 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
           expected_point in workspace_points(assigns[:workspaces])
       end)
 
-      [mount] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
-      on_exit(fn -> forget_quietly(mount.point) end)
+      [link] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
+      on_exit(fn -> forget_quietly(link.point) end)
 
       # The point derives from the name; the members are stored verbatim in
       # click order.
-      assert mount.name == name
-      assert mount.description == description
-      assert Enum.map(mount.members, & &1["point"]) == [beta.point, alpha.point]
+      assert link.name == name
+      assert link.description == description
+      assert Enum.map(link.members, & &1["point"]) == [beta.point, alpha.point]
 
       html = render(view)
 
@@ -299,13 +313,13 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       refute row =~ ~s(data-workspace-member="#{alpha.point}")
       refute row =~ ~s(data-workspace-member="#{beta.point}")
 
-      # The registry agrees: one mount for the point, newest values only.
-      [mount] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
-      assert mount.description == "second description"
-      assert Enum.map(mount.members, & &1["point"]) == [gamma.point]
+      # The registry agrees: one link for the point, newest values only.
+      [link] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
+      assert link.description == "second description"
+      assert Enum.map(link.members, & &1["point"]) == [gamma.point]
     end
 
-    test "project rows keep their actions while a workspace row offers none", %{
+    test "project rows keep their actions while a workspace row offers only its Open action", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
@@ -334,18 +348,118 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       assert html =~ ~s(phx-value-mode="new_project")
       assert html =~ ~s(phx-value-mode="new_workspace")
 
-      # ── a workspace is never a runnable project ────────────────────────
+      # ── a workspace row offers OPEN, never project-row actions ──────────
       ws_row = workspace_row(html, workspace.point)
       refute ws_row =~ "select_project"
       refute ws_row =~ "forget_project"
       refute ws_row =~ "phx-value-path"
 
-      # Expanding it only reveals members — still no activation affordance.
+      open = open_workspace_button(ws_row)
+      assert open =~ ~s(phx-click="open_workspace")
+      assert open =~ ~s(phx-value-point="#{workspace.point}")
+      assert ws_row =~ "Open workspace"
+      # The Open action is NOT an indexed palette item: the keyboard index math
+      # still covers projects + the three actions only.
+      refute open =~ "project-palette-item"
+
+      # Expanding it reveals members and keeps the same single Open action.
       expanded = render_click(view, "toggle_workspace", %{"point" => workspace.point})
       ws_row = workspace_row(expanded, workspace.point)
       assert ws_row =~ ~s(data-workspace-member="#{alpha.point}")
       refute ws_row =~ "select_project"
       refute ws_row =~ "forget_project"
+      assert ws_row =~ ~s(phx-click="open_workspace")
+      assert count_occurrences(ws_row, ~s(phx-click="open_workspace")) == 1
+    end
+
+    test "Open workspace navigates to the workspace NODE overview at its point", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      alpha = seed_project!(tmp_dir, unique("alpha"))
+      name = unique("ws-open")
+      workspace = seed_workspace!(name, [member_ref(alpha)], "open me")
+
+      {:ok, view, _html} = live(conn, ~p"/projects")
+      wait_for_projects(view, [alpha.path])
+      wait_for_workspaces(view, [workspace.point])
+
+      html = render_click(view, "open_project_palette", %{})
+      assert html =~ ~s(id="workspace-row-#{name}")
+
+      view
+      |> element(~s(#workspace-row-#{name} button[phx-click="open_workspace"]))
+      |> render_click()
+
+      # The URL names the workspace POINT (never a member, never an OS path).
+      assert %URI{path: "/projects", query: query} =
+               view |> assert_patch(@wait_budget_ms) |> URI.parse()
+
+      assert URI.decode_query(query) == %{"project" => workspace.point}
+
+      # `handle_params` activates the point as the read-only VIRTUAL NODE and
+      # closes the palette; the member roster arrives with the async load.
+      wait_for(view, fn ->
+        has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]") and
+          has_element?(
+            view,
+            ~s(#workbench-project-overview button[phx-click="overview_open_member"][phx-value-path="#{alpha.path}"])
+          )
+      end)
+
+      refute has_element?(view, "#project-omnibox")
+
+      current = assigns(view)
+      assert current[:active_project_path] == workspace.point
+
+      assert %{path: point, name: ^name, point: point, virtual_node?: true} =
+               current[:active_project]
+
+      assert has_element?(view, "[data-virtual-node-point]", workspace.point)
+    end
+
+    test "an open_workspace event for a point that is not loaded changes nothing", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      alpha = seed_project!(tmp_dir, unique("alpha"))
+      name = unique("ws-known")
+      workspace = seed_workspace!(name, [member_ref(alpha)], "loaded")
+
+      {:ok, view, _html} = live(conn, ~p"/projects")
+      wait_for_projects(view, [alpha.path])
+      wait_for_workspaces(view, [workspace.point])
+
+      html = render_click(view, "open_project_palette", %{})
+      assert html =~ ~s(id="workspace-row-#{name}")
+
+      # Whatever the page had selected before the click (the auto-loaded newest
+      # project, or nothing) must survive it untouched.
+      active_before = assigns(view)[:active_project_path]
+      assert active_before != workspace.point
+
+      unknown = "vct:///workspaces/#{unique("not-loaded")}"
+
+      # A point outside the LOADED workspace list (plus malformed shapes) is
+      # ignored: no navigation, no activation, no crash. `:sys.get_state/2`
+      # drains our send and `render/1` flushes any queued patch notification,
+      # so the negative probe is causal.
+      for point <- [unknown, "not-even-a-point", nil, 123] do
+        render_click(view, "open_workspace", %{"point" => point})
+        :sys.get_state(view.pid, @assigns_timeout_ms)
+        render(view)
+        refute_patched(view)
+      end
+
+      refute has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]")
+      refute has_element?(view, "[data-virtual-node-point]")
+      # The palette is still open on the project list.
+      assert has_element?(view, "#project-omnibox")
+
+      current = assigns(view)
+      assert current[:project_palette_open] == true
+      assert current[:active_project_path] == active_before
+      refute current[:active_project_path] == workspace.point
     end
   end
 
@@ -355,29 +469,29 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
 
   defp unique(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
 
-  # Mounts `path` under a per-test-unique name and forgets that point on exit —
-  # the mount table is store-backed and run-wide, so mounts outlive the test.
+  # Links `path` under a per-test-unique name and forgets that point on exit —
+  # the link table is store-backed and run-wide, so links outlive the test.
   defp seed_project!(tmp_dir, basename) do
     path = Path.join(tmp_dir, basename)
     File.mkdir_p!(path)
 
-    assert {:ok, mount} = VCT.mount(path, name: basename)
+    assert {:ok, link} = VCT.link(path, name: basename)
 
-    on_exit(fn -> forget_quietly(mount.point) end)
+    on_exit(fn -> forget_quietly(link.point) end)
 
-    mount
+    link
   end
 
   defp seed_workspace!(name, members, description) do
-    assert {:ok, mount} = VCT.create_workspace(name, members, description: description)
+    assert {:ok, link} = VCT.create_workspace(name, members, description: description)
 
-    on_exit(fn -> forget_quietly(mount.point) end)
+    on_exit(fn -> forget_quietly(link.point) end)
 
-    mount
+    link
   end
 
   # The stored member-ref shape the palette submits (`"point"` + this node's
-  # OS path for that mount).
+  # OS path for that link).
   defp member_ref(%{point: point, path: path}), do: %{"point" => point, "path" => path}
 
   defp forget_quietly(key) do
@@ -444,6 +558,30 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
     for %{workspace: %{point: point}} <- workspaces || [], is_binary(point), do: point
   end
 
+  # Rendered-outcome poll: the workspace member roster arrives through the async
+  # load, so the frame (not a named assign) is what settles.
+  defp wait_for(view, fun, timeout_ms \\ @wait_budget_ms) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    poll_rendered(view, fun, deadline)
+  end
+
+  defp poll_rendered(view, fun, deadline) do
+    cond do
+      fun.() ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk(
+          "wait_for timed out on the rendered page. Workspaces: " <>
+            inspect(workspace_points(assigns(view)[:workspaces]))
+        )
+
+      true ->
+        Process.sleep(2)
+        poll_rendered(view, fun, deadline)
+    end
+  end
+
   # ---------------------------------------------------------------------------
   # Scoped HTML extraction — assertions must never depend on (or be satisfied
   # by) a concurrently seeded workspace/project from another suite.
@@ -494,6 +632,15 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       binary_part(html, open, close - open + 1)
     else
       _ -> flunk("no palette member picker row found for #{inspect(point)}")
+    end
+  end
+
+  # The OPENING TAG of the palette row's Open action (the row's ONE activation
+  # affordance, which is NOT an indexed palette item).
+  defp open_workspace_button(row) do
+    case Regex.run(~r/<button[^>]*phx-click="open_workspace"[^>]*>/, row) do
+      [tag] -> tag
+      _ -> flunk("no Open workspace action found in the palette workspace row")
     end
   end
 

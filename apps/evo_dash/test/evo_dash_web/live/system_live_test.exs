@@ -414,8 +414,8 @@ defmodule EvoDashWeb.SystemLiveTest.Helpers do
 
   # A full Genesis Source status map as emitted by the
   # `EvoGit.SelfReflectiveSource.status/0` backend contract (see SourceCard).
-  # Overrides let tests vary individual keys. `point`/`mounted` are the
-  # OPTIONAL reserved-VCT-mount additions (an older backend omits them).
+  # Overrides let tests vary individual keys. `point`/`linked` are the
+  # OPTIONAL reserved-VCT-link additions (an older backend omits them).
   def source_status, do: source_status(%{})
 
   def source_status(overrides) do
@@ -432,14 +432,14 @@ defmodule EvoDashWeb.SystemLiveTest.Helpers do
         reference: nil,
         is_reference: false,
         point: "vct:///genesis-source",
-        mounted: true
+        linked: true
       },
       Map.new(overrides)
     )
   end
 
   # The status of a checkout that has never been cloned (no commit/branch/etc.) —
-  # and therefore not mounted in the VCT either.
+  # and therefore not linked in the VCT either.
   def not_cloned_status do
     source_status(%{
       exists: false,
@@ -447,7 +447,7 @@ defmodule EvoDashWeb.SystemLiveTest.Helpers do
       branch: nil,
       version: nil,
       remote_url: nil,
-      mounted: false
+      linked: false
     })
   end
 
@@ -1392,7 +1392,7 @@ defmodule EvoDashWeb.SystemLiveTest do
       refute html =~ ~s(id="clone-source")
       refute html =~ "in use"
       refute html =~ "An explicit override is in effect"
-      # The reserved VCT mount point row (backend-supplied `point`)
+      # The reserved VCT link point row (backend-supplied `point`)
       card = source_card(html)
       assert Floki.text(card) =~ "VCT"
       assert Floki.text(card) =~ "vct:///genesis-source"
@@ -1441,33 +1441,33 @@ defmodule EvoDashWeb.SystemLiveTest do
       assert Floki.text(source_card(render(view))) =~ "vct:///genesis-source"
     end
 
-    test "`mounted` never gates clone/update button visibility (`exists` does)", %{conn: conn} do
-      status = source_status(%{mounted: true})
+    test "`linked` never gates clone/update button visibility (`exists` does)", %{conn: conn} do
+      status = source_status(%{linked: true})
       Application.put_env(:evo_dash, :source_status_runner, fn _ -> status end)
 
       {:ok, view, _html} = live(conn, ~p"/system")
       await_checks_done(view)
       await_view_assign(view, :source_status, status)
 
-      # Cloned + mounted → Update only.
+      # Cloned + linked → Update only.
       card = source_card(render(view))
       assert Floki.find(card, ~s(button[id="update-source"])) != []
       assert Floki.find(card, ~s(button[id="clone-source"])) == []
 
-      # Existing but NOT mounted → Update is unchanged (mount state is
+      # Existing but NOT linked → Update is unchanged (link state is
       # informational, never a gate).
-      unmounted = source_status(%{mounted: false})
-      send(view.pid, {:source_status_loaded, 10_000, node(), unmounted})
-      await_view_assign(view, :source_status, unmounted)
+      unlinked = source_status(%{linked: false})
+      send(view.pid, {:source_status_loaded, 10_000, node(), unlinked})
+      await_view_assign(view, :source_status, unlinked)
 
       card = source_card(render(view))
       assert Floki.find(card, ~s(button[id="update-source"])) != []
       assert Floki.find(card, ~s(button[id="clone-source"])) == []
 
-      # Mounted but NOT cloned → Clone only.
-      mounted_absent = source_status(%{exists: false, commit: nil, version: nil, mounted: true})
-      send(view.pid, {:source_status_loaded, 10_001, node(), mounted_absent})
-      await_view_assign(view, :source_status, mounted_absent)
+      # Linked but NOT cloned → Clone only.
+      linked_absent = source_status(%{exists: false, commit: nil, version: nil, linked: true})
+      send(view.pid, {:source_status_loaded, 10_001, node(), linked_absent})
+      await_view_assign(view, :source_status, linked_absent)
 
       card = source_card(render(view))
       assert Floki.find(card, ~s(button[id="clone-source"])) != []

@@ -115,6 +115,14 @@ defmodule EvoDashWeb.ReviewLive do
         merge_status: nil,
         review_repos: [],
         active_repo_id: "primary",
+        # VCT virtual-node presentation facts (owned by LoadData): a task
+        # started on a `vct:///workspaces/<slug>` point has no branch/worktree/
+        # commit, so the page hides every merge/branch/commit affordance.
+        # Neutral defaults keep a legacy task on the ordinary path.
+        is_virtual_node: false,
+        vct_point: nil,
+        vct_commit_sha: nil,
+        vct_physical_path: nil,
         # DERIVED-ONCE assigns over @review_repos / @review_status
         # (`EvoDashWeb.ReviewLive.Aggregates`): recomputed by LoadData on a load
         # and by put_derived/1 on every later mutation, NEVER in the render.
@@ -355,7 +363,12 @@ defmodule EvoDashWeb.ReviewLive do
               outcome: nil,
               task_error: nil,
               has_report: false,
-              is_no_changes: false
+              is_no_changes: false,
+              # A failed load has no subject to describe as a virtual node.
+              is_virtual_node: false,
+              vct_point: nil,
+              vct_commit_sha: nil,
+              vct_physical_path: nil
             )
             # Back to the mount defaults: nothing on screen is derived from a
             # repo list any more (the error panel is what renders).

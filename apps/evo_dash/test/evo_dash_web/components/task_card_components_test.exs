@@ -1215,6 +1215,218 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
   # `.task-card-panel` class names plus `data-variant` / `data-selected`, so a
   # utility-built elevation (`shadow-sm`, `hover:shadow-md`, `bg-base-100`) or a
   # `@focused`-driven border branch must never come back.
+  # A VCT "virtual node" task (`vct:///workspaces/<slug>`) owns NO repository:
+  # no branch, no worktree, no task commit, `repos: %{}`. Its opts carry
+  # `virtual_node: true` + the canonical `vct_point`, its result may carry
+  # `vct: %{point, commit_sha}` (a commit in the VCT ROOT repo, never a task
+  # branch). The card shows those facts and hides every repository affordance
+  # it cannot honour; a legacy task renders byte-identically.
+  describe "task_card/1 — VCT virtual node" do
+    test "the COLLAPSED card adds the Virtual node + Read-only badges and the VCT point" do
+      html = render_action_card(virtual_task())
+      tree = parse(html)
+
+      badge_text = tree |> Floki.find(".badge") |> Floki.text()
+      assert badge_text =~ "Virtual node"
+      assert badge_text =~ "Read-only"
+
+      assert html =~ "VCT point"
+      assert html =~ "vct:///workspaces/alpha"
+      refute html =~ "no changes"
+      refute html =~ "primary:"
+    end
+
+    test "the physical OS path renders only when the page hands it in (mono, full value in title)" do
+      task = virtual_task()
+
+      without = render_action_card(task)
+      refute without =~ "/vct/workspaces/alpha"
+
+      html =
+        render_action_card(
+          task,
+          virtual_node_path: "/home/u/.local/share/genesis/vct/workspaces/alpha"
+        )
+
+      assert html =~ "Path"
+      assert html =~ "/home/u/.local/share/genesis/vct/workspaces/alpha"
+
+      assert html =~
+               ~s(title="/home/u/.local/share/genesis/vct/workspaces/alpha")
+
+      # A blank path renders nothing extra (attr default / empty binary).
+      refute render_action_card(task, virtual_node_path: "") =~ "Path"
+    end
+
+    test "no branch, commit or repo indicator ever renders for a virtual node" do
+      task =
+        virtual_task(%{
+          commit_sha: "deadbeef",
+          branch_name: "genesis/agent_1",
+          opts: [
+            prompt: "virtual node objective",
+            mode: "simple",
+            virtual_node: true,
+            vct_point: "vct:///workspaces/alpha",
+            foreign_repos: [%{id: "legacy-api", root: "/tmp/legacy", writable: true}]
+          ]
+        })
+
+      html = render_action_card(task)
+
+      refute html =~ "legacy-api:"
+      refute html =~ "deadbeef"
+      refute html =~ "genesis/agent_1"
+      refute html =~ "no changes"
+
+      # The collapsed multi-repo indicator is suppressed at the source too.
+      assert TaskCardComponents.task_repos(task, nil) == nil
+    end
+
+    test "Pause is never offered for a virtual node (the core refuses it); Cancel and Force kill stay" do
+      running = virtual_task(%{status: :running}) |> render_action_card() |> parse()
+
+      assert Floki.find(running, "button[phx-click='open_pause_modal']") == []
+      assert [_] = Floki.find(running, "button[phx-click='open_cancel_modal']")
+      assert [_] = Floki.find(running, "ul.menu button[phx-click='open_force_kill_modal']")
+
+      # Resume is untouched (a pause can never exist, but the control keeps its
+      # status-only contract).
+      paused = virtual_task(%{status: :paused}) |> render_action_card() |> parse()
+      assert [_] = Floki.find(paused, "button[phx-click='resume_task']")
+      assert Floki.find(paused, "button[phx-click='open_pause_modal']") == []
+
+      # The same running status still offers Pause for an ordinary task.
+      ordinary = render_action_card(%{id: "t_oneshot", status: :running}) |> parse()
+      assert [_] = Floki.find(ordinary, "button[phx-click='open_pause_modal']")
+    end
+
+    test "the EXPANDED card renders the VCT panel with the point, path and LABELLED root commit" do
+      html =
+        render_component(&TaskCardComponents.task_card/1,
+          task: virtual_task(),
+          show_details: true,
+          virtual_node_path: "/vct/workspaces/alpha",
+          detail: %{
+            state: :ok,
+            task: %{
+              result:
+                {:ok,
+                 %{
+                   result: "read the linked projects",
+                   commit_sha: "deadbeef",
+                   branch_name: "genesis/agent_1",
+                   tag: nil,
+                   pr_url: "https://example.com/pr/1",
+                   repos: %{},
+                   vct: %{
+                     "point" => "vct:///workspaces/alpha",
+                     "commit_sha" => "abcdef1234567890"
+                   }
+                 }}
+            }
+          }
+        )
+
+      tree = parse(html)
+
+      # The compact VCT panel is a task-card panel and carries the facts.
+      refute Floki.find(tree, ".task-card-panel") == []
+      assert html =~ "VCT virtual node"
+      assert html =~ "Read-only"
+      assert html =~ "VCT point"
+      assert html =~ "vct:///workspaces/alpha"
+      assert html =~ "Path"
+      assert html =~ "/vct/workspaces/alpha"
+
+      # The root commit is LABELLED (short sha, full value in title) — never a
+      # plain task commit.
+      assert html =~ "VCT root commit"
+      assert html =~ "abcdef12"
+      assert html =~ ~s(title="abcdef1234567890")
+
+      # No repository affordance leaks through the Agent Message renderer.
+      refute html =~ "genesis/agent_1"
+      refute html =~ "deadbeef"
+      refute html =~ "View PR"
+      refute html =~ "Repositories"
+      refute html =~ "No Changes"
+    end
+
+    test "ResultRender is VCT-aware — labelled VCT root commit, no branch/PR/repo badges" do
+      html =
+        TaskCardComponents.render_result(
+          {:ok,
+           %{
+             result: "done",
+             commit_sha: "deadbeef",
+             branch_name: "genesis/agent_1",
+             pr_url: "https://example.com/pr/1",
+             repos: %{"primary" => %{commit_sha: "deadbeef", branch_name: "genesis/agent_1"}},
+             vct: %{"point" => "vct:///workspaces/alpha", "commit_sha" => "abcdef1234567890"}
+           }}
+        )
+        |> rendered_to_string()
+
+      assert html =~ "done"
+      assert html =~ "VCT point"
+      assert html =~ "vct:///workspaces/alpha"
+      assert html =~ "VCT root commit"
+      assert html =~ "abcdef12"
+
+      refute html =~ "View PR"
+      refute html =~ "genesis/agent_1"
+      refute html =~ "deadbeef"
+      refute html =~ "primary:"
+      refute html =~ "Repositories"
+    end
+
+    test "a legacy result keeps the historical renderer byte-for-byte" do
+      html =
+        TaskCardComponents.render_result(
+          {:ok, %{result: "done", commit_sha: "aaaa1111", branch_name: "genesis/agent_1"}}
+        )
+        |> rendered_to_string()
+
+      assert html =~ "genesis/agent_1"
+      assert html =~ "aaaa1111"
+      refute html =~ "VCT root commit"
+      refute html =~ "VCT point"
+
+      # No Changes still renders its historical warning box.
+      no_changes =
+        TaskCardComponents.render_result({:ok, %{result: "idle", no_changes: true}})
+        |> rendered_to_string()
+
+      assert no_changes =~ "No Changes"
+      refute no_changes =~ "VCT"
+    end
+
+    test "task_repos/2 keeps the ordinary multi-repo indicator for a non-virtual task" do
+      ordinary =
+        review_task(%{
+          opts: [
+            prompt: "multi repo task",
+            mode: "simple",
+            foreign_repos: [%{id: "legacy-api", root: "/tmp/legacy"}]
+          ]
+        })
+
+      assert [%{id: "primary"} | rest] = TaskCardComponents.task_repos(ordinary, nil)
+      assert Enum.map(rest, & &1.id) == ["legacy-api"]
+    end
+
+    test "a legacy task renders unchanged — no VCT vocabulary at all" do
+      html = render_action_card(%{id: "t_legacy", status: :completed})
+
+      refute html =~ "Virtual node"
+      refute html =~ "Read-only"
+      refute html =~ "VCT point"
+      refute html =~ "VCT root commit"
+      assert html =~ "Started"
+    end
+  end
+
   describe "task_card/1 — surface chrome" do
     test "the root keeps the layout classes and carries flat/unselected data attributes" do
       root =
@@ -1487,6 +1699,29 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
 
   defp class_list(node) do
     node |> Floki.attribute("class") |> Enum.join(" ") |> String.split()
+  end
+
+  # A VCT workspace-point (VIRTUAL NODE) task in the summary-map shape: opts
+  # carry `virtual_node: true` + the canonical `vct_point`, and it owns no
+  # branch/worktree/commit.
+  defp virtual_task(overrides \\ %{}) do
+    summary_map(
+      Map.merge(
+        %{
+          id: "t_virtual",
+          status: :completed,
+          branch_name: nil,
+          commit_sha: nil,
+          opts: [
+            prompt: "virtual node objective",
+            mode: "simple",
+            virtual_node: true,
+            vct_point: "vct:///workspaces/alpha"
+          ]
+        },
+        Map.new(overrides)
+      )
+    )
   end
 
   # The 16-key summary projection shape (Store summary decode): no `result`

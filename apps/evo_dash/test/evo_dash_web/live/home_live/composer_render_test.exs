@@ -96,6 +96,45 @@ defmodule EvoDashWeb.HomeLive.ComposerRenderTest do
     assert LazyHTML.text(html) =~ "Add from Genesis server path"
   end
 
+  test "a workspace selection reads as a read-only virtual node, not a member repository" do
+    point = "vct:///workspaces/group"
+
+    workspace = %{
+      kind: :workspace,
+      point: point,
+      path: point,
+      name: "group",
+      members: [%{point: "vct:///projects/member", path: "/tmp/member", name: "member"}],
+      missing: []
+    }
+
+    html = render_composer(%{workspace: workspace, workspace_open: true})
+
+    # The trigger's title is the workspace POINT — the executable identity.
+    assert Enum.count(LazyHTML.query(html, "#workspace-toggle[title='#{point}']")) == 1
+    assert LazyHTML.text(LazyHTML.query(html, "#workspace-toggle")) =~ "group"
+
+    # The current block labels the workspace itself and shows its point.
+    assert LazyHTML.text(LazyHTML.query(html, "#workspace-current")) =~ "Workspace group"
+    assert LazyHTML.text(LazyHTML.query(html, "#workspace-current-path")) =~ point
+
+    # …and explains the READ-ONLY contract in terms of CONTEXT.md, never as a
+    # chat running inside a member repository.
+    readonly = LazyHTML.text(LazyHTML.query(html, "#workspace-current-readonly"))
+    assert readonly =~ "Read-only"
+    assert readonly =~ "CONTEXT.md"
+    refute readonly =~ "/tmp/member"
+
+    # A project selection carries no read-only explanation at all.
+    project = %{kind: :project, point: nil, path: "/tmp/project", name: "project", missing: []}
+
+    project_html = render_composer(%{workspace: project, workspace_open: true})
+    assert Enum.count(LazyHTML.query(project_html, "#workspace-current-readonly")) == 0
+
+    assert LazyHTML.text(LazyHTML.query(project_html, "#workspace-current-path")) =~
+             "/tmp/project"
+  end
+
   test "project menu closes on Escape and click-away and restores focus" do
     html = render_composer(%{workspace_open: true, workspace_error: "Directory unavailable"})
     [panel] = LazyHTML.query(html, "#workspace-panel[role=dialog]") |> Enum.to_list()

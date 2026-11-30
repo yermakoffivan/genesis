@@ -423,7 +423,7 @@ defmodule EvoDashWeb.ProjectWindow do
     socket
     |> assign(busy: true, error: nil, name: name)
     |> start_async(:project, fn ->
-      ProjectDirectories.mount(target, node_id(location), mode, path, name)
+      ProjectDirectories.link(target, node_id(location), mode, path, name)
     end)
   end
 
@@ -439,6 +439,6 @@ defmodule EvoDashWeb.ProjectWindow do
     do: gettext("A directory with this name already exists. Open it as an existing project.")
 
   defp error_label(:eacces), do: gettext("Permission denied for this directory.")
-  defp error_label(:mount_failed), do: gettext("Could not add project. Try again.")
+  defp error_label(:link_failed), do: gettext("Could not add project. Try again.")
   defp error_label(_), do: gettext("Could not read this directory on the selected server.")
 end

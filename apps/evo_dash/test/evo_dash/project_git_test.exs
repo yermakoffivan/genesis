@@ -14,8 +14,8 @@ defmodule EvoDash.ProjectGitTest do
     File.write!(Path.join(root, "notes.txt"), "main version\n")
     git!(root, ~w(add notes.txt))
     git!(root, ["commit", "-m", "Initial version"])
-    {:ok, mount} = VCT.mount(root)
-    on_exit(fn -> VCT.forget(mount.point) end)
+    {:ok, link} = VCT.link(root)
+    on_exit(fn -> VCT.forget(link.point) end)
     %{root: root}
   end
 
@@ -110,13 +110,13 @@ defmodule EvoDash.ProjectGitTest do
     assert File.read!(Path.join(root, "notes.txt")) == "working copy change\n"
   end
 
-  test "Git inspection requires an explicitly mounted worktree root", %{root: root} do
+  test "Git inspection requires an explicitly linked worktree root", %{root: root} do
     child = Path.join(root, "nested")
     File.mkdir!(child)
     assert {:error, :project_unavailable} = ProjectGit.snapshot(node(), child)
 
-    {:ok, mount} = VCT.mount(child)
-    on_exit(fn -> VCT.forget(mount.point) end)
+    {:ok, link} = VCT.link(child)
+    on_exit(fn -> VCT.forget(link.point) end)
     assert {:error, :not_a_repository} = ProjectGit.snapshot(node(), child)
     assert {:error, :not_a_repository} = ProjectGit.head(node(), child)
     assert {:ok, %{root: ^root}} = ProjectGit.snapshot(node(), root)

@@ -46,6 +46,23 @@ defmodule EvoDashWeb.HomeLive.SessionActionsTest do
   # A LEGACY project selection: an old persisted map with no `:kind`/`:point`.
   defp project_ref, do: %{path: "/tmp/project", node: node(), node_id: nil, name: "project"}
 
+  # An OLD persisted WORKSPACE selection: the workspace point in `:point`, but a
+  # MEMBER's OS path in `:path` (the pre-virtual-node shape).
+  defp workspace_ref do
+    member_point = "vct:///projects/member-#{System.unique_integer([:positive])}"
+
+    %{
+      kind: :workspace,
+      point: "vct:///workspaces/group-#{System.unique_integer([:positive])}",
+      path: "/tmp/member",
+      name: "group",
+      node: node(),
+      node_id: nil,
+      members: [%{point: member_point, path: "/tmp/member", name: "member"}],
+      missing: []
+    }
+  end
+
   defp summary(overrides) do
     Map.merge(
       %{agent_module: @agent_module, parent_id: nil, status: :running},
@@ -78,6 +95,33 @@ defmodule EvoDashWeb.HomeLive.SessionActionsTest do
              SessionActions.send_message(node(), 7, "clear", [], :queue, assistant_workspace: nil)
 
     assert_receive {:workspace_send, ^target, 7, "clear", :queue, nil}
+  end
+
+  test "a workspace selection reaches the core as its point execution path" do
+    test_pid = self()
+    # The boundary NORMALIZES the selection, so a workspace arrives with
+    # `path == point` — the read-only virtual node it executes as.
+    workspace = Workspace.normalize(workspace_ref())
+
+    assert workspace.kind == :workspace
+    assert workspace.path == workspace.point
+    refute workspace.path == "/tmp/member"
+
+    seam(:home_session_workspace_send_runner, fn target, id, message, policy, selected ->
+      send(test_pid, {:workspace_send, target, id, message, policy, selected})
+      :ok
+    end)
+
+    assert :ok =
+             SessionActions.send_message(node(), 7, "read this workspace", [], :queue,
+               assistant_workspace: workspace
+             )
+
+    assert_receive {:workspace_send, target, 7, "read this workspace", :queue, selected}
+    assert target == node()
+    assert selected == workspace
+    assert selected.path == workspace.point
+    assert selected.members |> hd() |> Map.fetch!(:path) == "/tmp/member"
   end
 
   test "atomic send preserves session terminal semantics while workspace conflicts remain retryable" do
@@ -197,6 +241,27 @@ defmodule EvoDashWeb.HomeLive.SessionActionsTest do
 
       assert SessionActions.session_opts("hi", assistant_workspace: nil)[:assistant_workspace] ==
                nil
+    end
+
+    test "normalizes a WORKSPACE selection to its point execution path" do
+      workspace = Workspace.normalize(workspace_ref())
+
+      opts = SessionActions.session_opts("hi", assistant_workspace: workspace)
+
+      # The virtual node's point is the execution/admission value; members are
+      # display-only and never become the execution path.
+      assert opts[:assistant_workspace].kind == :workspace
+      assert opts[:assistant_workspace].point == workspace.point
+      assert opts[:assistant_workspace].path == workspace.point
+      assert opts[:assistant_workspace].members |> hd() |> Map.fetch!(:path) == "/tmp/member"
+
+      # An OLD persisted map (member path in `:path`) is migrated on the way to
+      # the core instead of handing it a member's execution path.
+      legacy_opts = SessionActions.session_opts("hi", assistant_workspace: workspace_ref())
+
+      assert legacy_opts[:assistant_workspace].kind == :workspace
+      assert legacy_opts[:assistant_workspace].path == legacy_opts[:assistant_workspace].point
+      refute legacy_opts[:assistant_workspace].path == "/tmp/member"
     end
 
     test "a non-binary text becomes an empty objective, and junk opts are ignored" do

@@ -25,6 +25,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
 
   alias EvoDash.NodeContext
   alias EvoDash.SafeCall
+  alias EvoDashWeb.DraftScope
   alias EvoDashWeb.GitHubComponents
   alias EvoDashWeb.LiveHooks.NodeAware
   alias EvoDashWeb.ProjectsLive.LaunchOptions
@@ -38,6 +39,9 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
   @doc """
   Kicks off async upstream detection for an active existing repo on a usable
   node. The result arrives as `{:github_status_result, path, node, result}`.
+
+  A VCT point (`vct:///…`) names a location, not a checkout, so it never
+  reaches the `gh` seam.
   """
   def maybe_check(socket) do
     %{
@@ -48,7 +52,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
     } = socket.assigns
 
     if connected?(socket) and usable_node?(socket) and is_binary(path) and
-         mode != "genesis_new" and is_nil(status) do
+         not DraftScope.point?(path) and mode != "genesis_new" and is_nil(status) do
       runner = EvoDash.Seam.get(:github_runner) || (&NodeContext.github_upstream/2)
 
       socket
@@ -56,6 +60,24 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
       |> dispatch(:github_status_request, {:github_status_result, path, current_node}, fn ->
         runner.(current_node, path)
       end)
+    else
+      socket
+    end
+  end
+
+  @doc """
+  Clears the GitHub issue state when the active project path CHANGED (a
+  same-path re-activation keeps the resolved status/modal). The async detection
+  re-runs through `maybe_check/1` after the reset.
+  """
+  @spec maybe_reset(Phoenix.LiveView.Socket.t(), boolean()) :: Phoenix.LiveView.Socket.t()
+  def maybe_reset(socket, project_changed?) do
+    if project_changed? do
+      socket
+      |> assign(:github_status, nil)
+      |> assign(:github_modal_open, false)
+      |> assign(:github_issues, idle_issues())
+      |> assign(:github_fixing, nil)
     else
       socket
     end

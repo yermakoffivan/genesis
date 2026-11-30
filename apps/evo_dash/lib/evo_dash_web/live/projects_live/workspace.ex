@@ -2,9 +2,10 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   @moduledoc """
   Pure VCT-workspace helpers for the `EvoDashWeb.ProjectsLive` command palette.
 
-  A workspace is a pure GROUPING point (`path: nil`): it is never activated,
-  never becomes a task path and never reaches path suggestions or the persisted
-  form state. Only its name/members/description are managed here — the page
+  A workspace is a point (`path: nil`) executed as a READ-ONLY VIRTUAL NODE:
+  its OWN point is the execution/admission path (the core rewrites it to the
+  workspace's physical directory) and no member is ever substituted. These
+  helpers only manage the palette's name/members/description state — the page
   keeps the palette assigns and the event wiring.
   """
   use Gettext, backend: EvoDashWeb.Gettext
@@ -12,8 +13,8 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   @doc """
   Builds the ordered member refs submitted with a new workspace.
 
-  Every chosen POINT resolves to the currently loaded project mount, so the
-  stored ref carries that mount's OS path as this node knows it. A project that
+  Every chosen POINT resolves to the currently loaded project link, so the
+  stored ref carries that link's OS path as this node knows it. A project that
   vanished from the registry since it was picked is skipped instead of being
   stored as a dangling ref.
   """
@@ -83,6 +84,12 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
 
   def error_message(:vct_unavailable),
     do: gettext("The workspace registry is unavailable. Please try again.")
+
+  def error_message(:vct_link_unresolvable),
+    do:
+      gettext(
+        "This workspace no longer resolves — relink it, or open one of its member projects."
+      )
 
   def error_message(reason),
     do: gettext("Could not save the workspace: %{reason}", reason: ref_text(reason))

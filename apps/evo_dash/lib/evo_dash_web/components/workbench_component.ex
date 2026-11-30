@@ -384,9 +384,10 @@ defmodule EvoDashWeb.WorkbenchComponent do
               class={["workbench-row workbench-project-link", active && "is-current"]}
               aria-current={active && "page"}
               phx-mounted={JS.ignore_attributes(["class", "aria-current"])}
-              title={project.path}
+              title={project_title(project)}
               data-workbench-project={project.path}
               data-workbench-project-name={project.name}
+              data-workbench-project-point={Map.get(project, :point)}
               data-workbench-node={host.id || ""}
             >
               <.icon name="hero-folder" class="size-4 shrink-0 text-base-content/50" />
@@ -454,6 +455,7 @@ defmodule EvoDashWeb.WorkbenchComponent do
               <option
                 :for={option <- @filter_options}
                 value={option.path}
+                title={Map.get(option, :point)}
                 selected={option.path == @history_project}
               >
                 {option.name}
@@ -824,18 +826,27 @@ defmodule EvoDashWeb.WorkbenchComponent do
     ensure_project_option(options, project)
   end
 
-  defp project_option(%EvoGit.VCT.Mount{path: path, name: name}) when is_binary(path) do
-    [%{path: path, name: option_name(name, path)}]
+  # The VCT link point rides along from the `%EvoGit.VCT.Link{}` itself (no
+  # I/O): the filter option shows it as the tooltip while its `value` stays the
+  # OS path the history query filters by.
+  defp project_option(%EvoGit.VCT.Link{path: path, name: name} = link) when is_binary(path) do
+    [%{path: path, name: option_name(name, path), point: Map.get(link, :point)}]
   end
 
   defp project_option(%{path: path} = entry) when is_binary(path) do
-    [%{path: path, name: option_name(Map.get(entry, :name), path)}]
+    [%{path: path, name: option_name(Map.get(entry, :name), path), point: Map.get(entry, :point)}]
   end
 
   defp project_option(_entry), do: []
 
   defp option_name(name, _path) when is_binary(name) and name != "", do: name
   defp option_name(_name, path), do: Path.basename(path)
+
+  # The VCT link point is the canonical identity when the registry carries one;
+  # an unlinked project falls back to its OS path (never a computed point).
+  defp project_title(project) when is_map(project) do
+    Map.get(project, :point) || Map.get(project, "point") || Map.get(project, :path)
+  end
 
   defp ensure_project_option(options, project) when is_binary(project) do
     if Enum.any?(options, &(&1.path == project)) do
@@ -888,20 +899,28 @@ defmodule EvoDashWeb.WorkbenchComponent do
 
   defp recency_key({_host, _project, _at}), do: {1, 0}
 
-  defp project_entry(%EvoGit.VCT.Mount{path: path, name: name, last_opened_at: at})
+  defp project_entry(%EvoGit.VCT.Link{path: path, name: name, last_opened_at: at} = link)
        when is_binary(path) do
-    %{project: %{path: path, name: option_name(name, path)}, last_opened_at: at}
+    %{
+      project: %{path: path, name: option_name(name, path), point: Map.get(link, :point)},
+      last_opened_at: at
+    }
   end
 
   defp project_entry(%{path: path} = entry) when is_binary(path) do
     %{
-      project: %{path: path, name: option_name(Map.get(entry, :name), path)},
+      project: %{
+        path: path,
+        name: option_name(Map.get(entry, :name), path),
+        point: Map.get(entry, :point)
+      },
       last_opened_at: Map.get(entry, :last_opened_at)
     }
   end
 
-  # A workspace has no OS path (`path: nil`) — it is a grouping point, never a
-  # project shortcut.
+  # A workspace point is a VIRTUAL NODE that owns no repository of its own
+  # (`path: nil`) — it executes through its point, never as a checkout, so it is
+  # not a project shortcut/recents row.
   defp project_entry(_entry), do: nil
 
   defp ensure_current_project(entries, _hosts, project, _node_id) when not is_binary(project),

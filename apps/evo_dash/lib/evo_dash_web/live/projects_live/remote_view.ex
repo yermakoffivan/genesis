@@ -2,6 +2,18 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   @moduledoc """
   Task configuration shared by local and remote projects, and connection states
   for remote projects.
+
+  The configuration panel is split in two, and a VIRTUAL NODE only changes the
+  second half:
+
+    * Task Options (archive, persist agent state, Starting Node for the evolve
+      mode, build system) are per-RUN choices, so they render for every target —
+      a `vct:///workspaces/<slug>` virtual node included.
+    * The Project Settings disclosure body is repository-bound: for a virtual
+      node it is replaced by the single honest
+      `project_settings_virtual_node_note/1`, because a `vct:` point owns no
+      repository. No `genesis.toml` field, foreign-repository editor, path
+      picker, or File/git/RPC read is rendered against the point string.
   """
 
   use EvoDashWeb, :html
@@ -32,9 +44,28 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   attr(:editing_foreign_repo_id, :string, default: nil)
   attr(:foreign_repo_edit_form, :map, default: nil)
   attr(:remote, :boolean, default: false)
+  attr(:point, :string, default: nil, doc: "The selection's VCT link point, when known.")
+
+  attr(:physical_path, :string,
+    default: nil,
+    doc: "The core-resolved physical path of the link point; nil until it lands."
+  )
+
   attr(:inline, :boolean, default: false, doc: "Use the surrounding composer's section spacing.")
 
-  @doc "Renders visible Task Options and a collapsed Project Settings disclosure."
+  attr(:virtual_node?, :boolean,
+    default: false,
+    doc:
+      "A `vct:///workspaces/<slug>` target owns no repository, so the Project Settings body degrades to `project_settings_virtual_node_note/1`; Task Options still render."
+  )
+
+  @doc """
+  Renders visible Task Options and a collapsed Project Settings disclosure.
+
+  Task Options always render. The disclosure's BODY is `project_settings_tab/1`
+  for a repository-backed target and the virtual-node note for a
+  `vct:///workspaces/<slug>` point.
+  """
   def task_configuration(assigns) do
     ~H"""
     <EvoDashWeb.TaskFormComponents.task_options_tab
@@ -59,26 +90,36 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
         <.icon name="hero-chevron-right" class="size-4 shrink-0 group-open:rotate-90" />
         {gettext("Project Settings")}
       </summary>
-      <div class="pb-4">
-        <EvoDashWeb.ProjectComponents.project_settings_tab
-          active_project={@active_project_path}
-          project_config={@project_config}
-          worktree_script={@worktree_script}
-          commands={@commands}
-          foreign_repos={@foreign_repos}
-          foreign_repo_path_suggestions={@foreign_repo_path_suggestions}
-          show_add_foreign_repo={@show_add_foreign_repo_form}
-          new_repo_id={@new_repo_id}
-          new_repo_path={@new_repo_path}
-          new_repo_description={@new_repo_description}
-          new_repo_base_sha={@new_repo_base_sha}
-          editing_foreign_repo_id={@editing_foreign_repo_id}
-          foreign_repo_edit_form={@foreign_repo_edit_form}
-          tauri_detected={@tauri_detected}
-          platform={@platform}
-          remote={@remote}
+      <%= if @virtual_node? do %>
+        <EvoDashWeb.ProjectComponents.project_link_identity
+          point={@point}
+          physical_path={@physical_path}
         />
-      </div>
+        <EvoDashWeb.ProjectComponents.project_settings_virtual_node_note class="pb-4" />
+      <% else %>
+        <div class="pb-4">
+          <EvoDashWeb.ProjectComponents.project_settings_tab
+            active_project={@active_project_path}
+            point={@point}
+            physical_path={@physical_path}
+            project_config={@project_config}
+            worktree_script={@worktree_script}
+            commands={@commands}
+            foreign_repos={@foreign_repos}
+            foreign_repo_path_suggestions={@foreign_repo_path_suggestions}
+            show_add_foreign_repo={@show_add_foreign_repo_form}
+            new_repo_id={@new_repo_id}
+            new_repo_path={@new_repo_path}
+            new_repo_description={@new_repo_description}
+            new_repo_base_sha={@new_repo_base_sha}
+            editing_foreign_repo_id={@editing_foreign_repo_id}
+            foreign_repo_edit_form={@foreign_repo_edit_form}
+            tauri_detected={@tauri_detected}
+            platform={@platform}
+            remote={@remote}
+          />
+        </div>
+      <% end %>
     </details>
     """
   end

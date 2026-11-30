@@ -4149,4 +4149,149 @@ defmodule EvoDashWeb.TasksLiveTest do
     |> Floki.find("h4")
     |> Enum.map(fn el -> Floki.text(el) |> String.trim() end)
   end
+
+  # VCT VIRTUAL-NODE tasks: started on a workspace point
+  # (`vct:///workspaces/<slug>`), they own no git repository — no branch, no
+  # worktree, no repos — so the card shows the point's PHYSICAL OS path (resolved
+  # off-process by `EvoDashWeb.TasksLive.VirtualNodePaths`) and the page REFUSES
+  # pause without any core call.
+  describe "VCT virtual-node tasks" do
+    test "opening the pause modal on a virtual-node task is refused on the page", %{conn: conn} do
+      id =
+        insert_fixture!(
+          status: :running,
+          finished_at: nil,
+          opts: [
+            prompt: "workspace node",
+            virtual_node: true,
+            vct_point: "vct:///workspaces/demo"
+          ]
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      flush_tasks_load(view)
+
+      html = render_click(view, "open_pause_modal", %{"task_id" => id})
+
+      # The refusal flash, and NO pause confirmation modal.
+      assert html =~ "This task runs on a VCT virtual node"
+      refute html =~ "Pause task?"
+
+      assigns = :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns
+      assert assigns.confirm_pause_task_id == nil
+      assert assigns.action_busy == %{}
+
+      # No core call happened: the task is untouched.
+      assert EvoGit.Store.get_task(EvoGit.Store, id).status == :running
+
+      flush_tasks_load(view)
+    end
+
+    test "confirming a pause for a virtual-node task never reaches the core", %{conn: conn} do
+      id =
+        insert_fixture!(
+          status: :running,
+          finished_at: nil,
+          opts: [
+            prompt: "workspace node",
+            virtual_node: true,
+            vct_point: "vct:///workspaces/demo"
+          ]
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      flush_tasks_load(view)
+
+      # A no-op while no modal is open (the page's refusal keeps that assign nil).
+      noop = render_click(view, "confirm_pause_task", %{"task_id" => id})
+      refute noop =~ "Failed to pause task"
+
+      # The defensive twin of the open-time gate: a virtual-node id named by the
+      # modal assign never spawns `NodeContext.pause_task/2`.
+      :sys.replace_state(view.pid, fn state ->
+        socket = %{
+          state.socket
+          | assigns: Map.put(state.socket.assigns, :confirm_pause_task_id, id)
+        }
+
+        %{state | socket: socket}
+      end)
+
+      html = render_click(view, "confirm_pause_task", %{"task_id" => id})
+
+      assert html =~ "This task runs on a VCT virtual node"
+      refute html =~ "Failed to pause task"
+
+      assigns = :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns
+      assert assigns.confirm_pause_task_id == nil
+      assert assigns.action_busy == %{}
+
+      assert EvoGit.Store.get_task(EvoGit.Store, id).status == :running
+
+      flush_tasks_load(view)
+    end
+
+    test "the virtual node's physical path reaches the card through :virtual_node_path", %{
+      conn: conn
+    } do
+      point = "vct:///workspaces/demo"
+      physical = "/tmp/vct-physical/workspaces/demo"
+
+      id =
+        insert_fixture!(
+          status: :running,
+          finished_at: nil,
+          opts: [prompt: "workspace node", virtual_node: true, vct_point: point]
+        )
+
+      other =
+        insert_fixture!(
+          status: :running,
+          finished_at: nil,
+          opts: [prompt: "ordinary running task"]
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      flush_tasks_load(view)
+
+      # The page load seeded ONE lookup for the point and the real spawn settled
+      # it off-process (the VCT answers for a workspace point without needing it
+      # to exist, so it lands :ok or :error — either way it left :loading).
+      wait_until(fn ->
+        match?(
+          %{^point => %{state: state}} when state != :loading,
+          :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns.virtual_node_paths
+        )
+      end)
+
+      seq =
+        :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns.virtual_node_paths[point].seq
+
+      send(view.pid, {{:virtual_node_path, point, seq, node()}, {:ok, {:ok, physical}}})
+
+      wait_until(fn ->
+        :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns.virtual_node_paths[point].path ==
+          physical
+      end)
+
+      html = render_tasks_list(view)
+
+      assert html =~ physical
+      assert html =~ ">Path<"
+
+      # An ordinary task's card carries NO physical-path row.
+      card_text =
+        html
+        |> Floki.parse_document!()
+        |> Floki.find("#task-#{other}")
+        |> Floki.text()
+
+      refute card_text =~ "Path"
+      refute card_text =~ "VCT point"
+
+      assert has_element?(view, "#tasks-list #task-#{id}")
+
+      flush_tasks_load(view)
+    end
+  end
 end

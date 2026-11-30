@@ -6,7 +6,7 @@ Sub-component modules of the code review page (GitHub-PR-inspired, Adwaita-style
 
 ## Routing Table
 
-None — leaf directory (five module files: `diff_viewer.ex`, `header.ex`, `repo_cards.ex`, `actions.ex`, `stats.ex`).
+None — leaf directory (six module files: `diff_viewer.ex`, `header.ex`, `repo_cards.ex`, `actions.ex`, `stats.ex`, `virtual_node.ex`).
 
 ## API Surface
 
@@ -35,6 +35,10 @@ Children render nested under a `border-l-2 border-base-300/80` trunk; a record w
 
 `page_header`, `task_outcome_banner`, `task_summary`, `agent_summary`, `objective_section` → `Header`; `repo_cards` → `RepoCards`; `task_actions`, `extract_skills_modal`, `conflict_files_summary/1` (function, not component) → `Actions`; `diff_stats_bar`, `commits_list` → `Stats`; `file_tree_sidebar`, `diff_viewer`, `split_diff_layout`, `commit_detail_header`, `commit_diff_layout` → `DiffViewer`.
 
+### `VirtualNode` (`virtual_node.ex`)
+`virtual_node_card/1` (`#review-virtual-node`, optional `:point`/`:commit_sha`/`:physical_path`) is the honest substitute for the per-repo cards on a VCT virtual node: it states "This task ran on a VCT virtual node — nothing to merge.", shows the point (and the physical path when known), and adds "Changes were committed to the VCT root repository." only when a root commit was recorded.
+`virtual_node_no_diff/1` (`#review-virtual-node-no-diff`) is the Files-changed / commit-detail body for a task that produced no code diff ("A virtual node produces no code diff.").
+Both are presentational and total over nil/blank facts, and the page renders NO merge/reject/PR/auto-resolve/Extract-Skills/Resume affordance for such a task (server-side refusal lives in `review_live/state.ex` + the action modules).
 ### `RepoCards` (`repo_cards.ex`)
 
 #### `repo_cards/1` — one card per repository

@@ -188,13 +188,13 @@ defmodule EvoDashWeb.LayoutsTest do
         render_workbench_projects(
           result: %{
             nil => [
-              recent_mount("/p/a", at.(3)),
-              recent_mount("/p/b", nil),
-              recent_mount("/p/c", at.(1)),
-              recent_mount("/p/d", at.(5)),
-              recent_mount("/p/e", nil),
-              recent_mount("/p/f", at.(2)),
-              recent_mount("/p/g", at.(4))
+              recent_link("/p/a", at.(3)),
+              recent_link("/p/b", nil),
+              recent_link("/p/c", at.(1)),
+              recent_link("/p/d", at.(5)),
+              recent_link("/p/e", nil),
+              recent_link("/p/f", at.(2)),
+              recent_link("/p/g", at.(4))
             ]
           }
         )
@@ -218,7 +218,7 @@ defmodule EvoDashWeb.LayoutsTest do
       tree =
         render_workbench_projects(
           project: "/p/current",
-          result: %{nil => [recent_mount("/p/a", base)]}
+          result: %{nil => [recent_link("/p/a", base)]}
         )
         |> parse()
 
@@ -238,7 +238,7 @@ defmodule EvoDashWeb.LayoutsTest do
 
     test "is-current needs BOTH the node and the path to match" do
       base = ~U[2026-01-01 00:00:00Z]
-      result = %{nil => [recent_mount("/p/a", base)]}
+      result = %{nil => [recent_link("/p/a", base)]}
 
       # Same path, same (local) host → current.
       local = render_workbench_projects(project: "/p/a", result: result) |> parse()
@@ -867,11 +867,11 @@ defmodule EvoDashWeb.LayoutsTest do
     )
   end
 
-  # A VCT project mount as the registry read returns it.
-  defp recent_mount(path, last_opened_at) do
+  # A VCT project link as the registry read returns it.
+  defp recent_link(path, last_opened_at) do
     name = Path.basename(path)
 
-    %EvoGit.VCT.Mount{
+    %EvoGit.VCT.Link{
       point: "vct:///projects/" <> name,
       path: path,
       name: name,

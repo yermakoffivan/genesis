@@ -549,6 +549,93 @@ defmodule EvoDash.NodeContextTest do
     end
   end
 
+  # Installs the CALL-TIME VCT transport seam `physical_path/2` resolves on
+  # every call (`Process.get(:node_context_vct_rpc)` first, app env second).
+  # The override is THIS test process' own dictionary entry — never app env, so
+  # it cannot reach a peer async module — and the fun records each invocation in
+  # the test mailbox, so the call SHAPE is asserted instead of assumed. The
+  # `on_exit` delete is explicit intent only: the entry dies with this process.
+  defp stub_vct_rpc(result) do
+    test = self()
+
+    Process.put(:node_context_vct_rpc, fn node, mod, fun, args ->
+      send(test, {:vct_rpc, node, mod, fun, args})
+      result
+    end)
+
+    on_exit(fn -> Process.delete(:node_context_vct_rpc) end)
+  end
+
+  describe "physical_path/2 (stubbed VCT transport unwrapping)" do
+    # `NodeContext.physical_path/2` is the dashboard's ONE boundary over
+    # `EvoGit.VCT.physical_path/1`: it must unwrap the RPC envelope, hand an
+    # inner error over VERBATIM, keep a transport failure as-is, and turn any
+    # non-envelope reply into `:unexpected_result` — never raise on a LiveView
+    # call path.
+
+    test "unwraps {:ok, {:ok, path}} and calls VCT.physical_path/1 on the viewed node" do
+      stub_vct_rpc({:ok, {:ok, "/x"}})
+      point = "vct:///workspaces/x"
+
+      assert EvoDash.NodeContext.physical_path(:bogus@nohost, point) == {:ok, "/x"}
+
+      # The seam contract: (viewed node, EvoGit.VCT, :physical_path, [point]).
+      assert_receive {:vct_rpc, :bogus@nohost, EvoGit.VCT, :physical_path, [^point]}
+    end
+
+    test "unwraps an inner {:error, reason} verbatim" do
+      # A node-side answer (e.g. a stale point) is not a transport failure: the
+      # wrapper must not re-wrap it into `{:error, {:error, reason}}`.
+      stub_vct_rpc({:ok, {:error, :not_found}})
+
+      assert EvoDash.NodeContext.physical_path(node(), "vct:///projects/x") ==
+               {:error, :not_found}
+    end
+
+    test "passes a transport failure through untouched" do
+      stub_vct_rpc({:error, {:erpc, :timeout}})
+
+      assert EvoDash.NodeContext.physical_path(node(), "vct:///projects/x") ==
+               {:error, {:erpc, :timeout}}
+    end
+
+    test "collapses any other reply shape into :unexpected_result" do
+      stub_vct_rpc(:boom)
+
+      assert EvoDash.NodeContext.physical_path(node(), "vct:///projects/x") ==
+               {:error, :unexpected_result}
+
+      stub_vct_rpc({:ok, %{path: "/x"}})
+
+      assert EvoDash.NodeContext.physical_path(node(), "vct:///projects/x") ==
+               {:error, :unexpected_result}
+    end
+
+    test "a nil node is normalized to this BEAM node" do
+      stub_vct_rpc({:ok, {:ok, "/y"}})
+      local = node()
+      point = "vct:///projects/y"
+
+      assert EvoDash.NodeContext.physical_path(nil, point) == {:ok, "/y"}
+      assert_receive {:vct_rpc, ^local, EvoGit.VCT, :physical_path, [^point]}
+    end
+
+    test "a non-binary point is rejected before the transport is ever consulted" do
+      # The guard also covers a `%EvoGit.VCT.Path{}`: the point handed to the
+      # seam must be the canonical `vct:///…` BINARY, so a struct is a caller
+      # bug, not something to stringify here.
+      stub_vct_rpc({:ok, {:ok, "/never"}})
+
+      for point <- [nil, %{}, 123, %EvoGit.VCT.Path{segments: ["projects", "x"]}] do
+        assert EvoDash.NodeContext.physical_path(node(), point) == {:error, :invalid_point}
+      end
+
+      # Zero-window scan: the stub runs in THIS process, so an invocation would
+      # already sit in the mailbox here.
+      refute_received {:vct_rpc, _, _, _, _}
+    end
+  end
+
   describe "managed processes — local-first (isolated ProcessManager instance)" do
     # The viewed node IS this BEAM, so these four helpers call
     # `EvoGit.ProcessManager` DIRECTLY — no `EvoGit.RemoteNode`, no `:erpc`,
@@ -1150,13 +1237,13 @@ defmodule EvoDash.NodeContextConfigTest do
   end
 end
 
-# `async: false` — the forcing global is the `EvoGit.VCT` mount table: a
+# `async: false` — the forcing global is the `EvoGit.VCT` link table: a
 # BEAM-global singleton GenServer (`EvoGit.VCT`, started by `EvoGit.Application`)
-# whose whole mount list is persisted on the run-wide test store
-# (`vct_mounts`) and is a read cache of it. Other concurrently running modules
+# whose whole link list is persisted on the run-wide test store
+# (`vct_links`) and is a read cache of it. Other concurrently running modules
 # observe and mutate that SAME table (the evo_git tool/command-shell suites
-# mount their own rows), so these tests must not run in the async phase; they
-# assert only their own per-test-unique mounts and never clear the table.
+# link their own rows), so these tests must not run in the async phase; they
+# assert only their own per-test-unique links and never clear the table.
 defmodule EvoDash.NodeContextVctTest do
   use EvoDashWeb.ConnCase, async: false
 
@@ -1167,23 +1254,23 @@ defmodule EvoDash.NodeContextVctTest do
   # remote transport-failure path `NodeContext` must degrade through.
   @remote_node :"genesis_remote@127.0.0.1"
 
-  # Mounts ONE unique absolute path (unique basename => unique VCT point, so it
+  # Links ONE unique absolute path (unique basename => unique VCT point, so it
   # can never collide with another suite's row) and forgets it on teardown.
-  # The mount table caps at `EvoGit.VCT.max_projects/0`, so keeping every test
-  # at ≤3 mounts and forgetting them is what keeps this module a good citizen.
-  defp mount_unique!(name_prefix) do
+  # The link table caps at `EvoGit.VCT.max_projects/0`, so keeping every test
+  # at ≤3 links and forgetting them is what keeps this module a good citizen.
+  defp link_unique!(name_prefix) do
     unique = System.unique_integer([:positive])
     path = "/tmp/node_context_vct_#{name_prefix}_#{unique}"
     name = "NodeContext #{name_prefix} #{unique}"
-    assert {:ok, %EvoGit.VCT.Mount{} = mount} = EvoGit.VCT.mount(path, name: name)
-    on_exit(fn -> EvoGit.VCT.forget(mount.point) end)
-    mount
+    assert {:ok, %EvoGit.VCT.Link{} = link} = EvoGit.VCT.link(path, name: name)
+    on_exit(fn -> EvoGit.VCT.forget(link.point) end)
+    link
   end
 
   # A unique WORKSPACE name: alphanumeric only, so the SLUGIFIED point segment
   # (`EvoGit.VCT.Table.point_segment/1`) is the very same string and a bare-name
   # resolution can match nothing else. Workspaces are UNCAPPED, so this is not
-  # about the project cap — unique names keep the shared mount table readable for
+  # about the project cap — unique names keep the shared link table readable for
   # peer suites, and every created workspace is forgotten on teardown.
   defp unique_workspace_name(label) do
     "ctxws#{label}#{System.unique_integer([:positive])}"
@@ -1194,24 +1281,33 @@ defmodule EvoDash.NodeContextVctTest do
   defp workspace!(label, members, opts \\ []) do
     name = unique_workspace_name(label)
 
-    assert {:ok, %EvoGit.VCT.Mount{} = workspace} =
+    assert {:ok, %EvoGit.VCT.Link{} = workspace} =
              EvoDash.NodeContext.create_workspace(node(), name, members, opts)
 
     on_exit(fn -> EvoGit.VCT.forget(workspace.point) end)
     workspace
   end
 
+  # The segments of a canonical local VCT point, derived from the URL ITSELF:
+  # this is the independent expectation for the `physical_path/2` assertions
+  # below (asking `EvoGit.VCT.physical_path/1` would only restate the code
+  # under test).
+  defp point_segments!(point) do
+    assert "vct:///" <> rest = point
+    String.split(rest, "/", trim: true)
+  end
+
   describe "projects/1 (VCT project-registry delegate)" do
-    test "includes a newly mounted local project with its point/path/name" do
-      mount = mount_unique!("projects")
+    test "includes a newly linked local project with its point/path/name" do
+      link = link_unique!("projects")
 
       projects = EvoDash.NodeContext.projects(node())
-      assert Enum.all?(projects, &match?(%EvoGit.VCT.Mount{}, &1))
+      assert Enum.all?(projects, &match?(%EvoGit.VCT.Link{}, &1))
 
-      found = Enum.find(projects, &(&1.point == mount.point))
-      assert %EvoGit.VCT.Mount{} = found
-      assert found.path == mount.path
-      assert found.name == mount.name
+      found = Enum.find(projects, &(&1.point == link.point))
+      assert %EvoGit.VCT.Link{} = found
+      assert found.path == link.path
+      assert found.name == link.name
     end
 
     test "degrades to [] on a remote node" do
@@ -1222,48 +1318,48 @@ defmodule EvoDash.NodeContextVctTest do
     end
   end
 
-  describe "mount_project/3 (VCT project-registry delegate)" do
-    test "mounts a unique absolute path and re-mounting keeps the same point" do
+  describe "link_project/3 (VCT project-registry delegate)" do
+    test "links a unique absolute path and re-linking keeps the same point" do
       unique = System.unique_integer([:positive])
-      path = "/tmp/node_context_vct_mount_#{unique}"
-      name = "NodeContext mount #{unique}"
+      path = "/tmp/node_context_vct_link_#{unique}"
+      name = "NodeContext link #{unique}"
 
-      assert {:ok, %EvoGit.VCT.Mount{} = mount} =
-               EvoDash.NodeContext.mount_project(node(), path, name)
+      assert {:ok, %EvoGit.VCT.Link{} = link} =
+               EvoDash.NodeContext.link_project(node(), path, name)
 
-      on_exit(fn -> EvoGit.VCT.forget(mount.point) end)
-      assert mount.path == path
-      assert mount.name == name
+      on_exit(fn -> EvoGit.VCT.forget(link.point) end)
+      assert link.path == path
+      assert link.name == name
 
-      # Mounting is idempotent: the same OS path refreshes the mount and keeps
+      # Linking is idempotent: the same OS path refreshes the link and keeps
       # its point instead of accumulating a second row.
-      assert {:ok, %EvoGit.VCT.Mount{point: same_point}} =
-               EvoDash.NodeContext.mount_project(node(), path, name)
+      assert {:ok, %EvoGit.VCT.Link{point: same_point}} =
+               EvoDash.NodeContext.link_project(node(), path, name)
 
-      assert same_point == mount.point
+      assert same_point == link.point
     end
 
     test "rejects a relative path with the core contract error" do
-      assert EvoDash.NodeContext.mount_project(node(), "relative/repo", "rel") ==
+      assert EvoDash.NodeContext.link_project(node(), "relative/repo", "rel") ==
                {:error, :relative_path}
     end
 
     test "surfaces a remote transport failure as an error tuple" do
       {result, _log} =
-        with_log(fn -> EvoDash.NodeContext.mount_project(@remote_node, "/tmp/x", "x") end)
+        with_log(fn -> EvoDash.NodeContext.link_project(@remote_node, "/tmp/x", "x") end)
 
       assert {:error, {_kind, _reason}} = result
     end
   end
 
   describe "forget_project/2 (VCT project-registry delegate)" do
-    test "forgets a local mount by point, then reports :not_found" do
-      mount = mount_unique!("forget")
+    test "forgets a local link by point, then reports :not_found" do
+      link = link_unique!("forget")
 
-      assert :ok = EvoDash.NodeContext.forget_project(node(), mount.point)
-      refute Enum.any?(EvoGit.VCT.projects(), &(&1.point == mount.point))
+      assert :ok = EvoDash.NodeContext.forget_project(node(), link.point)
+      refute Enum.any?(EvoGit.VCT.projects(), &(&1.point == link.point))
 
-      assert EvoDash.NodeContext.forget_project(node(), mount.point) == {:error, :not_found}
+      assert EvoDash.NodeContext.forget_project(node(), link.point) == {:error, :not_found}
     end
 
     test "distinguishes an unknown local point from a non-local VCT authority" do
@@ -1275,7 +1371,7 @@ defmodule EvoDash.NodeContextVctTest do
              ) == {:error, :not_found}
 
       # A non-empty authority is reserved for a future remote form and is
-      # rejected as a bad point, never treated as a local mount.
+      # rejected as a bad point, never treated as a local link.
       assert EvoDash.NodeContext.forget_project(node(), "vct://host/x") ==
                {:error, :invalid_point}
     end
@@ -1289,13 +1385,13 @@ defmodule EvoDash.NodeContextVctTest do
   end
 
   describe "VCT workspaces (node-aware passthroughs)" do
-    test "creates a workspace mount with ordered members/description and lists it" do
-      project = mount_unique!("ws_create")
+    test "creates a workspace link with ordered members/description and lists it" do
+      project = link_unique!("ws_create")
       unique = System.unique_integer([:positive])
       missing_path = "/tmp/node_context_ws_missing_#{unique}"
       name = unique_workspace_name("create")
 
-      assert {:ok, %EvoGit.VCT.Mount{} = workspace} =
+      assert {:ok, %EvoGit.VCT.Link{} = workspace} =
                EvoDash.NodeContext.create_workspace(
                  node(),
                  name,
@@ -1317,10 +1413,10 @@ defmodule EvoDash.NodeContextVctTest do
       assert member_point == project.point
 
       listed = EvoDash.NodeContext.workspaces(node())
-      assert Enum.all?(listed, &match?(%EvoGit.VCT.Mount{}, &1))
+      assert Enum.all?(listed, &match?(%EvoGit.VCT.Link{}, &1))
 
       found = Enum.find(listed, &(&1.point == workspace.point))
-      assert %EvoGit.VCT.Mount{kind: "workspace", path: nil} = found
+      assert %EvoGit.VCT.Link{kind: "workspace", path: nil} = found
       assert found.name == name
 
       # Workspaces live outside vct:///projects/…, so they never surface as
@@ -1329,11 +1425,11 @@ defmodule EvoDash.NodeContextVctTest do
     end
 
     test "re-creating the same name replaces members/description without a duplicate row" do
-      first = mount_unique!("ws_replace_a")
-      second = mount_unique!("ws_replace_b")
+      first = link_unique!("ws_replace_a")
+      second = link_unique!("ws_replace_b")
       workspace = workspace!("replace", [%{"point" => first.point}], description: "first")
 
-      assert {:ok, %EvoGit.VCT.Mount{} = replaced} =
+      assert {:ok, %EvoGit.VCT.Link{} = replaced} =
                EvoDash.NodeContext.create_workspace(
                  node(),
                  workspace.name,
@@ -1356,16 +1452,16 @@ defmodule EvoDash.NodeContextVctTest do
     end
 
     test "workspace_members/2 resolves by point and by bare name, reporting missing members" do
-      project = mount_unique!("ws_members")
+      project = link_unique!("ws_members")
       missing_point = "vct:///projects/node-ctx-absent-#{System.unique_integer([:positive])}"
 
       workspace =
         workspace!("members", [%{"point" => project.point}, %{"point" => missing_point}])
 
       assert {:ok, by_point} = EvoDash.NodeContext.workspace_members(node(), workspace.point)
-      assert %EvoGit.VCT.Mount{point: workspace_point} = by_point.workspace
+      assert %EvoGit.VCT.Link{point: workspace_point} = by_point.workspace
       assert workspace_point == workspace.point
-      assert [%EvoGit.VCT.Mount{point: member_point}] = by_point.members
+      assert [%EvoGit.VCT.Link{point: member_point}] = by_point.members
       assert member_point == project.point
       # A member need not exist: the STORED ref is reported, not dropped.
       assert [%{"point" => ^missing_point}] = by_point.missing
@@ -1379,7 +1475,7 @@ defmodule EvoDash.NodeContextVctTest do
     end
 
     test "workspaces_for/2 covers its member project and [] for an unrelated project" do
-      project = mount_unique!("ws_for")
+      project = link_unique!("ws_for")
       unrelated = "/tmp/node_context_ws_unrelated_#{System.unique_integer([:positive])}"
       workspace = workspace!("for", [%{"point" => project.point}])
 
@@ -1425,6 +1521,60 @@ defmodule EvoDash.NodeContextVctTest do
         with_log(fn -> EvoDash.NodeContext.workspace_members(@remote_node, "remote") end)
 
       assert {:error, _reason} = members
+    end
+  end
+
+  describe "physical_path/2 (VCT point → physical path, real VCT)" do
+    # A point's physical path is LOCATION MATH inside the materialized VCT root:
+    # `vct:///workspaces/<slug>` → `<root>/workspaces/<slug>`,
+    # `vct:///projects/<name>` → `<root>/projects/<name>` — and it never requires
+    # a row or a directory to exist. Every expectation below is built from the
+    # POINT's own segments plus `EvoGit.VCT.root_dir()`, never from
+    # `EvoGit.VCT.physical_path/1` (the function under test).
+    test "maps a workspace point and a project point under the VCT root" do
+      project = link_unique!("phys")
+      workspace = workspace!("phys", [%{"point" => project.point}])
+      root = EvoGit.VCT.root_dir()
+
+      # Unique alphanumeric names, so the point's segment IS the name (no
+      # slugging/dedup can kick in).
+      assert point_segments!(workspace.point) == ["workspaces", workspace.name]
+
+      assert EvoDash.NodeContext.physical_path(nil, workspace.point) ==
+               {:ok, Path.join([root, "workspaces", workspace.name])}
+
+      assert [_, project_segment] = point_segments!(project.point)
+      assert project_segment == Path.basename(project.path)
+
+      assert EvoDash.NodeContext.physical_path(node(), project.point) ==
+               {:ok, Path.join([root, "projects", project_segment])}
+    end
+
+    test "a nil node answers exactly like the local node" do
+      project = link_unique!("phys_nil")
+
+      local = EvoDash.NodeContext.physical_path(node(), project.point)
+      assert {:ok, physical} = local
+      assert EvoDash.NodeContext.physical_path(nil, project.point) == local
+      assert physical == Path.join([EvoGit.VCT.root_dir() | point_segments!(project.point)])
+    end
+
+    test "an unknown well-formed point still answers {:ok, _} (location, not existence)" do
+      point = "vct:///projects/node-ctx-absent-#{System.unique_integer([:positive])}"
+
+      assert {:ok, physical} = EvoDash.NodeContext.physical_path(node(), point)
+      assert physical == Path.join([EvoGit.VCT.root_dir() | point_segments!(point)])
+      # Nothing was ever materialized there: the answer is pure path math.
+      refute File.exists?(physical)
+    end
+
+    test "rejects a binary that is not a local VCT point" do
+      assert EvoDash.NodeContext.physical_path(node(), "not-a-point") ==
+               {:error, :invalid_point}
+
+      # A non-empty authority is reserved for a future remote form.
+      assert EvoDash.NodeContext.physical_path(node(), "vct://host/projects/x") ==
+               {:error, :invalid_point}
     end
   end
 end

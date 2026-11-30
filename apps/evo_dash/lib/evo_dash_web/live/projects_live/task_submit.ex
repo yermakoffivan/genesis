@@ -39,8 +39,18 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
   already enforces it): an over-cap payload answers
   `{:error, :attachments_over_cap}` so the caller can keep the staged state and
   let the user trim it.
+
+  ## Workspace scope
+
+  A submitted workspace point (`vct:///workspaces/<slug>`) is an executable
+  read-only virtual node: the workspace's linked members ARE its extra roots, so
+  `build_opts/6` forwards no `:foreign_repos` for it — sending them again would
+  duplicate them. A project scope forwards `assigns[:foreign_repos]` exactly as
+  before, and that assign is never mutated or dropped, so switching back to a
+  project still carries the pending values.
   """
 
+  alias EvoDashWeb.DraftScope
   alias EvoDashWeb.ProjectsLive.LaunchOptions
 
   # Mirrors `EvoGit.Attachments`' per-task attachment cap and per-file RAW byte
@@ -51,6 +61,9 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
 
   @typedoc "Task type handed to `EvoGit.TaskRegistry.start_task/2`."
   @type task_type :: :genesis | :evolve
+
+  # The two combined UI modes that need a repository to scaffold.
+  @genesis_ui_modes ~w(genesis_new genesis_existing)
 
   @doc """
   Maps the dashboard combined-mode string to `{task_type, core_mode_string}`.
@@ -69,6 +82,41 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
   def mode(_combined_mode), do: {:evolve, "simple"}
 
   @doc """
+  Settles a requested `{task_type, core_mode_string}` pair for the target
+  `path`.
+
+  A VIRTUAL NODE (`vct:///workspaces/<slug>`) owns no repository to scaffold,
+  so a genesis request — a legacy/restored state, a crafted form payload or a
+  direct caller — settles on `{:evolve, "simple"}` instead of failing at
+  submit. Every other target and every evolve pair passes through unchanged.
+  """
+  @spec settle({task_type(), String.t()}, term()) :: {task_type(), String.t()}
+  def settle({task_type, mode}, path) do
+    if virtual_target?(path) and (task_type == :genesis or genesis_mode?(mode)),
+      do: {:evolve, "simple"},
+      else: {task_type, mode}
+  end
+
+  def settle(pair, _path), do: pair
+
+  @doc """
+  Settles a combined UI mode for the target `path`: a genesis UI mode on a
+  virtual node becomes `"evolve_simple"` (the capsule offers only evolution
+  there), while evolve modes and every project target pass through unchanged.
+  """
+  @spec settle_ui_mode(term(), term()) :: term()
+  def settle_ui_mode(mode, path) do
+    if virtual_target?(path) and mode in @genesis_ui_modes,
+      do: "evolve_simple",
+      else: mode
+  end
+
+  defp virtual_target?(path), do: DraftScope.workspace_point?(path)
+
+  defp genesis_mode?(mode) when is_binary(mode), do: String.starts_with?(mode, "genesis")
+  defp genesis_mode?(_mode), do: false
+
+  @doc """
   Builds the `start_task` opts for one submission.
 
   `task_type`/`mode`/`path` are already derived by `mode/1` and the page;
@@ -82,13 +130,17 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
   @spec build_opts(String.t(), task_type(), String.t(), term(), map(), map()) ::
           {:ok, keyword()} | {:error, term()}
   def build_opts(prompt, task_type, mode, path, params, assigns) do
+    # Defense in depth: a virtual node can never launch as a genesis task, even
+    # when a direct caller (or a restored/legacy state) asks for one.
+    {task_type, mode} = settle({task_type, mode}, path)
+
     with :ok <- check_attachments(assigns[:staged_attachments]) do
       [path: path, mode: mode]
       |> put_message(prompt, task_type)
       |> put_build_system(params["build_system"], task_type)
       |> put_node_path(params["node_path"], task_type)
       |> put_starting_commit(params["starting_commit"], task_type)
-      |> put_foreign_repos(assigns[:foreign_repos])
+      |> put_foreign_repos(assigns[:foreign_repos], path)
       |> put_archive(params["archive"])
       |> put_resume_from(params["resume_from"], task_type)
       |> put_attachments(assigns[:staged_attachments])
@@ -134,7 +186,18 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
 
   defp put_starting_commit(opts, _starting_commit, _task_type), do: opts
 
-  defp put_foreign_repos(opts, foreign_repos) do
+  # A workspace point's linked members are its extra roots already, so foreign
+  # repos are deliberately not forwarded for it (they stay in the assigns).
+  defp put_foreign_repos(opts, foreign_repos, path) when is_binary(path) do
+    if DraftScope.workspace_point?(path),
+      do: opts,
+      else: do_put_foreign_repos(opts, foreign_repos)
+  end
+
+  defp put_foreign_repos(opts, foreign_repos, _path),
+    do: do_put_foreign_repos(opts, foreign_repos)
+
+  defp do_put_foreign_repos(opts, foreign_repos) do
     case foreign_repos || [] do
       [] -> opts
       repos -> Keyword.put(opts, :foreign_repos, repos)

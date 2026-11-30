@@ -30,6 +30,9 @@ defmodule EvoDashWeb.ReviewComponents.Header do
   # the project slot (project + node + task id + status is the whole identity
   # line).
   attr(:node_name, :string, default: nil)
+  # The VCT point a virtual-node task ran on — rendered as a meta chip; nil for
+  # every ordinary task, so the legacy meta line stays byte-identical.
+  attr(:vct_point, :string, default: nil)
   # Whether the REVIEW-status badge (open / merged / rejected …) is meaningful:
   # a failed task is a diagnostics record, not a review state, so its owner
   # passes false.
@@ -103,6 +106,23 @@ defmodule EvoDashWeb.ReviewComponents.Header do
             <.icon name="hero-server-stack" class="size-4 shrink-0" />
             <span class="text-xs leading-none truncate max-w-[12rem]" title={@node_name}>
               {@node_name}
+            </span>
+          </span>
+        <% end %>
+        <%!-- A VCT virtual node has no branch/worktree: its identity is the
+             point it ran on. Ordinary tasks (nil point) render nothing here. --%>
+        <%= if @vct_point do %>
+          <span class="flex items-center gap-1.5 min-w-0" title={@vct_point}>
+            <.icon name="hero-cube-transparent" class="size-4 shrink-0" />
+            <%!-- zh_CN: VCT 虚拟节点（任务在 VCT 工作区点上执行，没有独立分支） --%>
+            <span class="text-xs leading-none whitespace-nowrap">
+              {gettext("VCT virtual node")}
+            </span>
+            <span
+              id="review-vct-point-header"
+              class="font-mono text-xs bg-base-200 rounded-md px-1.5 py-0.5 leading-none truncate max-w-[16rem]"
+            >
+              {@vct_point}
             </span>
           </span>
         <% end %>

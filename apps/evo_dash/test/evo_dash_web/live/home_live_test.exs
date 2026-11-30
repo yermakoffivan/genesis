@@ -4401,7 +4401,7 @@ defmodule EvoDashWeb.HomeLiveTest do
       Path.join(System.tmp_dir!(), "assistant-workbench-#{System.unique_integer([:positive])}")
 
     File.mkdir_p!(root)
-    {:ok, _mount} = EvoDash.NodeContext.mount_project(node(), root, nil)
+    {:ok, _link} = EvoDash.NodeContext.link_project(node(), root, nil)
 
     on_exit(fn ->
       EvoDash.SafeCall.run(fn -> EvoDash.NodeContext.forget_project(node(), root) end)
@@ -4592,8 +4592,8 @@ defmodule EvoDashWeb.HomeLiveTest do
     test "recent projects are shown first and a browsed folder selects into the same chat", %{
       conn: conn
     } do
-      older = mount_test_project!("older")
-      recent = mount_test_project!("recent")
+      older = link_test_project!("older")
+      recent = link_test_project!("recent")
       path = Path.join(recent.path, "folder to browse")
       File.mkdir_p!(path)
       on_exit(fn -> EvoDash.NodeContext.forget_project(node(), path) end)
@@ -4654,8 +4654,8 @@ defmodule EvoDashWeb.HomeLiveTest do
     test "the picker lists workspaces and expanding one reveals members and missing refs", %{
       conn: conn
     } do
-      alpha = mount_test_project!("alpha")
-      beta = mount_test_project!("beta")
+      alpha = link_test_project!("alpha")
+      beta = link_test_project!("beta")
       gone = "vct:///projects/gone-#{System.unique_integer([:positive])}"
 
       workspace =
@@ -4694,13 +4694,14 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert collapsed =~ workspace.name
     end
 
-    test "selecting a workspace scopes to the workspace point and executes in its first member",
+    test "selecting a workspace runs in its own read-only virtual node, never a member",
          %{
            conn: conn
          } do
-      alpha = mount_test_project!("first")
-      beta = mount_test_project!("second")
+      alpha = link_test_project!("first")
+      beta = link_test_project!("second")
       gone = "vct:///projects/gone-#{System.unique_integer([:positive])}"
+      test_pid = self()
 
       workspace =
         create_test_workspace!([
@@ -4708,6 +4709,11 @@ defmodule EvoDashWeb.HomeLiveTest do
           %{"point" => gone},
           member_ref(alpha)
         ])
+
+      install_session_seam(:home_session_start_runner, fn target, opts ->
+        send(test_pid, {:workspace_session_start, target, opts})
+        {:error, :probe_complete}
+      end)
 
       {:ok, view, _} = live(conn, "/assistant")
       title = ".workbench-tab-rail > .workbench-context-title"
@@ -4719,60 +4725,106 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert has_element?(view, title, workspace.name)
 
       selection = assigns(view).workspace
-      # Scope identity is the WORKSPACE point…
+      # A workspace is an executable READ-ONLY VIRTUAL NODE: its identity AND
+      # its execution/admission path are its own POINT.
       assert selection.point == workspace.point
       assert selection.kind == :workspace
       assert selection.name == workspace.name
+      assert selection.path == workspace.point
       assert EvoDashWeb.DraftScope.workspace(selection) == workspace.point
       assert EvoDashWeb.DraftScope.project(selection) == nil
-      # …while the EXECUTION path is the FIRST resolved member in STORED order.
-      assert selection.path == beta.path
+      assert EvoDashWeb.DraftScope.virtual_node?(selection)
+      # `path/1` stays OS-only, while `exec_path/1` is the value a start takes.
+      assert EvoDashWeb.DraftScope.path(selection) == nil
+      assert EvoDashWeb.DraftScope.exec_path(selection) == workspace.point
+      # Members are DISPLAY-ONLY, in STORED order, and never an execution path.
       assert selection.members |> hd() |> Map.fetch!(:path) == beta.path
+      assert Enum.map(selection.members, & &1.path) == [beta.path, alpha.path]
       assert Enum.map(selection.missing, &EvoDashWeb.HomeLive.Workspace.member_label/1) == [gone]
-      # Nothing that executes ever receives a `vct:` value.
-      assert EvoDashWeb.DraftScope.path(selection) == beta.path
 
-      # The current block states BOTH identities plus the missing ref.
-      render_click(view, "workspace_toggle")
-      html = render(view)
+      # The current block shows the workspace name, its POINT, the missing ref
+      # and the read-only explanation — never a member's OS path.
+      html = render_click(view, "workspace_toggle")
 
       current =
         html |> Floki.parse_document!() |> Floki.find("#workspace-current") |> Floki.text()
 
       assert current =~ workspace.name
-      assert current =~ beta.path
+      assert current =~ workspace.point
+      refute current =~ beta.path
       assert current =~ gone
-      assert has_element?(view, "#workspace-toggle[title='#{beta.path}']")
+
+      readonly =
+        html
+        |> Floki.parse_document!()
+        |> Floki.find("#workspace-current-readonly")
+        |> Floki.text()
+
+      assert readonly =~ "Read-only"
+      assert readonly =~ "CONTEXT.md"
+      assert has_element?(view, "#workspace-toggle[title='#{workspace.point}']")
+
+      # The submitted message starts the session AT the workspace point — the
+      # member's path is never handed to the runtime.
+      render_submit(view, "send_message", %{"message" => "read this workspace"})
+      assert_receive {:workspace_session_start, target, opts}
+      assert target == node()
+      assert opts[:objective] == "read this workspace"
+      assert opts[:assistant_workspace].kind == :workspace
+      assert opts[:assistant_workspace].point == workspace.point
+      assert opts[:assistant_workspace].path == workspace.point
+      refute opts[:assistant_workspace].path == beta.path
+      assert opts[:assistant_workspace].members |> hd() |> Map.fetch!(:path) == beta.path
+
+      # A workspace owns no git repository, so no git surface is offered…
+      refute has_element?(view, "#workbench-git-toggle")
+      # …while the workbench scope IS the workspace point, in both attributes.
+      assert has_element?(view, ~s(#app-layout[data-workbench-project="#{workspace.point}"]))
+
+      assert has_element?(
+               view,
+               ~s(#app-layout[data-workbench-draft-project="#{workspace.point}"])
+             )
     end
 
-    test "a workspace with no resolvable member is refused and never substituted", %{
-      conn: conn
-    } do
+    test "a workspace with no resolvable member still starts a read-only virtual-node session",
+         %{
+           conn: conn
+         } do
       gone = "vct:///projects/gone-#{System.unique_integer([:positive])}"
       workspace = create_test_workspace!([%{"point" => gone}])
       test_pid = self()
 
       install_session_seam(:home_session_start_runner, fn target, opts ->
-        send(test_pid, {:unexpected_session_start, target, opts})
-        {:error, :unexpected_session_start}
+        send(test_pid, {:workspace_session_start, target, opts})
+        {:error, :probe_complete}
       end)
 
       {:ok, view, _} = live(conn, "/assistant")
       open_picker(view, workspace.point)
       render_click(view, "workspace_pick", %{"point" => workspace.point})
-      wait_until(fn -> assigns(view).workspace_error != nil end)
+      wait_until(fn -> match?(%{kind: :workspace}, assigns(view).workspace) end)
 
-      # No selection is applied at all — and the error NAMES the missing refs.
-      assert assigns(view).workspace == nil
-      assert assigns(view).workspace_error =~ gone
+      selection = assigns(view).workspace
+      # Zero resolvable members is NOT an error: the virtual node still selects,
+      # still reports its missing refs, and never substitutes another project.
+      assert selection.kind == :workspace
+      assert selection.point == workspace.point
+      assert selection.path == workspace.point
+      assert selection.members == []
+      assert Enum.map(selection.missing, &EvoDashWeb.HomeLive.Workspace.member_label/1) == [gone]
+      assert assigns(view).workspace_error == nil
 
-      render_submit(view, "send_message", %{"message" => "hello"})
-      assert_receive {:unexpected_session_start, _target, opts}
-      assert opts[:assistant_workspace] == nil
+      render_submit(view, "send_message", %{"message" => "hello empty workspace"})
+      assert_receive {:workspace_session_start, target, opts}
+      assert target == node()
+      assert opts[:assistant_workspace].kind == :workspace
+      assert opts[:assistant_workspace].path == workspace.point
+      assert opts[:assistant_workspace].members == []
     end
 
     test "clicking a workspace member selects that project with its own point", %{conn: conn} do
-      alpha = mount_test_project!("member")
+      alpha = link_test_project!("member")
       workspace = create_test_workspace!([member_ref(alpha)])
 
       {:ok, view, _} = live(conn, "/assistant")
@@ -4795,7 +4847,7 @@ defmodule EvoDashWeb.HomeLiveTest do
     test "a draft saved under the project point is restored from a path-spelled link", %{
       conn: conn
     } do
-      alpha = mount_test_project!("spelling")
+      alpha = link_test_project!("spelling")
       draft = "123456789012345678901234"
 
       EvoDash.ChatHistory.put_draft({:workbench, {nil, node(), alpha.point, draft}}, %{
@@ -4812,8 +4864,8 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert assigns(view).chat_id == 987_701
     end
 
-    test "a legacy path-keyed workbench draft is adopted once the mount resolves", %{conn: conn} do
-      alpha = mount_test_project!("legacy")
+    test "a legacy path-keyed workbench draft is adopted once the link resolves", %{conn: conn} do
+      alpha = link_test_project!("legacy")
       draft = "123456789012345678901234"
       legacy_key = {nil, node(), alpha.path, draft}
 
@@ -4845,7 +4897,7 @@ defmodule EvoDashWeb.HomeLiveTest do
     test "a legacy persisted selection without a point still restores on its own node", %{
       conn: conn
     } do
-      alpha = mount_test_project!("restored")
+      alpha = link_test_project!("restored")
       id = 987_703
 
       EvoDash.ChatHistory.put_state(id, %{
@@ -4865,7 +4917,7 @@ defmodule EvoDashWeb.HomeLiveTest do
     end
 
     test "a selection or draft persisted for another node never restores here", %{conn: conn} do
-      alpha = mount_test_project!("isolated")
+      alpha = link_test_project!("isolated")
       id = 987_704
 
       EvoDash.ChatHistory.put_state(id, %{
@@ -5205,10 +5257,10 @@ defmodule EvoDashWeb.HomeLiveTest do
   end
 
   # ── VCT workspace fixtures ───────────────────────────────────────────
-  # A real project mount on the LOCAL node with a per-test unique directory.
-  # The mount table is run-wide and store-backed, so the point is forgotten in
+  # A real project link on the LOCAL node with a per-test unique directory.
+  # The link table is run-wide and store-backed, so the point is forgotten in
   # teardown (while the test's isolated Store is still alive).
-  defp mount_test_project!(basename) do
+  defp link_test_project!(basename) do
     path =
       Path.join(
         System.tmp_dir!(),
@@ -5217,17 +5269,17 @@ defmodule EvoDashWeb.HomeLiveTest do
 
     File.mkdir_p!(path)
 
-    case EvoDash.NodeContext.mount_project(node(), path, nil) do
-      {:ok, mount} ->
+    case EvoDash.NodeContext.link_project(node(), path, nil) do
+      {:ok, link} ->
         on_exit(fn ->
-          EvoDash.SafeCall.run(fn -> EvoDash.NodeContext.forget_project(node(), mount.point) end)
+          EvoDash.SafeCall.run(fn -> EvoDash.NodeContext.forget_project(node(), link.point) end)
           EvoDash.Test.FsCleanup.rm_rf!(path)
         end)
 
-        mount
+        link
 
       other ->
-        flunk("could not mount #{path}: #{inspect(other)}")
+        flunk("could not link #{path}: #{inspect(other)}")
     end
   end
 
@@ -5244,7 +5296,7 @@ defmodule EvoDashWeb.HomeLiveTest do
     end
   end
 
-  defp member_ref(mount), do: %{"point" => mount.point, "path" => mount.path}
+  defp member_ref(link), do: %{"point" => link.point, "path" => link.path}
 
   # The NORMALIZED selection shape `ChatState.restore/1` produces for a
   # path-keyed project (no VCT point): what the core receives as

@@ -5,7 +5,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
   alias EvoDashWeb.ProjectComponents
   alias EvoGit.Core.ForeignRepo
-  alias EvoGit.VCT.Mount
+  alias EvoGit.VCT.Link
 
   # Component-level tests for the command-palette project selector
   # (`project_omnibox/1`): the client-side wiring that makes keyboard
@@ -600,8 +600,8 @@ defmodule EvoDashWeb.ProjectComponentsTest do
   describe "filter_projects/2" do
     test "matches the name, the OS path and the VCT point case-insensitively" do
       projects = [
-        %Mount{point: "vct:///projects/Alpha-One", path: "/home/user/alpha", name: "alpha"},
-        %Mount{point: "vct:///projects/bravo", path: "/home/user/bravo", name: "bravo"}
+        %Link{point: "vct:///projects/Alpha-One", path: "/home/user/alpha", name: "alpha"},
+        %Link{point: "vct:///projects/bravo", path: "/home/user/bravo", name: "bravo"}
       ]
 
       assert [%{name: "alpha"}] = ProjectComponents.filter_projects(projects, "alpha")
@@ -618,8 +618,8 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
     test "blank, whitespace-only and nil queries return the full list unchanged" do
       projects = [
-        %Mount{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"},
-        %Mount{point: nil, path: "/home/user/bravo", name: "bravo"}
+        %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"},
+        %Link{point: nil, path: "/home/user/bravo", name: "bravo"}
       ]
 
       assert ProjectComponents.filter_projects(projects, "") == projects
@@ -630,13 +630,13 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
     test "a non-binary query is stringified before matching" do
       projects = [
-        %Mount{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
+        %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
       ]
 
       assert ProjectComponents.filter_projects(projects, 42) == []
 
       numbered = [
-        %Mount{point: "vct:///projects/build-42", path: "/home/user/build-42", name: "build"}
+        %Link{point: "vct:///projects/build-42", path: "/home/user/build-42", name: "build"}
       ]
 
       assert [%{name: "build"}] = ProjectComponents.filter_projects(numbered, 42)
@@ -645,7 +645,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
     test "entries with a nil point or an absent :point key still match by name and path" do
       projects = [
-        %Mount{point: nil, path: "/home/user/legacy", name: "legacy"},
+        %Link{point: nil, path: "/home/user/legacy", name: "legacy"},
         %{name: "plain", path: "/home/user/plain"}
       ]
 
@@ -662,7 +662,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
     test "a query matching nothing returns an empty list" do
       projects = [
-        %Mount{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
+        %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
       ]
 
       assert ProjectComponents.filter_projects(projects, "missing") == []
@@ -794,7 +794,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
           palette_open: true,
           palette_mode: :menu,
           projects: [
-            %Mount{point: "vct:///projects/legacy", path: "/home/user/legacy", name: nil},
+            %Link{point: "vct:///projects/legacy", path: "/home/user/legacy", name: nil},
             %{path: "/home/user/plain", name: " "}
           ]
         )
@@ -859,15 +859,155 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
   end
 
+  # The project-settings identity rows: the VCT LINK POINT (registry-owned) and
+  # the core-resolved PHYSICAL PATH. Link vocabulary only — the retired
+  # "mount" word never appears — and both rows degrade to rendering nothing.
+  describe "project_settings_tab/1 VCT link identity" do
+    test "renders the link point and the physical path as compact read-only rows" do
+      html =
+        render_component(&ProjectComponents.project_settings_tab/1,
+          active_project: "/home/user/project",
+          point: "vct:///projects/project",
+          physical_path: "/home/user/.local/share/genesis/vct/projects/project"
+        )
+
+      doc = parse(html)
+      assert [_] = Floki.find(doc, "#project-link-identity")
+
+      assert [point_row] = Floki.find(doc, "#project-link-identity [data-project-link-point]")
+      assert Floki.text(point_row) =~ "vct:///projects/project"
+      assert attribute(html, "[data-project-link-point]", "title") == ["vct:///projects/project"]
+
+      assert [path_row] = Floki.find(doc, "[data-project-physical-path]")
+
+      assert Floki.text(path_row) =~ "/home/user/.local/share/genesis/vct/projects/project"
+
+      assert attribute(html, "[data-project-physical-path]", "title") == [
+               "/home/user/.local/share/genesis/vct/projects/project"
+             ]
+
+      text = Floki.text(doc)
+      assert text =~ "Link point"
+      assert text =~ "Physical path"
+      refute String.downcase(text) =~ "mount"
+    end
+
+    test "renders nothing at all without a point (no placeholder, no stray label)" do
+      html =
+        render_component(&ProjectComponents.project_settings_tab/1,
+          active_project: "/home/user/project"
+        )
+
+      doc = parse(html)
+      assert Floki.find(doc, "#project-link-identity") == []
+      assert Floki.find(doc, "[data-project-link-point]") == []
+      assert Floki.find(doc, "[data-project-physical-path]") == []
+      refute Floki.text(doc) =~ "Link point"
+      refute Floki.text(doc) =~ "Physical path"
+    end
+
+    test "a failed/unavailable physical-path read omits only the physical-path row" do
+      html =
+        render_component(&ProjectComponents.project_settings_tab/1,
+          active_project: "/home/user/project",
+          point: "vct:///projects/project",
+          physical_path: nil
+        )
+
+      doc = parse(html)
+      assert [_] = Floki.find(doc, "[data-project-link-point]")
+      assert Floki.find(doc, "[data-project-physical-path]") == []
+      refute Floki.text(doc) =~ "Physical path"
+    end
+  end
+
+  # The foreign-repository feature keeps working exactly as before, but the
+  # panel now says out loud that it is the LEGACY mechanism (superseded by VCT
+  # links and workspace members). Event names, form ids and DOM ids stay put.
+  describe "project_settings_tab/1 foreign repositories (legacy wording)" do
+    test "names the feature, states that it is legacy, and keeps every control" do
+      repo = %ForeignRepo{
+        id: "original",
+        root: "/home/user/original",
+        description: "the original codebase",
+        writable: true,
+        base_sha: "abc1234"
+      }
+
+      html =
+        render_component(&ProjectComponents.project_settings_tab/1,
+          active_project: "/home/user/project",
+          foreign_repos: [repo],
+          show_add_foreign_repo: true,
+          editing_foreign_repo_id: "original",
+          foreign_repo_edit_form: %{
+            repo_id: "original",
+            path: "/home/user/original",
+            description: "the original codebase",
+            writable: true,
+            base_sha: "abc1234"
+          }
+        )
+
+      doc = parse(html)
+
+      # A section heading that names the feature, in the panel's small heading scale.
+      assert [heading] =
+               doc
+               |> Floki.find("h3")
+               |> Enum.filter(&(Floki.text(&1) =~ "Foreign Repositories"))
+
+      heading_classes = classes(heading)
+      assert "text-sm" in heading_classes
+      assert "font-medium" in heading_classes
+
+      # ONE explanatory line carrying the legacy status AND the old substance.
+      text = Floki.text(doc)
+
+      assert text =~
+               "Legacy: foreign repos are additional codebases accessible to agents during task execution"
+
+      assert text =~ "Superseded by VCT links and workspace members, but still supported."
+      # The writable/get-their-own-worktree sentence is preserved.
+      assert html =~ "Writable foreign repos get their own worktree and evogit-agent-* branch"
+      # No arbitrary font-size tokens anywhere in the panel.
+      refute html =~ ~r/text-\[\d/
+
+      # Every existing event, form id and DOM id still renders.
+      assert [_] = Floki.find(doc, "button[phx-click=toggle_add_foreign_repo_form]")
+
+      assert [_] = Floki.find(doc, "form[phx-submit=add_foreign_repo]")
+      assert [_] = Floki.find(doc, "form[phx-submit=save_foreign_repo]")
+
+      assert [_] =
+               Floki.find(
+                 doc,
+                 "input#foreign-repo-path-input[phx-change=foreign_repo_path_input]"
+               )
+
+      assert attribute(html, "button[phx-click=edit_foreign_repo]", "phx-value-repo_id") == [
+               "original"
+             ]
+
+      assert attribute(html, "button[phx-click=remove_foreign_repo]", "phx-value-repo_id") == [
+               "original"
+             ]
+
+      assert attribute(html, "button[phx-click=cancel_edit_foreign_repo]", "phx-click") == [
+               "cancel_edit_foreign_repo"
+             ]
+    end
+  end
+
   # --- helpers ---
 
   # A VCT mount as the palette receives it (one entry of the project registry).
   defp alpha_mount do
-    %Mount{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
+    %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
   end
 
   defp bravo_mount do
-    %Mount{point: "vct:///projects/bravo", path: "/home/user/bravo", name: "bravo"}
+    %Link{point: "vct:///projects/bravo", path: "/home/user/bravo", name: "bravo"}
   end
 
   # The two text lines of one palette row: the primary line (the mount's

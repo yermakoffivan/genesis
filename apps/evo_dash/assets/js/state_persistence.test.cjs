@@ -195,7 +195,7 @@ test('one VCT point restores its draft under a different path spelling', () => {
   page.change('prompt');
   page.flush();
 
-  // A symlink, a second mount or a workspace member: the point wins over the path.
+  // A symlink, a second link or a workspace member: the point wins over the path.
   const reopened = mount({storage, taskDraftProject: '/repo-symlink',
     taskDraftScope: 'vct:///projects/foo'});
   assert.equal(reopened.prompt.value, 'pointed draft');
@@ -221,7 +221,7 @@ test('a legacy path-keyed draft is adopted once the project gains its VCT point'
 test('a draft written before the VCT point is known is adopted once the point arrives, keeping every saved field', () => {
   const storage = new Map();
   const pathKey = 'dashboard_state:["local","/repo"]';
-  // The first frame of a page load has no async VCT mount yet, so its stamp is
+  // The first frame of a page load has no async VCT link yet, so its stamp is
   // the raw path itself — the same value as the state's own project.
   const page = mount({storage, taskDraftProject: '/repo'});
   page.prompt.value = 'typed before the point';
