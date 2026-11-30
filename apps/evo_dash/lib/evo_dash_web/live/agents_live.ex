@@ -2,9 +2,10 @@ defmodule EvoDashWeb.AgentsLive do
   @moduledoc """
   Node-aware inspector for agent trees, live activity and commit history.
 
-  `Scope` owns the optional task filter and target identity. `Loader` handles
-  async snapshots and coalesced push refreshes, `Inspector` owns the selected
-  agent's history and stream, and `CommitGraphState` owns the temporal view.
+  `Scope` owns the task and target identity, and `TaskFilter` owns the Recent
+  Tasks chooser. `Loader` handles async snapshots and coalesced push refreshes,
+  `Inspector` owns the selected agent's history and stream, and
+  `CommitGraphState` owns the temporal view.
   """
   use EvoDashWeb, :live_view
 
@@ -16,7 +17,8 @@ defmodule EvoDashWeb.AgentsLive do
     PendingEvents,
     Scope,
     SendMessage,
-    StreamWatch
+    StreamWatch,
+    TaskFilter
   }
 
   alias EvoDashWeb.LiveHooks.NodeAware
@@ -90,12 +92,16 @@ defmodule EvoDashWeb.AgentsLive do
      socket
      |> NodeAware.assign_node(params, preserve_unresolved?: true)
      |> Scope.prepare(params)
-     |> Loader.start_page_load()}
+     |> Loader.start_page_load()
+     |> TaskFilter.start()}
   end
 
   @impl true
   def handle_info({{:agents_data_loaded, scope, generation}, result}, socket),
     do: Loader.loaded(socket, scope, generation, result)
+
+  def handle_info({{:agents_task_choices_loaded, scope, seq}, result}, socket),
+    do: TaskFilter.loaded(socket, scope, seq, result)
 
   def handle_info({{:agents_refresh_result, scope, seq}, result}, socket),
     do: Loader.refreshed(socket, scope, seq, result)
@@ -136,8 +142,7 @@ defmodule EvoDashWeb.AgentsLive do
   def handle_info({:task_updated, _, _, _} = msg, socket), do: Scope.task_event(socket, msg)
   def handle_info({:task_deleted, _, _} = msg, socket), do: Scope.task_event(socket, msg)
 
-  def handle_info(:node_aware_reload_tasks, socket),
-    do: {:noreply, NodeAware.reload_tasks(socket)}
+  def handle_info(:node_aware_reload_tasks, socket), do: Scope.reload_tasks(socket)
 
   def handle_info({:agent_registered, _, _, _} = event, socket),
     do: {:noreply, AgentMerge.buffer_event(socket, event)}
@@ -181,6 +186,10 @@ defmodule EvoDashWeb.AgentsLive do
   @impl true
   def handle_event("select_agent", %{"id" => id}, socket),
     do: {:noreply, Inspector.select(socket, id)}
+
+  def handle_event("select_agents_task", params, socket), do: TaskFilter.select(socket, params)
+
+  def handle_event("retry_agents_task_choices", _params, socket), do: TaskFilter.retry(socket)
 
   def handle_event("switch_left_view", params, socket),
     do: {:noreply, CommitGraphState.switch_left_view(socket, params["view"])}
