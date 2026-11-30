@@ -1334,12 +1334,18 @@ defmodule EvoDash.NodeContext do
   This is a VCT SERVER call (a GenServer call through `EvoGit.VCT.Call`), so
   callers must run it OFF the LiveView process (`EvoDash.SafeCall.run/1`).
   A nil `node` means this BEAM node.
+
+  The remote transport is resolved at CALL time, on every call, from
+  `Process.get(:node_context_vct_rpc)` first and then the app env
+  `:node_context_vct_rpc` (default `&EvoGit.RemoteNode.call_remote/4`); this is
+  a TEST seam only. A `Task`-spawned caller must carry `$callers` for the
+  process-dictionary value to be inherited.
   """
   @spec physical_path(node() | nil, String.t()) :: {:ok, String.t()} | {:error, term()}
   def physical_path(_node, point) when not is_binary(point), do: {:error, :invalid_point}
 
   def physical_path(node, point) do
-    case EvoGit.RemoteNode.call_remote(node || node(), EvoGit.VCT, :physical_path, [point]) do
+    case vct_rpc().(node || node(), EvoGit.VCT, :physical_path, [point]) do
       {:ok, {:ok, path}} -> {:ok, path}
       {:ok, {:error, reason}} -> {:error, reason}
       {:error, reason} -> {:error, reason}
@@ -1990,6 +1996,13 @@ defmodule EvoDash.NodeContext do
   defp process_rpc do
     Process.get(:node_context_process_rpc) ||
       Application.get_env(:evo_dash, :node_context_process_rpc, &EvoGit.RemoteNode.call_remote/4)
+  end
+
+  # Resolved on EVERY call so a process-local test seam can stub the VCT
+  # transport (a `physical_path/2` success path included).
+  defp vct_rpc do
+    Process.get(:node_context_vct_rpc) ||
+      Application.get_env(:evo_dash, :node_context_vct_rpc, &EvoGit.RemoteNode.call_remote/4)
   end
 
   # Compares the viewed node with THIS BEAM. The parameter is named `target`
