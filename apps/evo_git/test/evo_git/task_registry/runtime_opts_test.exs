@@ -56,7 +56,6 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
         mode: "new",
         node_path: "/tmp/repo/lib",
         starting_commit: "abc123",
-        foreign_repos: [id1: "/tmp/foreign1"],
         archive: [:some_archive],
         model_id: "gpt-4o",
         build_system: :mix
@@ -67,10 +66,27 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
 
       assert Keyword.get(runtime_opts, :node_path) == "/tmp/repo/lib"
       assert Keyword.get(runtime_opts, :starting_commit) == "abc123"
-      assert Keyword.get(runtime_opts, :foreign_repos) == [id1: "/tmp/foreign1"]
       assert Keyword.get(runtime_opts, :archive) == [:some_archive]
       assert Keyword.get(runtime_opts, :model_id) == "gpt-4o"
       assert Keyword.get(runtime_opts, :build_system) == :mix
+    end
+
+    test "ignores the retired :foreign_repos task opt" do
+      # `docs/workspace-model.md` §4: the task opt is gone from admission, so a
+      # caller (or an older stored row) still carrying it builds the SAME
+      # runtime opts as one without the key.
+      {_plain, plain_opts} =
+        RuntimeOpts.build_common_runtime_opts([path: "/tmp/repo"], "task-5", :evolve)
+
+      {_stale, stale_opts} =
+        RuntimeOpts.build_common_runtime_opts(
+          [path: "/tmp/repo", foreign_repos: [id1: "/tmp/stale"]],
+          "task-5",
+          :evolve
+        )
+
+      refute Keyword.has_key?(stale_opts, :foreign_repos)
+      assert stale_opts == plain_opts
     end
 
     test "includes :model_id when it is a non-empty string" do

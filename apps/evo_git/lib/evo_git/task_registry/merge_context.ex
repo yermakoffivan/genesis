@@ -6,17 +6,14 @@ defmodule EvoGit.TaskRegistry.MergeContext do
   task (`:merge_from`), this module loads the previous task and builds the
   context block (task id, shas, branch name, merge target, goal, hints) that
   gets prepended to the new task's objective. It also threads the previous
-  task's end commit (`:starting_commit`) and foreign repos into the new
-  task's opts, including per-repo starting commits: each carried foreign
-  repo's `base_sha` is overridden with the commit the previous task produced
-  in that repo (from its result `repos` map) when present.
+  task's end commit (`:starting_commit`) into the new task's opts.
 
   A WORKSPACE run (a current task carrying `:workspace`) is seeded from the
   previous task's per-member `repos` map instead: `:workspace_bases` holds one
-  starting commit per member the CURRENT workspace has, `:starting_commit` is
-  never set (there is no single repository to seed) and `:foreign_repos` is
-  never read — the workspace facts win. A legacy task keeps the foreign-repo
-  seeding byte-identically.
+  starting commit per member the CURRENT workspace has, and `:starting_commit`
+  is never set (there is no single repository to seed). The retired
+  `:foreign_repos` task opt is never read: a task row that still carries it
+  behaves exactly like one that does not (`docs/workspace-model.md` §4).
   """
 
   alias EvoGit.TaskInfo
@@ -30,12 +27,10 @@ defmodule EvoGit.TaskRegistry.MergeContext do
   runtime opts), then — when the previous task is found — seeds the starting
   point and prepends the merge context block to the `:objective`.
 
-  A legacy task is seeded with `:starting_commit` (the previous task's end
-  commit) and the previous task's `:foreign_repos` (normalizing each entry and
-  overriding each repo's `base_sha` with the previous task's result `repos`
-  commit when present). A WORKSPACE run is seeded with `:workspace_bases`
-  instead and never reads `:foreign_repos`. Returns the original opts (minus
-  the merge keys) when the previous task can't be found.
+  An ordinary task is seeded with `:starting_commit` (the previous task's end
+  commit). A WORKSPACE run is seeded with `:workspace_bases` instead and never
+  sets `:starting_commit`. Returns the original opts (minus the merge keys)
+  when the previous task can't be found.
   """
   def apply_merge_context(opts, _task_id, merge_from, merge_target) do
     opts = Keyword.drop(opts, [:merge_from, :merge_target])
@@ -46,25 +41,21 @@ defmodule EvoGit.TaskRegistry.MergeContext do
     else
       opts = seed(opts, prev_task)
 
-      block =
-        build_merge_context_block(prev_task, merge_target, Keyword.get(opts, :foreign_repos, []))
+      block = build_merge_context_block(prev_task, merge_target)
 
       objective = Keyword.get(opts, :objective, "")
       Keyword.put(opts, :objective, block <> "\n\n" <> objective)
     end
   end
 
-  # A WORKSPACE run carries per-member bases instead of foreign repos: the
-  # previous task's per-member `repos` map seeds each member's starting commit and
-  # `:foreign_repos` is NEVER read (the workspace facts win). A legacy task keeps
-  # the foreign-repo seeding byte-identically.
+  # A WORKSPACE run carries per-member bases: the previous task's per-member
+  # `repos` map seeds each member's starting commit and no single-repository
+  # `:starting_commit` is set.
   defp seed(opts, prev_task) do
-    case PrevTaskRepos.workspace_opt(opts) do
-      nil ->
-        opts |> put_starting_commit(prev_task) |> carry_foreign_repos(prev_task)
-
-      _workspace ->
-        opts |> Keyword.delete(:foreign_repos) |> put_workspace_bases(prev_task)
+    if PrevTaskRepos.workspace_opt(opts) do
+      put_workspace_bases(opts, prev_task)
+    else
+      put_starting_commit(opts, prev_task)
     end
   end
 
@@ -72,33 +63,6 @@ defmodule EvoGit.TaskRegistry.MergeContext do
     do: Keyword.put(opts, :starting_commit, sha)
 
   defp put_starting_commit(opts, _prev_task), do: opts
-
-  defp carry_foreign_repos(opts, %TaskInfo{} = prev_task) do
-    case prev_task.opts do
-      prev_opts when is_list(prev_opts) ->
-        # Give the merge agent the same foreign repo access. The previous
-        # task's opts came back from the SQLite store, where the Codec JSON
-        # round-trip turned %ForeignRepo{} structs into string-keyed maps —
-        # normalize them back into structs (dropping unparseable entries) so
-        # downstream dot-access (Runtime.Helpers.merge_foreign_repos/2) never
-        # crashes with a KeyError.
-        case Keyword.get(prev_opts, :foreign_repos) do
-          foreign_repos when is_list(foreign_repos) ->
-            repos =
-              foreign_repos
-              |> PrevTaskRepos.normalize_foreign_repos()
-              |> PrevTaskRepos.apply_starting_commits(prev_task)
-
-            Keyword.put(opts, :foreign_repos, repos)
-
-          _ ->
-            opts
-        end
-
-      _ ->
-        opts
-    end
-  end
 
   defp put_workspace_bases(opts, prev_task) do
     case PrevTaskRepos.workspace_bases(prev_task, PrevTaskRepos.workspace_opt(opts)) do
@@ -109,31 +73,9 @@ defmodule EvoGit.TaskRegistry.MergeContext do
 
   @doc """
   Builds a "Merge Conflict Resolution Context" block string from a completed
-  task's `%TaskInfo{}` struct and the merge target branch. The 2-arity derives
-  the foreign-repos list from the previous task's opts; the 3-arity accepts an
-  explicit list of normalized `%ForeignRepo{}` structs (e.g. the carried repos
-  with per-repo starting commits applied) so the block can show the ACTUAL
-  starting commits.
+  task's `%TaskInfo{}` struct and the merge target branch.
   """
   def build_merge_context_block(%TaskInfo{} = prev_task, merge_target) do
-    foreign_repos =
-      case prev_task.opts do
-        opts when is_list(opts) ->
-          case Keyword.get(opts, :foreign_repos) do
-            repos when is_list(repos) -> PrevTaskRepos.normalize_foreign_repos(repos)
-            _ -> []
-          end
-
-        _ ->
-          []
-      end
-
-    build_merge_context_block(prev_task, merge_target, foreign_repos)
-  end
-
-  def build_merge_context_block(_, _), do: ""
-
-  def build_merge_context_block(%TaskInfo{} = prev_task, merge_target, foreign_repos) do
     base_sha = prev_task.base_sha
     commit_sha = prev_task.commit_sha
     branch_name = prev_task.branch_name || "unknown"
@@ -211,8 +153,6 @@ defmodule EvoGit.TaskRegistry.MergeContext do
         "file."
     ]
 
-    writable_repos_line = PrevTaskRepos.writable_repos_line(foreign_repos)
-
     lines =
       [
         "--- Merge Conflict Resolution Context ---",
@@ -221,12 +161,11 @@ defmodule EvoGit.TaskRegistry.MergeContext do
         base_line ++
         commit_line ++
         ["Task branch name: #{branch_name}", "Merge target branch: #{target}", goal] ++
-        if(is_nil(writable_repos_line), do: [], else: [writable_repos_line]) ++
         hints ++
         ["--- End Merge Conflict Resolution Context ---"]
 
     Enum.join(lines, "\n")
   end
 
-  def build_merge_context_block(_, _, _), do: ""
+  def build_merge_context_block(_, _), do: ""
 end

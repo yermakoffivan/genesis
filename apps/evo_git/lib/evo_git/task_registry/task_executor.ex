@@ -137,8 +137,7 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
       :pr_commit_history,
       :base_sha,
       :commit_sha,
-      :user_note,
-      :foreign_repos
+      :user_note
     ]
 
     runtime_opts =

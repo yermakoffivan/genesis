@@ -31,11 +31,9 @@ defmodule EvoGit.TaskCommitGraph do
 
   alias EvoGit.Adapters.Git
   alias EvoGit.CommitGraph
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.Workspace
   alias EvoGit.Core.Workspace.Member
   alias EvoGit.TaskInfo
-  alias EvoGit.TaskRegistry.PrevTaskRepos
 
   @typedoc """
   ONE workspace member's review/commit-graph facts.
@@ -84,8 +82,7 @@ defmodule EvoGit.TaskCommitGraph do
   to `task.project_path`), `base_sha` is that member's `repos` entry
   `base_sha` (else the task's own `base_sha`, else `nil`) and `tips` are the
   member entry's `commit_sha`/`branch_name` plus the task row's own
-  `commit_sha`/`branch_name`. `:foreign_repos` is never consulted for a
-  workspace task.
+  `commit_sha`/`branch_name`.
   """
   def resolve_refs(%TaskInfo{} = task) do
     case workspace(task) do
@@ -250,10 +247,7 @@ defmodule EvoGit.TaskCommitGraph do
     2. Resolve the SINGLE base for `repo_path`, first non-blank wins:
        a. `opts[:base_sha]` — an optional explicit caller override;
        b. the repo-aware task base — `refs.base_sha` when `repo_path ==
-          `refs.project_path`, else the `:base_sha` of a matching entry in
-          `opts[:foreign_repos]` (each entry normalized via
-          `EvoGit.Core.ForeignRepo.normalize/1`, nils dropped) whose `:root ==
-          repo_path`;
+          `refs.project_path`;
        c. a merge-base fallback — for the first resolvable ref among
           `refs.tips ++ live_tips`, `Git.merge_base(repo_path, "HEAD", ref)`.
           During a live run HEAD sits at the task base, so the merge-base of
@@ -264,7 +258,8 @@ defmodule EvoGit.TaskCommitGraph do
     4. `EvoGit.CommitGraph.for_task(repo_path, base, tips, opts)`.
 
   `opts` is passed through to `CommitGraph.for_task/4` (`:limit`);
-  `:base_sha`/`:foreign_repos` are consumed here only. Always returns
+  `:base_sha` is consumed here only (a retired `:foreign_repos` key is
+  IGNORED — `docs/workspace-model.md` §4). Always returns
   `{:ok, %{commits: [commit], refs: %{sha => [ref_name]}, truncated: boolean}}`
   (`truncated: true` when any tip range was cut at `opts[:limit]` — the flag
   from `CommitGraph.for_task/4`, carried verbatim).
@@ -275,10 +270,7 @@ defmodule EvoGit.TaskCommitGraph do
   the durable tips (`commit_sha`, `branch_name`), `base_sha` is the first
   non-blank of `opts[:base_sha]` → the entry's `base_sha` → a merge-base
   fallback, and the base commit is resolved from the member's OWN repository.
-  A `repo_path` matching no member answers the empty graph with NO git call,
-  and `opts[:foreign_repos]` is never consulted for a workspace task (its
-  `foreign_base_for/2` branch is unreachable whenever `opts[:workspace]` is
-  present).
+  A `repo_path` matching no member answers the empty graph with NO git call.
   """
   def for_task(task_id, repo_path, live_tips, opts \\ []) do
     task = load_task(task_id)
@@ -294,8 +286,7 @@ defmodule EvoGit.TaskCommitGraph do
 
   defp legacy_task_graph(task, repo_path, live_tips, opts) do
     refs = resolve_refs(task)
-    foreign_repos = normalize_foreign_repos(keyword_get(opts, :foreign_repos) || [])
-    base = resolve_base(repo_path, refs, foreign_repos, live_tips, opts)
+    base = resolve_base(repo_path, refs, live_tips, opts)
     tips = normalize_tips(refs.tips ++ List.wrap(live_tips))
 
     CommitGraph.for_task(repo_path, base, tips, opts)
@@ -336,33 +327,20 @@ defmodule EvoGit.TaskCommitGraph do
 
   # First non-blank wins: explicit override → repo-aware task base → merge-base
   # fallback → nil.
-  defp resolve_base(repo_path, refs, foreign_repos, live_tips, opts) do
+  defp resolve_base(repo_path, refs, live_tips, opts) do
     with nil <- blank_to_nil(keyword_get(opts, :base_sha)),
-         nil <- task_base_for_repo(repo_path, refs, foreign_repos),
+         nil <- task_base_for_repo(repo_path, refs),
          nil <- merge_base_fallback(repo_path, refs.tips ++ List.wrap(live_tips)) do
       nil
     end
   end
 
-  # The repo-aware task base: the primary repo's task base when `repo_path`
-  # matches the task's project path, else a writable/read-only foreign repo
-  # entry's own `:base_sha` when its root matches.
-  defp task_base_for_repo(
-         repo_path,
-         %{base_sha: base_sha, project_path: project_path},
-         foreign_repos
-       ) do
+  # The repo-aware task base: the task's own base when `repo_path` matches the
+  # task's project path, else nil (the merge-base fallback takes over).
+  defp task_base_for_repo(repo_path, %{base_sha: base_sha, project_path: project_path}) do
     if is_binary(project_path) and project_path == repo_path and is_binary(base_sha) do
       base_sha
-    else
-      foreign_base_for(repo_path, foreign_repos)
     end
-  end
-
-  defp foreign_base_for(repo_path, foreign_repos) do
-    Enum.find_value(foreign_repos, fn %ForeignRepo{root: root, base_sha: base_sha} ->
-      if root == repo_path, do: base_sha
-    end)
   end
 
   # Merge-base of HEAD and the first resolvable candidate ref. `merge_base`
@@ -560,13 +538,6 @@ defmodule EvoGit.TaskCommitGraph do
   end
 
   defp load_task(_task), do: nil
-
-  # Normalizes persisted/task-opt foreign-repo entries (%ForeignRepo{} structs or
-  # STRING-keyed Codec round-trip maps) into structs, dropping unparseable ones.
-  # Reuses the shared helper in `EvoGit.TaskRegistry.PrevTaskRepos`.
-  defp normalize_foreign_repos(list) do
-    PrevTaskRepos.normalize_foreign_repos(list)
-  end
 
   ## Shared helpers
 

@@ -24,7 +24,6 @@ defmodule EvoGit.TaskCommitGraphTest do
   use EvoGit.TaskRegistryCase, async: true
 
   alias EvoGit.Adapters.Git
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.Workspace
   alias EvoGit.Review
   alias EvoGit.TaskCommitGraph
@@ -195,37 +194,39 @@ defmodule EvoGit.TaskCommitGraphTest do
       assert Enum.map(commits, & &1.sha) == [c3, c2, c1]
     end
 
-    test "a matching foreign repo entry supplies the base (STRING-keyed round-trip shape)",
-         %{repo: repo} do
+    test "an opts :foreign_repos list is IGNORED for an ordinary task graph", %{repo: repo} do
       c1 = commit!(repo, "f1.txt", "1\n", "one")
-      _c2 = commit!(repo, "f2.txt", "2\n", "two")
+      c2 = commit!(repo, "f2.txt", "2\n", "two")
+      c3 = commit!(repo, "f3.txt", "3\n", "three")
 
-      task_id = "foreign_#{System.unique_integer([:positive])}"
+      task_id = "stale_#{System.unique_integer([:positive])}"
 
-      # project_path deliberately does NOT match `repo`, so the base must come
-      # from the foreign-repo entry.
       EvoGit.Store.put_task(store(), %TaskInfo{
         id: task_id,
         type: :evolve,
         status: :completed,
-        project_path: "/some/other/path",
-        opts: [path: "/some/other/path"]
+        project_path: repo,
+        opts: [path: repo, foreign_repos: [%{"id" => "alias", "root" => repo, "base_sha" => c1}]]
       })
 
-      foreign = %{"id" => "original", "root" => repo, "base_sha" => c1}
+      EvoGit.TaskRegistry.set_review_metadata(task_id, c1, c3)
 
-      assert {:ok, %{commits: [node]}} =
-               TaskCommitGraph.for_task(task_id, repo, [], foreign_repos: [foreign])
+      # `docs/workspace-model.md` §4: the retired key is never read, so the graph
+      # equals the one built WITHOUT it — the stale `c1` base claim changes
+      # nothing (the task row's own base wins, then the merge-base fallback).
+      plain = TaskCommitGraph.for_task(task_id, repo, [])
 
-      assert node.sha == c1
+      stale =
+        TaskCommitGraph.for_task(task_id, repo, [],
+          foreign_repos: [%{"id" => "alias", "root" => repo, "base_sha" => c2}],
+          base_sha: nil
+        )
 
-      # The struct form works identically.
-      assert {:ok, %{commits: [node]}} =
-               TaskCommitGraph.for_task(task_id, repo, [],
-                 foreign_repos: [ForeignRepo.new("original", repo, base_sha: c1)]
-               )
-
-      assert node.sha == c1
+      assert stale == plain
+      assert {:ok, %{commits: commits}} = stale
+      # The graph still runs up to the TASK row's base (`c1`), never the stale
+      # claim `c2`.
+      assert List.last(commits).sha == c1
     end
 
     test "degrades to an empty graph for an unresolvable everything", %{repo: repo} do
@@ -584,12 +585,10 @@ defmodule EvoGit.TaskCommitGraphTest do
   end
 
   describe "resolve_refs/1 (workspace projection)" do
-    test "projects onto the PRIMARY member and lets no foreign ref contribute" do
+    test "projects onto the PRIMARY member and lets no stray repos entry contribute" do
       alpha = member_repo!("alpha")
       beta = member_repo!("beta")
       workspace = two_member_workspace(alpha, beta)
-
-      foreign = ForeignRepo.new("original", beta.repo, base_sha: beta.base)
 
       task =
         workspace_task!(
@@ -607,11 +606,10 @@ defmodule EvoGit.TaskCommitGraphTest do
             },
             "original" => %{
               "commit_sha" => "ffff",
-              "branch_name" => "foreign-branch",
+              "branch_name" => "stray-branch",
               "base_sha" => beta.base
             }
-          },
-          foreign_repos: [foreign]
+          }
         )
 
       refs = TaskCommitGraph.resolve_refs(task)
@@ -660,25 +658,34 @@ defmodule EvoGit.TaskCommitGraphTest do
                TaskCommitGraph.for_task(task.id, alpha.repo, [])
     end
 
-    test "a foreign_repos base for the same repository loses to the member base" do
+    test "an opts :foreign_repos list is IGNORED for a member graph" do
       alpha = member_repo!("alpha")
       beta = member_repo!("beta")
       task = two_member_task!(alpha, beta)
 
-      # A foreign entry claiming BOTH the beta repository and its TIP as the base
-      # would show a single commit; the member's recorded base must win.
-      foreign = %{"id" => "beta-alias", "root" => beta.repo, "base_sha" => beta.tip}
+      # `docs/workspace-model.md` §4: the retired key is never read, so a stale
+      # entry claiming BOTH the beta repository and its TIP as the base changes
+      # nothing — the graph equals the one built without the key.
+      plain = TaskCommitGraph.for_task(task, beta.repo, [])
 
-      assert {:ok, %{commits: commits}} =
-               TaskCommitGraph.for_task(task, beta.repo, [], foreign_repos: [foreign])
+      stale =
+        TaskCommitGraph.for_task(task, beta.repo, [],
+          foreign_repos: [
+            %{"id" => "beta-alias", "root" => beta.repo, "base_sha" => beta.tip}
+          ]
+        )
 
+      assert stale == plain
+      assert {:ok, %{commits: commits}} = stale
       assert Enum.map(commits, & &1.sha) == [beta.tip, beta.base]
 
-      # An explicit caller override still wins over both.
+      # An explicit caller override still wins.
       assert {:ok, %{commits: [only]}} =
                TaskCommitGraph.for_task(task, beta.repo, [],
                  base_sha: beta.tip,
-                 foreign_repos: [foreign]
+                 foreign_repos: [
+                   %{"id" => "beta-alias", "root" => beta.repo, "base_sha" => beta.tip}
+                 ]
                )
 
       assert only.sha == beta.tip
