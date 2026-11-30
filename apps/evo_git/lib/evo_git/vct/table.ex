@@ -745,6 +745,17 @@ defmodule EvoGit.VCT.Table do
     if workspace_point?(point), do: :ok, else: {:error, :invalid_point}
   end
 
+  @doc false
+  @spec put_workspace([Link.t()], Link.t()) :: [Link.t()]
+  def put_workspace(links, %Link{point: point} = link) when is_list(links) do
+    case find_by_point(links, point) do
+      %Link{} = existing -> replace(links, existing, link)
+      nil -> links ++ [link]
+    end
+  end
+
+  def put_workspace(links, _link) when is_list(links), do: links
+
   defp do_ensure_link(links, point, normalized, name) do
     case find_by_point(links, point) do
       %Link{} = existing ->

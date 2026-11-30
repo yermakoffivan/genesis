@@ -29,10 +29,13 @@ defmodule EvoGit.Runtime.VirtualNode do
 
   A virtual-node task produces no code diff, so its auditable artefact is a
   commit in the VCT root repository. After a successful run this module
-  stages ONLY the node's own physical path and commits it there — through
-  `EvoGit.Adapters.Git` from Elixir, never through the agent's sandbox (the
-  agent cannot write `.git`). An empty commit (the agent only read) records a
-  `nil` commit SHA, and ANY git failure is logged without failing the task.
+  stages ONLY the node's own `<node>/CONTEXT.md` and commits it there —
+  through `EvoGit.Adapters.Git` from Elixir, never through the agent's sandbox
+  (the agent cannot write `.git`). The member symlinks below the node stay
+  untracked because their targets are machine-local, and a node without a
+  `CONTEXT.md` performs no git operation at all. An empty commit (the agent
+  only read) records a `nil` commit SHA, and ANY git failure is logged
+  without failing the task.
   """
 
   alias EvoGit.Agent.Result
@@ -44,6 +47,7 @@ defmodule EvoGit.Runtime.VirtualNode do
   require Logger
 
   @vct_short_sha_length 12
+  @context_file_name "CONTEXT.md"
 
   @doc """
   Runs a virtual-node task. Two entry arities:
@@ -155,10 +159,12 @@ defmodule EvoGit.Runtime.VirtualNode do
   end
 
   @doc """
-  Commits the node's own directory in the VCT root repository, best effort.
+  Commits the node's own `CONTEXT.md` in the VCT root repository, best effort.
 
-  Returns the abbreviated commit SHA, or `nil` when there is nothing to commit
-  (the agent only read), when the physical directory is not under the VCT
+  ONLY the node's context file is staged — never its directory, whose member
+  symlinks are machine-local and git-ignored. Returns the abbreviated commit
+  SHA, or `nil` when there is nothing to commit (the agent only read or the
+  node has no `CONTEXT.md`), when the physical directory is not under the VCT
   root, when `point` is not a workspace point, or when any git step fails — a
   VCT commit NEVER fails the task.
   """
@@ -168,8 +174,10 @@ defmodule EvoGit.Runtime.VirtualNode do
 
     with true <- EvoGit.VCT.workspace_point?(point),
          true <- is_binary(vct_root),
-         rel when is_binary(rel) <- relative_node_path(repo_path, vct_root) do
-      commit_node(vct_root, rel, point)
+         rel when is_binary(rel) <- relative_node_path(repo_path, vct_root),
+         file_rel = rel <> "/" <> @context_file_name,
+         true <- File.regular?(Path.join(vct_root, file_rel)) do
+      commit_node(vct_root, file_rel, point)
     else
       _ -> nil
     end

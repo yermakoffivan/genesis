@@ -101,8 +101,10 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
   end
 
   describe "RuntimeOpts.admit_task_path/1 — a WORKSPACE point is a virtual node" do
-    test "rewrites :path to the physical directory and marks :virtual_node" do
-      assert {:ok, workspace} = EvoGit.VCT.create_workspace(@workspace_slug, [])
+    test "rewrites :path to the physical directory and marks :virtual_node", %{
+      data_dir: data_dir
+    } do
+      assert {:ok, workspace} = create_workspace!(data_dir)
       assert workspace.point == @workspace
 
       assert {:ok, physical} = EvoGit.VCT.physical_path(@workspace)
@@ -197,8 +199,10 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
   end
 
   describe "RuntimeOpts.build_common_runtime_opts/3 — carrying the location" do
-    test "persists :vct_point and :virtual_node for an admitted workspace node" do
-      assert {:ok, _workspace} = EvoGit.VCT.create_workspace(@workspace_slug, [])
+    test "persists :vct_point and :virtual_node for an admitted workspace node", %{
+      data_dir: data_dir
+    } do
+      assert {:ok, _workspace} = create_workspace!(data_dir)
       assert {:ok, physical} = EvoGit.VCT.physical_path(@workspace)
 
       assert {:ok, admitted} = RuntimeOpts.admit_task_path(path: @workspace, mode: "simple")
@@ -251,8 +255,10 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
       refute Keyword.has_key?(runtime_opts, :virtual_node)
     end
 
-    test "a RAW workspace point is resolved for a direct caller that bypassed admission" do
-      assert {:ok, _workspace} = EvoGit.VCT.create_workspace(@workspace_slug, [])
+    test "a RAW workspace point is resolved for a direct caller that bypassed admission", %{
+      data_dir: data_dir
+    } do
+      assert {:ok, _workspace} = create_workspace!(data_dir)
       assert {:ok, physical} = EvoGit.VCT.physical_path(@workspace)
 
       assert {nil, runtime_opts} =
@@ -324,6 +330,17 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
   end
 
   ## Helpers
+
+  # A workspace requires at least ONE member ref (`{:error, :no_members}`
+  # otherwise). A member need not resolve to a linked project — an unlinked
+  # ABSOLUTE path is valid and simply materializes no symlink — so one scratch
+  # directory inside this test's own data dir is enough.
+  defp create_workspace!(data_dir) do
+    member_dir = Path.join(data_dir, "member-scratch")
+    File.mkdir_p!(member_dir)
+
+    EvoGit.VCT.create_workspace(@workspace_slug, [%{"path" => member_dir}])
+  end
 
   # Seeds one `:paused` row (a `:clean` pause: no `finished_at`, no lease) with
   # the given persisted opts straight into the isolated store.

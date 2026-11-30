@@ -17,12 +17,15 @@ defmodule EvoGit.VCT.Link do
       worktree, no file view) and instead carries an ORDERED `members` list plus
       an optional `description`.
 
-  A member ref (`t:member_ref/0`) is a STRING-KEYED map
-  `%{"point" => "vct:///projects/foo" | nil, "path" => "/abs/path" | nil}` with
-  at least one of the two non-nil; order is significant and a member's target
-  need not exist. A member point is never itself a workspace point — nesting is
-  refused when the workspace is created, so a workspace tree is exactly ONE
-  level deep and cycles are structurally impossible.
+  A member ref (`t:member_ref/0`) is a STRING-KEYED map carrying ALL FOUR keys
+  `"id"`, `"role"` (`"primary"` or `"member"`), `"point"` and `"path"`, with at
+  least one of the latter two non-nil; order is significant and a member's
+  target need not exist. The `"id"` is the member repository's directory name
+  (sanitized, deduped inside one workspace) and is STABLE for the life of the
+  membership; the first member is the `"primary"` one. A member point is never
+  itself a workspace point — nesting is refused when the workspace is created,
+  so a workspace tree is exactly ONE level deep and cycles are structurally
+  impossible.
   """
 
   alias EvoGit.VCT.Path, as: VctPath
@@ -39,12 +42,15 @@ defmodule EvoGit.VCT.Link do
   ]
 
   @typedoc """
-  A workspace member ref: a STRING-KEYED map with `"point"` and `"path"` (both
-  keys always present after normalization, at least one non-nil).
+  A workspace member ref: a STRING-KEYED map with `"id"`, `"role"`, `"point"`
+  and `"path"` (all four keys present after normalization, at least one of
+  `"point"`/`"path"` non-nil).
 
-  Order is significant and a member's target need not exist.
+  `"id"` is a stable, filesystem-safe member id; `"role"` is exactly
+  `"primary"` or `"member"`. Order is significant and a member's target need
+  not exist.
   """
-  @type member_ref :: %{optional(String.t()) => String.t() | nil}
+  @type member_ref :: %{String.t() => String.t() | nil}
 
   # The alias exists only because `EvoGit.VCT.workspace_resolution/0`
   # (`../vct.ex`, outside this package's write scope) references `member()`.
@@ -96,6 +102,8 @@ defmodule EvoGit.VCT.Link do
   @workspace_kind "workspace"
 
   @atom_keys %{
+    "id" => :id,
+    "role" => :role,
     "point" => :point,
     "path" => :path,
     "name" => :name,
@@ -210,8 +218,12 @@ defmodule EvoGit.VCT.Link do
   Normalizes an ORDERED list of workspace member refs — the STRICT creation
   validator.
 
-  Returns `{:ok, members}` (order preserved, duplicates NOT collapsed) with
-  every entry in the canonical form produced by `member/1`, or
+  Returns `{:ok, members}` (order preserved) with every entry carrying ALL FOUR
+  keys `%{"id", "role", "point", "path"}`: each ref is validated with
+  `member/1`, the role is assigned by POSITION (index 0 is `"primary"`, the
+  rest `"member"`) and the id is minted from the member repository's directory
+  name (the ref's `path` basename, else the point's last segment), sanitized and
+  suffixed `-2`, `-3`, … on collision INSIDE this workspace. Returns
   `{:error, :invalid_members}` for a non-list, or the error of the first
   invalid member (see `member/1`).
 
@@ -221,6 +233,17 @@ defmodule EvoGit.VCT.Link do
   """
   @spec normalize_members(term()) :: {:ok, [member_ref()]} | {:error, member_error()}
   def normalize_members(members) when is_list(members) do
+    members
+    |> normalize_each()
+    |> case do
+      {:ok, refs} -> {:ok, mint_member_refs(refs)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def normalize_members(_members), do: {:error, :invalid_members}
+
+  defp normalize_each(members) do
     members
     |> Enum.reduce_while({:ok, []}, fn ref, {:ok, acc} ->
       case member(ref) do
@@ -234,7 +257,83 @@ defmodule EvoGit.VCT.Link do
     end
   end
 
-  def normalize_members(_members), do: {:error, :invalid_members}
+  # Assigns role by position and mints ids in STORED order, so a collision is
+  # suffixed deterministically (`-2`, `-3`, …).
+  defp mint_member_refs(refs) do
+    {minted, _seen} =
+      refs
+      |> Enum.with_index()
+      |> Enum.map_reduce(MapSet.new(), fn {ref, index}, seen ->
+        {id, seen} = dedupe_member_id(sanitize_member_id(creation_member_base(ref)), seen)
+        role = if index == 0, do: "primary", else: "member"
+
+        {%{"id" => id, "role" => role, "point" => ref["point"], "path" => ref["path"]}, seen}
+      end)
+
+    minted
+  end
+
+  # CREATION derivation: the ref's own `path` basename when present, else the
+  # point's last segment.
+  defp creation_member_base(ref) do
+    case ref["path"] do
+      path when is_binary(path) and path != "" -> Table.path_basename(path)
+      _missing -> point_segment(ref["point"])
+    end
+  end
+
+  defp point_segment(point) when is_binary(point) do
+    case VctPath.parse(point) do
+      {:ok, %VctPath{segments: segments}} -> List.last(segments)
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp point_segment(_point), do: nil
+
+  @doc false
+  @spec sanitize_member_id(term()) :: String.t()
+  def sanitize_member_id(raw) do
+    id =
+      raw
+      |> id_source()
+      |> String.replace(~r{[/\\]}, "-")
+      |> String.replace(~r/[\x00-\x1F\x7F]/, "")
+      |> String.trim()
+
+    if id in ["", ".", ".."], do: "member", else: id
+  end
+
+  defp id_source(raw) when is_binary(raw), do: raw
+  defp id_source(raw) when is_atom(raw) and not is_nil(raw), do: Atom.to_string(raw)
+  defp id_source(_raw), do: ""
+
+  @doc false
+  @spec dedupe_member_id(String.t(), MapSet.t()) :: {String.t(), MapSet.t()}
+  def dedupe_member_id(base, seen) when is_binary(base) and is_struct(seen, MapSet) do
+    dedupe_member_id(base, seen, 1)
+  end
+
+  def dedupe_member_id(base, _seen),
+    do: dedupe_member_id(sanitize_member_id(base), MapSet.new(), 1)
+
+  defp dedupe_member_id(base, seen, counter) do
+    candidate = if counter == 1, do: base, else: base <> "-" <> Integer.to_string(counter)
+
+    if MapSet.member?(seen, candidate) do
+      dedupe_member_id(base, seen, counter + 1)
+    else
+      {candidate, MapSet.put(seen, candidate)}
+    end
+  end
+
+  @doc false
+  @spec slug(t()) :: String.t() | nil
+  def slug(%__MODULE__{point: point} = link) do
+    if workspace?(link), do: VctPath.last_segment(point), else: nil
+  end
+
+  def slug(_link), do: nil
 
   @doc """
   Returns `true` when `link` is a WORKSPACE link.
@@ -268,14 +367,16 @@ defmodule EvoGit.VCT.Link do
   this boundary (the store layer decodes it).
 
   Members are preserved AS STORED: each map element (string- OR atom-keyed)
-  decodes to `%{"point" => value-or-nil, "path" => value-or-nil}` WITHOUT being
-  parsed, canonicalized or validated, and a non-map element is dropped. That is
-  deliberately NOT `normalize_members/1` (the strict creation validator): a
-  hand-written, legacy or corrupted row may carry a workspace-point member or an
-  unusable ref, and it must still load so RESOLUTION can diagnose it — an
-  unusable ref is reported `missing` and a workspace ref `nested` by
-  `EvoGit.VCT.workspace_members/1`. Refusing it here would drop the whole
-  workspace row instead.
+  decodes to `%{"id", "role", "point", "path"}` (all four keys; absent values are
+  `nil`) WITHOUT being parsed, canonicalized, validated or re-minted, and a
+  non-map element is dropped. `"id"`/`"role"` therefore round-trip a persisted
+  workspace exactly (a legacy row keeps `nil` there until resolution derives
+  them). That is deliberately NOT `normalize_members/1` (the strict creation
+  validator): a hand-written, legacy or corrupted row may carry a
+  workspace-point member or an unusable ref, and it must still load so
+  RESOLUTION can diagnose it — an unusable ref is reported `missing` and a
+  workspace ref `nested` by `EvoGit.VCT.workspace_members/1`. Refusing it here
+  would drop the whole workspace row instead.
 
   An absent, `nil` or unparseable ISO-8601 `last_opened_at` decodes to `nil`
   without raising.
@@ -434,13 +535,17 @@ defmodule EvoGit.VCT.Link do
     end
   end
 
-  # Keeps the stored refs ORDER and their values verbatim (no point parsing, no
-  # path absolutizing), dropping only an element that is not a map at all.
+  # Keeps the stored refs ORDER and their values verbatim (no id re-minting, no
+  # point parsing, no path absolutizing), dropping only an element that is not a
+  # map at all. ALL FOUR keys are always emitted, so a legacy row without
+  # `"id"`/`"role"` loads with `nil` there and resolution derives them.
   defp stored_members(members) do
     members
     |> Enum.filter(&is_map/1)
     |> Enum.map(fn ref ->
       %{
+        "id" => string_or_nil(fetch_member(ref, "id")),
+        "role" => string_or_nil(fetch_member(ref, "role")),
         "point" => string_or_nil(fetch_member(ref, "point")),
         "path" => string_or_nil(fetch_member(ref, "path"))
       }
@@ -474,10 +579,18 @@ defmodule EvoGit.VCT.Link do
     end
   end
 
+  # TOTAL: a key with no atom spelling in `@atom_keys` reads as `nil` instead of
+  # raising, so a stored row carrying an unknown column never breaks a load.
   defp fetch(map, key) when is_binary(key) do
     case Map.fetch(map, key) do
-      {:ok, value} -> value
-      :error -> Map.get(map, Map.fetch!(@atom_keys, key))
+      {:ok, value} ->
+        value
+
+      :error ->
+        case Map.fetch(@atom_keys, key) do
+          {:ok, atom} -> Map.get(map, atom)
+          :error -> nil
+        end
     end
   end
 
@@ -489,26 +602,42 @@ defmodule EvoGit.VCT.Link do
   defp encode_members(members) when is_list(members), do: Enum.map(members, &encode_member/1)
   defp encode_members(_members), do: []
 
+  # EVERY key round-trips: `member/1` canonicalizes `point`/`path`, while
+  # `"id"`/`"role"` are persisted verbatim (they are meaningless to `member/1`,
+  # which is why it must never be used to rebuild the map).
   defp encode_member(ref) do
-    case member(ref) do
-      {:ok, normalized} ->
-        normalized
+    {point, path} =
+      case member(ref) do
+        {:ok, %{"point" => point, "path" => path}} ->
+          {point, path}
 
-      {:error, _reason} ->
-        # A hand-built struct may carry an un-normalized member; keep the encode
-        # TOTAL and JSON-safe instead of raising (the link layer never writes
-        # such a value — `new/3` and `from_map/1` normalize).
-        %{
-          "point" => string_or_nil(fetch_member(ref, "point")),
-          "path" => string_or_nil(fetch_member(ref, "path"))
-        }
-    end
+        {:error, _reason} ->
+          # A hand-built struct may carry an un-normalized member; keep the
+          # encode TOTAL and JSON-safe instead of raising (the link layer never
+          # writes such a value — `new/3` and `from_map/1` normalize).
+          {string_or_nil(fetch_member(ref, "point")), string_or_nil(fetch_member(ref, "path"))}
+      end
+
+    %{
+      "id" => string_or_nil(fetch_member(ref, "id")),
+      "role" => string_or_nil(fetch_member(ref, "role")),
+      "point" => point,
+      "path" => path
+    }
   end
 
+  # TOTAL, like `fetch/2`: an absent key in either spelling is `nil`, never a
+  # raise — a legacy member ref carries only `"point"`/`"path"`.
   defp fetch_member(ref, key) when is_map(ref) do
     case Map.fetch(ref, key) do
-      {:ok, value} -> value
-      :error -> Map.get(ref, Map.fetch!(@atom_keys, key))
+      {:ok, value} ->
+        value
+
+      :error ->
+        case Map.fetch(@atom_keys, key) do
+          {:ok, atom} -> Map.get(ref, atom)
+          :error -> nil
+        end
     end
   end
 

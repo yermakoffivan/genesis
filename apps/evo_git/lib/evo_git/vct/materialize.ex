@@ -13,8 +13,9 @@ defmodule EvoGit.VCT.Materialize do
       path: the same target is a no-op, a different target is re-pointed, and a
       real file/directory already in the way is left untouched.
     * A workspace's physical path is a REAL DIRECTORY holding one symlink per
-      resolved member in stored order; `:missing` and `:nested` members are
-      skipped.
+      resolved member in stored order, each NAMED AFTER the member's stable
+      `id`; `:missing` and `:nested` members are skipped, and the workspace's
+      own `CONTEXT.md` is never touched.
     * A point nested deeper than two segments only gets its parent directories.
     * Materialization NEVER follows a symlink and never writes inside a
       symlinked parent, so it can never mutate a linked project.
@@ -29,10 +30,15 @@ defmodule EvoGit.VCT.Materialize do
   alias EvoGit.VCT.Link
   alias EvoGit.VCT.Path, as: VctPath
   alias EvoGit.VCT.Table
+  alias EvoGit.VCT.WorkspaceEntry
 
   @symlink_unavailable_key {__MODULE__, :symlink_unavailable}
 
   @protected_top_level [".git", ".gitignore", "CONTEXT.md", "projects", "workspaces"]
+
+  # The workspace's OWN context file is committed content, never a member entry:
+  # pruning must never remove it.
+  @workspace_context "CONTEXT.md"
 
   @doc false
   @spec reconcile([Link.t()], String.t()) :: :ok
@@ -74,6 +80,51 @@ defmodule EvoGit.VCT.Materialize do
   end
 
   def forget_link(_link_or_point, _root_dir), do: :ok
+
+  @doc false
+  @spec delete_workspace(term(), String.t()) :: :ok
+  def delete_workspace(point, root_dir) when is_binary(root_dir) do
+    # Only a workspace's OWN physical directory `<root>/workspaces/<slug>` is a
+    # deletion target; anything else (a nested point, a project link) is left
+    # alone.
+    case resolve_point(root_dir, point) do
+      {:ok, physical, ["workspaces", _slug]} -> remove_workspace_with_context(physical)
+      _other -> :ok
+    end
+  end
+
+  def delete_workspace(_point, _root_dir), do: :ok
+
+  # Removes the workspace directory's direct child SYMLINKS, a regular
+  # `CONTEXT.md` file (never a directory) and then the empty directory itself,
+  # all best effort.
+  defp remove_workspace_with_context(physical) do
+    case File.lstat(physical) do
+      {:ok, %File.Stat{type: :directory}} ->
+        remove_child_symlinks(physical)
+        remove_workspace_context(physical)
+        drop_empty_dir(physical)
+        :ok
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp remove_workspace_context(dir) do
+    path = Path.join(dir, "CONTEXT.md")
+
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular}} ->
+        case File.rm(path) do
+          :ok -> :ok
+          {:error, reason} -> warn("cannot remove #{path}: #{inspect(reason)}")
+        end
+
+      _other ->
+        :ok
+    end
+  end
 
   ## Materialization
 
@@ -268,22 +319,33 @@ defmodule EvoGit.VCT.Materialize do
   defp sync_members(_link, _physical, nil), do: :ok
 
   defp sync_members(link, physical, links) do
-    Enum.each(member_names(link, links), fn {name, target} ->
-      place_symlink(Path.join(physical, name), target)
+    Enum.each(member_targets(link, links), fn {id, target} ->
+      place_symlink(Path.join(physical, id), target)
     end)
 
     :ok
   end
 
-  # Returns `[{name, target}]` in STORED member order, skipping `:missing` and
-  # `:nested` members and any resolved member without an OS path.
-  defp member_names(%Link{members: members}, links) when is_list(members) do
+  # Returns `[{id, target}]` in STORED member order, naming each entry by the
+  # member's stable `id` — the ONE member pass (`WorkspaceEntry.normalize_members/2`)
+  # owns id derivation, so the tree and the entries agree. Skips `:missing` and
+  # `:nested` members, any resolved member without an OS path, and a repeated id
+  # (the FIRST occurrence wins, so a hand-written row can never place one
+  # symlink twice).
+  defp member_targets(%Link{members: members}, links) when is_list(members) do
     {pairs, _seen} =
-      Enum.reduce(members, {[], MapSet.new()}, fn ref, {acc, seen} ->
+      links
+      |> WorkspaceEntry.normalize_members(members)
+      |> Enum.reduce({[], MapSet.new()}, fn ref, {acc, seen} ->
+        id = ref["id"]
+
         case Table.member_link(links, ref) do
-          {:ok, %Link{path: target} = member} when is_binary(target) ->
-            name = member_name(member, seen)
-            {[{name, target} | acc], MapSet.put(seen, name)}
+          {:ok, %Link{path: target}} when is_binary(target) ->
+            if MapSet.member?(seen, id) do
+              {acc, seen}
+            else
+              {[{id, target} | acc], MapSet.put(seen, id)}
+            end
 
           _missing_or_nested ->
             {acc, seen}
@@ -293,52 +355,7 @@ defmodule EvoGit.VCT.Materialize do
     Enum.reverse(pairs)
   end
 
-  defp member_names(_link, _links), do: []
-
-  defp member_name(%Link{} = member, seen) do
-    member
-    |> member_base_name()
-    |> sanitize_name()
-    |> dedupe_name(seen, 1)
-  end
-
-  # The display name wins when non-blank; otherwise the LAST SEGMENT of the
-  # member's point names the object.
-  defp member_base_name(%Link{name: name, point: point}) when is_binary(name) do
-    if String.trim(name) == "", do: last_point_segment(point), else: name
-  end
-
-  defp member_base_name(%Link{point: point}), do: last_point_segment(point)
-
-  defp sanitize_name(raw) do
-    name =
-      (raw || "")
-      |> to_string()
-      |> String.replace(~r{[/\\]}, "_")
-      |> String.replace(~r/[\x00-\x1F\x7F]/, "")
-      |> String.trim()
-
-    if name in ["", ".", ".."], do: "member", else: name
-  end
-
-  defp last_point_segment(point) when is_binary(point) do
-    case VctPath.parse(point) do
-      {:ok, %VctPath{segments: segments}} -> List.last(segments)
-      {:error, _reason} -> nil
-    end
-  end
-
-  defp last_point_segment(_point), do: nil
-
-  defp dedupe_name(base, seen, counter) do
-    candidate = if counter == 1, do: base, else: base <> "-" <> Integer.to_string(counter)
-
-    if MapSet.member?(seen, candidate) do
-      dedupe_name(base, seen, counter + 1)
-    else
-      candidate
-    end
-  end
+  defp member_targets(_link, _links), do: []
 
   ## Forget
 
@@ -470,13 +487,14 @@ defmodule EvoGit.VCT.Materialize do
   defp prune_known_workspace(path, link, links) do
     expected =
       link
-      |> member_names(links)
-      |> MapSet.new(fn {name, _target} -> name end)
+      |> member_targets(links)
+      |> MapSet.new(fn {id, _target} -> id end)
 
     list_children(path, fn child ->
       member_path = Path.join(path, child)
 
       cond do
+        child == @workspace_context -> :ok
         MapSet.member?(expected, child) -> :ok
         symlink?(member_path) -> remove_symlink(member_path)
         true -> :ok

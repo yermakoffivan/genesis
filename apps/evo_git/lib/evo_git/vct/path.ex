@@ -138,7 +138,7 @@ defmodule EvoGit.VCT.Path do
   """
   @spec canonical(term()) :: {:ok, point()} | {:error, :invalid_point}
   def canonical(%__MODULE__{segments: segments}) when is_list(segments) do
-    if Enum.all?(segments, &valid_segment?/1) do
+    if Enum.all?(segments, &parse_segment?/1) do
       {:ok, format(segments)}
     else
       {:error, :invalid_point}
@@ -291,7 +291,7 @@ defmodule EvoGit.VCT.Path do
   def physical_path(_root_dir, _point), do: {:error, :invalid_point}
 
   defp point_segments(%__MODULE__{segments: segments}) when is_list(segments) do
-    if Enum.all?(segments, &valid_segment?/1) do
+    if Enum.all?(segments, &parse_segment?/1) do
       {:ok, segments}
     else
       {:error, :invalid_point}
@@ -334,7 +334,7 @@ defmodule EvoGit.VCT.Path do
     |> String.split("/")
     |> Enum.reject(&(&1 == ""))
     |> Enum.reduce_while([], fn segment, acc ->
-      if valid_segment?(segment) do
+      if parse_segment?(segment) do
         {:cont, [segment | acc]}
       else
         {:halt, {:error, {:invalid_segment, segment}}}
@@ -348,12 +348,33 @@ defmodule EvoGit.VCT.Path do
 
   ## Segment validation
 
-  defp valid_segment?(segment) when is_binary(segment) do
+  @doc false
+  @spec valid_segment?(term()) :: boolean()
+  def valid_segment?(segment) when is_binary(segment) do
+    trimmed = String.trim(segment)
+
+    trimmed != "" and
+      not String.contains?(segment, ["/", "\\"]) and
+      single_parsed_segment?(segment)
+  end
+
+  def valid_segment?(_segment), do: false
+
+  # The parser is the ONE authority: a valid pinned slug must round-trip as
+  # exactly one parsed segment.
+  defp single_parsed_segment?(segment) do
+    case parse("vct:///" <> segment) do
+      {:ok, %__MODULE__{segments: [^segment]}} -> true
+      _other -> false
+    end
+  end
+
+  defp parse_segment?(segment) when is_binary(segment) do
     segment != "" and segment not in [".", ".."] and not String.contains?(segment, "/") and
       not control_chars?(segment)
   end
 
-  defp valid_segment?(_segment), do: false
+  defp parse_segment?(_segment), do: false
 
   defp control_chars?(segment) do
     segment
@@ -362,7 +383,7 @@ defmodule EvoGit.VCT.Path do
   end
 
   defp validate_segment!(segment) do
-    if valid_segment?(segment) do
+    if parse_segment?(segment) do
       segment
     else
       raise ArgumentError,
