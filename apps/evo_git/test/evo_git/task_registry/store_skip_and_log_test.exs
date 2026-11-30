@@ -60,7 +60,7 @@ defmodule EvoGit.TaskRegistry.StoreSkipAndLogTest do
 
         assert log =~ "Store: skipping undecodable row in tasks (id: #{inspect(garbage_id)})"
 
-        # No extra tables were created (the tables are tasks/vct_mounts plus
+        # No extra tables were created (the tables are tasks/vct_links plus
         # the per-agent archive table), and the bad row is untouched.
         conn = raw_conn(sqlite_path)
 
@@ -73,7 +73,7 @@ defmodule EvoGit.TaskRegistry.StoreSkipAndLogTest do
             # assertion's intent is that skip-and-log performs NO
             # data-movement DDL of its own.
             "SELECT name FROM sqlite_master WHERE type = 'table' " <>
-              "AND name NOT IN ('tasks', 'vct_mounts', 'schema_migrations', 'task_agent_archives')",
+              "AND name NOT IN ('tasks', 'vct_links', 'schema_migrations', 'task_agent_archives')",
             []
           )
 

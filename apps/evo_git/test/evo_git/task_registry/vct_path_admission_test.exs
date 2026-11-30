@@ -4,7 +4,7 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
   that says so.
 
   A `vct:///…` point binds a point to an OS path; it is not a filesystem and it
-  never names a worktree. A WORKSPACE mount (`vct:///workspaces/<slug>`) is the
+  never names a worktree. A WORKSPACE link (`vct:///workspaces/<slug>`) is the
   strictest case: it is a pure grouping point with NO OS path at all, so a task
   whose `:path` is a workspace point has nowhere to execute. This module pins
   the three layers of the guard:

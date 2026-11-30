@@ -26,11 +26,11 @@ The 4-key shape is load-bearing (a test asserts `map_size == 4`), and `opts` is 
 For `Tasks.delete_tasks/2` EVERY id chunk plus the archive delete commit together — the old per-chunk commit semantics are gone.
 `Safety.safe_select_all_tasks/1` loads the whole set first; on a LOADER failure it re-reads ids once and then in chunks of 100, narrowing to per-row loads only inside a chunk that still fails.
 Every `Safety` rescue is restricted to `[ArgumentError, FunctionClauseError, Ecto.Query.CastError]` (Ecto's loader raises `ArgumentError`), so a genuine database/adapter error PROPAGATES instead of degrading to `[]`.
-`VctMounts.save/2` is a TRANSACTIONAL DIFF against the stored rows: inside ONE `:immediate` transaction it DELETES the rows whose point disappeared FIRST and then upserts the supplied rows with `on_conflict: :replace_all, conflict_target: :point`, deduping input points (last occurrence wins).
-Delete-before-upsert order is load-bearing: a re-pointed mount must free the OS path its previous owner's row held under the UNIQUE `path` index.
-An empty `VctMounts.save/2` input list still empties the table, and a bad entry still raises `ArgumentError` before any statement.
-`VctMounts.list/1` returns every mount as a STRING-KEYED entry (`"point"`, `"path"`, `"name"`, `"kind"`, `"last_opened_at"`, `"members"`, `"description"`) newest first (`last_opened_at` DESC with `nil` LAST, then `point` ASC), where `path` is NULLABLE (a workspace mount owns no OS path), `description` is `nil | String.t()`, and `members` is DECODED from JSON TEXT (`NULL` or undecodable → `[]` with one warning per row).
-`VctMounts.save/2` accepts atom- OR string-keyed entries and is the ONE ENCODING boundary for members, so a git mount round-trips to `[]` and a non-list-of-maps value raises a descriptive `ArgumentError`.
+`VctLinks.save/2` is a TRANSACTIONAL DIFF against the stored rows: inside ONE `:immediate` transaction it DELETES the rows whose point disappeared FIRST and then upserts the supplied rows with `on_conflict: :replace_all, conflict_target: :point`, deduping input points (last occurrence wins).
+Delete-before-upsert order is load-bearing: a re-pointed link must free the OS path its previous owner's row held under the UNIQUE `path` index.
+An empty `VctLinks.save/2` input list still empties the table, and a bad entry still raises `ArgumentError` before any statement.
+`VctLinks.list/1` returns every link as a STRING-KEYED entry (`"point"`, `"path"`, `"name"`, `"kind"`, `"last_opened_at"`, `"members"`, `"description"`) newest first (`last_opened_at` DESC with `nil` LAST, then `point` ASC), where `path` is NULLABLE (a workspace link owns no OS path), `description` is `nil | String.t()`, and `members` is DECODED from JSON TEXT (`NULL` or undecodable → `[]` with one warning per row).
+`VctLinks.save/2` accepts atom- OR string-keyed entries and is the ONE ENCODING boundary for members, so a git link round-trips to `[]` and a non-list-of-maps value raises a descriptive `ArgumentError`.
 `Filters` exposes the one parameterized `clamp_limit/2` (`default:`, `max:`, `non_positive:`) behind `clamp_limit/1`, `clamp_page_limit/1`, `clamp_offset/1`, and `Archives.list/3` uses it (its clamped-to-1..N semantics are unchanged).
 `Decoding.decode_skipping_bad(rows, table, id_fun, decoder)` skips and logs one undecodable row at a time; only `decoder.(row)` sits inside the rescue, so a raising query or `id_fun` propagates.
 The skip warning keeps the pre-extraction spelling: `Store: skipping undecodable row in <table> (id: <id>): <message>`.
@@ -43,11 +43,11 @@ Search matches escaped literal substrings in `id`, raw JSON `opts`, `project_pat
 Filters expect keyword lists and correctly typed strings; they do not normalize arbitrary Assistant input or validate enum values.
 `started_at DESC` has no tie-breaker.
 Do not infer legacy pagination bounds or get-task-lite payload bounds from its name; the contracts above describe the actual operation returns, not evaluator-specific substitutes.
-`VctMounts.list/1` raises on an absent `vct_mounts` table and relies on the facade's read offload to degrade to `[]`, which is indistinguishable from a genuinely empty table.
-A `VctMounts.save/2` against an absent `vct_mounts` table raises before any statement and is not repaired or skipped by this operation.
+`VctLinks.list/1` raises on an absent `vct_links` table and relies on the facade's read offload to degrade to `[]`, which is indistinguishable from a genuinely empty table.
+A `VctLinks.save/2` against an absent `vct_links` table raises before any statement and is not repaired or skipped by this operation.
 VCT writes depend on boot migrations establishing the physical table rather than merely having corresponding migration-ledger entries; non-disk-full write failures propagate through the serialized writer according to the parent Store contract.
 No Operations module reads legacy `tasks.archive_metadata` or the legacy `projects` table; their imports belong to migrations 5 and 7 before runtime writes begin.
-`Tasks.put_task/2` writes only current schema fields, so an unconverted legacy `archive_metadata` value would be discarded; `VctMounts.save/2` reconciles only current mount rows and cannot import legacy projects.
+`Tasks.put_task/2` writes only current schema fields, so an unconverted legacy `archive_metadata` value would be discarded; `VctLinks.save/2` reconciles only current link rows and cannot import legacy projects.
 
 ## Routing Table
 There are no child subdirectories.
@@ -58,5 +58,5 @@ There are no child subdirectories.
 - `filters.ex` owns shared paginated WHERE clauses and the one parameterized pagination clamp.
 - `lightweight.ex` owns narrow id/path/lease/cleanup reads.
 - `archives.ex` owns relational per-agent archives.
-- `vct_mounts.ex` owns VCT mount listing and transactional diff persistence; project recents are not a separate projects operation.
+- `vct_links.ex` owns VCT link listing and transactional diff persistence; project recents are not a separate projects operation.
 - `safety.ex` owns safe full-table reads (whole-set load then chunked loader-failure fallback) and counts.

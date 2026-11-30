@@ -1,16 +1,16 @@
-defmodule EvoGit.VCT.Mount do
+defmodule EvoGit.VCT.Link do
   @moduledoc """
-  A mount entry of the Virtual Context Tree (VCT).
+  A link entry of the Virtual Context Tree (VCT).
 
-  A mount binds a canonical VCT point (`vct:///projects/foo`) to an absolute OS
-  path on the local host. Mounts are pure metadata: creating one never touches
-  the filesystem, never creates a symlink/junction/bind mount, and never changes
-  the on-disk layout.
+  A link binds a canonical VCT point (`vct:///projects/foo`) to an absolute OS
+  path on the local host. A link is still metadata and its OS path need not
+  exist, but `EvoGit.VCT` materializes it under the VCT root as a symlink
+  (project/reserved) or a real directory of member symlinks (workspace).
 
-  `kind` is a plain string so later iterations can add mount kinds. Two kinds
+  `kind` is a plain string so later iterations can add link kinds. Two kinds
   exist today:
 
-    * `"git"` — a PROJECT (or reserved/system) mount: it owns ONE absolute OS
+    * `"git"` — a PROJECT (or reserved/system) link: it owns ONE absolute OS
       path and that path is required.
     * `"workspace"` — a pure GROUPING point below `vct:///workspaces/<slug>`. A
       workspace has **no OS path at all** (`path: nil`: no directory, no
@@ -66,7 +66,7 @@ defmodule EvoGit.VCT.Mount do
   @typedoc """
   A `from_map/1` failure reason — the LENIENT loader's real union.
 
-  `:invalid_mount` for a non-map, `EvoGit.VCT.Path.parse_error/0` for an
+  `:invalid_link` for a non-map, `EvoGit.VCT.Path.parse_error/0` for an
   unparseable persisted point (propagated by `decode_point/1`), and the shape
   failures `:invalid_point` (point absent/non-binary), `:invalid_path` (a
   present, blank or non-binary path) and `:invalid_members` (members present but
@@ -106,21 +106,21 @@ defmodule EvoGit.VCT.Mount do
   }
 
   @doc """
-  Builds a mount, validating its VCT point and canonicalizing it.
+  Builds a link, validating its VCT point and canonicalizing it.
 
   ## Options
 
     * `:name` — display name (default: `Path.basename/1` of `path`, or the
       workspace point's slug for a workspace)
-    * `:kind` — mount kind (default: `"git"`)
+    * `:kind` — link kind (default: `"git"`)
     * `:last_opened_at` — a `DateTime` or `nil` (default: `DateTime.utc_now/0`)
     * `:members` — workspace members (default: `[]`), normalized through
       `normalize_members/1`
     * `:description` — workspace description (default: `nil`)
 
-  Raises `ArgumentError` when the point is invalid, when a `"git"` mount's
-  `path` is not a non-empty binary, when a `"workspace"` mount carries a path,
-  and when a workspace point is used for a non-workspace mount.
+  Raises `ArgumentError` when the point is invalid, when a `"git"` link's
+  `path` is not a non-empty binary, when a `"workspace"` link carries a path,
+  and when a workspace point is used for a non-workspace link.
   """
   @spec new(VctPath.t() | String.t(), String.t() | nil, [new_opt()]) :: t()
   def new(point, path, opts \\ []) do
@@ -128,7 +128,7 @@ defmodule EvoGit.VCT.Mount do
 
     case normalize_kind(Keyword.get(opts, :kind, @git_kind)) do
       @workspace_kind -> new_workspace(point, path, opts)
-      kind -> new_file_mount(point, path, kind, opts)
+      kind -> new_file_link(point, path, kind, opts)
     end
   end
 
@@ -136,13 +136,13 @@ defmodule EvoGit.VCT.Mount do
     unless is_nil(path) do
       raise ArgumentError,
             "invalid VCT workspace path: #{inspect(path)} " <>
-              "(a workspace mount has no OS path — pass nil)"
+              "(a workspace link has no OS path — pass nil)"
     end
 
     unless Table.workspace_point?(point) do
       raise ArgumentError,
             "invalid VCT workspace point: #{inspect(point)} " <>
-              "(a workspace mount point must be vct:///workspaces/<name>)"
+              "(a workspace link point must be vct:///workspaces/<name>)"
     end
 
     %__MODULE__{
@@ -156,11 +156,11 @@ defmodule EvoGit.VCT.Mount do
     }
   end
 
-  defp new_file_mount(point, path, kind, opts) do
+  defp new_file_link(point, path, kind, opts) do
     if Table.workspace_point?(point) do
       raise ArgumentError,
-            "invalid VCT mount point: #{inspect(point)} " <>
-              "(a workspace point is never a file mount — use kind: \"workspace\" with a nil path)"
+            "invalid VCT link point: #{inspect(point)} " <>
+              "(a workspace point is never a file link — use kind: \"workspace\" with a nil path)"
     end
 
     path = validate_path!(path)
@@ -187,7 +187,7 @@ defmodule EvoGit.VCT.Mount do
     * `{:error, {:member_is_workspace, point}}` — the point is a workspace
       point (workspaces never nest).
 
-  Nothing is required to exist: a member may name an unmounted path or a mount
+  Nothing is required to exist: a member may name an unlinked path or a link
   whose OS path is missing.
   """
   @spec member(term()) ::
@@ -237,42 +237,27 @@ defmodule EvoGit.VCT.Mount do
   def normalize_members(_members), do: {:error, :invalid_members}
 
   @doc """
-  Returns `true` when `mount` is a WORKSPACE mount.
+  Returns `true` when `link` is a WORKSPACE link.
 
-  The POINT is the identity: this is the mount-shaped spelling of
+  The POINT is the identity: this is the link-shaped spelling of
   `EvoGit.VCT.Table.workspace_point?/1`, the ONE predicate that decides what a
   workspace is. The `kind` field is only a storage-class label (shared by
-  project and reserved mounts) and never expresses the
+  project and reserved links) and never expresses the
   project/workspace/reserved split.
 
-  TOTAL: a non-mount input, and a mount whose `point` is not a workspace point
+  TOTAL: a non-link input, and a link whose `point` is not a workspace point
   (`nil`, a project point, a reserved point), is `false` — never a raise.
   """
   @spec workspace?(term()) :: boolean()
   def workspace?(%__MODULE__{point: point}), do: Table.workspace_point?(point)
-  def workspace?(_mount), do: false
+  def workspace?(_link), do: false
 
   @doc """
-  Returns `true` when `mount` is a `"git"` mount (the default kind).
-
-  It reports the `kind` STORAGE-CLASS label only (`"git"` covers both project and
-  reserved mounts), it has no production caller, and the
-  project/workspace/reserved split is decided by
-  `EvoGit.VCT.Table.project_mount?/1` / `workspace_point?/1` / `reserved?/1`,
-  never by `kind`.
-
-  TOTAL: a non-mount input is `false`, never a raise.
-  """
-  @spec git?(term()) :: boolean()
-  def git?(%__MODULE__{kind: @git_kind}), do: true
-  def git?(_mount), do: false
-
-  @doc """
-  Decodes a mount from a persisted (JSON) map. LENIENT by contract: loading
+  Decodes a link from a persisted (JSON) map. LENIENT by contract: loading
   never loses a stored row.
 
   Accepts string-keyed maps (JSON) as well as atom-keyed ones. Returns
-  `{:ok, mount}`, or `{:error, reason}` when the map is not a map, the point is
+  `{:ok, link}`, or `{:error, reason}` when the map is not a map, the point is
   missing/invalid (the reason of `EvoGit.VCT.Path.parse/1` is propagated), the
   path is present but not a non-empty binary, or `members` is present but is not
   a list (`{:error, :invalid_members}`).
@@ -295,9 +280,9 @@ defmodule EvoGit.VCT.Mount do
   An absent, `nil` or unparseable ISO-8601 `last_opened_at` decodes to `nil`
   without raising.
   """
-  # TOTAL: the non-map clause answers `{:error, :invalid_mount}`, so the input is
+  # TOTAL: the non-map clause answers `{:error, :invalid_link}`, so the input is
   # `term()` rather than `map()`.
-  @spec from_map(term()) :: {:ok, t()} | {:error, decode_error() | :invalid_mount}
+  @spec from_map(term()) :: {:ok, t()} | {:error, decode_error() | :invalid_link}
   def from_map(map) when is_map(map) do
     with {:ok, point} <- decode_point(map),
          {:ok, path} <- decode_path(map),
@@ -315,25 +300,25 @@ defmodule EvoGit.VCT.Mount do
     end
   end
 
-  def from_map(_other), do: {:error, :invalid_mount}
+  def from_map(_other), do: {:error, :invalid_link}
 
   @doc """
-  Encodes a mount as a STRING-keyed map suitable for JSON.
+  Encodes a link as a STRING-keyed map suitable for JSON.
 
   Always carries `"point"`, `"path"`, `"name"`, `"kind"`, `"last_opened_at"`
   (ISO-8601 or `nil`), `"members"` (a list of member maps) and `"description"`
   — `"path"` is `nil` for a workspace.
   """
   @spec to_map(t()) :: map()
-  def to_map(%__MODULE__{} = mount) do
+  def to_map(%__MODULE__{} = link) do
     %{
-      "point" => mount.point,
-      "path" => mount.path,
-      "name" => mount.name,
-      "kind" => mount.kind,
-      "last_opened_at" => encode_datetime(mount.last_opened_at),
-      "members" => encode_members(mount.members),
-      "description" => mount.description
+      "point" => link.point,
+      "path" => link.path,
+      "name" => link.name,
+      "kind" => link.kind,
+      "last_opened_at" => encode_datetime(link.last_opened_at),
+      "members" => encode_members(link.members),
+      "description" => link.description
     }
   end
 
@@ -423,7 +408,7 @@ defmodule EvoGit.VCT.Mount do
   end
 
   # A workspace has no OS path, so an absent/`nil` path is `nil`; a present
-  # value must still be a non-empty binary (unchanged for file mounts).
+  # value must still be a non-empty binary (unchanged for file links).
   defp decode_path(map) do
     case fetch(map, "path") do
       nil -> {:ok, nil}
@@ -436,7 +421,7 @@ defmodule EvoGit.VCT.Mount do
   # must LOAD, not a creation request we may refuse. Routing this through the
   # strict validator would reject a hand-written/legacy/corrupted row (a
   # workspace-point member, an unusable ref) and make
-  # `EvoGit.VCT.load_mounts/1` drop the whole workspace, so
+  # `EvoGit.VCT.load_links/1` drop the whole workspace, so
   # `EvoGit.VCT.workspace_members/1` could never report `:nested` / `:missing`
   # for real stored data. Resolution owns that diagnosis; decoding only
   # normalizes the map SHAPE (STRING keys, both keys present, string-or-nil) and
@@ -511,7 +496,7 @@ defmodule EvoGit.VCT.Mount do
 
       {:error, _reason} ->
         # A hand-built struct may carry an un-normalized member; keep the encode
-        # TOTAL and JSON-safe instead of raising (the mount layer never writes
+        # TOTAL and JSON-safe instead of raising (the link layer never writes
         # such a value — `new/3` and `from_map/1` normalize).
         %{
           "point" => string_or_nil(fetch_member(ref, "point")),
@@ -545,6 +530,6 @@ defmodule EvoGit.VCT.Mount do
 
   defp validate_path!(path) do
     raise ArgumentError,
-          "invalid VCT mount path: #{inspect(path)} (must be a non-empty absolute path string)"
+          "invalid VCT link path: #{inspect(path)} (must be a non-empty absolute path string)"
   end
 end

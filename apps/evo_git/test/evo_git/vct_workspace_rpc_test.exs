@@ -23,7 +23,8 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
 
   alias EvoGit.AgentScheduler.RemoteAPI
   alias EvoGit.RemoteNode
-  alias EvoGit.VCT.Mount
+  alias EvoGit.VCT
+  alias EvoGit.VCT.Link
 
   @moduletag :tmp_dir
 
@@ -39,13 +40,13 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
   @absent_vct :evogit_vct_absent_for_workspace_rpc_test
 
   describe "RemoteAPI.create_workspace/3" do
-    test "creates a real workspace mount with ordered members and a description",
+    test "creates a real workspace link with ordered members and a description",
          %{tmp_dir: tmp} do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
       b = dir!(Path.join(tmp, "app-b"))
 
-      assert {:ok, %Mount{} = workspace} =
+      assert {:ok, %Link{} = workspace} =
                RemoteAPI.create_workspace(
                  "Frontend",
                  [
@@ -69,9 +70,13 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
                %{"point" => "vct:///projects/api", "path" => b}
              ]
 
-      # A workspace is neither a project mount nor an OS artifact.
+      # A workspace is neither a project link nor an OS artifact.
       assert RemoteAPI.projects() == []
       refute File.exists?(workspace.point)
+
+      # It IS materialized as a REAL directory under the VCT root, with no
+      # member symlinks (nothing is linked at its points/paths yet).
+      assert %{} == workspace_symlinks!(workspace)
     end
 
     test "propagates validation errors verbatim", %{tmp_dir: tmp} do
@@ -105,7 +110,7 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       assert Enum.sort(points(RemoteAPI.workspaces())) ==
                Enum.sort([first.point, second.point])
 
-      # Workspaces are neither project mounts nor reserved mounts, so the
+      # Workspaces are neither project links nor reserved links, so the
       # project listing never returns them.
       assert RemoteAPI.projects() == []
     end
@@ -115,7 +120,12 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
     test "resolves members and reports an unresolvable ref as missing", %{tmp_dir: tmp} do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
-      {:ok, app_a} = RemoteAPI.mount_project(a, nil)
+      {:ok, app_a} = RemoteAPI.link_project(a, nil)
+
+      # A project link is materialized as a symlink to its OS path.
+      assert {:ok, project_physical} = VCT.physical_path(app_a.point)
+      assert File.lstat!(project_physical).type == :symlink
+      assert File.read_link!(project_physical) == a
 
       assert {:ok, workspace} =
                RemoteAPI.create_workspace(
@@ -130,7 +140,7 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       assert {:ok, resolution} = RemoteAPI.workspace_members(workspace.point)
 
       assert %{
-               workspace: %Mount{point: workspace_point},
+               workspace: %Link{point: workspace_point},
                members: [member],
                missing: missing,
                nested: []
@@ -145,12 +155,15 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
 
       # The same workspace by BARE name.
       assert {:ok, ^resolution} = RemoteAPI.workspace_members("Mixed")
+
+      # Its materialized directory carries one symlink per RESOLVED member.
+      assert workspace_symlinks!(workspace) == %{"app-a" => a}
     end
 
     test "rejects a non-workspace point", %{tmp_dir: tmp} do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
-      {:ok, app_a} = RemoteAPI.mount_project(a, nil)
+      {:ok, app_a} = RemoteAPI.link_project(a, nil)
 
       assert {:error, :not_a_workspace} = RemoteAPI.workspace_members(app_a.point)
       assert {:error, :not_found} = RemoteAPI.workspace_members("Ghost")
@@ -161,14 +174,14 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
     test "matches a project from its point", %{tmp_dir: tmp} do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
-      {:ok, app_a} = RemoteAPI.mount_project(a, nil)
+      {:ok, app_a} = RemoteAPI.link_project(a, nil)
 
       assert RemoteAPI.workspaces_for(app_a.point) == []
 
       assert {:ok, workspace} =
                RemoteAPI.create_workspace("Group", [%{"point" => app_a.point}], [])
 
-      assert [%Mount{point: point}] = RemoteAPI.workspaces_for(app_a.point)
+      assert [%Link{point: point}] = RemoteAPI.workspaces_for(app_a.point)
       assert point == workspace.point
 
       # A project nothing covers answers [].
@@ -181,8 +194,8 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
       b = dir!(Path.join(tmp, "app-b"))
-      {:ok, app_a} = RemoteAPI.mount_project(a, "App A")
-      {:ok, app_b} = RemoteAPI.mount_project(b, nil)
+      {:ok, app_a} = RemoteAPI.link_project(a, "App A")
+      {:ok, app_b} = RemoteAPI.link_project(b, nil)
 
       assert RemoteAPI.workspace_entries() == []
       assert RemoteAPI.workspace_entries(limit: 5) == []
@@ -204,7 +217,7 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
 
       # Members arrive FLATTENED (`:point`/`:name`/`:path`) and already resolved.
       assert %{
-               workspace: %Mount{} = workspace,
+               workspace: %Link{} = workspace,
                members: [member],
                missing: [missing],
                nested: []
@@ -215,6 +228,11 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       assert member_point == app_a.point
       assert member_path == app_a.path
       assert missing == %{"point" => "vct:///projects/ghost", "path" => nil}
+
+      # Each workspace's materialized directory mirrors its RESOLVED members
+      # (the unresolved ghost ref is skipped).
+      assert workspace_symlinks!(frontend) == %{"App A" => a}
+      assert workspace_symlinks!(backend) == %{"app-b" => b}
 
       # `:limit` caps the roster exactly like `workspaces/1`.
       assert [limited] = RemoteAPI.workspace_entries(limit: 1)
@@ -255,11 +273,20 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
     test "delegate to RemoteAPI", %{tmp_dir: tmp} do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
-      {:ok, app_a} = RemoteAPI.mount_project(a, nil)
+      {:ok, app_a} = RemoteAPI.link_project(a, nil)
+
+      # `RemoteNode.link_project/3` is the node-first wrapper of the same
+      # materializing path.
+      b = dir!(Path.join(tmp, "app-b"))
+      assert {:ok, app_b} = RemoteNode.link_project(node(), b, "App B")
+      assert app_b.path == b
+      assert {:ok, b_physical} = VCT.physical_path(app_b.point)
+      assert File.lstat!(b_physical).type == :symlink
+      assert File.read_link!(b_physical) == b
 
       assert RemoteNode.workspaces(node()) == []
 
-      assert {:ok, %Mount{} = workspace} =
+      assert {:ok, %Link{} = workspace} =
                RemoteNode.create_workspace(
                  node(),
                  "Frontend",
@@ -288,10 +315,13 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       assert entry.workspace.point == workspace.point
       assert Enum.map(entry.members, & &1.point) == [app_a.point]
 
-      assert [%{workspace: %Mount{point: limited}}] =
+      assert [%{workspace: %Link{point: limited}}] =
                RemoteNode.workspace_entries(node(), limit: 1)
 
       assert limited == workspace.point
+
+      # The workspace's materialized directory mirrors its resolved member.
+      assert workspace_symlinks!(workspace) == %{"app-a" => a}
     end
 
     test "surface RemoteAPI's degradation on the local path" do
@@ -330,5 +360,17 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       assert {:error, {_kind, _reason}} =
                RemoteNode.workspace_members(@fake_remote, "Group")
     end
+  end
+
+  # Asserts a workspace's MATERIALIZED directory (a REAL directory under the VCT
+  # root, never a symlink) and returns the `name => target` map of its member
+  # symlinks.
+  defp workspace_symlinks!(workspace) do
+    assert {:ok, physical} = VCT.physical_path(workspace.point)
+    assert File.lstat!(physical).type == :directory
+
+    Map.new(File.ls!(physical), fn name ->
+      {name, File.read_link!(Path.join(physical, name))}
+    end)
   end
 end

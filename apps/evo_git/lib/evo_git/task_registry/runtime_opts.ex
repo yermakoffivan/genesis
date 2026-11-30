@@ -194,7 +194,7 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   Context Tree point.
   A VCT point (`vct:///…`) is metadata that BINDS a point to an OS path; it is
   not a filesystem of its own, so it can never be a task's execution path. A
-  WORKSPACE mount (`vct:///workspaces/<slug>`) is the strictest case: it is a
+  WORKSPACE link (`vct:///workspaces/<slug>`) is the strictest case: it is a
   pure grouping point with NO OS path at all, so there is no worktree to run in.
   Non-raising by contract — it runs inside the registry GenServer, where a raise
   would kill the registry (`executable_repo_path!/1` is the raising counterpart

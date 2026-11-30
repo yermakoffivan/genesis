@@ -1,13 +1,15 @@
 defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
   @moduledoc """
-  `20260815000011_vct_workspace_mounts` — the ADDITIVE rebuild of `vct_mounts`
-  that lets a WORKSPACE mount live beside the git project mounts: `path` becomes
-  nullable and the two workspace columns `members`/`description` appear at the
-  tail.
+  `20260815000011_vct_workspace_mounts` — the ADDITIVE rebuild of the VCT link
+  table that lets a WORKSPACE link live beside the git project links: `path`
+  becomes nullable and the two workspace columns `members`/`description` appear
+  at the tail. The rebuild keeps the frozen historical name `vct_mounts`;
+  `20260815000012_vct_links` renames it to the CURRENT `vct_links`, so every
+  full-chain expectation below ends there.
 
   Four audiences, one suite:
 
-    * an APPLIED database (the four git-mount rows a real install already has
+    * an APPLIED database (the four git-link rows a real install already has
       in the old five-column table, `schema_migrations` stamped 1..9) → every
       row survives with a byte-identical
       `point`/`path`/`name`/`kind`/`last_opened_at`, the two new columns are
@@ -18,7 +20,7 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
     * a PARTIALLY-new table (one of the two columns already added, `path` still
       NOT NULL) → the rebuild still runs and converges on the full shape
     * a MISSING table → `Ecto.MigrationError`, because
-      `20260815000007_vct_mounts` creates it; silently creating an empty mount
+      `20260815000007_vct_mounts` creates it; silently creating an empty link
       table here would hide a tampered chain
 
   Fixtures are crafted with RAW xqlite (never through the migration modules), so
@@ -55,9 +57,10 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
 
   @old_mount_columns ~w(point path name kind last_opened_at)
 
-  # `PRAGMA table_info(vct_mounts)` — [cid, name, type, notnull, dflt, pk] — for
-  # the NEW shape: `path` is the only column whose notnull flag flipped.
-  @new_mount_table_info [
+  # `PRAGMA table_info(vct_links)` — [cid, name, type, notnull, dflt, pk] — for
+  # the CURRENT shape: `path` is the only column whose notnull flag flipped, and
+  # `20260815000012_vct_links` renames the table without touching a column.
+  @link_table_info [
     [0, "point", "TEXT", 1, nil, 1],
     [1, "path", "TEXT", 0, nil, 0],
     [2, "name", "TEXT", 1, nil, 0],
@@ -75,8 +78,8 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
   """
 
   # Every version BEFORE the workspace rebuild — stamped as applied, so the only
-  # pending migration on such a database is `…00011` (version 10 is RETIRED and
-  # must never be reused).
+  # pending migrations on such a database are `…00011` and `…00012_vct_links`
+  # (version 10 is RETIRED and must never be reused).
   @applied_versions [
     20_260_815_000_001,
     20_260_815_000_002,
@@ -91,13 +94,18 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
 
   @workspace_version 20_260_815_000_011
   @workspace_module EvoGit.Repo.Migrations.VctWorkspaceMounts
+  @vct_links_version 20_260_815_000_012
+
+  # Both pending versions of a pre-workspace database, in chain order: the
+  # rebuild first, then the rename to the CURRENT table name.
+  @pending_versions [@workspace_version, @vct_links_version]
 
   @stamped_at "2026-08-15 00:00:00"
 
-  # The rows a real install carries: several git mounts, one never opened (NULL
-  # timestamp) and one RESERVED system mount (`vct:///genesis-source`), which the
+  # The rows a real install carries: several git links, one never opened (NULL
+  # timestamp) and one RESERVED system link (`vct:///genesis-source`), which the
   # rebuild must carry over like any other row.
-  @mount_rows [
+  @fixture_rows [
     {"vct:///projects/alpha", "/home/user/projects/alpha", "Alpha", "git",
      "2025-01-04T00:00:00.000Z"},
     {"vct:///projects/beta", "/home/user/projects/beta", "Beta", "git", nil},
@@ -119,44 +127,47 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
 
   # ── (a) The upgrade ───────────────────────────────────────────────────────
 
-  describe "an applied database with git mounts" do
+  describe "an applied database with git links" do
     test "keeps every row byte-identically and adds the two nullable workspace columns",
          %{root: root} do
       path = Path.join(root, "upgrade.sqlite")
-      build_old_db!(path, @mount_rows)
+      build_old_db!(path, @fixture_rows)
 
       # Ground truth BEFORE the boot: the OLD shape really is on disk.
       assert raw_column_names!(path, "vct_mounts") == @old_mount_columns
-      assert raw_mount_rows!(path) == expected_rows()
+      assert raw_old_rows!(path) == expected_rows()
 
       pid = start_repo!(path)
 
-      assert Boot.run_migrations(pid) == [@workspace_version]
+      assert Boot.run_migrations(pid) == @pending_versions
 
-      assert migration_versions(pid) == @applied_versions ++ [@workspace_version]
+      assert migration_versions(pid) == @applied_versions ++ @pending_versions
 
-      # The new physical shape, in order.
-      assert query_rows(pid, "PRAGMA table_info(vct_mounts)") == @new_mount_table_info
+      # The CURRENT physical shape, in order.
+      assert query_rows(pid, "PRAGMA table_info(vct_links)") == @link_table_info
 
       # EVERY row survived with the same five values, and the workspace columns
       # start NULL (an old row has no members and no description).
       assert query_rows(
                pid,
                "SELECT #{Enum.join(@old_mount_columns, ", ")}, members, description " <>
-                 "FROM vct_mounts ORDER BY point"
+                 "FROM vct_links ORDER BY point"
              ) == Enum.map(expected_rows(), fn row -> row ++ [nil, nil] end)
 
       # `path` is still UNIQUE, located by its COLUMNS (a rebuilt table
       # re-derives the autoindex name): exactly one UNIQUE index covers `path`.
       assert unique_index_columns(pid) == [["path"], ["point"]]
+
+      # The rename is the LAST VCT step: the historical name is gone.
+      refute "vct_mounts" in table_names(pid)
     end
 
     test "accepts workspace rows with a NULL path afterwards, many of them", %{root: root} do
       path = Path.join(root, "workspaces.sqlite")
-      build_old_db!(path, @mount_rows)
+      build_old_db!(path, @fixture_rows)
 
       pid = start_repo!(path)
-      assert Boot.run_migrations(pid) == [@workspace_version]
+      assert Boot.run_migrations(pid) == @pending_versions
 
       members = [
         %{"point" => "vct:///projects/alpha", "path" => nil},
@@ -177,7 +188,7 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
 
       assert query_rows(
                pid,
-               "SELECT point, path, kind, members, description FROM vct_mounts " <>
+               "SELECT point, path, kind, members, description FROM vct_links " <>
                  "WHERE kind = 'workspace' ORDER BY point"
              ) == [
                [
@@ -191,19 +202,19 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
              ]
 
       # The git rows are untouched by the workspace inserts.
-      assert length(query_rows(pid, "SELECT point FROM vct_mounts WHERE kind = 'git'")) ==
-               length(@mount_rows)
+      assert length(query_rows(pid, "SELECT point FROM vct_links WHERE kind = 'git'")) ==
+               length(@fixture_rows)
 
       # …and `path` is still UNIQUE for the rows that HAVE one.
       assert {:error, error} =
                RepoScope.with_repo(pid, fn ->
                  Repo.query(
-                   "INSERT INTO vct_mounts (point, path, name, kind) VALUES (?, ?, ?, 'git')",
+                   "INSERT INTO vct_links (point, path, name, kind) VALUES (?, ?, ?, 'git')",
                    ["vct:///projects/duplicate", "/home/user/projects/alpha", "Duplicate"]
                  )
                end)
 
-      assert Exception.message(error) =~ "UNIQUE constraint failed: vct_mounts.path"
+      assert Exception.message(error) =~ "UNIQUE constraint failed: vct_links.path"
     end
   end
 
@@ -212,12 +223,17 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
   describe "a re-run" do
     test "re-applying up/0 against the already-new table is a no-op", %{root: root} do
       path = Path.join(root, "rerun.sqlite")
-      build_old_db!(path, @mount_rows)
+
+      # `…00012_vct_links` is stamped as APPLIED in this ONE fixture: it renames
+      # the table away, and migration 11 is frozen to the historical
+      # `vct_mounts` name, so keeping the rebuild's own table name is what makes
+      # 11's shape guard observable in isolation.
+      build_old_db!(path, @fixture_rows, @applied_versions ++ [@vct_links_version])
 
       pid = start_repo!(path)
       assert Boot.run_migrations(pid) == [@workspace_version]
 
-      snapshot = {mount_rows(pid), query_rows(pid, "PRAGMA table_info(vct_mounts)")}
+      snapshot = {pre_rename_rows(pid), query_rows(pid, "PRAGMA table_info(vct_mounts)")}
 
       # Forget the version stamp so the migrator RUNS the body again: this is
       # `up/0` executed twice on the same database, and its own shape guard is
@@ -228,23 +244,24 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
                :ok
 
       # Nothing duplicated, nothing lost, no shape drift.
-      assert {mount_rows(pid), query_rows(pid, "PRAGMA table_info(vct_mounts)")} == snapshot
+      assert {pre_rename_rows(pid), query_rows(pid, "PRAGMA table_info(vct_mounts)")} ==
+               snapshot
 
-      assert mount_rows(pid) == Enum.map(expected_rows(), fn row -> row ++ [nil, nil] end)
+      assert pre_rename_rows(pid) == Enum.map(expected_rows(), fn row -> row ++ [nil, nil] end)
     end
 
     test "a second boot migrates nothing and leaves the rows alone", %{root: root} do
       path = Path.join(root, "second_boot.sqlite")
-      build_old_db!(path, @mount_rows)
+      build_old_db!(path, @fixture_rows)
 
       pid = start_repo!(path)
-      assert Boot.run_migrations(pid) == [@workspace_version]
+      assert Boot.run_migrations(pid) == @pending_versions
 
-      before_ = mount_rows(pid)
+      before_ = link_rows(pid)
 
       assert Boot.run_migrations(pid) == []
-      assert mount_rows(pid) == before_
-      assert migration_versions(pid) == @applied_versions ++ [@workspace_version]
+      assert link_rows(pid) == before_
+      assert migration_versions(pid) == @applied_versions ++ @pending_versions
     end
   end
 
@@ -253,7 +270,7 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
   describe "a partially-new table" do
     test "a table that already has ONE workspace column is still rebuilt", %{root: root} do
       path = Path.join(root, "partial.sqlite")
-      build_old_db!(path, @mount_rows)
+      build_old_db!(path, @fixture_rows)
 
       # Half-upgraded: `members` exists, `description` does not and `path` is
       # still NOT NULL — the rebuild must run and converge on the full shape.
@@ -263,19 +280,19 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
 
       pid = start_repo!(path)
 
-      assert Boot.run_migrations(pid) == [@workspace_version]
-      assert query_rows(pid, "PRAGMA table_info(vct_mounts)") == @new_mount_table_info
+      assert Boot.run_migrations(pid) == @pending_versions
+      assert query_rows(pid, "PRAGMA table_info(vct_links)") == @link_table_info
 
       # The pre-existing `members` column is NOT carried over: the rebuild
       # copies only the five legacy columns and starts both workspace columns
       # NULL, so a half-written value can never masquerade as a real member list.
-      assert mount_rows(pid) == Enum.map(expected_rows(), fn row -> row ++ [nil, nil] end)
+      assert link_rows(pid) == Enum.map(expected_rows(), fn row -> row ++ [nil, nil] end)
     end
   end
 
   # ── (d) A missing table ───────────────────────────────────────────────────
 
-  describe "a missing mount table" do
+  describe "a missing link table" do
     test "refuses to run instead of creating an empty one", %{root: root} do
       path = Path.join(root, "missing.sqlite")
       build_old_db!(path, [])
@@ -286,12 +303,13 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
 
       # `20260815000007_vct_mounts` creates the table and is stamped as applied,
       # so its absence means the chain was tampered with: creating a fresh empty
-      # mount table here would silently discard whatever the user had.
+      # link table here would silently discard whatever the user had.
       assert_raise Ecto.MigrationError, ~r/vct_mounts does not exist/, fn ->
         Boot.run_migrations(pid)
       end
 
       refute "vct_mounts" in table_names(pid)
+      refute "vct_links" in table_names(pid)
     end
   end
 
@@ -299,24 +317,24 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
 
   defp insert_workspace_sql do
     """
-    INSERT INTO vct_mounts (point, path, name, kind, last_opened_at, members, description)
+    INSERT INTO vct_links (point, path, name, kind, last_opened_at, members, description)
     VALUES (?, NULL, ?, 'workspace', NULL, ?, ?)
     """
   end
 
-  defp expected_rows, do: Enum.sort_by(@mount_rows, &elem(&1, 0)) |> Enum.map(&Tuple.to_list/1)
+  defp expected_rows, do: Enum.sort_by(@fixture_rows, &elem(&1, 0)) |> Enum.map(&Tuple.to_list/1)
 
   # Raw xqlite: the OLD five-column `vct_mounts` with the given
   # `{point, path, name, kind, last_opened_at}` rows, plus a `schema_migrations`
-  # stamped with every PRE-workspace version — so exactly one migration is
-  # pending.
-  defp build_old_db!(path, rows) do
+  # stamped with `stamped_versions` (by default every PRE-workspace version, so
+  # both `…00011` and `…00012` are pending).
+  defp build_old_db!(path, rows, stamped_versions \\ @applied_versions) do
     File.mkdir_p!(Path.dirname(path))
     {:ok, conn} = Xqlite.open(path, journal_mode: :wal, synchronous: :normal)
 
     for ddl <- [@old_mounts_ddl, @schema_migrations_ddl], do: exec!(conn, ddl)
 
-    for version <- @applied_versions do
+    for version <- stamped_versions do
       exec!(conn, "INSERT INTO schema_migrations (version, inserted_at) VALUES (?1, ?2)", [
         version,
         @stamped_at
@@ -357,7 +375,7 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
 
   # The five legacy columns of every row, `point` order — read straight off disk
   # (no repo, no app code), so the pre-migration values are ground truth.
-  defp raw_mount_rows!(path) do
+  defp raw_old_rows!(path) do
     {:ok, conn} = Xqlite.open(path, journal_mode: :wal, synchronous: :normal)
 
     {:ok, %{rows: rows}} =
@@ -371,8 +389,18 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
     rows
   end
 
-  # The same projection through the LIVE repo.
-  defp mount_rows(pid) do
+  # The same projection through the LIVE repo, from the CURRENT table name.
+  defp link_rows(pid) do
+    query_rows(
+      pid,
+      "SELECT point, path, name, kind, last_opened_at, members, description " <>
+        "FROM vct_links ORDER BY point"
+    )
+  end
+
+  # The same projection from the PRE-rename table name — the state a database
+  # reaches after `…00011` while `…00012` is stamped as applied.
+  defp pre_rename_rows(pid) do
     query_rows(
       pid,
       "SELECT point, path, name, kind, last_opened_at, members, description " <>
@@ -384,7 +412,7 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
   # assert `path` is UNIQUE (a rebuild re-derives the autoindex names).
   defp unique_index_columns(pid) do
     pid
-    |> query_rows("PRAGMA index_list(vct_mounts)")
+    |> query_rows("PRAGMA index_list(vct_links)")
     |> Enum.flat_map(fn
       [_seq, name, 1, _origin, _partial] -> [name]
       _other -> []

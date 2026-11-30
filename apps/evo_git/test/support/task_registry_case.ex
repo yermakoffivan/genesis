@@ -9,7 +9,7 @@ defmodule EvoGit.TaskRegistryCase do
 
   The store still opens a per-test SQLite FILE (`<root>/tasks.sqlite`), but that
   file starts as a byte copy of a schema-complete TEMPLATE built once per module
-  (`EvoGit.TestSupport.StoreTemplate`): the seven migrations' DDL is paid once
+  (`EvoGit.TestSupport.StoreTemplate`): the boot migrations' DDL is paid once
   per module instead of once per test (measured ~19 ms → ~2 ms of store boot per
   test). Only connection setup and the probe-guarded no-op migration run remain
   per test.
@@ -27,8 +27,8 @@ defmodule EvoGit.TaskRegistryCase do
     * `EvoGit.Store` needs no seam: every client function takes the store name
       as its first argument. The isolated store name is stored in the test
       process under `:evogit_test_store` and exposed via `store/0`.
-    * Project mounts live in the Virtual Context Tree, whose mount table is a
-      SQLite table (`vct_mounts`) owned by the task store — so each test starts
+    * Project links live in the Virtual Context Tree, whose link table is a
+      SQLite table (`vct_links`) owned by the task store — so each test starts
       its OWN `EvoGit.VCT` bound to this test's isolated store (`store:`), with
       `data_dir: root` for its global context. `setup/1` points the TEST
       process at it through the `:evogit_vct_server` key, so direct
@@ -63,7 +63,7 @@ defmodule EvoGit.TaskRegistryCase do
 
       alias EvoGit.TestSupport.StoreTemplate
 
-      # ONE schema-complete, checkpointed SQLite template per module (the seven
+      # ONE schema-complete, checkpointed SQLite template per module (the boot
       # migrations' DDL is paid once here, not once per test). Each test still
       # gets its OWN database file — a copy of this template — so isolation is
       # unchanged.
@@ -100,8 +100,8 @@ defmodule EvoGit.TaskRegistryCase do
       )
     )
 
-    # The isolated VCT owns this test's project mounts. Its mount table is the
-    # `vct_mounts` table of THIS test's isolated store (`store:`); the global
+    # The isolated VCT owns this test's project links. Its link table is the
+    # `vct_links` table of THIS test's isolated store (`store:`); the global
     # context file lives under the test's own temp root.
     start_supervised!(
       Supervisor.child_spec(

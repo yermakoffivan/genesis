@@ -15,7 +15,7 @@ defmodule EvoGit.Store.Operations.Safety do
   | function                  | returns |
   |---------------------------|---------|
   | `safe_select_all_tasks/1` | `[TaskInfo.t()]` — undecodable rows SKIPPED + logged |
-  | `size/1`                  | integer — the SUM of the ROW COUNTS of the `tasks` and `vct_mounts` tables (`SELECT COUNT(*)` per table; NO PRAGMA byte math) |
+  | `size/1`                  | integer — the SUM of the ROW COUNTS of the `tasks` and `vct_links` tables (`SELECT COUNT(*)` per table; NO PRAGMA byte math) |
 
   Like the old bare `SELECT ... FROM tasks`, the safe select carries NO
   `ORDER BY` (rows come back in rowid/insertion order) and returns a plain
@@ -82,7 +82,7 @@ defmodule EvoGit.Store.Operations.Safety do
   alias EvoGit.Store.RepoScope
   alias EvoGit.Store.Schemas.TaskRow
   alias EvoGit.Store.Schemas.TaskRowRaw
-  alias EvoGit.Store.Schemas.VctMountRow
+  alias EvoGit.Store.Schemas.VctLinkRow
   alias EvoGit.TaskInfo
 
   import Ecto.Query, only: [from: 2]
@@ -113,7 +113,7 @@ defmodule EvoGit.Store.Operations.Safety do
 
   @doc """
   Returns the total number of rows across both tables (`tasks` and
-  `vct_mounts`).
+  `vct_links`).
 
   Plain ROW COUNTS summed, undecodable rows INCLUDED (COUNT(*) counts rows,
   never decodes them).
@@ -121,7 +121,7 @@ defmodule EvoGit.Store.Operations.Safety do
   @spec size(pid()) :: non_neg_integer()
   def size(repo) do
     RepoScope.with_repo(repo, fn ->
-      Repo.aggregate(TaskRow, :count) + Repo.aggregate(VctMountRow, :count)
+      Repo.aggregate(TaskRow, :count) + Repo.aggregate(VctLinkRow, :count)
     end)
   end
 

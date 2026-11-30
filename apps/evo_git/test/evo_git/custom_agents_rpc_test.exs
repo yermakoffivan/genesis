@@ -159,7 +159,7 @@ defmodule EvoGit.CustomAgentsRPCTest do
 
   # ── RemoteNode wrappers (unreachable remote node) ──────────────────
   #
-  # Unlike the fire-and-forget project-mount wrappers, these are user-action
+  # Unlike the fire-and-forget project-link wrappers, these are user-action
   # RPCs — the remote failure is surfaced as {:error, reason}.
 
   describe "RemoteNode custom-agents wrappers on an unreachable remote node" do

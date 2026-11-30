@@ -1,7 +1,7 @@
 defmodule EvoGit.Store do
   @moduledoc """
   SQLite-backed persistent store for EvoGit tasks and the Virtual Context Tree
-  mount table.
+  link table.
 
   A THIN GenServer facade over the Ecto Operations layer: every handler
   dispatches to a pure operation module in `EvoGit.Store.Operations.*` against
@@ -30,7 +30,7 @@ defmodule EvoGit.Store do
       schema-less database.
     * **Operations** — `Operations.Tasks`, `Operations.Lightweight`,
       `Operations.Summaries`, `Operations.Pages`, `Operations.Archives`,
-      `Operations.Filters`, `Operations.VctMounts`, `Operations.Safety` own
+      `Operations.Filters`, `Operations.VctLinks`, `Operations.Safety` own
       the actual `EvoGit.Repo.*` + `Ecto.Query` work. Every function takes the
       repo pid FIRST and binds it with `EvoGit.Store.RepoScope.with_repo/2`,
       so it targets THIS store's dynamic instance regardless of the calling
@@ -64,7 +64,7 @@ defmodule EvoGit.Store do
   | Read | Degraded value |
   |------|----------------|
   | `get_task/2`, `get_task_lite/2`, `get_task_status/2`, `select_task_update_info/2`, `get_agent_archive/3` | `nil` |
-  | `select_task_paths/1`, `select_finished_task_ids/1`, `select_task_ids/2`, `select_running_lease_info/1`, `select_tasks_restart_info/2`, `select_cleanup_info/1,3`, `select_tasks_summary/3,4`, `select_tasks_summary_by_path/4,5`, `select_tasks_changed_since/2`, `list_vct_mounts/1`, `safe_select_all_tasks/1` | `[]` |
+  | `select_task_paths/1`, `select_finished_task_ids/1`, `select_task_ids/2`, `select_running_lease_info/1`, `select_tasks_restart_info/2`, `select_cleanup_info/1,3`, `select_tasks_summary/3,4`, `select_tasks_summary_by_path/4,5`, `select_tasks_changed_since/2`, `list_vct_links/1`, `safe_select_all_tasks/1` | `[]` |
   | `select_task_statuses/2` | `%{}` |
   | `safe_select_paginated_tasks/2` | `{[], 0}` |
   | `select_tasks_page/2` | `%{rows: [], total: 0}` |
@@ -731,31 +731,31 @@ defmodule EvoGit.Store do
     GenServer.call(store, {:select_tasks_changed_since, since_iso}, @call_timeout)
   end
 
-  ## Public API — Virtual Context Tree mount table (`vct_mounts`)
+  ## Public API — Virtual Context Tree link table (`vct_links`)
 
   @doc """
-  Returns the Virtual Context Tree mount table — one STRING-KEYED map per
-  mount: `%{"point" =>, "path" =>, "name" =>, "kind" =>, "last_opened_at" =>
+  Returns the Virtual Context Tree link table — one STRING-KEYED map per
+  link: `%{"point" =>, "path" =>, "name" =>, "kind" =>, "last_opened_at" =>
   %DateTime{} | nil, "members" => [map()], "description" => String.t() | nil}`.
 
-  `path` is `nil` for a workspace mount (it owns no OS path), `members` is the
-  DECODED ordered member list (`[]` for a mount that has none — including every
-  mount written before workspaces existed) and `description` is optional.
+  `path` is `nil` for a workspace link (it owns no OS path), `members` is the
+  DECODED ordered member list (`[]` for a link that has none — including every
+  link written before workspaces existed) and `description` is optional.
 
   Ordered newest-first with a `nil` `last_opened_at` LAST and a deterministic
   `point` ASC tie-break. Degrades to `[]` on a failed read (see the
   moduledoc's degradation table).
   """
-  @spec list_vct_mounts(store()) :: [map()]
-  def list_vct_mounts(store \\ __MODULE__) do
-    GenServer.call(store, :list_vct_mounts, @call_timeout)
+  @spec list_vct_links(store()) :: [map()]
+  def list_vct_links(store \\ __MODULE__) do
+    GenServer.call(store, :list_vct_links, @call_timeout)
   end
 
   @doc """
-  REPLACES the whole Virtual Context Tree mount table with `mounts`, atomically.
+  REPLACES the whole Virtual Context Tree link table with `links`, atomically.
 
-  `mounts` is a list of maps — atom-keyed or string-keyed (the shape
-  `EvoGit.VCT.Mount.to_map/1` produces) — with `point`, `path`, `name`,
+  `links` is a list of maps — atom-keyed or string-keyed (the shape
+  `EvoGit.VCT.Link.to_map/1` produces) — with `point`, `path`, `name`,
   `kind`, `last_opened_at` (a `DateTime`, an ISO-8601 binary or `nil`),
   `members` (a list of member maps, `nil`/absent = no members) and
   `description` (`nil` when absent). The write runs on the dedicated writer
@@ -764,9 +764,9 @@ defmodule EvoGit.Store do
 
   Returns `:ok` (`{:error, :disk_full}` on a full disk, see the moduledoc).
   """
-  @spec save_vct_mounts(store(), [map()]) :: :ok | {:error, :disk_full}
-  def save_vct_mounts(store \\ __MODULE__, mounts) do
-    GenServer.call(store, {:save_vct_mounts, mounts}, @call_timeout)
+  @spec save_vct_links(store(), [map()]) :: :ok | {:error, :disk_full}
+  def save_vct_links(store \\ __MODULE__, links) do
+    GenServer.call(store, {:save_vct_links, links}, @call_timeout)
   end
 
   ## Public API — Safety
@@ -782,7 +782,7 @@ defmodule EvoGit.Store do
 
   @doc """
   Returns the total number of rows across both tables (`tasks` and
-  `vct_mounts`).
+  `vct_links`).
   """
   @spec size(store()) :: non_neg_integer()
   def size(store \\ __MODULE__) do
@@ -1112,22 +1112,22 @@ defmodule EvoGit.Store do
     end)
   end
 
-  ## GenServer — Virtual Context Tree mount handlers
+  ## GenServer — Virtual Context Tree link handlers
 
-  # Offloaded (failure-isolated): the mount table is small, but it still runs
+  # Offloaded (failure-isolated): the link table is small, but it still runs
   # on the worker so a fault degrades to `[]` instead of killing this process.
   @impl true
-  def handle_call(:list_vct_mounts, from, state) do
-    offload(from, state, "list_vct_mounts", [], fn ->
-      Operations.VctMounts.list(state.repo)
+  def handle_call(:list_vct_links, from, state) do
+    offload(from, state, "list_vct_links", [], fn ->
+      Operations.VctLinks.list(state.repo)
     end)
   end
 
-  # Write — the whole mount table replaced in one immediate transaction,
+  # Write — the whole link table replaced in one immediate transaction,
   # through the writer like every other write.
   @impl true
-  def handle_call({:save_vct_mounts, mounts}, from, state) do
-    offload_write(from, state, fn -> Operations.VctMounts.save(state.repo, mounts) end)
+  def handle_call({:save_vct_links, links}, from, state) do
+    offload_write(from, state, fn -> Operations.VctLinks.save(state.repo, links) end)
   end
 
   ## GenServer — Size & Safety handlers
@@ -1384,7 +1384,7 @@ defmodule EvoGit.Store do
   #
   # Shared boundary for EVERY write dispatched by this facade (put_task,
   # delete_task, delete_tasks, clear_tasks, update_lease_expires_at,
-  # update_task_columns, save_vct_mounts, put_task_archive,
+  # update_task_columns, save_vct_links, put_task_archive,
   # delete_task_archives). The XqliteEcto3 adapter RAISES %XqliteEcto3.Error{}
   # on failure; disk-full-class errors (SQLITE_FULL 13, SQLITE_IOERR 10,
   # SQLITE_READONLY 8 — see EvoGit.Store.Errors) are converted to

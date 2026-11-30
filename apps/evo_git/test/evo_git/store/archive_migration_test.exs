@@ -1,7 +1,7 @@
 defmodule EvoGit.Store.ArchiveMigrationTest do
   @moduledoc """
   Coverage for `20260815000005_task_agent_archives` — the ONE step of the
-  eight-migration chain that both CREATES the relational per-agent archive and
+  eleven-migration chain that both CREATES the relational per-agent archive and
   moves a legacy `tasks.archive_metadata` JSON array into it.
 
   ## What the migration does
@@ -35,8 +35,9 @@ defmodule EvoGit.Store.ArchiveMigrationTest do
   index inventory are covered by their own suites, and stamping it keeps this
   file about the archive step only.
   `20260815000007_vct_mounts` is stamped as applied for the same reason: it
-  would fan the fixture's `projects` table out into `vct_mounts`, which is the
-  subject of its own suite.
+  would fan the fixture's `projects` table out into `vct_mounts` (which
+  `20260815000012_vct_links` later renames to `vct_links`), and both are the
+  subject of their own suites.
 
   ## Pinned contracts
 
@@ -94,6 +95,7 @@ defmodule EvoGit.Store.ArchiveMigrationTest do
   @session_mode_version 20_260_815_000_008
   @pause_kind_version 20_260_815_000_009
   @workspace_mounts_version 20_260_815_000_011
+  @vct_links_version 20_260_815_000_012
 
   # The whole shipped chain, ascending exactly as `schema_migrations` reports it.
   @migration_versions [
@@ -108,7 +110,10 @@ defmodule EvoGit.Store.ArchiveMigrationTest do
     @pause_kind_version,
     # Stamped as applied: the `vct_mounts` rebuild is not this suite's subject,
     # and its fixture has no `vct_mounts` table for it to rebuild.
-    @workspace_mounts_version
+    @workspace_mounts_version,
+    # Stamped as applied for the same reason: `vct_links` is a rename of a
+    # table this fixture never creates, so running it would (correctly) refuse.
+    @vct_links_version
   ]
 
   # The pre-release 20-column `tasks` DDL — the state a database upgraded from a
@@ -282,6 +287,12 @@ defmodule EvoGit.Store.ArchiveMigrationTest do
       # post-condition) plus the roster index — even though nothing fans out.
       assert archive_table_info(pid) == @canonical_archive_table_info
       assert archive_index_columns(pid) == ~w(task_id depth agent_id)
+
+      # The FINAL table inventory of this fixture: the archive table is the only
+      # one the chain creates here, and no VCT link table appears because
+      # versions 7, 11 and 12 are stamped as applied (their fixture tables are
+      # the subject of their own suites).
+      assert table_names(pid) == ["projects", "schema_migrations", "task_agent_archives", "tasks"]
 
       # No fan-out source → no rows, and the task rows are untouched.
       assert archive_rows(pid, "task-fresh") == []
@@ -865,6 +876,20 @@ defmodule EvoGit.Store.ArchiveMigrationTest do
       Repo.query!("SELECT version FROM schema_migrations ORDER BY version").rows
       |> Enum.map(&hd/1)
     end)
+  end
+
+  # Every table in the booted file, ascending — the fixture's final inventory.
+  # SQLite's internal `sqlite_*` bookkeeping (`sqlite_stat1`/`sqlite_stat4` from
+  # the boot's own ANALYZE) is filtered out: it is not part of the schema.
+  defp table_names(pid) do
+    pid
+    |> RepoScope.with_repo(fn ->
+      Repo.query!(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+      ).rows
+    end)
+    |> List.flatten()
+    |> Enum.sort()
   end
 
   defp clear_version!(pid, version) do

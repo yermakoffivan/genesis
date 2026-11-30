@@ -201,12 +201,12 @@ defmodule EvoGit.StoreDiskFullTest do
       set_query_only(store, "ON")
       assert {:error, :disk_full} = Store.update_task_columns(store, task_id, status: :failed)
 
-      # The mount table write goes through the same facade write boundary
-      # (`Store.save_vct_mounts/2` → one immediate transaction).
+      # The link table write goes through the same facade write boundary
+      # (`Store.save_vct_links/2` → one immediate transaction).
       set_query_only(store, "ON")
 
       assert {:error, :disk_full} =
-               Store.save_vct_mounts(store, [
+               Store.save_vct_links(store, [
                  %{
                    point: "vct:///projects/proj",
                    path: "/tmp/proj",

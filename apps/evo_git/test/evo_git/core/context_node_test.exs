@@ -17,19 +17,19 @@ defmodule EvoGit.Core.ContextNodeTest do
 
   ## Helpers
 
-  # Isolated VCT instance whose mount table lives in THIS test's own SQLite
-  # store (`:store`) and whose data dir (and therefore its `vct/CONTEXT.md`
-  # global context) lives under this test's tmp_dir.
+  # Isolated VCT instance whose link table lives in THIS test's own SQLite
+  # store (`:store`, the `vct_links` table) and whose data dir (and therefore
+  # its `vct/CONTEXT.md` global context) lives under this test's tmp_dir.
   #
-  # The `:store` binding is load-bearing: `EvoGit.VCT` persists its mount list
+  # The `:store` binding is load-bearing: `EvoGit.VCT` persists its link list
   # through the store and READS it back at `init/1`, so an instance left on the
-  # default `EvoGit.Store` would see the app-global mount table - every earlier
-  # test's mounts, and point collisions such as `vct:///projects/proj-2`.
+  # default `EvoGit.Store` would see the app-global link table - every earlier
+  # test's links, and point collisions such as `vct:///projects/proj-2`.
   defp start_vct(tmp_dir, opts \\ []) do
     unique = System.unique_integer([:positive])
     store_name = :"vct_context_node_store_#{unique}"
     db_path = Path.join(tmp_dir, "tasks.sqlite")
-    # A byte copy of the schema-complete template: the seven migrations' DDL is
+    # A byte copy of the schema-complete template: the boot migrations' DDL is
     # paid once per BEAM, not once per test.
     EvoGit.TestSupport.StoreTemplate.new!().(db_path)
 
@@ -190,13 +190,13 @@ defmodule EvoGit.Core.ContextNodeTest do
   end
 
   describe "vct_path" do
-    test "is the canonical VCT URL when the repo root is mounted", %{tmp_dir: tmp_dir} do
+    test "is the canonical VCT URL when the repo root is linked", %{tmp_dir: tmp_dir} do
       start_vct(tmp_dir)
       proj_root = Path.join(tmp_dir, "proj")
       File.mkdir_p!(proj_root)
 
-      assert {:ok, mount} = VCT.mount(proj_root, name: "proj")
-      assert mount.point == "vct:///projects/proj"
+      assert {:ok, link} = VCT.link(proj_root, name: "proj")
+      assert link.point == "vct:///projects/proj"
 
       node = ContextNode.load("src/auth", proj_root)
 
@@ -217,7 +217,7 @@ defmodule EvoGit.Core.ContextNodeTest do
       proj_root = Path.join(tmp_dir, "proj")
       File.mkdir_p!(proj_root)
 
-      assert {:ok, _mount} = VCT.mount(proj_root, name: "proj")
+      assert {:ok, _link} = VCT.link(proj_root, name: "proj")
 
       assert {:ok, nodes} = ContextNode.hierarchy_nodes("src/auth", proj_root, "primary")
 
@@ -230,10 +230,10 @@ defmodule EvoGit.Core.ContextNodeTest do
              ]
     end
 
-    test "is nil for an unmounted repository", %{tmp_dir: tmp_dir} do
-      # No mount at all in this isolated VCT.
+    test "is nil for an unlinked repository", %{tmp_dir: tmp_dir} do
+      # No link at all in this isolated VCT.
       start_vct(tmp_dir)
-      repo = Path.join(tmp_dir, "not-mounted")
+      repo = Path.join(tmp_dir, "not-linked")
 
       assert ContextNode.load("src/auth", repo).vct_path == nil
       assert ContextNode.load(".", repo).vct_path == nil
@@ -247,7 +247,7 @@ defmodule EvoGit.Core.ContextNodeTest do
       proj_root = Path.join(tmp_dir, "proj")
       File.mkdir_p!(proj_root)
 
-      assert {:ok, _mount} = VCT.mount(proj_root, name: "proj")
+      assert {:ok, _link} = VCT.link(proj_root, name: "proj")
 
       node = ContextNode.load("src/auth", proj_root, "api")
 

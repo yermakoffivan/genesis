@@ -874,34 +874,34 @@ defmodule EvoGit.AgentScheduler.RemoteAPI do
   end
 
   @doc """
-  Lists the node's Virtual Context Tree project mounts, newest first.
+  Lists the node's Virtual Context Tree project links, newest first.
   Delegates to `EvoGit.VCT.projects/1`.
   This runs on the REMOTE node when called via `:erpc.call/5`, returning native
-  `%EvoGit.VCT.Mount{}` structs.
-  Returns `[%EvoGit.VCT.Mount{}]` (empty list when no project is mounted or the
+  `%EvoGit.VCT.Link{}` structs.
+  Returns `[%EvoGit.VCT.Link{}]` (empty list when no project is linked or the
   VCT is unavailable).
   """
-  @spec projects() :: [EvoGit.VCT.Mount.t()]
+  @spec projects() :: [EvoGit.VCT.Link.t()]
   def projects do
     EvoGit.VCT.projects()
   end
 
   @doc """
-  Mounts an OS project path in the node's Virtual Context Tree.
-  Delegates to `EvoGit.VCT.mount/2` with `:name` as the display name.
+  Links an OS project path in the node's Virtual Context Tree.
+  Delegates to `EvoGit.VCT.link/2` with `:name` as the display name.
   This runs on the REMOTE node when called via `:erpc.call/5`.
-  Returns `{:ok, %EvoGit.VCT.Mount{}}` or `{:error, reason}` (`:relative_path`
-  for a non-absolute path, `:store_unavailable` when the mount could not be
+  Returns `{:ok, %EvoGit.VCT.Link{}}` or `{:error, reason}` (`:relative_path`
+  for a non-absolute path, `:store_unavailable` when the link could not be
   persisted, `:vct_unavailable` when the VCT is not running).
   """
-  @spec mount_project(String.t(), String.t() | nil) ::
-          {:ok, EvoGit.VCT.Mount.t()} | {:error, atom()}
-  def mount_project(path, name) do
-    EvoGit.VCT.mount(path, name: name)
+  @spec link_project(String.t(), String.t() | nil) ::
+          {:ok, EvoGit.VCT.Link.t()} | {:error, atom()}
+  def link_project(path, name) do
+    EvoGit.VCT.link(path, name: name)
   end
 
   @doc """
-  Forgets one project mount on the node by VCT point or OS path.
+  Forgets one project link on the node by VCT point or OS path.
   Delegates to `EvoGit.VCT.forget/1`.
   This runs on the REMOTE node when called via `:erpc.call/5`.
   Returns `:ok`, `{:error, :not_found}` for an unknown key or
@@ -915,18 +915,18 @@ defmodule EvoGit.AgentScheduler.RemoteAPI do
   # ── VCT workspaces (delegated to EvoGit.VCT) ───────────────────────
   #
   # A WORKSPACE is a pure grouping point (`vct:///workspaces/<slug>`) over
-  # project mounts: no OS path, no directory. The table lives per-node, so these
+  # project links: no OS path, no directory. The table lives per-node, so these
   # functions run ON the node being asked and return native structs.
 
   @doc """
-  Lists the node's Virtual Context Tree WORKSPACE mounts, newest first.
+  Lists the node's Virtual Context Tree WORKSPACE links, newest first.
   Delegates to `EvoGit.VCT.workspaces/1`.
   This runs on the REMOTE node when called via `:erpc.call/5`, returning native
-  `%EvoGit.VCT.Mount{}` structs (`kind: "workspace"`, `path: nil`).
-  Returns `[%EvoGit.VCT.Mount{}]` (empty list when no workspace exists or the
+  `%EvoGit.VCT.Link{}` structs (`kind: "workspace"`, `path: nil`).
+  Returns `[%EvoGit.VCT.Link{}]` (empty list when no workspace exists or the
   VCT is unavailable).
   """
-  @spec workspaces() :: [EvoGit.VCT.Mount.t()]
+  @spec workspaces() :: [EvoGit.VCT.Link.t()]
   def workspaces do
     EvoGit.VCT.workspaces()
   end
@@ -937,26 +937,26 @@ defmodule EvoGit.AgentScheduler.RemoteAPI do
   member refs (`%{"point" => point | nil, "path" => path | nil}`) and `opts`
   carries the optional `:description`.
   This runs on the REMOTE node when called via `:erpc.call/5`.
-  Returns `{:ok, %EvoGit.VCT.Mount{}}` or `{:error, reason}` (`:invalid_name`,
+  Returns `{:ok, %EvoGit.VCT.Link{}}` or `{:error, reason}` (`:invalid_name`,
   `{:invalid_member, ref}`, `:invalid_members`,
   `{:member_is_workspace, point}`, a store error, or `:vct_unavailable` when
   the VCT is not running).
   """
   @spec create_workspace(term(), term(), keyword()) ::
-          {:ok, EvoGit.VCT.Mount.t()} | {:error, term()}
+          {:ok, EvoGit.VCT.Link.t()} | {:error, term()}
   def create_workspace(name, members, opts) when is_list(opts) do
     EvoGit.VCT.create_workspace(name, members, opts)
   end
 
   @doc """
-  Resolves one workspace and its members on the node, against the CURRENT mount
+  Resolves one workspace and its members on the node, against the CURRENT link
   table.
   Delegates to `EvoGit.VCT.workspace_members/1`, which accepts a workspace
   point (`vct:///workspaces/<name>`) or a bare workspace name.
   This runs on the REMOTE node when called via `:erpc.call/5`.
-  Returns `{:ok, %{workspace: mount, members: [mount], missing: [member_ref],
+  Returns `{:ok, %{workspace: link, members: [link], missing: [member_ref],
   nested: [member_ref]}}`, `{:error, :not_found}` (no such workspace),
-  `{:error, :not_a_workspace}` for an existing non-workspace mount,
+  `{:error, :not_a_workspace}` for an existing non-workspace link,
   `{:error, :invalid_point}` for an unusable argument or
   `{:error, :vct_unavailable}` when the VCT server is not running — which is
   distinct from a genuinely absent workspace and never reported as
@@ -976,7 +976,7 @@ defmodule EvoGit.AgentScheduler.RemoteAPI do
   This runs on the REMOTE node when called via `:erpc.call/5`, returning native
   `t:EvoGit.VCT.workspace_entry/0` maps.
   Returns `[EvoGit.VCT.workspace_entry()]` — each one
-  `%{workspace: mount, members: [member_entry], missing: [member_ref],
+  `%{workspace: link, members: [member_entry], missing: [member_ref],
   nested: [member_ref]}` — degrading to `[]` when no workspace exists or the
   VCT is unavailable. The members of EVERY workspace are already resolved in
   ONE round trip, so a caller never pays one call per entry.
@@ -1003,14 +1003,14 @@ defmodule EvoGit.AgentScheduler.RemoteAPI do
   end
 
   @doc """
-  Lists the WORKSPACE mounts of the node that cover `project`, newest first.
+  Lists the WORKSPACE links of the node that cover `project`, newest first.
   Delegates to `EvoGit.VCT.workspaces_for/1`, which accepts a project point, a
   bare project name or an absolute OS path.
   This runs on the REMOTE node when called via `:erpc.call/5`.
-  Returns `[%EvoGit.VCT.Mount{}]` (`[]` when no workspace covers the project, or
+  Returns `[%EvoGit.VCT.Link{}]` (`[]` when no workspace covers the project, or
   when the VCT is unavailable).
   """
-  @spec workspaces_for(term()) :: [EvoGit.VCT.Mount.t()]
+  @spec workspaces_for(term()) :: [EvoGit.VCT.Link.t()]
   def workspaces_for(project) do
     EvoGit.VCT.workspaces_for(project)
   end

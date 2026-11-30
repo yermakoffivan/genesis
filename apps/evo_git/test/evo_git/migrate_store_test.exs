@@ -42,9 +42,11 @@ defmodule EvoGit.MigrateStoreTest do
   @session_mode_version 20_260_815_000_008
   @pause_kind_version 20_260_815_000_009
   @workspace_mounts_version 20_260_815_000_011
+  @vct_links_version 20_260_815_000_012
   # Ascending, exactly as `schema_migrations` reports it — the nine contiguous
-  # versions 1..9 plus the workspace-mount `vct_mounts` rebuild (version 10 is
-  # RETIRED and must never be reused).
+  # versions 1..9, the workspace-mount `vct_mounts` rebuild (version 11) and the
+  # `vct_mounts` → `vct_links` rename (version 12; version 10 is RETIRED and
+  # must never be reused).
   @migration_versions [
     @baseline_version,
     @normalization_version,
@@ -55,7 +57,8 @@ defmodule EvoGit.MigrateStoreTest do
     @vct_mounts_version,
     @session_mode_version,
     @pause_kind_version,
-    @workspace_mounts_version
+    @workspace_mounts_version,
+    @vct_links_version
   ]
 
   @migration_count length(@migration_versions)
@@ -164,6 +167,10 @@ defmodule EvoGit.MigrateStoreTest do
       assert output =~ "20260815000007_vct_mounts"
       assert output =~ "20260815000008_session_mode"
       assert output =~ "20260815000009_task_pause_kind"
+      # Frozen history: migration 11 rebuilds `vct_mounts`, and migration 12 —
+      # the ONE place the historical name is brought forward — renames it.
+      assert output =~ "20260815000011_vct_workspace_mounts"
+      assert output =~ "20260815000012_vct_links"
       refute output =~ "20260815000010"
 
       assert output =~ "Database is now current (#{@migration_count} migration(s) applied)."
@@ -172,10 +179,15 @@ defmodule EvoGit.MigrateStoreTest do
       # its 21 columns — the archive column is gone).
       assert migration_versions(path) == @migration_versions
 
-      # The legacy `projects` table is retired (migration 7 drops it), so the
-      # mount table is `vct_mounts`.
-      assert Enum.sort(table_names(path)) ==
-               ["schema_migrations", "task_agent_archives", "tasks", "vct_mounts"]
+      # The legacy `projects` table is retired (migration 7 drops it) and the
+      # VCT table ends under its CURRENT name: migration 12 renames the frozen
+      # `vct_mounts` to `vct_links`, so a full chain leaves no `vct_mounts`.
+      names = table_names(path)
+      assert "vct_links" in names
+      refute "vct_mounts" in names
+
+      assert Enum.sort(names) ==
+               ["schema_migrations", "task_agent_archives", "tasks", "vct_links"]
 
       assert Enum.sort(columns(path)) == Enum.sort(@live_task_columns)
       assert "error" in columns(path)

@@ -1,7 +1,7 @@
 defmodule EvoGit.SelfReflectiveSource do
   @moduledoc """
   Manages the Genesis source checkout read by the self-reflective (repo-less)
-  agent, and its reserved Virtual Context Tree (VCT) mount.
+  agent, and its reserved Virtual Context Tree (VCT) link.
 
   ## Source mode: release clone vs running checkout
 
@@ -20,18 +20,18 @@ defmodule EvoGit.SelfReflectiveSource do
   `VERSION` differs from the running release version.
 
   The self-reflective agent reads the Genesis source/docs **read-only**.
-  This module declares the source root as the RESERVED VCT mount
-  `vct:///genesis-source` (`point/0`, `system_mounts/0`, `ensure_mount/0`), and
+  This module declares the source root as the RESERVED VCT link
+  `vct:///genesis-source` (`point/0`, `system_links/0`, `ensure_link/0`), and
   is the **single source of truth** for the source-root resolution chain
   (`reference_path/0`) consumed by both
   `EvoGit.Runtime.SelfReflective.source_root/0` and
   `EvoGit.AgentScheduler.Dispatch.resolve_repo_less_root/0`.
 
-  The VCT mount is pure NAMESPACE metadata (`EvoGit.VCT`): it binds the reserved
+  The VCT link is pure NAMESPACE metadata (`EvoGit.VCT`): it binds the reserved
   point to the source root's OS path but never creates a directory, never
   requires the path to exist, and is never listed as a user project (reserved
-  mounts are invisible to `EvoGit.VCT.projects/1`/`search/2`, never evicted and
-  never forgotten). Re-pointing that mount at another checkout is the supported
+  links are invisible to `EvoGit.VCT.projects/1`/`search/2`, never evicted and
+  never forgotten). Re-pointing that link at another checkout is the supported
   way to override the source the agent reads.
 
   Public API (all pure local reads except `clone/0`/`update/0`/`sync_now/0`,
@@ -49,17 +49,17 @@ defmodule EvoGit.SelfReflectiveSource do
     * `clone_url/0` — the upstream clone URL (overridable via the
       `:self_reflective_source_url` app env, default the GitHub repo).
     * `point/0` — the reserved VCT point (`"vct:///genesis-source"`).
-    * `system_mounts/0` — the VCT `:system_mounts` entry declared at boot
+    * `system_links/0` — the VCT `:system_links` entry declared at boot
       (pure, no I/O).
-    * `ensure_mount/0` — registers/refreshes that mount (total, never raises).
-    * `status/0` — a read-only snapshot of the source dir and its mount state
+    * `ensure_link/0` — registers/refreshes that link (total, never raises).
+    * `status/0` — a read-only snapshot of the source dir and its link state
       (never raises, never touches the network).
     * `clone/0` — shallow-clones the upstream into `source_dir/0`
       (`{:error, :already_cloned}` when the dir already exists) and then
-      ensures the VCT mount best effort; refuses in `:source` mode.
+      ensures the VCT link best effort; refuses in `:source` mode.
     * `update/0` — fetches + fast-forwards the managed clone
       (`{:error, :not_cloned}` / `{:error, :not_a_git_repo}` guards) and then
-      ensures the VCT mount best effort; refuses in `:source` mode.
+      ensures the VCT link best effort; refuses in `:source` mode.
     * `running_version/0` — the running `:evo_git` application version.
     * `sync_needed?/0` — whether the managed clone's `VERSION` differs from it.
     * `sync_now/0` — one synchronous shallow auto-pull (`:in_sync` when none is
@@ -217,43 +217,43 @@ defmodule EvoGit.SelfReflectiveSource do
 
   Canonical (accepted by `EvoGit.VCT.Path.parse/1`) and constant — there is no
   app-env override, so the point is stable across boots and machines. Being
-  outside `vct:///projects/<name>`, it is a reserved (system) mount: resolvable,
+  outside `vct:///projects/<name>`, it is a reserved (system) link: resolvable,
   but never listed as a project nor evicted.
   """
   @spec point() :: String.t()
   def point, do: @genesis_source_point
 
   @doc """
-  The host-declared VCT `:system_mounts` entry for the source checkout this
+  The host-declared VCT `:system_links` entry for the source checkout this
   instance reads: `[%{point: point(), path: source_dir(), name:
   "genesis-source"}]`.
 
   Pure (no I/O, no VCT call) — `EvoGit.Application` passes it to the
-  `EvoGit.VCT` child spec so the reserved mount is ensured idempotently at boot.
+  `EvoGit.VCT` child spec so the reserved link is ensured idempotently at boot.
   The recorded OS path need not exist yet (a checkout is provisioned later):
   in `:source` mode it is the running checkout, in `:release` mode the managed
   clone.
   """
-  @spec system_mounts() :: [map()]
-  def system_mounts do
+  @spec system_links() :: [map()]
+  def system_links do
     [%{point: point(), path: source_dir(), name: @genesis_source_name}]
   end
 
   @doc """
-  Ensures the reserved VCT mount `point/0` binds `source_dir/0`
+  Ensures the reserved VCT link `point/0` binds `source_dir/0`
   (`name: "genesis-source"`).
 
   Idempotent: the same point holding the same normalized OS path is a no-op;
-  a different path re-points the mount (same point). TOTAL and never raising —
+  a different path re-points the link (same point). TOTAL and never raising —
   every failure (including an unreachable VCT server) is returned as
   `{:error, reason}`.
 
   Called best effort by `clone/0`/`update/0` after a successful clone/update, so
   a VCT problem can never turn a successful sync into an error.
   """
-  @spec ensure_mount() :: {:ok, EvoGit.VCT.Mount.t()} | {:error, term()}
-  def ensure_mount do
-    EvoGit.VCT.ensure_mount(point(), source_dir(), name: @genesis_source_name)
+  @spec ensure_link() :: {:ok, EvoGit.VCT.Link.t()} | {:error, term()}
+  def ensure_link do
+    EvoGit.VCT.ensure_link(point(), source_dir(), name: @genesis_source_name)
   rescue
     exception -> {:error, exception}
   catch
@@ -280,7 +280,7 @@ defmodule EvoGit.SelfReflectiveSource do
     * `reference` — `reference_path/0` result
     * `is_reference` — `source_dir() == reference_path()`
     * `point` — `point/0` (the reserved VCT point, always present)
-    * `mounted` — `true` ONLY when the VCT currently binds `point/0` to
+    * `linked` — `true` ONLY when the VCT currently binds `point/0` to
       `source_dir/0`; `false` whenever the VCT is unavailable or binds
       something else
     * `source_mode` — `source_mode/0` (`:source` or `:release`)
@@ -307,7 +307,7 @@ defmodule EvoGit.SelfReflectiveSource do
       reference: reference,
       is_reference: dir == reference,
       point: point(),
-      mounted: mounted?(),
+      linked: linked?(),
       source_mode: source_mode(),
       running_version: running_version(),
       managed_dir: managed_dir()
@@ -341,8 +341,8 @@ defmodule EvoGit.SelfReflectiveSource do
   instance reads the checkout it was built from, so the state-dir clone is
   neither what it reads nor something it should create.
 
-  After a SUCCESSFUL clone the reserved VCT mount is ensured best effort
-  (`ensure_mount/0`): a VCT failure is logged and never turns the clone into an
+  After a SUCCESSFUL clone the reserved VCT link is ensured best effort
+  (`ensure_link/0`): a VCT failure is logged and never turns the clone into an
   error.
   """
   @spec clone() :: {:ok, map()} | {:error, term()}
@@ -364,7 +364,7 @@ defmodule EvoGit.SelfReflectiveSource do
         :ok ->
           case Git.clone(url, dir, ["--depth", "1"]) do
             {:ok, _} ->
-              ensure_mount_after_sync(dir)
+              ensure_link_after_sync(dir)
               {:ok, status()}
 
             {:error, reason} ->
@@ -395,8 +395,8 @@ defmodule EvoGit.SelfReflectiveSource do
   manually-created managed dir) uses the non-destructive `fetch` +
   `merge --ff-only origin/<branch>` path instead.
 
-  After a SUCCESSFUL update the reserved VCT mount is ensured best effort
-  (`ensure_mount/0`): a VCT failure is logged and never turns the update into an
+  After a SUCCESSFUL update the reserved VCT link is ensured best effort
+  (`ensure_link/0`): a VCT failure is logged and never turns the update into an
   error.
   """
   @spec update() :: {:ok, map()} | {:error, term()}
@@ -416,7 +416,7 @@ defmodule EvoGit.SelfReflectiveSource do
       true ->
         case do_update(dir) do
           {:ok, _status} = ok ->
-            ensure_mount_after_sync()
+            ensure_link_after_sync()
             ok
 
           other ->
@@ -536,11 +536,11 @@ defmodule EvoGit.SelfReflectiveSource do
        `:self_reflective_source_dir` app env seam is NOT set:
        `running_source_dir/0` when it is a valid Genesis checkout (git repo +
        `CONTEXT.md` at root). This step precedes the VCT step so a stale
-       reserved mount left behind by an earlier release run cannot win over the
+       reserved link left behind by an earlier release run cannot win over the
        checkout this instance was built from.
-    4. the VCT mount at `point/0` (`vct:///genesis-source`) WHEN its path is a
+    4. the VCT link at `point/0` (`vct:///genesis-source`) WHEN its path is a
        valid Genesis checkout (git repo + `CONTEXT.md` at root). Re-pointing
-       that reserved mount is the supported "override". This step is SKIPPED
+       that reserved link is the supported "override". This step is SKIPPED
        entirely whenever the `:self_reflective_source_dir` app env seam is set,
        so hermetic tests stay deterministic.
     5. `source_dir/0` IF the dir exists AND is a valid Genesis checkout
@@ -617,14 +617,14 @@ defmodule EvoGit.SelfReflectiveSource do
     end
   end
 
-  # Step 4 of the reference chain: the reserved VCT mount qualifies only when
+  # Step 4 of the reference chain: the reserved VCT link qualifies only when
   # its path is a valid Genesis checkout (git repo + CONTEXT.md at root).
   # Skipped entirely while the `:self_reflective_source_dir` app env seam is set
   # so hermetic tests stay deterministic.
   defp vct_reference do
     if is_nil(Application.get_env(:evo_git, :self_reflective_source_dir)) do
       case EvoGit.VCT.resolve(point()) do
-        {:ok, %EvoGit.VCT.Mount{path: path}} when is_binary(path) ->
+        {:ok, %EvoGit.VCT.Link{path: path}} when is_binary(path) ->
           if git_repo?(path) and genesis_checkout?(path), do: path, else: nil
 
         _other ->
@@ -635,11 +635,11 @@ defmodule EvoGit.SelfReflectiveSource do
     end
   end
 
-  # `mounted` in status/0: the VCT currently binds the reserved point to the
+  # `linked` in status/0: the VCT currently binds the reserved point to the
   # managed dir. False whenever the VCT is unavailable or binds another path.
-  defp mounted? do
+  defp linked? do
     case EvoGit.VCT.resolve(point()) do
-      {:ok, %EvoGit.VCT.Mount{path: path}} when is_binary(path) ->
+      {:ok, %EvoGit.VCT.Link{path: path}} when is_binary(path) ->
         Table.comparison_form(path) == Table.comparison_form(source_dir())
 
       _other ->
@@ -653,23 +653,23 @@ defmodule EvoGit.SelfReflectiveSource do
 
   # Best effort after a successful clone/update: a VCT failure must NEVER turn
   # the sync into an error, so it is only logged.
-  defp ensure_mount_after_sync(dir \\ source_dir()) do
-    mount_result =
+  defp ensure_link_after_sync(dir \\ source_dir()) do
+    link_result =
       try do
-        EvoGit.VCT.ensure_mount(point(), dir, name: @genesis_source_name)
+        EvoGit.VCT.ensure_link(point(), dir, name: @genesis_source_name)
       rescue
         exception -> {:error, exception}
       catch
         kind, reason -> {:error, {kind, reason}}
       end
 
-    case mount_result do
-      {:ok, _mount} ->
+    case link_result do
+      {:ok, _link} ->
         :ok
 
       {:error, reason} ->
         Logger.warning(
-          "SelfReflectiveSource: could not ensure VCT mount #{point()}: #{inspect(reason)}"
+          "SelfReflectiveSource: could not ensure VCT link #{point()}: #{inspect(reason)}"
         )
     end
   end

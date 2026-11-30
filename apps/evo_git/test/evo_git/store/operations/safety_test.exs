@@ -36,7 +36,7 @@ defmodule EvoGit.Store.Operations.SafetyTest do
   alias EvoGit.Repo
   alias EvoGit.Store.Boot
   alias EvoGit.Store.Operations.Safety
-  alias EvoGit.Store.Operations.VctMounts
+  alias EvoGit.Store.Operations.VctLinks
   alias EvoGit.Store.RepoScope
   alias EvoGit.Store.Schemas.TaskRow
   alias EvoGit.Store.Schemas.TaskRowRaw
@@ -207,13 +207,13 @@ defmodule EvoGit.Store.Operations.SafetyTest do
     Keyword.fetch!(row, :id)
   end
 
-  # Appends one VCT mount row through the operations module (the same
-  # REPLACE-ALL write the store facade uses). Returns the mount point.
-  defp insert_mount!(pid, point, path, last_opened_at \\ ~U[2026-06-26 07:19:44.123Z]) do
-    mounts = VctMounts.list(pid)
+  # Appends one VCT link row through the operations module (the same
+  # desired-whole-state write the store facade uses). Returns the link point.
+  defp insert_link!(pid, point, path, last_opened_at \\ ~U[2026-06-26 07:19:44.123Z]) do
+    links = VctLinks.list(pid)
 
     :ok =
-      VctMounts.save(pid, [
+      VctLinks.save(pid, [
         %{
           point: point,
           path: path,
@@ -221,14 +221,14 @@ defmodule EvoGit.Store.Operations.SafetyTest do
           kind: "git",
           last_opened_at: last_opened_at
         }
-        | mounts
+        | links
       ])
 
     point
   end
 
   defp ids(tasks), do: Enum.map(tasks, & &1.id)
-  defp points(mounts), do: Enum.map(mounts, & &1["point"])
+  defp points(links), do: Enum.map(links, & &1["point"])
 
   # ── safe_select_all_tasks/1 ──────────────────────────────────────────────
 
@@ -351,12 +351,12 @@ defmodule EvoGit.Store.Operations.SafetyTest do
       assert Safety.size(pid) == 0
     end
 
-    test "sums ROW COUNTS across tasks and vct_mounts (old count_table semantics)" do
+    test "sums ROW COUNTS across tasks and vct_links (old count_table semantics)" do
       pid = start_repo!(:size_sum)
 
       insert_task!(pid, id: "t1")
       insert_task!(pid, id: "t2")
-      insert_mount!(pid, "vct:///projects/p1", "/p1")
+      insert_link!(pid, "vct:///projects/p1", "/p1")
 
       assert Safety.size(pid) == 3
     end
@@ -366,13 +366,13 @@ defmodule EvoGit.Store.Operations.SafetyTest do
 
       insert_task!(pid, id: "good")
       insert_raw_task!(pid, id: "bad", opts: "{not json")
-      insert_mount!(pid, "vct:///projects/praw", "/praw", nil)
+      insert_link!(pid, "vct:///projects/praw", "/praw", nil)
 
-      # size/1 counts rows, it does not decode them: 2 tasks + 1 mount.
+      # size/1 counts rows, it does not decode them: 2 tasks + 1 link.
       assert Safety.size(pid) == 3
       # ...while the safe select skips the undecodable task.
       assert ids(Safety.safe_select_all_tasks(pid)) == ["good"]
-      assert points(VctMounts.list(pid)) == ["vct:///projects/praw"]
+      assert points(VctLinks.list(pid)) == ["vct:///projects/praw"]
     end
   end
 end

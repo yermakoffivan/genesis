@@ -7,9 +7,9 @@ defmodule EvoGit.TaskRegistry do
   Supports configurable persistence of finished tasks to SQLite (platform data
   directory via EvoGit.Platform).
 
-  The registry owns TASK state only: the Virtual Context Tree mount table is
+  The registry owns TASK state only: the Virtual Context Tree link table is
   `EvoGit.VCT` business, persisted by `EvoGit.Store` and broadcast by the VCT
-  itself, so nothing here reads or writes a mount.
+  itself, so nothing here reads or writes a link.
 
   ## Why this file is long (and why it stays ONE GenServer)
 
