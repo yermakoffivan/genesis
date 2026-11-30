@@ -272,6 +272,13 @@ defmodule EvoGit.Agent.Session.Setup do
   # ONE shared branch (the same one `WorkspaceWorktrees.ensure_all/5` created),
   # resolved from the agent's own durable row; a missing row leaves it `nil` and
   # the teardown reads the branch from the worktree itself.
+  #
+  # `keep_on_exit: true`: these worktrees and the shared branch on them ARE the
+  # deliverable the run's report names (`repos` → `{commit_sha, branch_name,
+  # base_sha}` per member), so a session that ends NORMALLY drops the
+  # registration and leaves them standing. An abnormal exit (crash, kill,
+  # shutdown) still salvages and reclaims them, so a failed run leaves no
+  # residue.
   defp register_workspace_worktrees(agent_id, workspace, created, spec, meta, owner_pid) do
     branch = workspace_branch(agent_id, meta, spec)
 
@@ -280,7 +287,12 @@ defmodule EvoGit.Agent.Session.Setup do
         {worktree_path, workspace_member_path(workspace, member_id), branch}
       end)
 
-    EvoGit.AgentScheduler.WorktreeManager.register_worktrees(agent_id, triples, owner_pid)
+    EvoGit.AgentScheduler.WorktreeManager.register_worktrees(
+      agent_id,
+      triples,
+      owner_pid,
+      keep_on_exit: true
+    )
   end
 
   defp workspace_branch(agent_id, meta, spec) do
@@ -454,7 +466,10 @@ defmodule EvoGit.Agent.Session.Setup do
   """
   def ensure_tmpdir(ctx) do
     spec = fetch_field!(ctx, :spec)
-    repo_less = get_field(ctx, :repo_less)
+    # STRICT boolean: `get_field/2` answers `nil` for an absent key, and a bare
+    # `nil or x` is a `BadBooleanError` — every ordinary agent start used to
+    # crash here.
+    repo_less = get_field(ctx, :repo_less) == true
 
     # Resolve the managed per-task scratch directory (EvoGit.TaskTmpdir) once,
     # so `EvoGit.Sandbox.resolve_tmpdir/0` — and therefore every backend's

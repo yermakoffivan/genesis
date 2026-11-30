@@ -104,14 +104,49 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
   `member_id => sha` plus the primary member's worktree on the process
   dictionary — what the workspace runtime rolls up into its report.
 
-  Answers `:not_workspace` when the process tracks no member worktree, so the
-  caller keeps its ordinary single-worktree behaviour.
+  NO git is ever run without a member worktree to run it IN:
+
+    * a process that is not a workspace run at all answers `:not_workspace`, so
+      the caller keeps its ordinary single-worktree behaviour;
+    * a WORKSPACE process (`:workspace` / `:workspace_view` installed) that
+      tracks NO member worktree is a HARD NO-OP answering `:ok` — a workspace
+      run owns no repository of its own, and its cwd is a VIEW directory of
+      member symlinks, so an `add --all` there would have git walk UP to an
+      enclosing repository and commit THAT (a fixture inside the project
+      checkout once committed the whole working tree this way).
   """
   @spec commit_pending_members() :: :ok | :not_workspace
   def commit_pending_members do
     case workspace_member_worktrees() do
-      worktrees when map_size(worktrees) > 0 -> commit_members(worktrees)
-      _absent_or_empty -> :not_workspace
+      worktrees when map_size(worktrees) > 0 ->
+        commit_members(worktrees)
+
+      _absent_or_empty ->
+        workspace_process_noop()
+    end
+  end
+
+  # A workspace process without a single tracked member worktree: a no-op, never
+  # a fallback to the process's own (non-repository) cwd.
+  defp workspace_process_noop do
+    if workspace_process?() do
+      Logger.warning(
+        "Agent: workspace run tracks no member worktree — nothing to commit " <>
+          "(no git is run outside a member repository)"
+      )
+
+      :ok
+    else
+      :not_workspace
+    end
+  end
+
+  # `true` when this process carries the workspace facts `Session.Setup` installs
+  # for a workspace run. An ordinary process installs none of them.
+  defp workspace_process? do
+    case Process.get(:workspace) do
+      %{} = workspace -> map_size(workspace) > 0
+      _absent -> is_binary(Process.get(:workspace_view))
     end
   end
 

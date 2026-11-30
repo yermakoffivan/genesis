@@ -185,6 +185,11 @@ defmodule EvoGit.AgentScheduler.WorkspaceWorktrees do
     # before `.genesis/workers` is created at a path that does not exist).
     with {:ok, base} <- member_head(path),
          :ok <- ensure_workers_dir(path) do
+      # The MEMBER spec is what the whole create pipeline runs on: it is the
+      # argument of `prepare_new_worktree/5`, which passes it on to the prepare
+      # step, so the worktree is based at THIS member's HEAD on the shared
+      # branch (the agent's own spec, whose `phylo_node` is nil for a workspace
+      # root, is never dereferenced).
       member_spec = member_spec(spec, id, path, base)
 
       case Worktrees.prepare_new_worktree(agent_id, path, worktree_path, member_spec, meta) do

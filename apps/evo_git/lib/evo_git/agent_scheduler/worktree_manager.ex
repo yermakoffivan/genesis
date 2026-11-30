@@ -191,28 +191,36 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   `owner_pid` is the process whose death reclaims these worktrees (the agent's
   SESSION, on the workspace setup path). When the agent's entry has no monitor
   yet, one is established on `owner_pid` — mirroring `accept_request/8` — so
-  `handle_agent_process_down/3` destroys EVERY tracked worktree when it exits.
-  A `nil`/already-monitored entry is left exactly as it was.
+  the entry's worktrees are torn down when it exits. A `nil`/already-monitored
+  entry is left exactly as it was.
+
+  `opts[:keep_on_exit]` (default `false`) marks the entry as KEPT on a NORMAL
+  owner exit: the registration is dropped (monitor + entry) WITHOUT touching the
+  worktrees, which is what a WORKSPACE run needs — its member worktrees and the
+  one shared branch on them ARE the deliverable the report names, so a completed
+  run must leave them in place. An ABNORMAL exit (crash, kill, shutdown) is
+  reclaimed exactly as before, and the default keeps every ordinary run's
+  teardown byte-identical.
 
   Answers `:ok`; a manager restart/timeout answers `:ok` as well (the worktrees
   exist on disk either way and the durable row carries them for the next
   rebuild), so registration can never wedge or crash the caller.
   """
-  @spec register_worktrees(pos_integer(), [map() | tuple()], pid() | nil) :: :ok
-  def register_worktrees(agent_id, worktrees, owner_pid \\ nil)
+  @spec register_worktrees(pos_integer(), [map() | tuple()], pid() | nil, keyword()) :: :ok
+  def register_worktrees(agent_id, worktrees, owner_pid \\ nil, opts \\ [])
 
-  def register_worktrees(agent_id, worktrees, owner_pid)
+  def register_worktrees(agent_id, worktrees, owner_pid, opts)
       when is_integer(agent_id) and is_list(worktrees) do
     GenServer.call(
       __MODULE__,
-      {:register_worktrees, agent_id, worktrees, owner_pid},
+      {:register_worktrees, agent_id, worktrees, owner_pid, opts},
       @register_call_timeout
     )
   catch
     :exit, _reason -> :ok
   end
 
-  def register_worktrees(_agent_id, _worktrees, _owner_pid), do: :ok
+  def register_worktrees(_agent_id, _worktrees, _owner_pid, _opts), do: :ok
 
   @doc """
   Salvages (and reclaims) a crashed agent's worktree and answers the sha of the
@@ -385,8 +393,8 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   # status/monitor and its primary mirror, and never tracks a path twice.
   # An entry that carries NO monitor yet gets one on `owner_pid`, so the agent's
   # death tears down every member worktree through the ordinary `:DOWN` path.
-  def handle_call({:register_worktrees, agent_id, worktrees, owner_pid}, _from, state) do
-    {:reply, :ok, register_agent_worktrees(state, agent_id, worktrees, owner_pid)}
+  def handle_call({:register_worktrees, agent_id, worktrees, owner_pid, opts}, _from, state) do
+    {:reply, :ok, register_agent_worktrees(state, agent_id, worktrees, owner_pid, opts)}
   end
 
   # Salvages the crashed run's work NOW (the scheduler asked before its own
@@ -589,9 +597,11 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
           %{status: :live, monitor_ref: ^ref} = info ->
             # Agent exited. An ABNORMAL death first salvages the crashed run's
             # dirty work and retains its sha for the crash retry; either way the
-            # worktree is then destroyed and the registration dropped.
+            # worktree is then destroyed and the registration dropped — EXCEPT a
+            # workspace registration kept on a normal exit (see
+            # `release_live_agent/5`).
             state = retain_salvage(state, agent_id, info, reason)
-            state = reclaim_live_agent(state, agent_id, ref, info)
+            state = release_live_agent(state, agent_id, ref, info, reason)
 
             {:noreply, state}
 
@@ -607,14 +617,16 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   # The `{:register_worktrees, ...}` state update: append first, then make sure
   # the resulting entry is MONITORED by the owner process (when one is given and
   # the entry has no monitor yet), so teardown-on-exit is the ordinary `:DOWN`
-  # path rather than a special case. `:ok` on every input shape.
-  defp register_agent_worktrees(state, agent_id, worktrees, owner_pid) do
+  # path rather than a special case. `opts[:keep_on_exit]` marks the entry as
+  # KEPT on a NORMAL owner exit (see `register_worktrees/4`). `:ok` on every
+  # input shape.
+  defp register_agent_worktrees(state, agent_id, worktrees, owner_pid, opts) do
     agents = WorktreeRegistry.register(state.agents, agent_id, worktrees)
     state = %{state | agents: agents}
 
     case {Map.get(agents, agent_id), owner_pid} do
       {%{monitor_ref: ref}, _owner} when is_reference(ref) ->
-        state
+        mark_keep_on_exit(state, agent_id, opts)
 
       {%{} = info, owner} when is_pid(owner) ->
         ref = Process.monitor(owner)
@@ -625,11 +637,50 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
           | agents: Map.put(agents, agent_id, info),
             monitors: Map.put(state.monitors, ref, agent_id)
         }
+        |> mark_keep_on_exit(agent_id, opts)
 
       {_absent_or_ownerless, _owner} ->
-        state
+        mark_keep_on_exit(state, agent_id, opts)
     end
   end
+
+  # Flags an entry as kept on a NORMAL owner exit. A `false`/absent option
+  # changes nothing, so every ordinary registration keeps its exact entry shape.
+  defp mark_keep_on_exit(state, _agent_id, opts) when not is_list(opts), do: state
+
+  defp mark_keep_on_exit(state, agent_id, opts) do
+    if Keyword.get(opts, :keep_on_exit, false) == true do
+      agents =
+        Map.update(state.agents, agent_id, %{}, &Map.put(&1, :keep_on_exit, true))
+
+      %{state | agents: agents}
+    else
+      state
+    end
+  end
+
+  # An owner exited. A WORKSPACE registration marked `keep_on_exit` that ended
+  # NORMALLY is DROPPED, never destroyed: its member worktrees and the one
+  # shared branch on them are the deliverable the task report names, so a
+  # completed run leaves them in place (the next run of the same task-scoped
+  # path destroys them as leftovers). Any abnormal exit — and every ordinary
+  # registration — reclaims exactly as before.
+  defp release_live_agent(state, agent_id, ref, info, reason) do
+    if keep_on_exit?(info) and not Salvage.abnormal_exit?(reason) do
+      demonitor(ref)
+
+      %{
+        state
+        | agents: Map.delete(state.agents, agent_id),
+          monitors: Map.delete(state.monitors, ref)
+      }
+    else
+      reclaim_live_agent(state, agent_id, ref, info)
+    end
+  end
+
+  defp keep_on_exit?(info) when is_map(info), do: Map.get(info, :keep_on_exit) == true
+  defp keep_on_exit?(_info), do: false
 
   # Destroys a live agent's worktree and drops its registration + monitor.
   # Shared by the `:DOWN` path and `salvage_for_retry/2` so reclaim is identical

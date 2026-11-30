@@ -44,38 +44,20 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
        `<data_dir>/workspace_views/<task_id>/<agent_local_id>/`, holding one
        id-named directory symlink per member.
 
-  ## ⚠ CURRENTLY BLOCKED BY A LIB BUG (`lib/`, not this file)
+  ## How the member worktrees survive the run
 
-  The end-to-end run below reaches the REAL dispatch and dies inside the
-  workspace member-create pipeline, before any worktree exists:
+  The workspace root spec has a `nil` `phylo_node` (a workspace owns no single
+  repository HEAD), so the create pipeline runs on the MEMBER-scoped spec
+  `WorkspaceWorktrees` derives from each member's own HEAD — and the prepare
+  step takes that spec EXPLICITLY (`Worktrees.assign_and_prepare_worktree/4`)
+  instead of re-reading the workspace root spec from the scheduler row.
 
-      (BadMapError) expected a map, got: nil
-        lib/evo_git/agent_scheduler/worktrees.ex:600
-          EvoGit.AgentScheduler.Worktrees.assign_and_prepare_worktree/3
-            (line 600 reads `spec.phylo_node.current_commit`)
-        lib/evo_git/agent_scheduler/worktrees.ex:150 (do_prepare_new_worktree/5)
-        lib/evo_git/agent_scheduler/workspace_worktrees.ex:190 (create_member_worktree/7)
-        lib/evo_git/agent_scheduler/workspace_worktrees.ex:133 (do_ensure_all/6)
-        lib/evo_git/agent_scheduler/setup.ex:224 (Session.Setup.install_workspace/4)
-
-  ROOT CAUSE: `EvoGit.Runtime.Workspace.build_spec/2` builds the workspace root
-  spec with `phylo_node: nil` (a workspace owns no single repository HEAD, and
-  `workspace_test.exs` asserts that), while
-  `WorkspaceWorktrees.create_member_worktree/7` overrides the phylo node only on
-  its LOCAL `member_spec` — `assign_and_prepare_worktree/3` re-reads
-  `Store.get_sched_meta(agent_id).spec` (the WORKSPACE spec) and dereferences
-  its nil `phylo_node`. Every existing workspace test hands the pipeline a
-  hand-built spec WITH a phylo node, which is why this is not covered.
-
-  The two tests below carry the COMPLETE deliverable-11 assertion set and are
-  tagged `:skip` only so the suite stays green while `lib/` is fixed by its
-  owner. REMOVE the `@describetag :skip` (one line) once the member-prepare
-  step tolerates a workspace spec — the run then must satisfy all of the
-  assertions above.
-
-  The second case in this file proves member-worktree TEARDOWN (two worktrees
-  registered for one agent against the calling owner are reclaimed — directories
-  AND branches — when that owner dies) and is NOT skipped: it passes today.
+  A FINISHED workspace run keeps its member worktrees and the one shared branch
+  on them: they ARE the deliverable the report names (`repos` →
+  `{commit_sha, branch_name, base_sha}` per member), so `Session.Setup` registers
+  them with `keep_on_exit: true` and a NORMAL session exit drops the
+  registration without destroying anything. An ABNORMAL exit still salvages and
+  reclaims them — which the second case in this file pins directly.
 
   ## Why `async: false`
 
@@ -145,10 +127,7 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
     :ok
   end
 
-  # BLOCKED BY A LIB BUG — see the "CURRENTLY BLOCKED" section of the moduledoc.
   describe "a workspace task runs a root agent from dispatch to completion" do
-    @describetag :skip
-
     test "a ONE-member workspace" do
       assert_workspace_run(1)
     end
@@ -342,7 +321,7 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
       assert branch_sha == member_report.commit_sha
       assert {:ok, subject} = Git.log(member.path, ["-1", "--pretty=%s", seen.branch_name])
       assert subject == "Agent: auto-commit fallback"
-      assert {:ok, "2"} = Git.log(member.path, ["rev-list", "--count", seen.branch_name])
+      assert {:ok, "2"} = Git.run(["rev-list", "--count", seen.branch_name], member.path)
 
       # (3) the member's REAL working tree was never written.
       assert_untouched_member!(member.path, base)
