@@ -15,8 +15,8 @@ defmodule EvoGit.ToolRuntime do
     * `:tool_call` tracking in `EvoGit.ProcessManager` (record → terminal status,
       OS-handle kill on timeout) — `EvoGit.ToolRuntime.Tracking`;
     * installation of the per-call context (tmpdir, owner identity, role-guard
-      inputs, execution id) inside every spawned tool task — because a spawned
-      task does NOT inherit the caller's process dictionary;
+      inputs, virtual-node marker, execution id) inside every spawned tool task
+      — because a spawned task does NOT inherit the caller's process dictionary;
     * the sanitize/truncation-feedback pipeline — `EvoGit.ToolRuntime.Output`.
 
   What stays AGENT-side: delegation-hint bookkeeping and the redundant-cd
@@ -59,6 +59,31 @@ defmodule EvoGit.ToolRuntime do
   """
   @spec execute_batch([{ReqLLM.ToolCall.t(), non_neg_integer()}], Request.t()) :: [result()]
   def execute_batch(indexed_calls, %Request{} = request) do
-    Executor.execute_batch(indexed_calls, request)
+    Executor.execute_batch(indexed_calls, install_caller_role(request))
+  end
+
+  # `Request.new/1` is called from the AGENT process (`EvoGit.Agent.ToolDispatch`),
+  # which owns the role markers on its process dictionary. Fold the virtual-node
+  # marker in HERE so it always reaches the generated tool tasks even if the
+  # request builder has not copied it: `:virtual_node` is ON when either the
+  # request role or the calling process says so, and `:vct_point` falls back to
+  # the caller's point. A normal agent has neither, so the role stays
+  # `virtual_node: false, vct_point: nil`.
+  defp install_caller_role(%Request{role: role} = request) do
+    %{
+      request
+      | role: %{
+          role
+          | virtual_node: role.virtual_node == true or Process.get(:virtual_node) == true,
+            vct_point: role.vct_point || caller_vct_point()
+        }
+    }
+  end
+
+  defp caller_vct_point do
+    case Process.get(:vct_point) do
+      point when is_binary(point) and point != "" -> point
+      _absent -> nil
+    end
   end
 end

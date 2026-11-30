@@ -173,6 +173,7 @@ defmodule EvoGit.AgentScheduler.SpawnFacts do
     ]
     |> put_resume_kind(plan.resume_kind)
     |> append_repo_less_ctx(spec, repo_root)
+    |> append_virtual_node_ctx(spec)
     |> append_notify_ctx(spec)
   end
 
@@ -222,6 +223,44 @@ defmodule EvoGit.AgentScheduler.SpawnFacts do
       ctx
     end
   end
+
+  # A VCT VIRTUAL NODE carries the same marker shape as a repo-less agent: the
+  # session must never create a worktree, and `repo_root` (already the node's
+  # physical directory, from `Dispatch.resolve_agent_repo_root/2`) is the read
+  # root. The canonical VCT point travels along for display/prompt purposes.
+  # `nil` never becomes a MISSING key: `virtual_node: true` is always present
+  # and `:vct_point` is present with its (possibly nil) value.
+  defp append_virtual_node_ctx(ctx, spec) do
+    if virtual_node_spec?(spec) do
+      ctx ++ [virtual_node: true, vct_point: spec_vct_point(spec)]
+    else
+      ctx
+    end
+  end
+
+  # The two flag channels a child spec may carry (its spec opt in atom OR
+  # string form, or the struct field set by `AgentSpec.new/5`).
+  defp virtual_node_spec?(%AgentSpec{} = spec) do
+    spec.virtual_node == true or option_true?(spec.opts, :virtual_node)
+  end
+
+  defp virtual_node_spec?(%{opts: opts}), do: option_true?(opts, :virtual_node)
+  defp virtual_node_spec?(_spec), do: false
+
+  defp option_true?(opts, key) when is_list(opts) do
+    Keyword.get(opts, key) == true or :proplists.get_value(to_string(key), opts, nil) == true
+  end
+
+  defp option_true?(_opts, _key), do: false
+
+  defp spec_vct_point(%{opts: opts}) when is_list(opts) do
+    case Keyword.fetch(opts, :vct_point) do
+      {:ok, point} -> point
+      :error -> :proplists.get_value("vct_point", opts, nil)
+    end
+  end
+
+  defp spec_vct_point(_spec), do: nil
 
   # An optional `:notify` sink for the session's non-terminal control messages
   # (`{:agent_session_closed, tag, result}`): carried ONLY when the spec opt is

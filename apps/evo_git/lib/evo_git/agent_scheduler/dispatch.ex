@@ -340,11 +340,7 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     agent_repo_root = resolve_agent_repo_root(spec, state)
 
     worktree_path =
-      Path.join([
-        agent_repo_root,
-        ".genesis/workers",
-        "worker_T#{meta.task_number}_A#{task_local_id}"
-      ])
+      dispatch_worktree_path(agent_repo_root, meta, task_local_id, spec)
 
     # Resume/retry decisions for THIS dispatch (see `resume_plan/5`, whose owner
     # is `EvoGit.AgentScheduler.ResumePlan`): whether the durable conversation is
@@ -420,11 +416,20 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   # The resume/retry decision a dispatch makes from `spec.opts` + the meta row.
   # The OWNER is `EvoGit.AgentScheduler.ResumePlan.plan/5` (identity, branch and
   # worktree base for a crash retry, a task-level pause resume or a first
-  # attempt); this delegator keeps the long-standing `Dispatch.resume_plan/5`
-  # entry point that `do_try_dispatch/4` and the dispatch contract tests use.
-  defdelegate resume_plan(agent_id, spec, meta, repo_root, retries),
-    to: EvoGit.AgentScheduler.ResumePlan,
-    as: :plan
+  # attempt); this long-standing `Dispatch.resume_plan/5` entry point is what
+  # `do_try_dispatch/4` and the dispatch contract tests use.
+  #
+  # A VCT VIRTUAL NODE is never pausable/persistent and has no git history, so
+  # its plan is short-circuited to the plain first-attempt shape — a resume
+  # would otherwise verify candidate shas against a directory that is not a
+  # repository at all.
+  def resume_plan(agent_id, %AgentSpec{} = spec, meta, repo_root, retries) do
+    if virtual_node_spec?(spec) do
+      virtual_resume_plan(spec, meta)
+    else
+      EvoGit.AgentScheduler.ResumePlan.plan(agent_id, spec, meta, repo_root, retries)
+    end
+  end
 
   @doc false
   # The registration opts a RESUME passes through the caller's own
@@ -503,10 +508,14 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   """
   @spec commit_pending_in_worktree() :: :ok
   def commit_pending_in_worktree do
-    if Process.get(:repo_less) do
+    if Process.get(:repo_less) || Process.get(:virtual_node) == true do
       # Repo-less agents have no worktree — and their repo path may point at
       # the real Genesis source root, so running git add/commit here would
       # commit the whole Genesis repo. Never touch git for repo-less agents.
+      #
+      # A VCT VIRTUAL NODE has no repository of its own either: its working
+      # directory may live INSIDE the VCT root git repo, so `git add --all`
+      # here would commit the whole VCT repository. Never touch git for it.
       :ok
     else
       if wt = Process.get(:repo_path) do
@@ -899,6 +908,78 @@ defmodule EvoGit.AgentScheduler.Dispatch do
 
   defp custom_id?(spec), do: custom_agent_id(spec) != nil
 
+  # --- Virtual Node Dispatch ---
+
+  # The worktree path a dispatch records. Ordinary agents get the task-scoped
+  # directory under the repo's `.genesis/workers/`; a VCT VIRTUAL NODE has no
+  # worktree at all and its physical directory must stay FREE of `.genesis/`
+  # artifacts, so it gets a SYNTHETIC path outside that directory (stored in
+  # sched_meta only, for cancel lookup — it is never created or materialized).
+  defp dispatch_worktree_path(agent_repo_root, meta, task_local_id, spec) do
+    if virtual_node_spec?(spec) do
+      virtual_worktree_path(meta, task_local_id)
+    else
+      Path.join([
+        agent_repo_root,
+        ".genesis/workers",
+        "worker_T#{meta.task_number}_A#{task_local_id}"
+      ])
+    end
+  end
+
+  # `<vct_root>/.genesis/virtual/worker_T<n>_A<id>`, falling back to a system
+  # tmpdir-based path when the VCT root cannot be resolved. Deliberately NOT
+  # under `.genesis/workers/`: `Worktrees.repo_root_from_worktree/1` leaves such
+  # a path unchanged, so any cleanup that derives a repo root from it can never
+  # point git at the VCT root repository. `EvoGit.VCT.root_dir/0` is TOTAL (a
+  # process-free fallback answers the configured data dir), so an unavailable
+  # VCT instance can never crash dispatch.
+  defp virtual_worktree_path(meta, task_local_id) do
+    Path.join([
+      virtual_worktree_base(),
+      ".genesis/virtual",
+      "worker_T#{meta.task_number}_A#{task_local_id}"
+    ])
+  end
+
+  defp virtual_worktree_base do
+    case EvoGit.VCT.root_dir() do
+      root when is_binary(root) and root != "" -> root
+      _unavailable -> System.tmp_dir!()
+    end
+  end
+
+  # The two flag channels dispatch honours: the struct field set by
+  # `AgentSpec.new/5` and the `:virtual_node` spec opt (atom OR string key — a
+  # decoded persisted row is string-keyed). A child spec built with
+  # `opts[:virtual_node] == true` is therefore virtual too.
+  defp virtual_node_spec?(%AgentSpec{} = spec) do
+    spec.virtual_node == true or option_true?(spec.opts, :virtual_node)
+  end
+
+  defp virtual_node_spec?(%{opts: opts}), do: option_true?(opts, :virtual_node)
+  defp virtual_node_spec?(_spec), do: false
+
+  defp option_true?(opts, key) when is_list(opts) do
+    Keyword.get(opts, key) == true or :proplists.get_value(to_string(key), opts, nil) == true
+  end
+
+  defp option_true?(_opts, _key), do: false
+
+  # A virtual node has no git history: its plan is the plain first-attempt
+  # shape (no durable restore, no base resolution, therefore ZERO git calls).
+  defp virtual_resume_plan(spec, meta) do
+    %{
+      spec: spec,
+      meta: meta,
+      worktree_resume_from: nil,
+      persistent_state: false,
+      restore_agent_state: false,
+      resume_kind: nil,
+      branch: nil
+    }
+  end
+
   # --- Repo Root Resolution ---
 
   @doc """
@@ -910,21 +991,39 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   """
   @spec resolve_agent_repo_root(AgentSpec.t(), State.t()) :: String.t() | nil
   def resolve_agent_repo_root(%AgentSpec{} = spec, state) do
-    if Keyword.get(spec.opts, :repo_less) do
-      # Repo-less agents (e.g. self-reflective/chatbot agents) run WITHOUT a
-      # git repo or worktree. Their phylo_node is nil, so the regular
-      # primary-repo branch below would crash on `spec.phylo_node.repo`.
-      # Resolve a plain binary instead — the real Genesis source root
-      # (self-reflective agents analyze the codebase that runs them) or the
-      # "[system]" placeholder. Both this and
-      # `EvoGit.Runtime.SelfReflective.source_root/0` delegate to the shared
-      # `EvoGit.SelfReflectiveSource.reference_path/0` (single source of
-      # truth) so they always agree.
-      if spec.agent_module == EvoGit.Agents.SelfReflective,
-        do: "[system]",
-        else: resolve_repo_less_root()
-    else
-      resolve_agent_repo_root_regular(spec, state)
+    cond do
+      virtual_node_spec?(spec) ->
+        # A VCT virtual node's repo root IS its physical directory
+        # (`context_node.repo`): a real directory that is not a repository of
+        # its own. `phylo_node` is `nil`, so the regular branch below would
+        # crash, and there is no worktree suffix to strip.
+        virtual_repo_root(spec)
+
+      Keyword.get(spec.opts, :repo_less) ->
+        # Repo-less agents (e.g. self-reflective/chatbot agents) run WITHOUT a
+        # git repo or worktree. Their phylo_node is nil, so the regular
+        # primary-repo branch below would crash on `spec.phylo_node.repo`.
+        # Resolve a plain binary instead — the real Genesis source root
+        # (self-reflective agents analyze the codebase that runs them) or the
+        # "[system]" placeholder. Both this and
+        # `EvoGit.Runtime.SelfReflective.source_root/0` delegate to the shared
+        # `EvoGit.SelfReflectiveSource.reference_path/0` (single source of
+        # truth) so they always agree.
+        if spec.agent_module == EvoGit.Agents.SelfReflective,
+          do: "[system]",
+          else: resolve_repo_less_root()
+
+      true ->
+        resolve_agent_repo_root_regular(spec, state)
+    end
+  end
+
+  # A virtual node's physical directory, verbatim: no worktree-suffix strip, no
+  # phylo node required.
+  defp virtual_repo_root(%AgentSpec{context_node: context_node}) do
+    case context_node do
+      %{repo: repo} when is_binary(repo) and repo != "" -> repo
+      _other -> nil
     end
   end
 

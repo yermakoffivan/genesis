@@ -25,7 +25,8 @@ defmodule EvoGit.ToolRuntime.Request do
     * `:delegation_level` — the receiving role's delegation level.
     * `:agent_module` — the receiving role module.
     * `:role` — the ROLE-GUARD inputs `EvoGit.Agent.Tools.execute/5` consults
-      (`:repo_less`, `:foreign_repos`, `:repo_id`).
+      (`:repo_less`, `:foreign_repos`, `:repo_id`, `:virtual_node`,
+      `:vct_point`).
   """
 
   alias EvoGit.Agent.DelegationHints
@@ -47,7 +48,9 @@ defmodule EvoGit.ToolRuntime.Request do
   @type role :: %{
           repo_less: boolean(),
           foreign_repos: list(),
-          repo_id: String.t() | nil
+          repo_id: String.t() | nil,
+          virtual_node: boolean(),
+          vct_point: String.t() | nil
         }
 
   @type t :: %__MODULE__{
@@ -72,8 +75,8 @@ defmodule EvoGit.ToolRuntime.Request do
   Absent keys fall back to their defaults: `:max_timeout` to
   `EvoGit.Agent.DelegationHints.max_tool_timeout/0`, `:delegation_level` to
   `:high` (the `EvoGit.Agent` behaviour default) and `:role` to
-  `%{repo_less: false, foreign_repos: [], repo_id: nil}`. Every other field
-  defaults to `nil`.
+  `%{repo_less: false, foreign_repos: [], repo_id: nil, virtual_node: false, vct_point: nil}`.
+  Every other field defaults to `nil`.
   """
   @spec new(map() | keyword()) :: t()
   def new(attrs) do
@@ -98,9 +101,18 @@ defmodule EvoGit.ToolRuntime.Request do
     %{
       repo_less: Map.get(role, :repo_less) == true,
       foreign_repos: Map.get(role, :foreign_repos) || [],
-      repo_id: Map.get(role, :repo_id)
+      repo_id: Map.get(role, :repo_id),
+      virtual_node: Map.get(role, :virtual_node) == true,
+      vct_point: normalize_point(Map.get(role, :vct_point))
     }
   end
 
-  defp normalize_role(_role), do: %{repo_less: false, foreign_repos: [], repo_id: nil}
+  defp normalize_role(_role), do: default_role()
+
+  defp default_role do
+    %{repo_less: false, foreign_repos: [], repo_id: nil, virtual_node: false, vct_point: nil}
+  end
+
+  defp normalize_point(point) when is_binary(point) and point != "", do: point
+  defp normalize_point(_point), do: nil
 end

@@ -1,11 +1,13 @@
 defmodule EvoGit.Agent.Tools.SharedTest do
   @moduledoc """
   `async: true` — pure `EvoGit.Agent.Tools.Shared` functions plus process-local
-  `:foreign_repos` state (set and cleared within each test); no BEAM-global
-  state, tmp dirs, or shared ETS.
+  `:foreign_repos` / virtual-node state (set and cleared within each test); no
+  BEAM-global state or shared ETS. The virtual-node path-confinement cases use
+  the per-test `:tmp_dir` tag.
   """
 
   use ExUnit.Case, async: true
+  @moduletag :tmp_dir
   alias EvoGit.Agent.Tools.Shared
 
   # The wait-budget spellings `job_output` honours, in priority order.
@@ -547,6 +549,83 @@ defmodule EvoGit.Agent.Tools.SharedTest do
 
     test "does NOT clamp the fetched value either" do
       assert Shared.get_duration_ms(%{"timeout_ms" => -5}, ["timeout_ms"], 8_000) == -5
+    end
+  end
+
+  describe "validate_file_scope/4 - virtual node confinement" do
+    setup %{tmp_dir: tmp_dir} do
+      node_dir = Path.join(tmp_dir, "node")
+      File.mkdir_p!(node_dir)
+
+      Process.put(:virtual_node, true)
+      Process.put(:repo_path, node_dir)
+
+      on_exit(fn ->
+        Process.delete(:virtual_node)
+        Process.delete(:repo_path)
+      end)
+
+      %{node_dir: node_dir}
+    end
+
+    test "refuses an absolute target outside the node directory", %{tmp_dir: tmp_dir} do
+      outside = Path.join(tmp_dir, "outside")
+      File.mkdir_p!(outside)
+
+      result =
+        Shared.validate_file_scope(
+          Path.join(outside, "CONTEXT.md"),
+          ".",
+          Process.get(:repo_path),
+          &Shared.format_context_scope_error/2
+        )
+
+      assert {:error, message} = result
+      assert message =~ "READ-ONLY"
+      assert message =~ Process.get(:repo_path)
+    end
+
+    test "refuses a lexical child that escapes through a symlinked member", %{
+      tmp_dir: tmp_dir,
+      node_dir: node_dir
+    } do
+      linked_project = Path.join(tmp_dir, "linked_project")
+      File.mkdir_p!(linked_project)
+      File.ln_s!(linked_project, Path.join(node_dir, "lib"))
+
+      result =
+        Shared.validate_file_scope(
+          Path.join([node_dir, "lib", "CONTEXT.md"]),
+          ".",
+          node_dir,
+          &Shared.format_context_scope_error/2
+        )
+
+      assert {:error, message} = result
+      assert message =~ "READ-ONLY"
+      assert message =~ node_dir
+    end
+
+    test "allows a target inside the node directory", %{node_dir: node_dir} do
+      File.mkdir_p!(Path.join(node_dir, "src"))
+
+      assert Shared.validate_file_scope(
+               Path.join([node_dir, "src", "CONTEXT.md"]),
+               ".",
+               node_dir,
+               &Shared.format_context_scope_error/2
+             ) == :ok
+    end
+
+    test "allows a not-yet-existing nested target inside the node directory", %{
+      node_dir: node_dir
+    } do
+      assert Shared.validate_file_scope(
+               Path.join([node_dir, "deep", "new", "CONTEXT.md"]),
+               ".",
+               node_dir,
+               &Shared.format_context_scope_error/2
+             ) == :ok
     end
   end
 end

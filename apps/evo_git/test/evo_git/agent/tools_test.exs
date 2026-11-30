@@ -1342,6 +1342,105 @@ defmodule EvoGit.Agent.ToolsTest do
     end
   end
 
+  describe "execute/5 - virtual node write gate" do
+    setup %{tmp_dir: tmp_dir} do
+      Process.put(:virtual_node, true)
+      Process.put(:vct_point, "vct:///workspaces/demo")
+      # The node's own physical dir (what `Shared.validate_file_scope/4`
+      # confines context writes to).
+      Process.put(:repo_path, tmp_dir)
+
+      on_exit(fn ->
+        Process.delete(:virtual_node)
+        Process.delete(:vct_point)
+        Process.delete(:repo_path)
+      end)
+
+      :ok
+    end
+
+    test "blocks every write tool with one error naming the node's point", %{tmp_dir: tmp_dir} do
+      # The guard classifies an ALIAS-AWARE name and blocks BEFORE any tool
+      # runs, so the argument values are never interpreted.
+      for {name, args} <- [
+            {"write", %{"file_path" => "test.txt", "content" => "x"}},
+            {"write_file", %{"file_path" => "test.txt", "content" => "x"}},
+            {"edit", %{"file_path" => "test.txt", "old_string" => "a", "new_string" => "b"}},
+            {"create_files", %{"paths" => [%{"path" => "test.txt", "content" => "x"}]}},
+            {"make_dir", %{"path" => "sub"}},
+            {"run_git", %{"args" => ["status"]}},
+            {"run_bash", %{"command" => "echo hi"}},
+            {"Bash", %{"command" => "echo hi"}},
+            {"skill_add", %{"name" => "demo"}}
+          ] do
+        result = Tools.execute(name, args, tmp_dir, tmp_dir, ".")
+
+        assert is_binary(result),
+               "expected #{inspect(name)} to be refused with a string, got: #{inspect(result)}"
+
+        assert result =~ "vct:///workspaces/demo",
+               "expected the point in the refusal, got: #{inspect(result)}"
+
+        assert result =~ "READ-ONLY"
+        assert result =~ "write_context"
+        assert result =~ "edit_context"
+      end
+    end
+
+    test "names the context tools generically when the point is absent", %{tmp_dir: tmp_dir} do
+      Process.delete(:vct_point)
+
+      result = Tools.execute("write", %{"file_path" => "x.txt", "content" => "x"}, tmp_dir)
+
+      assert result =~ "virtual context-tree node"
+      assert result =~ "READ-ONLY"
+      assert result =~ "write_context"
+    end
+
+    test "allows read tools", %{tmp_dir: tmp_dir} do
+      File.write!(Path.join(tmp_dir, "visible.txt"), "read-only still reads")
+
+      result = Tools.execute("read", %{"file_path" => "visible.txt"}, tmp_dir, tmp_dir, ".")
+
+      assert result =~ "read-only still reads"
+      refute result =~ "READ-ONLY"
+    end
+
+    test "allows write_context and edit_context inside the node's own directory", %{
+      tmp_dir: tmp_dir
+    } do
+      write_result =
+        Tools.execute(
+          "write_context",
+          %{"dir_path" => "src", "content" => "# Src\n\nHello\n", "commit" => false},
+          tmp_dir,
+          tmp_dir,
+          "."
+        )
+
+      assert write_result =~ "Successfully updated CONTEXT.md"
+      assert File.read!(Path.join([tmp_dir, "src", "CONTEXT.md"])) =~ "Hello"
+
+      edit_result =
+        Tools.execute(
+          "edit_context",
+          %{
+            "dir_path" => "src",
+            "old_string" => "Hello",
+            "new_string" => "Hello there",
+            "commit" => false
+          },
+          tmp_dir,
+          tmp_dir,
+          "."
+        )
+
+      assert edit_result =~ "successfully"
+      refute edit_result =~ "READ-ONLY"
+      assert File.read!(Path.join([tmp_dir, "src", "CONTEXT.md"])) =~ "Hello there"
+    end
+  end
+
   describe "EvoGit.Config.tools_search_enabled?/0" do
     test "returns false by default and stays false when only the API key is set" do
       with_isolated_config(fn ->
