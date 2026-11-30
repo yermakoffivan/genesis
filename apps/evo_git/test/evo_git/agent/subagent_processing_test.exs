@@ -1408,11 +1408,17 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     alias EvoGit.Agent.State
     @workspace_point "vct:///workspaces/demo"
 
-    test "children inherit ONLY the member worktrees their node path reaches", %{tmp_dir: tmp_dir} do
-      alpha = Path.join(tmp_dir, "alpha")
-      beta = Path.join(tmp_dir, "beta")
+    test "children inherit ONLY the member worktrees their node path reaches", %{
+      tmp_dir: tmp_dir,
+      git_template: template
+    } do
+      # REAL member repositories: a member's phylo node is its own worktree HEAD,
+      # so a plain directory (which would resolve the ENCLOSING repository) is not
+      # a valid fixture.
+      alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
+      beta = member_repo!(template, Path.join(tmp_dir, "beta"), "beta")
       view = Path.join(tmp_dir, "view")
-      Enum.each([alpha, beta, view], &File.mkdir_p!/1)
+      File.mkdir_p!(view)
       Process.put(:repo_path, view)
       on_exit(fn -> Process.delete(:repo_path) end)
       state = workspace_state(view, %{"alpha" => alpha, "beta" => beta})
@@ -1452,11 +1458,12 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
 
     test "an ABSOLUTE request outside the workspace is refused with the member table", %{
-      tmp_dir: tmp_dir
+      tmp_dir: tmp_dir,
+      git_template: template
     } do
-      alpha = Path.join(tmp_dir, "alpha")
+      alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
       view = Path.join(tmp_dir, "view")
-      Enum.each([alpha, view], &File.mkdir_p!/1)
+      File.mkdir_p!(view)
       Process.put(:repo_path, view)
       on_exit(fn -> Process.delete(:repo_path) end)
       state = workspace_state(view, %{"alpha" => alpha})
@@ -1471,17 +1478,21 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
 
     test "the result path COLLECTS: no merge, no branch deletion, no commit sync", %{
       tmp_dir: tmp_dir,
-      merge_fixtures: fixtures
+      merge_fixtures: fixtures,
+      git_template: template
     } do
       %{dir: dir, children: children} =
         merge_repo!(fixtures, :clean, Path.join(tmp_dir, "workspace_no_merge"))
 
-      alpha = Path.join(tmp_dir, "alpha")
-      beta = Path.join(tmp_dir, "beta")
+      alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
+      beta = member_repo!(template, Path.join(tmp_dir, "beta"), "beta")
       view = Path.join(tmp_dir, "view")
-      Enum.each([alpha, beta, view], &File.mkdir_p!/1)
+      File.mkdir_p!(view)
       Process.put(:repo_path, view)
+      on_exit(fn -> Process.delete(:repo_path) end)
       parent_head = rev_parse!(dir)
+      alpha_head = rev_parse!(alpha)
+      beta_head = rev_parse!(beta)
       test_pid = self()
 
       results =
@@ -1519,9 +1530,10 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       assert Git.branch_exists?(dir, "evogit-agent-T1-A0")
       assert Git.branch_exists?(dir, "evogit-agent-T1-A1")
       assert rev_parse!(dir) == parent_head
-      # Neither member worktree was created or committed by the merge step.
-      refute File.exists?(Path.join(alpha, ".git"))
-      refute File.exists?(Path.join(beta, ".git"))
+      # The member repositories were left exactly as they were: the merge step
+      # neither committed in them nor in the parent.
+      assert rev_parse!(alpha) == alpha_head
+      assert rev_parse!(beta) == beta_head
     end
 
     # A WORKSPACE parent state: its own (already restricted) member facts, the
@@ -1566,6 +1578,13 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         "path" => view,
         "members" => members
       }
+    end
+
+    # A REAL member repository (one commit) — the shape a workspace member has.
+    defp member_repo!(template, dir, label) do
+      repo = init_repo(template, dir)
+      commit_files(repo, [{"README.md", "# #{label}\n"}], "initial")
+      repo
     end
 
     defp member_ids(workspace) do
