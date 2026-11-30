@@ -14,7 +14,11 @@ Most stateful AgentsLive page integration tests live in `../agents_live_test.exs
 - `runtime_stream_test.exs` → pure reducer initialization, call identity, transition and retention contracts.
 - `virtual_node_test.exs` → pure `EvoDashWeb.AgentsLive.VirtualNode` units: `facts/1`, `commit_view_available?/1` and `left_view/2` over plain maps, structs and opts shapes (no LiveView, no socket, no runner seam).
 - `stream_watch_test.exs` → async transport, atomic snapshot barrier and worker-command boundary contracts.
+- `commit_graph_refresh_test.exs` → pure `EvoDashWeb.AgentsLive.CommitGraphRefresh` units (async): `merge_repo_graph/3` folding of per-repo fetch results, `group/3` building, and the commit-relevance `fingerprint/1` (order-insensitive, `repo_root || repo_id` grouping-key fallback, `task_id` in the key, and the sensitive/insensitive field matrix); the LiveView-level rebuild/refetch gate is `../../agents_live_test.exs`'s job.
+- `context_meter_test.exs` → pure `EvoDashWeb.AgentsLive.ContextMeter` geometry/label/zone derivation over plain summary maps (total, never raises).
 - `task_navigation_test.exs` → mounted task filtering on one project through the real `#agents-task-filter` form (`task=<id>` or empty for All agents), task/objective labels, workbench identity, pending/missing tasks, and exact URLs across local and fake-target switches.
+  Workbench identity is pinned through `#app-layout[data-workbench-page="agents"][data-workbench-node][data-workbench-task]` (`assert_task_shell/3`) and, for the scoped page, through the tab-rail context title `.workbench-tab-rail > .workbench-context-title[title="<Path.basename(project)>"]` — i.e. the task's project OS path basename, with no `workbench_context_name` in play.
+  Every node/task URL assertion decodes the query string and compares the WHOLE map (`assert_agents_patch/2`), so an added URL parameter fails it; `assert_task_filter/3` also refutes a standalone `#agents-task-scope` strip and any in-canvas `#main-content h1`.
   The page renders no in-canvas title or standalone task-scope strip; one labelled `#agents-task-select` stays outside the keyed scrolling body in both tree and commit-history views, and task selection preserves that view.
   The chooser contains only `:running` rows even when a fixture returns mixed lifecycle states, shows a whitespace-normalized bounded objective preview plus the task id, and rejects values outside the running choices.
   Pending, completed and missing task URLs keep one disabled current-only selected option, with the scoped objective when available and the task id alone otherwise.
@@ -48,6 +52,10 @@ Most stateful AgentsLive page integration tests live in `../agents_live_test.exs
 - `commit_graph_test.exs` is ~2000 lines — a legitimately long suite (one
   `describe` per model rule group plus an explicit totality matrix); don't split
   casually.
+- No suite in this node touches `foreign_repos` / `EvoGit.Core.ForeignRepo`; the only legacy repo-id vocabulary is `commit_graph_test.exs`'s `repo_id: "primary"` / `"foreign-1"` pins (`grouping_key/1` fallback, `repo_display_name/1` mapping `"primary"` → `"Primary Repo"` and anything else → `"Repo: <key>"`) plus the fixture builder's `repo_id` default `"primary"`.
+- The temporal view's unit under test groups agents by `repo_root || repo_id` and by `task_id`, so a task whose agents carry DIFFERENT repo roots yields one repo view (and one grouped fetch) per repo root.
+- `task_navigation_test.exs`'s `seed_virtual_task!/2` persists the canonical VCT virtual-node row: `opts: [path: project, virtual_node: true, vct_point: point]` with nil `commit_sha`/`branch_name` and `result: {:ok, %{"commit_sha" => nil, "branch_name" => nil, "repos" => %{}, "vct" => %{"point" => point, "commit_sha" => root_commit}}}` — i.e. a task whose `repos` map is EMPTY.
+- `task_navigation_test.exs`'s ordinary fixture (`seed_task!/2` + `seed_agent!/4`) is single-repo: `opts: [path: project, objective: …]`, no `virtual_node`, and the agent's `context_node.repo` / `repo_root` both equal that one project directory.
 
 <!-- genesis:local -->
 
