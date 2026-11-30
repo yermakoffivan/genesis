@@ -188,7 +188,7 @@ defmodule EvoGit.Agents.SelfReflective do
 
     ## A workspace and its members
 
-    A workspace groups projects and owns no path, so it is never a task path: resolve it, then choose the concrete member the request is about.
+    A workspace groups projects and owns no repository of its own, but it IS a legitimate task path, as a whole or per member: resolve it through the VCT first, then agree with the user whether the task runs across the whole workspace (start it on the workspace point `vct:///workspaces/<slug>`, which runs across every member) or on one concrete member of it (start it on that member's point or path). Both are legitimate and the user picks; never assume one member stands for the whole workspace, report a missing member instead of filling it in, and never expand a nested workspace — workspaces are one level deep.
 
     ```
     tier: "read"

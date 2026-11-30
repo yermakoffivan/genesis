@@ -383,6 +383,12 @@ defmodule EvoGit.SelfReflectiveToolsTest do
     assert prompt =~ "never expanded, because workspaces are one level deep"
     assert prompt =~ "Report missing members instead of filling them in"
     recipes = recipe_section(prompt)
+    # The workspace recipe must drop the old "never a task path" claim and
+    # instead describe starting a task on the workspace point as a whole.
+    assert not (recipes =~ "so it is never a task path") and
+             recipes =~ "which runs across every member",
+           "the recipe must describe a whole-workspace task path"
+
     assert recipes =~ ~s|EvoGit.VCT.workspace_members("vct:///workspaces/foobar")|
     assert recipes =~ ~s|EvoGit.VCT.workspaces_for("/home/me/api")|
     assert recipes =~ "missing: [%{\"point\" => \"vct:///projects/old\", \"path\" => nil}]"
