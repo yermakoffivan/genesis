@@ -1445,7 +1445,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       assert second.context_node.repo == beta
       # A member without a worktree in this run is refused with a message, not
       # silently spawned somewhere else.
-      missing = workspace_state(view, %{"alpha" => alpha})
+      missing = %{workspace_state(view, %{"alpha" => alpha}) | member_worktrees: %{}}
       assert {:error, {_call, 0, message}} = build_specs([{call("./alpha/src"), 0}], missing)
       assert message =~ "Workspace member 'alpha'"
       assert message =~ "has no worktree in this agent's run"
