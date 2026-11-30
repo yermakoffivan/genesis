@@ -2,7 +2,7 @@
 
 ## Intent
 
-ExUnit suites for `EvoGit.Runtime.*` (Genesis, Evolution, SelfReflective, Assistant, VirtualNode, Helpers, PullRequest,
+ExUnit suites for `EvoGit.Runtime.*` (Genesis, Evolution, SelfReflective, Assistant, Workspace, Helpers, PullRequest,
 RootAgentHelpers/`Runtime.Helpers`, WorktreeInitScript).
 Each file mirrors its source module path under `apps/evo_git/lib/evo_git/runtime/`.
 Full per-file inventory lives one level up in `../CONTEXT.md` — do not duplicate it here.
@@ -122,3 +122,4 @@ entry afterwards.
 seam, no network and no LLM): ONE worktree per member under each member repo, the SAME branch name in
 every member repo, a commit in each CHANGED member repo, and the expected `repos` map (one entry per
 member id, the primary mirroring top-level `commit_sha`/`branch_name`).
+It also pins the member-scoped prepare (`Worktrees.assign_and_prepare_worktree/4` takes the member spec) and the teardown rule: a FINISHED run keeps its member worktrees and their shared branch (`Session.Setup` registers them through `WorktreeManager.register_worktrees` with `keep_on_exit: true`, so a normal exit only drops the registration) while an ABNORMAL exit still salvages and reclaims them.

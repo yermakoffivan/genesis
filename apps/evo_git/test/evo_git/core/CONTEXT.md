@@ -2,18 +2,19 @@
 
 ## Intent
 
-ExUnit suites for the `:evo_git` core domain: `EvoGit.Core.ContextNode` (spatial), `EvoGit.Core.ContextScope` (Shared/Local `CONTEXT.md` divider), `EvoGit.Core.PhyloGraphNode` (temporal), `EvoGit.Core.ForeignRepo` (legacy multi-repo descriptor) and `EvoGit.Core.LinkedRoot` (the ONE extra-root funnel).
+ExUnit suites for the `:evo_git` core domain: `EvoGit.Core.ContextNode` (spatial), `EvoGit.Core.ContextScope` (Shared/Local `CONTEXT.md` divider), `EvoGit.Core.PhyloGraphNode` (temporal), `EvoGit.Core.ForeignRepo` (legacy multi-repo descriptor), `EvoGit.Core.LinkedRoot` (the ONE extra-root funnel) and `EvoGit.Core.Workspace` (the canonical workspace value object).
 Per-file detail lives one level up in `../CONTEXT.md`.
 
 ## Async-Safety Map
 
-All five modules are `async: true` (verified to mutate no BEAM-global observable state):
+All six modules are `async: true` (verified to mutate no BEAM-global observable state):
 
 - **`context_node_test.exs`** — pure helpers (`normalize_relpath/1`, `load/2,3`, `hierarchy_nodes/2,3`) plus `@moduletag :tmp_dir` fixtures and the `build_context/2` render assertions (stage order, labels, skipping, sharing AND the two-scope Shared/Local rules). No git, no app env; every `build_context/2` case starts its OWN uniquely-named `EvoGit.VCT` (`start_vct/2`, isolated `:store` + `data_dir: tmp_dir`) and points the calling process at it through the `:evogit_vct_server` pdict seam, so the app-global VCT is never read or mutated.
 - **`context_scope_test.exs`** — PURE: every case drives `split/1`, `scope_content/2`, `splice/3`, `has_local?/1`, `marker/0` and `parse_scope/1` on in-memory binaries. No filesystem, git, env, `:persistent_term` or app-env write.
 - **`phylo_graph_node_test.exs`** — real `git` in a per-test `@moduletag :tmp_dir` repo through `EvoGit.Adapters.Git`. Its only caching is the deterministic `:persistent_term` identity memoization in `EvoGit.GitEnv` (keyed by the unique repo path) and `EvoGit.Config`'s mtime/size-validated file cache — both reflect immutable external state, so no reader ever observes a differing value.
 - **`foreign_repo_test.exs`** — in-memory data only (constructors/normalizers/resolvers); no filesystem, git, env, or `:persistent_term` writes.
 - **`linked_root_test.exs`** — every VCT-backed case starts its OWN isolated stack through `EvoGit.VCTTest.Helpers.start_stack/2` (unique store, unique VCT, unique PubSub, `:evogit_vct_server` pdict seam) under `@moduletag :tmp_dir`, so the app-global singletons are never read or mutated.
+- **`workspace_test.exs`** — PURE: `EvoGit.Core.Workspace` construction/shape/scope maths over in-memory maps; no filesystem, process or VCT server.
 
 ## Coverage Map — Two-scope `CONTEXT.md` (`context_scope_test.exs` + `context_node_test.exs`)
 
@@ -31,9 +32,14 @@ The divider primitive (`EvoGit.Core.ContextScope`) is pinned by `EvoGit.Core.Con
 - `build_context("./", repo)` renders the root's FULL file (both scopes, because the root IS the assigned node);
 - front matter belongs to the Shared part (scope selection runs on RAW content first) and is stripped from it.
 
-## Coverage Map — `build_context/3` VCT location (`context_node_test.exs`)
+## Coverage Map — `build_context/3` location and workspace runs (`context_node_test.exs`)
 
-`"build_context/3 — VCT location"` (5 tests) pins the location contract: no `:vct_point` (absent, explicitly `nil`, or `virtual: false`) renders BYTE-IDENTICALLY to the 2-arity call and still claims a worktree; a project task WITH `:vct_point` keeps the worktree line and gains exactly ONE `VCT point: '<point>'` line; `virtual: true` names the VCT virtual node, the point and the physical path (the `repo_path` argument), renders the node's own CONTEXT.md stage, never says `worktree` and never promises an isolated worktree per subagent; `virtual: true` with no point still names the physical path; an invalid path still answers `{:error, :invalid_path}`.
+`"build_context/3 — VCT location"` (4 tests) pins the ORDINARY location contract: no `:vct_point` (absent or explicitly `nil`) renders BYTE-IDENTICALLY to the 2-arity call and still claims a worktree; a project task WITH `:vct_point` keeps the worktree line, gains exactly ONE `VCT point: '<point>'` line and still promises an isolated worktree; a stale location option the caller still passes is IGNORED (the ordinary repo run renders with its worktree claim, its ONE point line and its context stage); an invalid path still answers `{:error, :invalid_path}`.
+`"build_context/3 — workspace run"` (7 tests) pins the multi-repo render: at the workspace root the workspace's OWN `CONTEXT.md` stage comes first, then every member's chain labelled `File: alpha/CONTEXT.md` / `File: beta/CONTEXT.md` (each ONCE, member files as ANCESTORS so Shared only), the location block reads `Current Workspace: '<point>' (not a git repository)` + `Current Workspace View: '<view dir>'` and never `Current Repository (worktree)`; a `node_path` INSIDE one member renders only that member's chain (root + ancestors Shared, the assigned node `:all`) and never duplicates a stage; the workspace stage renders its Local scope only when the workspace IS the assigned node; a member with no worktree renders nothing instead of raising; an absolute or `../` node path answers `{:error, :invalid_path}`; `is_ignored?/2` probes the MEMBER worktree (never the view dir, never the non-git workspace root) and a node STRUCT carrying `workspace` + `member_worktrees` makes the 1-arity call member-aware.
+
+## Coverage Map — `workspace_test.exs` (17 tests, `async: true`)
+
+`EvoGit.Core.WorkspaceTest` — `from_entry/1` builds an ordered workspace from an atom-keyed OR string-keyed VCT entry (dropping a member with no resolved path and deriving a missing member id from the basename); `to_map/1` emits EXACTLY the five documented STRING keys per member (`id`/`role`/`name`/`path`/`point`) and `from_opts/1` round-trips a persisted map while staying TOTAL (`nil`/`:garbage`/`%{}`/a point-less map → `nil`); `primary/1` finds the `primary` role else the first member, `member/2`/`member_ids/1` are total; `members_for_node_path/2` is the workspace-RELATIVE scope (root → every member, `./alpha/...` → that member only, a non-member first segment → every member, Windows separators included, a non-workspace value → `[]`); `point?/1` accepts ONLY a workspace point and `describe/1` is a total human label.
 
 ## Coverage Map — `linked_root_test.exs` (8 tests, `async: true`)
 
