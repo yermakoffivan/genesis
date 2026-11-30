@@ -149,6 +149,57 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
     end
   end
 
+  describe "build/1 for a VCT virtual node" do
+    test "builds a phylo-less spec for a NON-git directory and forwards the flag/point",
+         %{tmp_dir: tmp_dir} do
+      # Deliberately NOT a git repository: a virtual node's physical directory
+      # never is, so the builder must not validate it as one.
+      physical_dir = Path.join(tmp_dir, "workspace-physical")
+      File.mkdir_p!(physical_dir)
+
+      opts = [
+        agent_module: StubAgent,
+        objective: "virtual node objective",
+        path: physical_dir,
+        virtual_node: true,
+        vct_point: "vct:///workspaces/demo",
+        task_id: "task-virtual-1"
+      ]
+
+      assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
+
+      assert spec.virtual_node == true
+      assert spec.phylo_node == nil
+      assert spec.context_node.repo == physical_dir
+      assert Keyword.get(spec.opts, :virtual_node) == true
+      assert Keyword.get(spec.opts, :vct_point) == "vct:///workspaces/demo"
+      assert Keyword.get(spec.opts, :task_id) == "task-virtual-1"
+      refute Keyword.get(spec.opts, :repo_less)
+    end
+
+    test "reads the virtual-node flag from STRING keys (a decoded persisted row)",
+         %{tmp_dir: tmp_dir} do
+      physical_dir = Path.join(tmp_dir, "workspace-physical")
+      File.mkdir_p!(physical_dir)
+
+      opts = [
+        {"virtual_node", true},
+        {"vct_point", "vct:///workspaces/demo"},
+        agent_module: StubAgent,
+        objective: "virtual node objective",
+        path: physical_dir
+      ]
+
+      assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
+
+      assert spec.virtual_node == true
+      assert spec.phylo_node == nil
+      assert spec.context_node.repo == physical_dir
+      assert Keyword.get(spec.opts, :virtual_node) == true
+      assert Keyword.get(spec.opts, :vct_point) == "vct:///workspaces/demo"
+    end
+  end
+
   # One real repo: init + write + add + commit + rev-parse (the same cheap
   # fixture `session_dispatch_test.exs` uses).
   defp init_repo(root) do

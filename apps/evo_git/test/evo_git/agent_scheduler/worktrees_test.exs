@@ -1341,6 +1341,50 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
   end
 
   # ==========================================================================
+  # Virtual-node guards — a VCT virtual node owns NO worktree
+  # ==========================================================================
+  describe "virtual-node worktree guards" do
+    test "prepare_new_worktree/5 is a total no-op success (nothing on disk, no branch)", %{
+      tmp_dir: tmp_dir,
+      base_sha: base_sha
+    } do
+      agent_id = unique_agent_id()
+
+      # A virtual node's spec has a nil `phylo_node` and the `:virtual_node`
+      # marker; the primary caller (session setup) already skips this call.
+      spec = %{build_spec(tmp_dir, base_sha) | phylo_node: nil, opts: [virtual_node: true]}
+      meta = build_meta(agent_id, spec, 1)
+      wt_path = Path.join(Worktrees.workers_dir(tmp_dir), "worker_T1_A1")
+
+      assert {:ok, ^wt_path} =
+               Worktrees.prepare_new_worktree(agent_id, tmp_dir, wt_path, spec, meta)
+
+      refute File.exists?(wt_path)
+      refute Git.branch_exists?(tmp_dir, "evogit-agent-T1-A1")
+      # The MAIN copy is untouched.
+      assert {:ok, ^base_sha} = Git.rev_parse(tmp_dir)
+    end
+
+    test "assign_and_prepare_worktree/3 no-ops for a virtual spec (nil commit)", %{
+      tmp_dir: tmp_dir,
+      base_sha: base_sha
+    } do
+      agent_id = unique_agent_id()
+
+      {spec, _meta} =
+        register_agent(agent_id, tmp_dir, base_sha, spec_opts: [virtual_node: true])
+
+      wt_path = Path.join(Worktrees.workers_dir(tmp_dir), "worker_T1_A1")
+
+      # `%{spec | virtual_node: true}` is not strictly needed: the spec opt is
+      # one of the two supported flag channels.
+      assert {:ok, nil} = Worktrees.assign_and_prepare_worktree(agent_id, wt_path, tmp_dir)
+      refute File.exists?(wt_path)
+      assert spec.opts[:virtual_node] == true
+    end
+  end
+
+  # ==========================================================================
   # Worktrees.branch_name/2 — pure naming helper
   # ==========================================================================
   describe "Worktrees.branch_name/2" do

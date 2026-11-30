@@ -1,6 +1,7 @@
 defmodule EvoGit.AgentScheduler.DispatchTest do
   use ExUnit.Case, async: true
 
+  alias EvoGit.Adapters.Git
   alias EvoGit.AgentSpec
   alias EvoGit.AgentScheduler.Dispatch
   alias EvoGit.AgentScheduler.State
@@ -299,6 +300,72 @@ defmodule EvoGit.AgentScheduler.DispatchTest do
         Process.delete(:repo_less)
         Process.delete(:repo_path)
       end
+    end
+  end
+
+  describe "resolve_agent_repo_root/2 with a VCT virtual node" do
+    test "returns the node's physical directory without touching a nil phylo_node" do
+      spec =
+        AgentSpec.new(
+          %ContextNode{path: "./", repo: "/home/user/workspace-node"},
+          nil,
+          DummyAgent,
+          "virtual node objective",
+          virtual_node: true,
+          vct_point: "vct:///workspaces/demo"
+        )
+
+      assert spec.virtual_node == true
+      assert Dispatch.resolve_agent_repo_root(spec, %State{}) == "/home/user/workspace-node"
+    end
+
+    test "honours the string-keyed :virtual_node opt of a decoded persisted row" do
+      spec = %AgentSpec{
+        context_node: %ContextNode{path: "./", repo: "/home/user/workspace-node"},
+        phylo_node: nil,
+        agent_module: DummyAgent,
+        objective: "virtual node objective",
+        repo_id: "primary",
+        opts: [{"virtual_node", true}, {"vct_point", "vct:///workspaces/demo"}]
+      }
+
+      assert Dispatch.resolve_agent_repo_root(spec, %State{}) == "/home/user/workspace-node"
+    end
+  end
+
+  describe "commit_pending_in_worktree/0 with a VCT virtual node" do
+    test "returns :ok and commits nothing even when the repo path is a dirty git repo" do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "evogit_virtual_commit_" <> to_string(System.unique_integer([:positive]))
+        )
+
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      {:ok, _} = Git.init(dir)
+      File.write!(Path.join(dir, "a.txt"), "one\n")
+      {:ok, _} = Git.add(dir, "a.txt")
+      {:ok, _} = Git.commit(dir, "initial")
+      {:ok, head} = Git.rev_parse(dir)
+      File.write!(Path.join(dir, "a.txt"), "two\n")
+
+      Process.put(:repo_path, dir)
+      Process.put(:virtual_node, true)
+
+      try do
+        # The virtual-node marker must short-circuit BEFORE any git call, so
+        # the dirty change stays uncommitted (and the VCT repo is never touched).
+        assert Dispatch.commit_pending_in_worktree() == :ok
+      after
+        Process.delete(:virtual_node)
+        Process.delete(:repo_path)
+      end
+
+      assert {:ok, ^head} = Git.rev_parse(dir)
+      assert {:ok, status} = Git.status(dir)
+      assert status =~ "a.txt"
     end
   end
 
