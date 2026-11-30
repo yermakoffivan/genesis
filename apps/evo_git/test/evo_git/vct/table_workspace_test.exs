@@ -1,22 +1,22 @@
 defmodule EvoGit.VCT.TableWorkspaceTest do
   @moduledoc """
-  Pure, BEAM-global-free: exercises the mount-LIST rules for WORKSPACE mounts
+  Pure, BEAM-global-free: exercises the LINK-LIST rules for WORKSPACE links
   (predicates, cap, upsert, membership resolution) without a process, a data
   directory or a store, so `async: true`.
   """
   use ExUnit.Case, async: true
 
-  alias EvoGit.VCT.Mount
+  alias EvoGit.VCT.Link
   alias EvoGit.VCT.Path
   alias EvoGit.VCT.Table
 
   @ws_point "vct:///workspaces/frontend"
   @now ~U[2026-05-01 00:00:00Z]
 
-  defp git_mount(point, path, opened \\ nil), do: Mount.new(point, path, last_opened_at: opened)
+  defp file_link(point, path, opened \\ nil), do: Link.new(point, path, last_opened_at: opened)
 
   defp workspace(point \\ @ws_point, members \\ [], description \\ nil) do
-    Mount.new(point, nil,
+    Link.new(point, nil,
       kind: "workspace",
       members: members,
       description: description,
@@ -56,62 +56,56 @@ defmodule EvoGit.VCT.TableWorkspaceTest do
     end
   end
 
-  describe "workspace_mount?/1 and workspace_mounts/1" do
-    test "workspace_mount?/1 is the point-based spelling of workspace_point?/1" do
-      assert Table.workspace_mount?(@ws_point)
-      refute Table.workspace_mount?("vct:///projects/foo")
-      refute Table.workspace_mount?(nil)
-    end
-
-    test "workspace_mounts/1 keeps workspace mounts only, preserving order" do
+  describe "workspace_links/1" do
+    test "keeps workspace links only, preserving order" do
       first = workspace("vct:///workspaces/a")
-      project = git_mount("vct:///projects/p", "/p")
+      project = file_link("vct:///projects/p", "/p")
       second = workspace("vct:///workspaces/b")
 
-      assert Table.workspace_mounts([first, project, second]) == [first, second]
-      assert Table.workspace_mounts([project]) == []
-      assert Table.workspace_mounts([]) == []
-      assert Table.workspace_mounts(:nope) == []
+      assert Table.workspace_links([first, project, second]) == [first, second]
+      assert Table.workspace_links([project]) == []
+      assert Table.workspace_links([]) == []
+      assert Table.workspace_links(:nope) == []
     end
   end
 
-  describe "reserved?/1 and project_mount?/1" do
-    test "a workspace point is neither a project mount nor reserved" do
-      refute Table.project_mount?(@ws_point)
+  describe "reserved?/1 and project_link?/1" do
+    test "a workspace point is neither a project link nor reserved" do
+      refute Table.project_link?(@ws_point)
       refute Table.reserved?(@ws_point)
       refute Table.reserved?(%Path{segments: ["workspaces", "frontend"]})
     end
 
     test "project and reserved points keep their old classification" do
-      assert Table.project_mount?("vct:///projects/foo")
+      assert Table.project_link?("vct:///projects/foo")
       refute Table.reserved?("vct:///projects/foo")
 
       assert Table.reserved?("vct:///genesis-source")
       assert Table.reserved?("vct:///")
       assert Table.reserved?("vct:///projects")
-      refute Table.project_mount?("vct:///genesis-source")
+      refute Table.project_link?("vct:///genesis-source")
     end
 
-    test "garbage is neither reserved nor a project mount" do
+    test "garbage is neither reserved nor a project link" do
       for other <- [nil, "garbage", 42, %{}] do
         refute Table.reserved?(other)
-        refute Table.project_mount?(other)
+        refute Table.project_link?(other)
       end
     end
   end
 
   describe "enforce_cap/2 — workspaces are spared" do
     test "the cap counts projects only, so a workspace survives and keeps its position" do
-      oldest = git_mount("vct:///projects/oldest", "/p/oldest", ~U[2020-01-01 00:00:00Z])
+      oldest = file_link("vct:///projects/oldest", "/p/oldest", ~U[2020-01-01 00:00:00Z])
       ws = workspace()
-      middle = git_mount("vct:///projects/middle", "/p/middle", ~U[2022-01-01 00:00:00Z])
-      newest = git_mount("vct:///projects/newest", "/p/newest", ~U[2024-01-01 00:00:00Z])
+      middle = file_link("vct:///projects/middle", "/p/middle", ~U[2022-01-01 00:00:00Z])
+      newest = file_link("vct:///projects/newest", "/p/newest", ~U[2024-01-01 00:00:00Z])
 
-      mounts = [oldest, ws, middle, newest]
+      links = [oldest, ws, middle, newest]
 
-      assert Table.enforce_cap(mounts, 1) == [ws, newest]
-      assert Table.enforce_cap(mounts, 2) == [ws, middle, newest]
-      assert Table.enforce_cap(mounts, 10) == mounts
+      assert Table.enforce_cap(links, 1) == [ws, newest]
+      assert Table.enforce_cap(links, 2) == [ws, middle, newest]
+      assert Table.enforce_cap(links, 10) == links
     end
 
     test "workspaces alone are never evicted" do
@@ -125,10 +119,10 @@ defmodule EvoGit.VCT.TableWorkspaceTest do
 
   describe "upsert_workspace/6" do
     test "appends a new workspace and never applies the cap" do
-      a = git_mount("vct:///projects/a", "/p/a", ~U[2024-01-01 00:00:00Z])
-      b = git_mount("vct:///projects/b", "/p/b", ~U[2024-02-01 00:00:00Z])
+      a = file_link("vct:///projects/a", "/p/a", ~U[2024-01-01 00:00:00Z])
+      b = file_link("vct:///projects/b", "/p/b", ~U[2024-02-01 00:00:00Z])
 
-      assert {:ok, mounts, mount} =
+      assert {:ok, links, link} =
                Table.upsert_workspace(
                  [a, b],
                  @ws_point,
@@ -138,25 +132,25 @@ defmodule EvoGit.VCT.TableWorkspaceTest do
                  @now
                )
 
-      assert Enum.map(mounts, & &1.point) == ["vct:///projects/a", "vct:///projects/b", @ws_point]
-      assert mount.point == @ws_point
-      assert mount.kind == "workspace"
-      assert mount.path == nil
-      assert mount.name == "Frontend"
-      assert mount.description == "desc"
-      assert mount.last_opened_at == @now
-      assert mount.members == [%{"point" => nil, "path" => "/p/a"}]
-      assert Mount.workspace?(mount)
+      assert Enum.map(links, & &1.point) == ["vct:///projects/a", "vct:///projects/b", @ws_point]
+      assert link.point == @ws_point
+      assert link.kind == "workspace"
+      assert link.path == nil
+      assert link.name == "Frontend"
+      assert link.description == "desc"
+      assert link.last_opened_at == @now
+      assert link.members == [%{"point" => nil, "path" => "/p/a"}]
+      assert Link.workspace?(link)
     end
 
     test "replaces the row at the point IN PLACE, keeping its list position" do
-      first = git_mount("vct:///projects/first", "/p/first")
+      first = file_link("vct:///projects/first", "/p/first")
       old_ws = workspace(@ws_point, [%{path: "/p/first"}], "Old")
-      last = git_mount("vct:///projects/last", "/p/last")
+      last = file_link("vct:///projects/last", "/p/last")
 
       later = ~U[2026-06-01 00:00:00Z]
 
-      assert {:ok, mounts, mount} =
+      assert {:ok, links, link} =
                Table.upsert_workspace(
                  [first, old_ws, last],
                  @ws_point,
@@ -166,26 +160,26 @@ defmodule EvoGit.VCT.TableWorkspaceTest do
                  later
                )
 
-      assert Enum.map(mounts, & &1.point) ==
+      assert Enum.map(links, & &1.point) ==
                ["vct:///projects/first", @ws_point, "vct:///projects/last"]
 
-      assert Enum.at(mounts, 1) == mount
-      assert mount.name == "New name"
-      assert mount.description == "New description"
-      assert mount.last_opened_at == later
+      assert Enum.at(links, 1) == link
+      assert link.name == "New name"
+      assert link.description == "New description"
+      assert link.last_opened_at == later
 
-      assert mount.members == [
+      assert link.members == [
                %{"point" => "vct:///projects/last", "path" => nil},
                %{"point" => nil, "path" => "/p/first"}
              ]
     end
 
     test "defaults the timestamp to now and drops a blank name/description" do
-      assert {:ok, _mounts, mount} = Table.upsert_workspace([], @ws_point, "  ", [], "   ")
-      assert %DateTime{} = mount.last_opened_at
-      assert mount.name == nil
-      assert mount.description == nil
-      assert mount.members == []
+      assert {:ok, _links, link} = Table.upsert_workspace([], @ws_point, "  ", [], "   ")
+      assert %DateTime{} = link.last_opened_at
+      assert link.name == nil
+      assert link.description == nil
+      assert link.members == []
     end
 
     test "refuses a non-workspace or invalid point" do
@@ -194,7 +188,7 @@ defmodule EvoGit.VCT.TableWorkspaceTest do
       end
     end
 
-    test "refuses invalid members and a non-list mount list" do
+    test "refuses invalid members and a non-list link list" do
       assert Table.upsert_workspace([], @ws_point, "X", [%{path: "relative"}], nil, @now) ==
                {:error, {:invalid_member, %{path: "relative"}}}
 
@@ -204,64 +198,64 @@ defmodule EvoGit.VCT.TableWorkspaceTest do
       assert Table.upsert_workspace([], @ws_point, "X", :nope, nil) ==
                {:error, :invalid_members}
 
-      assert Table.upsert_workspace(:nope, @ws_point, "X", [], nil) == {:error, :invalid_mounts}
+      assert Table.upsert_workspace(:nope, @ws_point, "X", [], nil) == {:error, :invalid_links}
     end
 
-    test "does not affect git mounts and leaves the input list untouched" do
-      a = git_mount("vct:///projects/a", "/p/a")
-      mounts = [a]
+    test "does not affect file links and leaves the input list untouched" do
+      a = file_link("vct:///projects/a", "/p/a")
+      links = [a]
 
-      assert {:ok, updated, _ws} = Table.upsert_workspace(mounts, @ws_point, "WS", [], nil, @now)
-      assert mounts == [a]
+      assert {:ok, updated, _ws} = Table.upsert_workspace(links, @ws_point, "WS", [], nil, @now)
+      assert links == [a]
       assert Enum.at(updated, 0) == a
     end
   end
 
-  describe "member_mount/2" do
+  describe "member_link/2" do
     test "resolves point-first, so a stale path never wins" do
-      stale = git_mount("vct:///projects/stale", "/old/path")
-      fresh = git_mount("vct:///projects/fresh", "/new/path")
+      stale = file_link("vct:///projects/stale", "/old/path")
+      fresh = file_link("vct:///projects/fresh", "/new/path")
 
-      assert Table.member_mount([stale, fresh], %{
+      assert Table.member_link([stale, fresh], %{
                point: "vct:///projects/fresh",
                path: "/old/path"
              }) == {:ok, fresh}
     end
 
     test "falls back to the exact normalized OS path when the point does not resolve" do
-      offline = git_mount("vct:///projects/offline", "/src/offline")
+      offline = file_link("vct:///projects/offline", "/src/offline")
 
-      assert Table.member_mount([offline], %{point: "vct:///projects/gone", path: "/src/offline/"}) ==
+      assert Table.member_link([offline], %{point: "vct:///projects/gone", path: "/src/offline/"}) ==
                {:ok, offline}
 
-      assert Table.member_mount([offline], %{path: "/src/offline"}) == {:ok, offline}
+      assert Table.member_link([offline], %{path: "/src/offline"}) == {:ok, offline}
     end
 
     test "is :missing when nothing resolves (existence is never required)" do
-      mounts = [git_mount("vct:///projects/a", "/p/a")]
+      links = [file_link("vct:///projects/a", "/p/a")]
 
-      assert Table.member_mount(mounts, %{path: "/does/not/exist"}) == :missing
-      assert Table.member_mount(mounts, %{point: "vct:///projects/nope"}) == :missing
-      assert Table.member_mount([], %{path: "/p/a"}) == :missing
+      assert Table.member_link(links, %{path: "/does/not/exist"}) == :missing
+      assert Table.member_link(links, %{point: "vct:///projects/nope"}) == :missing
+      assert Table.member_link([], %{path: "/p/a"}) == :missing
     end
 
     test "is :nested when the member resolves to a workspace" do
-      mounts = [workspace("vct:///workspaces/other", [%{path: "/p/a"}])]
+      links = [workspace("vct:///workspaces/other", [%{path: "/p/a"}])]
 
-      assert Table.member_mount(mounts, %{point: "vct:///workspaces/other"}) == :nested
+      assert Table.member_link(links, %{point: "vct:///workspaces/other"}) == :nested
     end
 
     test "is :missing for an invalid member ref and for a non-list" do
-      assert Table.member_mount([], %{}) == :missing
-      assert Table.member_mount([], "nope") == :missing
-      assert Table.member_mount(:nope, %{path: "/p/a"}) == :missing
+      assert Table.member_link([], %{}) == :missing
+      assert Table.member_link([], "nope") == :missing
+      assert Table.member_link(:nope, %{path: "/p/a"}) == :missing
     end
   end
 
   describe "workspaces_containing/3" do
     setup do
-      project = git_mount("vct:///projects/foo", "/p/foo")
-      offline = git_mount("vct:///projects/offline", "/p/offline")
+      project = file_link("vct:///projects/foo", "/p/foo")
+      offline = file_link("vct:///projects/offline", "/p/offline")
 
       by_point = workspace("vct:///workspaces/by-point", [%{point: "vct:///projects/foo"}])
       by_path = workspace("vct:///workspaces/by-path", [%{path: "/p/foo/"}])
@@ -269,82 +263,82 @@ defmodule EvoGit.VCT.TableWorkspaceTest do
       unrelated = workspace("vct:///workspaces/unrelated", [%{point: "vct:///projects/other"}])
 
       %{
-        mounts: [by_point, project, by_path, offline, by_resolution, unrelated],
+        links: [by_point, project, by_path, offline, by_resolution, unrelated],
         by_point: by_point,
         by_path: by_path,
         by_resolution: by_resolution
       }
     end
 
-    test "matches a member point and a member path", %{mounts: mounts} = ctx do
-      assert Table.workspaces_containing(mounts, "vct:///projects/foo", nil) ==
+    test "matches a member point and a member path", %{links: links} = ctx do
+      assert Table.workspaces_containing(links, "vct:///projects/foo", nil) ==
                [ctx.by_point, ctx.by_path]
 
-      assert Table.workspaces_containing(mounts, "vct:///projects/foo", "/p/foo") ==
+      assert Table.workspaces_containing(links, "vct:///projects/foo", "/p/foo") ==
                [ctx.by_point, ctx.by_path]
     end
 
-    test "matches a path-only member whose mount resolves to the point",
-         %{mounts: mounts} = ctx do
-      assert Table.workspaces_containing(mounts, "vct:///projects/offline", nil) ==
+    test "matches a path-only member whose link resolves to the point",
+         %{links: links} = ctx do
+      assert Table.workspaces_containing(links, "vct:///projects/offline", nil) ==
                [ctx.by_resolution]
     end
 
-    test "preserves input order and ignores nil inputs", %{mounts: mounts} = ctx do
-      assert Table.workspaces_containing(mounts, nil, nil) == []
+    test "preserves input order and ignores nil inputs", %{links: links} = ctx do
+      assert Table.workspaces_containing(links, nil, nil) == []
 
-      forward = Table.workspaces_containing(mounts, "vct:///projects/foo", nil)
-      reversed = Table.workspaces_containing(Enum.reverse(mounts), "vct:///projects/foo", nil)
+      forward = Table.workspaces_containing(links, "vct:///projects/foo", nil)
+      reversed = Table.workspaces_containing(Enum.reverse(links), "vct:///projects/foo", nil)
 
       assert forward == [ctx.by_point, ctx.by_path]
       assert reversed == Enum.reverse(forward)
     end
 
-    test "is [] when nothing matches or the list is not a list", %{mounts: mounts} do
-      assert Table.workspaces_containing(mounts, "vct:///projects/nowhere", "/nowhere") == []
+    test "is [] when nothing matches or the list is not a list", %{links: links} do
+      assert Table.workspaces_containing(links, "vct:///projects/nowhere", "/nowhere") == []
       assert Table.workspaces_containing(:nope, "vct:///projects/foo", "/p/foo") == []
     end
 
-    test "returns WORKSPACE mounts only", %{mounts: mounts} do
+    test "returns WORKSPACE links only", %{links: links} do
       assert Enum.all?(
-               Table.workspaces_containing(mounts, "vct:///projects/foo", "/p/foo"),
-               &Mount.workspace?/1
+               Table.workspaces_containing(links, "vct:///projects/foo", "/p/foo"),
+               &Link.workspace?/1
              )
     end
   end
 
-  describe "find_by_os_path/2 and mount_for_path/2 — nil-path workspaces" do
+  describe "find_by_os_path/2 and link_for_path/2 — nil-path workspaces" do
     test "ignore a workspace without raising" do
       ws = workspace()
-      project = git_mount("vct:///projects/foo", "/src/foo")
+      project = file_link("vct:///projects/foo", "/src/foo")
 
       assert Table.find_by_os_path([ws, project], "/src/foo") == project
       assert Table.find_by_os_path([ws, project], "/elsewhere") == nil
       assert Table.find_by_os_path([ws], "/src/foo") == nil
 
-      assert Table.mount_for_path([ws, project], "/src/foo/src/auth.ex") == project
-      assert Table.mount_for_path([ws, project], "/elsewhere") == nil
-      assert Table.mount_for_path([ws], "/src/foo") == nil
+      assert Table.link_for_path([ws, project], "/src/foo/src/auth.ex") == project
+      assert Table.link_for_path([ws, project], "/elsewhere") == nil
+      assert Table.link_for_path([ws], "/src/foo") == nil
     end
 
-    test "keep the longest-prefix rule for git mounts" do
-      outer = git_mount("vct:///projects/outer", "/src")
-      inner = git_mount("vct:///projects/inner", "/src/inner")
+    test "keep the longest-prefix rule for file links" do
+      outer = file_link("vct:///projects/outer", "/src")
+      inner = file_link("vct:///projects/inner", "/src/inner")
       ws = workspace()
 
-      mounts = [ws, outer, inner]
+      links = [ws, outer, inner]
 
-      assert Table.mount_for_path(mounts, "/src/inner/deep/file.ex") == inner
-      assert Table.mount_for_path(mounts, "/src/other/file.ex") == outer
-      assert Table.mount_for_path(mounts, "/srcinner") == nil
+      assert Table.link_for_path(links, "/src/inner/deep/file.ex") == inner
+      assert Table.link_for_path(links, "/src/other/file.ex") == outer
+      assert Table.link_for_path(links, "/srcinner") == nil
     end
   end
 
-  describe "ensure_mount/4 — workspace points are refused" do
-    test "a workspace point is never a file mount" do
-      assert Table.ensure_mount([], @ws_point, "/src/foo", nil) == {:error, :invalid_point}
+  describe "ensure_link/4 — workspace points are refused" do
+    test "a workspace point is never a file link" do
+      assert Table.ensure_link([], @ws_point, "/src/foo", nil) == {:error, :invalid_point}
 
-      assert Table.ensure_mount([], "vct:///workspaces/deep/one", "/src/foo", nil) ==
+      assert Table.ensure_link([], "vct:///workspaces/deep/one", "/src/foo", nil) ==
                {:error, :invalid_point}
     end
   end
