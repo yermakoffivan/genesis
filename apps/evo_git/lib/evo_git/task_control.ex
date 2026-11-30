@@ -78,8 +78,20 @@ defmodule EvoGit.TaskControl do
          {type, opts} = start_options(Map.put(args, "path", path)) do
       safe(fn ->
         case TaskRegistry.start_task(type, opts) do
-          {:ok, task} -> {:ok, project(task)}
-          {:error, reason} -> error("start_failed", inspect(reason))
+          {:ok, task} ->
+            {:ok, project(task)}
+
+          # A link point that resolves to no executable location is refused by
+          # ADMISSION (the registry owns the resolution), so report exactly that
+          # instead of folding it into the generic start failure.
+          {:error, :vct_link_unresolvable} ->
+            error(
+              "vct_link_unresolvable",
+              "The VCT link point does not resolve to an executable location: #{path}"
+            )
+
+          {:error, reason} ->
+            error("start_failed", inspect(reason))
         end
       end)
     end
@@ -402,7 +414,7 @@ defmodule EvoGit.TaskControl do
             task.status not in @terminal ->
               error("invalid_arguments", "Previous task must be finished before continuing.")
 
-            task_path(task) != path ->
+            not same_project?(task, path) ->
               error("invalid_arguments", "Previous task belongs to a different project.")
 
             true ->
@@ -438,8 +450,35 @@ defmodule EvoGit.TaskControl do
 
   defp task_path(task) do
     case task.project_path || Keyword.get(task.opts || [], :path) do
-      path when is_binary(path) -> Path.expand(path)
+      # A stored VCT point is a location NAME, not an OS path: expanding it
+      # would fabricate a cwd-relative path that names no link.
+      path when is_binary(path) -> if(vct_point?(path), do: path, else: Path.expand(path))
       _ -> nil
+    end
+  end
+
+  # `resume_from` project identity. A caller that names a link point is
+  # compared against the point the previous task was ADMITTED from (stored in
+  # its opts), never against that task's resolved OS path — and two spellings
+  # of one point match through the canonical form the link row owns. An
+  # ordinary path keeps today's exact expanded comparison.
+  defp same_project?(task, path) do
+    if vct_point?(path) do
+      case Keyword.get(task.opts || [], :vct_point) do
+        stored when is_binary(stored) -> canonical_point(stored) == canonical_point(path)
+        _no_stored_point -> task_path(task) == path
+      end
+    else
+      task_path(task) == path
+    end
+  end
+
+  # The canonical spelling of a point when it parses; the caller's spelling
+  # otherwise (the resolver refuses it later, with its own reason).
+  defp canonical_point(point) do
+    case EvoGit.VCT.Path.canonical(point) do
+      {:ok, canonical} -> canonical
+      {:error, _invalid} -> point
     end
   end
 
@@ -486,28 +525,105 @@ defmodule EvoGit.TaskControl do
     end
   end
 
+  # A VCT link point is a location NAME, not an OS path: it passes through
+  # UNCHANGED (never expanded) and the registry resolves it at admission. An
+  # ordinary path must still be absolute.
   defp required_path(args) do
     with {:ok, path} <- required_string(args, "path") do
-      if Path.type(path) == :absolute,
-        do: {:ok, Path.expand(path)},
-        else: error("invalid_arguments", "path must be an absolute local project path.")
+      cond do
+        vct_point?(path) ->
+          {:ok, path}
+
+        Path.type(path) == :absolute ->
+          {:ok, Path.expand(path)}
+
+        true ->
+          error(
+            "invalid_arguments",
+            "path must be an absolute local project path or a vct:/// link point."
+          )
+      end
     end
   end
 
   defp optional_path(%{"path" => _} = args), do: required_path(args)
   defp optional_path(_), do: {:ok, nil}
 
+  # ONE spelling of "this binary is a VCT link point" for this module: the
+  # public predicate in `EvoGit.TaskControl.Tools` (the same prefix rule the
+  # registry's `RuntimeOpts.admit_task_path/1` uses).
+  defp vct_point?(path), do: EvoGit.TaskControl.Tools.vct_point?(path)
+
+  # Readiness never RESOLVES a point: admission owns that, and a point has no
+  # stat-able existence of its own. So a point passes through here and an
+  # unresolvable one is reported by the start arm that maps
+  # `{:error, :vct_link_unresolvable}` — never as a missing directory.
   defp ready_project(path) do
-    case project_readiness(path) do
-      %{ready: true} -> :ok
-      %{reason: reason} -> error("invalid_arguments", reason)
+    if vct_point?(path) do
+      :ok
+    else
+      case project_readiness(path) do
+        %{ready: true} -> :ok
+        %{reason: reason} -> error("invalid_arguments", reason)
+      end
     end
+  end
+
+  # A VCT point is a location NAME, never a filesystem path: it is resolved
+  # READ-ONLY through the ONE shared resolver (admission resolves it again and
+  # owns the decision), so this never stats, expands or creates the point
+  # itself. See `point_readiness/1`.
+  defp project_readiness(path) do
+    if vct_point?(path), do: point_readiness(path), else: path_readiness(path)
+  end
+
+  # What a link point WOULD execute as: its canonical spelling plus the OS path
+  # it binds (a workspace point is a read-only VIRTUAL NODE, everything else an
+  # ordinary repository location), with the ordinary readiness of that target.
+  # An unresolvable point is honestly not ready, with the reason code admission
+  # would answer (`:vct_link_unresolvable`).
+  defp point_readiness(point) do
+    case EvoGit.VCT.executable_location(point) do
+      {:ok, %{point: canonical, path: os_path, virtual_node?: virtual_node?}} ->
+        readiness =
+          if virtual_node?, do: virtual_node_readiness(os_path), else: path_readiness(os_path)
+
+        readiness
+        |> Map.put(:path, point)
+        |> Map.put(:vct, %{point: canonical, path: os_path, virtual_node: virtual_node?})
+
+      {:error, :vct_link_unresolvable} ->
+        %{
+          path: point,
+          exists: false,
+          ready: false,
+          git_action: nil,
+          reason:
+            "vct_link_unresolvable: the VCT link point does not resolve to an executable location.",
+          vct: nil
+        }
+    end
+  end
+
+  # A workspace point is a read-only VIRTUAL NODE: it owns no repository, so
+  # there is no HEAD to require and nothing the runtime would initialize —
+  # readiness is exactly "the virtual node's directory exists".
+  defp virtual_node_readiness(os_path) do
+    exists = File.dir?(os_path)
+
+    %{
+      path: os_path,
+      exists: exists,
+      ready: exists,
+      git_action: nil,
+      reason: if(exists, do: nil, else: "Virtual node directory does not exist: #{os_path}")
+    }
   end
 
   # Match Runtime.ensure_repo/1: new directories are initialized by the runtime,
   # whereas an existing primary checkout must already have a resolvable HEAD.
   # This probe never initializes, stages, commits, or changes project files.
-  defp project_readiness(path) do
+  defp path_readiness(path) do
     git_dir = Path.join(path, ".git")
 
     {ready, action, reason} =
