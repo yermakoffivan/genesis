@@ -1550,14 +1550,42 @@ defmodule EvoGit.RemoteNode do
   Returns `{:ok, %EvoGit.VCT.Link{}}` or `{:error, reason}`; a failed RPC
   returns `{:error, {kind, reason}}` so the caller can report it.
   """
-  @spec create_workspace(node_ref(), term(), term(), keyword()) ::
+  @spec create_workspace(node_ref(), term(), term(), term()) ::
           {:ok, EvoGit.VCT.Link.t()} | {:error, error_reason()}
-  def create_workspace(node, name, members, opts) do
+  def create_workspace(node, name, description, members) do
     if node == node() do
-      EvoGit.AgentScheduler.RemoteAPI.create_workspace(name, members, opts)
+      EvoGit.AgentScheduler.RemoteAPI.create_workspace(name, description, members)
     else
       case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :create_workspace, [
              name,
+             description,
+             members
+           ]) do
+        {:ok, {:ok, link}} -> {:ok, link}
+        {:ok, {:error, reason}} -> {:error, reason}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @doc """
+  Creates or replaces a Virtual Context Tree workspace on the given node, with
+  options (`:slug`, `:description`).
+  On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.create_workspace/4`
+  directly. On a remote node, routes the call through `:erpc` via
+  `call_remote/4`.
+  Returns `{:ok, %EvoGit.VCT.Link{}}` or `{:error, reason}`; a failed RPC
+  returns `{:error, {kind, reason}}` so the caller can report it.
+  """
+  @spec create_workspace(node_ref(), term(), term(), term(), keyword()) ::
+          {:ok, EvoGit.VCT.Link.t()} | {:error, error_reason()}
+  def create_workspace(node, name, description, members, opts) do
+    if node == node() do
+      EvoGit.AgentScheduler.RemoteAPI.create_workspace(name, description, members, opts)
+    else
+      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :create_workspace, [
+             name,
+             description,
              members,
              opts
            ]) do
@@ -1660,6 +1688,188 @@ defmodule EvoGit.RemoteNode do
         {:ok, list} when is_list(list) -> list
         {:ok, _other} -> []
         {:error, _reason} -> []
+      end
+    end
+  end
+
+  @doc """
+  Returns the workspace of the given node that owns `path_or_point`.
+  On the local node, calls
+  `EvoGit.AgentScheduler.RemoteAPI.workspace_for_path/1` directly. On a remote
+  node, routes the call through `:erpc` via `call_remote/4`.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}`, `{:error, :not_found}`,
+  `{:error, :vct_unavailable}` (`:vct_unavailable` = the node's VCT server is
+  not running, never a genuinely absent workspace), or a failed RPC's
+  `{:error, {kind, reason}}`.
+  """
+  @spec workspace_for_path(node_ref(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()}
+          | {:error, :not_found | :vct_unavailable | error_reason()}
+  def workspace_for_path(node, path_or_point) do
+    if node == node() do
+      EvoGit.AgentScheduler.RemoteAPI.workspace_for_path(path_or_point)
+    else
+      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :workspace_for_path, [
+             path_or_point
+           ]) do
+        {:ok, {:ok, entry}} -> {:ok, entry}
+        {:ok, {:error, reason}} -> {:error, reason}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @doc """
+  Renames a workspace on the given node (`key` is a workspace point or bare
+  name).
+  On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.rename_workspace/2`
+  directly. On a remote node, routes the call through `:erpc` via
+  `call_remote/4`.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:not_found`, `:not_a_workspace`, `:invalid_point`, `:invalid_name`,
+  `:vct_unavailable`), or a failed RPC's `{:error, {kind, reason}}`.
+  """
+  @spec rename_workspace(node_ref(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, error_reason()}
+  def rename_workspace(node, key, name) do
+    if node == node() do
+      EvoGit.AgentScheduler.RemoteAPI.rename_workspace(key, name)
+    else
+      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :rename_workspace, [key, name]) do
+        {:ok, {:ok, entry}} -> {:ok, entry}
+        {:ok, {:error, reason}} -> {:error, reason}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @doc """
+  Sets a workspace's description on the given node.
+  On the local node, calls
+  `EvoGit.AgentScheduler.RemoteAPI.set_workspace_description/2` directly. On a
+  remote node, routes the call through `:erpc` via `call_remote/4`.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`, or a
+  failed RPC's `{:error, {kind, reason}}`.
+  """
+  @spec set_workspace_description(node_ref(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, error_reason()}
+  def set_workspace_description(node, key, description) do
+    if node == node() do
+      EvoGit.AgentScheduler.RemoteAPI.set_workspace_description(key, description)
+    else
+      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :set_workspace_description, [
+             key,
+             description
+           ]) do
+        {:ok, {:ok, entry}} -> {:ok, entry}
+        {:ok, {:error, reason}} -> {:error, reason}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @doc """
+  Adds one member ref to a workspace on the given node (`opts[:position]`
+  inserts it there, default appends).
+  On the local node, calls
+  `EvoGit.AgentScheduler.RemoteAPI.add_workspace_member/3` directly. On a
+  remote node, routes the call through `:erpc` via `call_remote/4`.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:member_exists`, `:not_found`, `:not_a_workspace`, `:vct_unavailable`), or
+  a failed RPC's `{:error, {kind, reason}}`.
+  """
+  @spec add_workspace_member(node_ref(), term(), term(), keyword()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, error_reason()}
+  def add_workspace_member(node, key, ref, opts) do
+    if node == node() do
+      EvoGit.AgentScheduler.RemoteAPI.add_workspace_member(key, ref, opts)
+    else
+      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :add_workspace_member, [
+             key,
+             ref,
+             opts
+           ]) do
+        {:ok, {:ok, entry}} -> {:ok, entry}
+        {:ok, {:error, reason}} -> {:error, reason}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @doc """
+  Removes one member from a workspace on the given node, selected by member id,
+  point, absolute path or a ref map.
+  On the local node, calls
+  `EvoGit.AgentScheduler.RemoteAPI.remove_workspace_member/2` directly. On a
+  remote node, routes the call through `:erpc` via `call_remote/4`.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:member_not_found`, `:last_member`, `:not_found`, `:not_a_workspace`,
+  `:vct_unavailable`), or a failed RPC's `{:error, {kind, reason}}`.
+  """
+  @spec remove_workspace_member(node_ref(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, error_reason()}
+  def remove_workspace_member(node, key, member_id_or_ref) do
+    if node == node() do
+      EvoGit.AgentScheduler.RemoteAPI.remove_workspace_member(key, member_id_or_ref)
+    else
+      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :remove_workspace_member, [
+             key,
+             member_id_or_ref
+           ]) do
+        {:ok, {:ok, entry}} -> {:ok, entry}
+        {:ok, {:error, reason}} -> {:error, reason}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @doc """
+  Reorders a workspace's members on the given node; `member_ids` must be an
+  exact permutation of the current member ids.
+  On the local node, calls
+  `EvoGit.AgentScheduler.RemoteAPI.reorder_workspace_members/2` directly. On a
+  remote node, routes the call through `:erpc` via `call_remote/4`.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:invalid_member_order`, `:not_found`, `:not_a_workspace`,
+  `:vct_unavailable`), or a failed RPC's `{:error, {kind, reason}}`.
+  """
+  @spec reorder_workspace_members(node_ref(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, error_reason()}
+  def reorder_workspace_members(node, key, member_ids) do
+    if node == node() do
+      EvoGit.AgentScheduler.RemoteAPI.reorder_workspace_members(key, member_ids)
+    else
+      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :reorder_workspace_members, [
+             key,
+             member_ids
+           ]) do
+        {:ok, {:ok, entry}} -> {:ok, entry}
+        {:ok, {:error, reason}} -> {:error, reason}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @doc """
+  Deletes a workspace link row on the given node (its members and their links
+  stay untouched).
+  On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.delete_workspace/1`
+  directly. On a remote node, routes the call through `:erpc` via
+  `call_remote/4`.
+  Returns `:ok`, `{:error, :not_found}`, `{:error, :vct_unavailable}`, a failed
+  RPC's `{:error, {kind, reason}}`, or `{:error, {:unexpected_reply, other}}`
+  when the remote answered an unexpected shape.
+  """
+  @spec delete_workspace(node_ref(), term()) :: :ok | {:error, error_reason()}
+  def delete_workspace(node, key) do
+    if node == node() do
+      EvoGit.AgentScheduler.RemoteAPI.delete_workspace(key)
+    else
+      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :delete_workspace, [key]) do
+        {:ok, :ok} -> :ok
+        {:ok, {:error, reason}} -> {:error, reason}
+        {:error, _reason} = error -> error
+        {:ok, other} -> {:error, {:unexpected_reply, other}}
       end
     end
   end
