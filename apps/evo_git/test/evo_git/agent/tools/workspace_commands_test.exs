@@ -38,13 +38,35 @@ defmodule EvoGit.Agent.Tools.WorkspaceCommandsTest do
                  " | physical path: #{physical_path!(workspace)}"
     end
 
-    test "renders a missing description and an empty member list as '-'", %{vct: vct} do
-      assert {:ok, workspace} = EvoGit.VCT.create_workspace("Bare", [])
-      forget_on_exit(workspace, vct)
+    test "renders a missing description and an empty member list as '-'", %{
+      vct: vct,
+      store: store,
+      data_dir: data_dir
+    } do
+      # Creating a workspace without members is REFUSED (`:no_members`), so the
+      # empty-member shape reaches the listing only as a LEGACY/seed row:
+      # `EvoGit.VCT.Link.from_map/1` loads a persisted row leniently and
+      # resolution then has nothing to resolve.
+      assert {:error, :no_members} = EvoGit.VCT.create_workspace("Bare", [])
+
+      :ok =
+        EvoGit.Store.save_vct_links(store, [
+          %{
+            "point" => "vct:///workspaces/bare",
+            "path" => nil,
+            "name" => "Bare",
+            "kind" => "workspace",
+            "last_opened_at" => nil,
+            "members" => [],
+            "description" => nil
+          }
+        ])
+
+      restart_vct!(vct, store, data_dir)
 
       assert ListWorkspaces.execute(%{}, nil, nil) ==
-               "#{workspace.point} | name: Bare | members: - | description: -" <>
-                 " | physical path: #{physical_path!(workspace)}"
+               "vct:///workspaces/bare | name: Bare | members: - | description: -" <>
+                 " | physical path: #{Path.join([data_dir, "vct", "workspaces", "bare"])}"
     end
 
     test "renders the workspace's materialized directory below the VCT root", %{
@@ -263,6 +285,24 @@ defmodule EvoGit.Agent.Tools.WorkspaceCommandsTest do
     assert is_pid(pid)
     :sys.replace_state(pid, fn state -> %{state | vct_dir: nil} end)
     assert {:error, :invalid_point} = EvoGit.VCT.physical_path("vct:///workspaces/anything")
+  end
+
+  # Reboots the ISOLATED VCT (fresh pid, same store, same data dir) so it
+  # re-reads the link table from SQLite exactly like a process restart. The
+  # registered name is reused, so the test process' `:evogit_vct_server` seam
+  # keeps pointing at the restarted instance.
+  defp restart_vct!(vct_name, store_name, data_dir) do
+    stop_supervised!(vct_name)
+
+    start_supervised!(
+      Supervisor.child_spec(
+        {EvoGit.VCT, name: vct_name, data_dir: data_dir, store: store_name},
+        id: vct_name
+      ),
+      restart: :temporary
+    )
+
+    :ok
   end
 
   # `on_exit/1` runs OUTSIDE the test process, so the isolated-instance seam has
