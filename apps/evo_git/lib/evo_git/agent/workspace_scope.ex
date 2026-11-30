@@ -27,6 +27,8 @@ defmodule EvoGit.Agent.WorkspaceScope do
   gets a scope back.
   """
 
+  alias EvoGit.AgentSpec
+  alias EvoGit.Core.Workspace
   alias EvoGit.Platform
 
   @typedoc "The string-keyed workspace facts one agent carries."
@@ -70,6 +72,71 @@ defmodule EvoGit.Agent.WorkspaceScope do
   end
 
   def member_ids(_workspace), do: []
+
+  @doc """
+  The `%EvoGit.Core.Workspace{}` facts of a READ-ONLY workspace SESSION, or `nil`
+  for every other source.
+
+  `docs/workspace-model.md` §3 ("Interactive sessions") is authoritative: a
+  project-scoped Assistant conversation is workspace-scoped READ-ONLY — it sees
+  the workspace point, the member table and read access to the member
+  repositories, and gets no worktrees of its own. The general `/assistant`
+  session stays repo-less.
+
+  `source` is an `%EvoGit.AgentSpec{}`, a keyword opts list or a plain map. The
+  workspace facts come from the spec's `workspace` field else the `:workspace`
+  opt (both normalized through the TOTAL `EvoGit.Core.Workspace.from_opts/1`).
+  A source answers a workspace only when ALL of these hold:
+
+    * the repo-less flag is `true` (`:repo_less`),
+    * the workspace resolves to at least one member,
+    * NO usable member worktree is tracked (`:member_worktrees` absent, `nil` or
+      an empty map),
+    * the workspace point is non-blank and `:workspace_point` or `:vct_point`
+      equals it byte-for-byte.
+
+  The WRITABLE workspace run is excluded by construction: it owns one worktree
+  per member and never carries `repo_less`, so it answers `nil` here and keeps
+  its member worktrees and view directory. Anything else — `nil`, garbage, a
+  workspace map without a point — answers `nil`, so the predicate is TOTAL and
+  never raises.
+  """
+  @spec read_only_workspace(term()) :: Workspace.t() | nil
+  def read_only_workspace(%AgentSpec{opts: opts} = spec) when is_list(opts) do
+    if Keyword.keyword?(opts) do
+      materialize(
+        Keyword.get(opts, :repo_less),
+        spec.workspace || Keyword.get(opts, :workspace),
+        opts
+      )
+    else
+      nil
+    end
+  end
+
+  def read_only_workspace(opts) when is_list(opts) do
+    if Keyword.keyword?(opts) do
+      materialize(Keyword.get(opts, :repo_less), Keyword.get(opts, :workspace), opts)
+    else
+      nil
+    end
+  end
+
+  def read_only_workspace(%{} = source) do
+    materialize(fetch(source, :repo_less), fetch(source, :workspace), source)
+  end
+
+  def read_only_workspace(_source), do: nil
+
+  @doc """
+  `true` when `source` is a READ-ONLY workspace session — the project-scoped
+  Assistant of `docs/workspace-model.md` §3.
+
+  Exactly `read_only_workspace/1 != nil`, so the shape is decided ONCE there.
+  A writable workspace run answers `false`.
+  """
+  @spec read_only_session?(term()) :: boolean()
+  def read_only_session?(source), do: read_only_workspace(source) != nil
 
   @doc """
   A COPY of the workspace map restricted to `ids`, preserving member ORDER and
@@ -189,6 +256,49 @@ defmodule EvoGit.Agent.WorkspaceScope do
   end
 
   # --- Private ---
+
+  # Decides the READ-ONLY workspace session shape once: the repo-less flag, a
+  # workspace with at least one member, no usable member worktree and a point
+  # the source names under `:workspace_point` / `:vct_point`.
+  defp materialize(repo_less, workspace_source, source) do
+    workspace = Workspace.from_opts(workspace_source)
+
+    if repo_less == true and match?(%Workspace{}, workspace) and
+         Workspace.member_ids(workspace) != [] and no_member_worktrees?(source) and
+         point_matches?(workspace, source) do
+      workspace
+    else
+      nil
+    end
+  end
+
+  # `:member_worktrees` is absent, `nil` or an empty map on a read-only session;
+  # any tracked worktree (or a garbage value) means this is NOT that shape.
+  defp no_member_worktrees?(source) do
+    case fetch(source, :member_worktrees) do
+      nil -> true
+      %{} = worktrees -> map_size(worktrees) == 0
+      _other -> false
+    end
+  end
+
+  defp point_matches?(%Workspace{point: point}, source) do
+    is_binary(point) and String.trim(point) != "" and
+      Enum.any?([fetch(source, :workspace_point), fetch(source, :vct_point)], &(&1 == point))
+  end
+
+  # Reads an opt under the atom key, falling back to its STRING spelling (a
+  # decoded persisted opt). A keyword list and a plain map are both accepted.
+  defp fetch(source, key) when is_list(source), do: Keyword.get(source, key)
+
+  defp fetch(%{} = source, key) do
+    case Map.get(source, key) do
+      nil -> Map.get(source, Atom.to_string(key))
+      value -> value
+    end
+  end
+
+  defp fetch(_source, _key), do: nil
 
   defp member_id(member) when is_map(member), do: Map.get(member, "id")
 
