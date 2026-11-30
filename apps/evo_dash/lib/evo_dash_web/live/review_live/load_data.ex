@@ -256,11 +256,14 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
       # result's `vct` entry), the VCT ROOT commit recorded in the result, and
       # the point's OS path on the viewed node (best-effort, nil when the VCT
       # cannot resolve it — this load already runs off-process, so the call is a
-      # plain synchronous read, never a render-path RPC).
+      # plain synchronous read, never a render-path RPC). The physical-path
+      # lookup runs ONLY for a virtual-node task: it is consumed solely by the
+      # virtual-node card, so an ordinary task that happens to carry a
+      # `:vct_point` must not issue it.
       is_virtual_node: virtual_node?,
       vct_point: vct_point,
       vct_commit_sha: VirtualNodeFacts.vct_root_commit(task.result),
-      vct_physical_path: physical_path(node, vct_point)
+      vct_physical_path: if(virtual_node?, do: physical_path(node, vct_point), else: nil)
     }
   end
 
