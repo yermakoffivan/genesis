@@ -174,6 +174,7 @@ defmodule EvoGit.AgentScheduler.SpawnFacts do
     |> put_resume_kind(plan.resume_kind)
     |> append_repo_less_ctx(spec, repo_root)
     |> append_virtual_node_ctx(spec)
+    |> append_workspace_ctx(meta)
     |> append_notify_ctx(spec)
   end
 
@@ -261,6 +262,78 @@ defmodule EvoGit.AgentScheduler.SpawnFacts do
   end
 
   defp spec_vct_point(_spec), do: nil
+
+  # A WORKSPACE run carries its own facts into the dispatch ctx: the
+  # STRING-keyed workspace map (the prompt/context and the tool layer read that
+  # spelling), the agent's private view directory, its `member_id =>
+  # worktree_path` map and the primary member's worktree. EVERY other spec's ctx
+  # is returned unchanged, so an ordinary agent's dispatch ctx is byte-identical.
+  defp append_workspace_ctx(ctx, meta) do
+    case workspace_facts(Map.get(meta, :spec)) do
+      nil ->
+        ctx
+
+      workspace ->
+        member_worktrees = member_worktrees(meta)
+
+        ctx ++
+          [
+            workspace: EvoGit.Core.Workspace.to_map(workspace),
+            workspace_view: Map.get(meta, :workspace_view) || workspace_view(meta),
+            member_worktrees: member_worktrees,
+            workspace_primary_worktree: primary_member_worktree(workspace, member_worktrees)
+          ]
+    end
+  end
+
+  # The `%EvoGit.Core.Workspace{}` facts of a workspace spec (its struct field
+  # or its `:workspace` opt), or `nil`. `Workspace.from_opts/1` is TOTAL.
+  defp workspace_facts(%AgentSpec{} = spec) do
+    EvoGit.Core.Workspace.from_opts(spec.workspace) ||
+      EvoGit.Core.Workspace.from_opts(Keyword.get(spec.opts, :workspace))
+  end
+
+  defp workspace_facts(%{opts: opts}),
+    do: EvoGit.Core.Workspace.from_opts(option_value(opts, :workspace))
+
+  defp workspace_facts(_spec), do: nil
+
+  # The spec's own view directory, when the meta row does not carry one (a
+  # hand-built ctx in a unit test).
+  defp workspace_view(%SchedMeta{spec: %AgentSpec{workspace_view: view}}) when is_binary(view),
+    do: view
+
+  defp workspace_view(_meta), do: nil
+
+  defp member_worktrees(meta) do
+    case Map.get(meta, :member_worktrees) do
+      %{} = worktrees -> worktrees
+      _absent -> %{}
+    end
+  end
+
+  # The PRIMARY member's worktree (role `"primary"`, else the first member),
+  # falling back to the lexicographically first tracked worktree.
+  defp primary_member_worktree(workspace, member_worktrees) do
+    primary_id =
+      case EvoGit.Core.Workspace.primary(workspace) do
+        %{id: id} -> id
+        _none -> nil
+      end
+
+    Map.get(member_worktrees, primary_id) ||
+      member_worktrees |> Map.values() |> Enum.sort() |> List.first()
+  end
+
+  # The value of a spec opt under either spelling (atom, else string key).
+  defp option_value(opts, key) when is_list(opts) do
+    case Keyword.get(opts, key) do
+      nil -> :proplists.get_value(to_string(key), opts, nil)
+      value -> value
+    end
+  end
+
+  defp option_value(_opts, _key), do: nil
 
   # An optional `:notify` sink for the session's non-terminal control messages
   # (`{:agent_session_closed, tag, result}`): carried ONLY when the spec opt is

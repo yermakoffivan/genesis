@@ -188,25 +188,31 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   kept running) is created with `status: :live` and NO monitor — the worktrees
   are then still torn down by the normal paths, exactly like a rebuilt entry.
 
+  `owner_pid` is the process whose death reclaims these worktrees (the agent's
+  SESSION, on the workspace setup path). When the agent's entry has no monitor
+  yet, one is established on `owner_pid` — mirroring `accept_request/8` — so
+  `handle_agent_process_down/3` destroys EVERY tracked worktree when it exits.
+  A `nil`/already-monitored entry is left exactly as it was.
+
   Answers `:ok`; a manager restart/timeout answers `:ok` as well (the worktrees
   exist on disk either way and the durable row carries them for the next
   rebuild), so registration can never wedge or crash the caller.
   """
-  @spec register_worktrees(pos_integer(), [map() | tuple()], keyword() | map()) :: :ok
-  def register_worktrees(agent_id, worktrees, opts \\ [])
+  @spec register_worktrees(pos_integer(), [map() | tuple()], pid() | nil) :: :ok
+  def register_worktrees(agent_id, worktrees, owner_pid \\ nil)
 
-  def register_worktrees(agent_id, worktrees, _opts)
+  def register_worktrees(agent_id, worktrees, owner_pid)
       when is_integer(agent_id) and is_list(worktrees) do
     GenServer.call(
       __MODULE__,
-      {:register_worktrees, agent_id, worktrees},
+      {:register_worktrees, agent_id, worktrees, owner_pid},
       @register_call_timeout
     )
   catch
     :exit, _reason -> :ok
   end
 
-  def register_worktrees(_agent_id, _worktrees, _opts), do: :ok
+  def register_worktrees(_agent_id, _worktrees, _owner_pid), do: :ok
 
   @doc """
   Salvages (and reclaims) a crashed agent's worktree and answers the sha of the
@@ -377,8 +383,10 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   # the entry when a manager restart lost it while the agent kept running).
   # `WorktreeRegistry.register/3` is the PURE transform: it keeps the entry's
   # status/monitor and its primary mirror, and never tracks a path twice.
-  def handle_call({:register_worktrees, agent_id, worktrees}, _from, state) do
-    {:reply, :ok, %{state | agents: WorktreeRegistry.register(state.agents, agent_id, worktrees)}}
+  # An entry that carries NO monitor yet gets one on `owner_pid`, so the agent's
+  # death tears down every member worktree through the ordinary `:DOWN` path.
+  def handle_call({:register_worktrees, agent_id, worktrees, owner_pid}, _from, state) do
+    {:reply, :ok, register_agent_worktrees(state, agent_id, worktrees, owner_pid)}
   end
 
   # Salvages the crashed run's work NOW (the scheduler asked before its own
@@ -595,6 +603,33 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   end
 
   # --- Private Helpers ---
+
+  # The `{:register_worktrees, ...}` state update: append first, then make sure
+  # the resulting entry is MONITORED by the owner process (when one is given and
+  # the entry has no monitor yet), so teardown-on-exit is the ordinary `:DOWN`
+  # path rather than a special case. `:ok` on every input shape.
+  defp register_agent_worktrees(state, agent_id, worktrees, owner_pid) do
+    agents = WorktreeRegistry.register(state.agents, agent_id, worktrees)
+    state = %{state | agents: agents}
+
+    case {Map.get(agents, agent_id), owner_pid} do
+      {%{monitor_ref: ref}, _owner} when is_reference(ref) ->
+        state
+
+      {%{} = info, owner} when is_pid(owner) ->
+        ref = Process.monitor(owner)
+        info = Map.put(info, :monitor_ref, ref)
+
+        %{
+          state
+          | agents: Map.put(agents, agent_id, info),
+            monitors: Map.put(state.monitors, ref, agent_id)
+        }
+
+      {_absent_or_ownerless, _owner} ->
+        state
+    end
+  end
 
   # Destroys a live agent's worktree and drops its registration + monitor.
   # Shared by the `:DOWN` path and `salvage_for_retry/2` so reclaim is identical

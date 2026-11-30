@@ -1221,6 +1221,13 @@ defmodule EvoGit.Agent.Session do
       repo_root: Keyword.fetch!(ctx, :repo_root),
       repo_id: Keyword.fetch!(ctx, :repo_id),
       repo_less: repo_less,
+      # The WORKSPACE-run facts: the dispatch ctx carries them for a workspace
+      # agent (`SpawnFacts`), with the spec's own facts as the fallback for a
+      # hand-built ctx; `nil`/`%{}` for every other agent, so its state is
+      # byte-identical.
+      workspace: Keyword.get(ctx, :workspace) || workspace_facts(spec),
+      workspace_view: Keyword.get(ctx, :workspace_view) || spec.workspace_view,
+      member_worktrees: Keyword.get(ctx, :member_worktrees) || %{},
       task_id: Map.get(meta, :task_id),
       parent_id: row.parent_id,
       archive: row.archive,
@@ -1257,6 +1264,13 @@ defmodule EvoGit.Agent.Session do
 
     Setup.build_initial_state(spec.agent_module, spec.objective, state_ctx)
   end
+
+  # A WORKSPACE run's STRING-keyed facts (the spelling the prompt, the context
+  # chain and the tool layer read), normalized from the spec; `nil` otherwise.
+  defp workspace_facts(%EvoGit.AgentSpec{} = spec),
+    do: EvoGit.Core.Workspace.to_map(spec.workspace)
+
+  defp workspace_facts(_spec), do: nil
 
   # The re-dispatch blob of THIS run (`EvoGit.AgentState.Redispatch`): the normalized,
   # JSON-clean facts a later resume rebuilds the agent's `%EvoGit.AgentSpec{}` from. It
@@ -1341,8 +1355,24 @@ defmodule EvoGit.Agent.Session do
 
   defp agent_repo_path(ctx, repo_less) do
     cond do
-      repo_less -> Keyword.get(ctx, :repo_less_repo_path) || Keyword.fetch!(ctx, :repo_root)
-      true -> Keyword.fetch!(ctx, :worktree_path)
+      workspace_run?(ctx) ->
+        Keyword.get(ctx, :workspace_view) || Keyword.fetch!(ctx, :worktree_path)
+
+      repo_less ->
+        Keyword.get(ctx, :repo_less_repo_path) || Keyword.fetch!(ctx, :repo_root)
+
+      true ->
+        Keyword.fetch!(ctx, :worktree_path)
+    end
+  end
+
+  # A WORKSPACE run's dispatch ctx carries a non-empty `:workspace` facts map;
+  # every other ctx (and an absent key) answers `false` so its path is
+  # byte-identical.
+  defp workspace_run?(ctx) do
+    case Keyword.get(ctx, :workspace) do
+      %{} = workspace -> map_size(workspace) > 0
+      _absent -> false
     end
   end
 

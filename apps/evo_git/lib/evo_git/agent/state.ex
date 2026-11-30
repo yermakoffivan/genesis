@@ -58,7 +58,10 @@ defmodule EvoGit.Agent.State do
 
   `agent_id`, `agent_module`, `task_id`, `depth`, `parent_id`, `node_path`,
   `context_node`, `repo_id`, `repo_root`, `repo_less`, `virtual_node`,
-  `vct_point`, `linked_roots`, `linked_missing`, `custom_agent_id`,
+  `vct_point`, `linked_roots`, `linked_missing`, `workspace` (the string-keyed
+  facts of a WRITABLE WORKSPACE run), `workspace_view` (its private view
+  directory), `member_worktrees` (`member_id => worktree_path`),
+  `custom_agent_id`,
   `mode`, `archive`, `persistent_state`, `worktree`, plus the durable run facts
   `branch`, `base_commit`, `spawn_turn`, `spawn_index` and `redispatch`.
 
@@ -202,6 +205,13 @@ defmodule EvoGit.Agent.State do
     vct_point: nil,
     linked_roots: [],
     linked_missing: [],
+    # WORKSPACE run (docs/workspace-model.md §3): the string-keyed workspace
+    # facts scope-limited to the members THIS agent may touch (`nil` for an
+    # ordinary agent), the agent's private view directory, and the
+    # `member_id => worktree_path` map of its own member worktrees.
+    workspace: nil,
+    workspace_view: nil,
+    member_worktrees: %{},
     custom_agent_id: nil,
     mode: :oneshot,
     archive: false,
@@ -281,6 +291,9 @@ defmodule EvoGit.Agent.State do
           vct_point: String.t() | nil,
           linked_roots: [map()],
           linked_missing: [String.t()],
+          workspace: map() | nil,
+          workspace_view: String.t() | nil,
+          member_worktrees: %{optional(String.t()) => String.t()},
           custom_agent_id: String.t() | nil,
           mode: mode(),
           archive: boolean(),

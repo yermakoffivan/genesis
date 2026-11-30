@@ -17,6 +17,13 @@ defmodule EvoGit.Agent.SubagentProcessing do
   LLM is told that nothing was merged — there is no branch, worktree or commit to
   merge into, and no child branch was deleted.
 
+  ## A WORKSPACE parent merges PER MEMBER, never in its view directory
+
+  A parent running as a WRITABLE WORKSPACE run (`%State{workspace: facts}`) sits
+  in a VIEW directory of member symlinks, not a git repository, so it skips the
+  same-repo merge step here: its children are merged per member by the workspace
+  runtime, and this stage never runs git in the view directory.
+
   ## A TASK PAUSE freezes the batch — it never completes it
 
   When the scheduler answers the spawn with `{:freeze, :task_pause}` the task is
@@ -177,19 +184,59 @@ defmodule EvoGit.Agent.SubagentProcessing do
       if Map.get(state, :virtual_node) == true do
         {all_results, build_virtual_collected_note(results), subagent_usage}
       else
-        # ONE merge report drives both the LLM note and branch cleanup.
-        report = perform_merge(repo_path, children, state.node_path || "./")
-
-        merge_message = build_merge_message(report, children, cross_repo_note, cross_repo_details)
-
-        # Only branches whose work actually landed in HEAD are deleted.
-        delete_merged_branches(report, repo_path)
-
-        # Sync current_commit after subagents complete (parent worktree state may have changed)
-        sync_commit_fn.(state)
-
-        {all_results, merge_message, subagent_usage}
+        maybe_merge_results(
+          state,
+          repo_path,
+          children,
+          all_results,
+          cross_repo_note,
+          cross_repo_details,
+          sync_commit_fn,
+          subagent_usage
+        )
       end
+    end
+  end
+
+  # The merge step of a batch of same-repo children.
+  #
+  # A WORKSPACE parent skips it entirely: its cwd is a VIEW directory of member
+  # symlinks (never a git repository), children are merged PER MEMBER by the
+  # workspace runtime, and running git here would target the view directory —
+  # so the results are returned unmerged and uncut.
+  defp maybe_merge_results(
+         %State{} = state,
+         repo_path,
+         children,
+         all_results,
+         cross_repo_note,
+         cross_repo_details,
+         sync_commit_fn,
+         subagent_usage
+       ) do
+    if workspace_parent?(state) do
+      {all_results, nil, subagent_usage}
+    else
+      # ONE merge report drives both the LLM note and branch cleanup.
+      report = perform_merge(repo_path, children, state.node_path || "./")
+
+      merge_message = build_merge_message(report, children, cross_repo_note, cross_repo_details)
+
+      # Only branches whose work actually landed in HEAD are deleted.
+      delete_merged_branches(report, repo_path)
+
+      # Sync current_commit after subagents complete (parent worktree state may have changed)
+      sync_commit_fn.(state)
+
+      {all_results, merge_message, subagent_usage}
+    end
+  end
+
+  # `true` for a WORKSPACE parent (its state carries non-empty workspace facts).
+  defp workspace_parent?(%State{} = state) do
+    case Map.get(state, :workspace) do
+      %{} = workspace -> map_size(workspace) > 0
+      _absent -> false
     end
   end
 
