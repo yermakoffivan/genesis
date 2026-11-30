@@ -93,9 +93,10 @@ defmodule EvoGit.Agent.Session.Setup do
   `{:activity, start_task_pid, {:phase, :retry_wait}}` before the wait, so the
   wait is visible to a watcher attached while the session is still `:starting`.
 
-  TOTAL for every ctx shape: a repo-less agent never touches WorktreeManager, a
-  workspace run touches it once per member worktree, and only an ordinary agent
-  reads `ctx[:worktree_path]`.
+  TOTAL for every ctx shape: a repo-less agent never touches WorktreeManager
+  (even when it carries workspace facts), a WRITABLE workspace run touches it
+  once per member worktree, and only an ordinary agent reads
+  `ctx[:worktree_path]`.
 
   Expects `install_identity/1` to have run in this SAME process when a caller
   later resolves the scratch dir (`ensure_tmpdir/1` reads
@@ -111,26 +112,28 @@ defmodule EvoGit.Agent.Session.Setup do
     repo_less = get_field(ctx, :repo_less)
     workspace = workspace_facts(ctx)
 
+    # Provisioning order is a rule: `repo_less` ALWAYS WINS, then the workspace
+    # facts, then the ordinary single-worktree create.
+    #
+    #   * `repo_less: true` never provisions a worktree — not even when the run
+    #     also carries workspace facts (a WORKSPACE-scoped, READ-ONLY session:
+    #     it reads the member repositories through the workspace's materialized
+    #     directory, and spawns separate tasks for changes —
+    #     `docs/workspace-model.md` §3, "Interactive sessions").
+    #   * Workspace facts WITHOUT `repo_less` mean a WRITABLE WORKSPACE run: one
+    #     worktree per member repository plus a private view directory.
+    #   * A writable workspace run never sets `repo_less`, so the two arms never
+    #     compete in practice — the order just makes the repo-less rule absolute.
     cond do
-      workspace ->
-        # A WRITABLE WORKSPACE run: one ordinary git worktree per member
-        # repository (shared branch), plus this agent's private VIEW directory
-        # as its cwd. Every worktree is registered with the WorktreeManager so
-        # the owner's death reclaims ALL of them.
-        install_workspace(ctx, workspace, agent_id, owner_pid)
-
-        if retries > 0 do
-          retry_wait(ctx, agent_id, retries)
-        end
-
       repo_less ->
         # Repo-less ("system") mode: the agent runs WITHOUT a git worktree
         # (chatbot-style). WorktreeManager is never involved — it does not
         # monitor this agent, so there is no worktree to reclaim/prune on exit.
-        # The repo path is the real Genesis source root or a placeholder binary
-        # (e.g. "[system]"); git is never touched and files are never written
-        # (cardinal rule). Skills loading is gated on `is_binary`, so the
-        # placeholder is fine.
+        # The repo path is the real Genesis source root (a WORKSPACE-scoped
+        # session resolves it to the workspace's physical directory) or a
+        # placeholder binary (e.g. "[system]"); git is never touched and files
+        # are never written (cardinal rule). Skills loading is gated on
+        # `is_binary`, so the placeholder is fine.
         repo_less_path = get_field(ctx, :repo_less_repo_path) || repo_root
 
         Process.put(:repo_path, repo_less_path)
@@ -138,6 +141,17 @@ defmodule EvoGit.Agent.Session.Setup do
         Process.put(:repo_less, true)
 
         Logger.info("AgentScheduler: Agent #{agent_id} starting in repo-less (system) mode")
+
+        if retries > 0 do
+          retry_wait(ctx, agent_id, retries)
+        end
+
+      workspace ->
+        # A WRITABLE WORKSPACE run: one ordinary git worktree per member
+        # repository (shared branch), plus this agent's private VIEW directory
+        # as its cwd. Every worktree is registered with the WorktreeManager so
+        # the owner's death reclaims ALL of them.
+        install_workspace(ctx, workspace, agent_id, owner_pid)
 
         if retries > 0 do
           retry_wait(ctx, agent_id, retries)
@@ -200,6 +214,10 @@ defmodule EvoGit.Agent.Session.Setup do
   # worktree per member repository on the task's shared branch, the agent's
   # private VIEW directory as its cwd, and the workspace facts installed on the
   # process dictionary.
+  #
+  # Reached ONLY for a run that is not repo-less: workspace facts alone do not
+  # mean worktrees, so a repo-less session carrying them takes the repo-less
+  # arm above and provisions nothing.
   #
   #   * every created member worktree is REGISTERED with the WorktreeManager
   #     against `owner_pid` (the session), so the session's death destroys ALL
