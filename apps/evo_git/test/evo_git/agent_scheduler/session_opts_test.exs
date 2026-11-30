@@ -317,6 +317,30 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       end
     end
 
+    test "a caller-supplied runtime-only locator never reaches the spec opts",
+         %{tmp_dir: tmp} do
+      %{workspace: workspace} = workspace_fixture!(tmp)
+      bases = %{"m" => String.duplicate("a", 40)}
+      locators = [[workspace_bases: bases], [{"workspace_bases", bases}], [repo_path: tmp]]
+
+      # Both workspace shapes, both spellings of `:workspace_bases`, and the
+      # workspace's physical directory as a leaked `:repo_path`.
+      for shape <- [[], [repo_less: true]], locator <- locators do
+        opts =
+          base_opts(workspace.point, [task_id: "task-vct-workspace-locator"] ++ shape ++ locator)
+
+        assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
+        forwarded = Enum.map(spec.opts, &elem(&1, 0))
+
+        refute :workspace_bases in forwarded
+        refute "workspace_bases" in forwarded
+        refute :repo_path in forwarded
+
+        # The workspace FACTS are still forwarded — they are the spec's payload.
+        assert %{"point" => _} = Keyword.get(spec.opts, :workspace)
+      end
+    end
+
     test "a trailing-slash point spelling canonicalizes to the same writable shape",
          %{tmp_dir: tmp} do
       %{workspace: workspace, physical_dir: physical_dir} = workspace_fixture!(tmp)
