@@ -243,7 +243,7 @@ defmodule EvoDashWeb.HomeLive.SessionResolution do
 
       socket
       |> assign(workbench_draft: draft, workbench_draft_key: key)
-      |> Workspace.select_mounted(project)
+      |> Workspace.select_linked(project)
     end
   end
 
