@@ -357,6 +357,121 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     assert after_retry.refresh_seq == before_retry.refresh_seq
   end
 
+  # A VCT virtual-node task (`vct:///workspaces/<slug>`) owns no git repository
+  # and no branch, so its temporal (commit-history) view is meaningless: the
+  # scoped page shows the spatial agent tree only and never issues a commit-graph
+  # RPC. The fact assigns arrive with the SCOPED load (opts first, then the
+  # result's `vct` entry).
+  test "a virtual-node scoped task hides the temporal view and never fetches a commit graph",
+       %{
+         conn: conn,
+         tmp_dir: project
+       } do
+    point = "vct:///workspaces/agents-virtual-#{System.unique_integer([:positive])}"
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    task = seed_virtual_task!(project, point: point, root_commit: sha)
+    agent = seed_agent!(task, project)
+    install_choices([choice(task)])
+    install_commit_graph_probe()
+
+    {:ok, view, _html} = live(conn, task_agents_path(task))
+    settle_agents(view)
+    settle_choices(view)
+
+    scoped = assigns(view)
+    assert scoped.virtual_node_task == true
+    assert scoped.vct_point == point
+    assert scoped.vct_root_commit == sha
+    # A virtual-node task always shows the spatial agent tree.
+    assert scoped.left_view == :tree
+
+    notice = view |> element("#agents-virtual-node-notice") |> render()
+
+    assert notice =~
+             "This task runs on a VCT virtual node — it has no git history. " <>
+               "Its context changes are recorded in the VCT root commit."
+
+    assert notice =~ "VCT point: #{point}"
+    assert notice =~ "VCT root commit: #{sha}"
+    assert notice =~ String.slice(sha, 0, 7)
+
+    # The whole segmented switch is hidden (not merely disabled), so neither view
+    # can be requested from the rendered controls.
+    refute has_element?(view, "#left-view-tree")
+    refute has_element?(view, "#left-view-commits")
+    # No temporal surface renders at all.
+    assert has_element?(view, "#agents-tree-body-tree")
+    refute has_element?(view, "#agents-tree-body-commits")
+    refute has_element?(view, "#commit-graph")
+    assert has_element?(view, "#agents-legend-running")
+    refute has_element?(view, "#agents-legend-commit")
+    # The spatial tree is untouched by the virtual-node scope.
+    assert_agent_cards(view, [agent])
+    assert_task_filter(view, task, task_label(task))
+
+    # A forced switch event is refused: the injected commit-graph runner is never
+    # called. The refusal is SYNCHRONOUS (`left_view` stays `:tree`; no fetch is
+    # spawned, so `commit_graph_loading` stays false; no throttle tick is armed),
+    # and the 0-timeout refute adds the "already delivered" half. Together the
+    # three checks are exhaustive without a wall clock: no fetch in flight, no
+    # tick pending, no call recorded.
+    render_click(view, "switch_left_view", %{"view" => "commits"})
+
+    after_switch = assigns(view)
+    assert after_switch.left_view == :tree
+    assert after_switch.commit_graph_loading == false
+    assert after_switch.commit_graph_tick_scheduled == false
+    refute has_element?(view, "#agents-tree-body-commits")
+    refute has_element?(view, "#commit-graph")
+    refute_receive {:commit_graph_call, _, _, _, _, _}, 0
+  end
+
+  # The companion half of the contract: an ORDINARY scoped task keeps the
+  # temporal view (the virtual-node scope never leaks into it).
+  test "an ordinary scoped task keeps the temporal view and still renders the graph",
+       %{
+         conn: conn,
+         tmp_dir: project
+       } do
+    task = seed_task!(project)
+    agent = seed_agent!(task, project, nil, base_commit: "b1", current_commit: "c1")
+    install_choices([choice(task)])
+    install_commit_graph_probe()
+
+    {:ok, view, _html} = live(conn, task_agents_path(task))
+    settle_agents(view)
+    settle_choices(view)
+
+    scoped = assigns(view)
+    assert scoped.virtual_node_task == false
+    assert scoped.vct_point == nil
+    assert scoped.vct_root_commit == nil
+    assert scoped.left_view == :tree
+
+    refute has_element?(view, "#agents-virtual-node-notice")
+    assert has_element?(view, "#left-view-tree")
+    assert has_element?(view, "#left-view-commits")
+    assert_agent_cards(view, [agent])
+
+    view |> element("#left-view-commits") |> render_click()
+
+    assert assigns(view).left_view == :commits
+
+    assert_receive {:commit_graph_call, _node, ^task, repo_root, _live_tips, [limit: 100]},
+                   @async_wait_budget_ms
+
+    assert repo_root == project
+    assert has_element?(view, "#agents-tree-body-commits")
+    assert has_element?(view, "#commit-graph")
+    assert has_element?(view, "#agents-legend-commit")
+    refute has_element?(view, "#agents-tree-body-tree")
+    refute has_element?(view, "#agents-virtual-node-notice")
+
+    view |> element("#left-view-tree") |> render_click()
+    assert assigns(view).left_view == :tree
+    assert_agent_cards(view, [agent])
+  end
+
   defp choices_receipt(scope, seq, task) do
     {{:agents_task_choices_loaded, scope, seq},
      {:ok, {:ok, [%{id: task, label: task_label(task), status: :running}]}}}
@@ -426,6 +541,32 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     end)
 
     Application.put_env(:evo_dash, :agents_commit_graph_runner, fn _, _, _, _, _ ->
+      {:ok, %{commits: [], refs: %{}}}
+    end)
+  end
+
+  # Installs the same `:agents_commit_graph_runner` seam as a PROBE: every call is
+  # recorded to the test process as the 6-tuple
+  # {:commit_graph_call, node, task_id, repo_root, live_tips, opts} and answers an
+  # empty (but successful) graph. App-env, like `stub_commit_graph/0`, because the
+  # SPAWNED fetch child resolves the seam inside the task.
+  defp install_commit_graph_probe do
+    previous = Application.fetch_env(:evo_dash, :agents_commit_graph_runner)
+    test_pid = self()
+
+    on_exit(fn ->
+      case previous do
+        {:ok, runner} -> Application.put_env(:evo_dash, :agents_commit_graph_runner, runner)
+        :error -> Application.delete_env(:evo_dash, :agents_commit_graph_runner)
+      end
+    end)
+
+    Application.put_env(:evo_dash, :agents_commit_graph_runner, fn node,
+                                                                   task_id,
+                                                                   repo_root,
+                                                                   live_tips,
+                                                                   opts ->
+      send(test_pid, {:commit_graph_call, node, task_id, repo_root, live_tips, opts})
       {:ok, %{commits: [], refs: %{}}}
     end)
   end
@@ -506,11 +647,49 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     task
   end
 
+  # A REAL persisted VCT virtual-node task: `virtual_node: true` + `:vct_point`
+  # in the opts, the canonical `vct` entry in the result. The physical directory
+  # is the fixture project, exactly like a workspace task's dispatch dir.
+  defp seed_virtual_task!(project, point: point, root_commit: root_commit) do
+    task = "agents-vnode-task-#{System.unique_integer([:positive])}"
+
+    assert :ok =
+             Store.put_task(%TaskInfo{
+               id: task,
+               type: :evolve,
+               status: :running,
+               started_at: DateTime.utc_now(),
+               opts: [
+                 path: project,
+                 objective: objective(task),
+                 virtual_node: true,
+                 vct_point: point
+               ],
+               commit_sha: nil,
+               branch_name: nil,
+               result:
+                 {:ok,
+                  %{
+                    "commit_sha" => nil,
+                    "branch_name" => nil,
+                    "repos" => %{},
+                    "vct" => %{"point" => point, "commit_sha" => root_commit}
+                  }}
+             })
+
+    on_exit(fn -> Store.delete_task(task) end)
+    task
+  end
+
   # Populate just the read models consumed by RemoteAPI.list_agents/0; no
   # scheduler workflow, real LLM, or agent session can start from these rows.
-  defp seed_agent!(task, project, parent \\ nil) do
+  # Optional `:base_commit` / `:current_commit` make the row eligible for the
+  # temporal view's commit-graph grouping (both must be binaries there).
+  defp seed_agent!(task, project, parent \\ nil, commits \\ []) do
     id = System.unique_integer([:positive]) + 10_000_000
     context = %ContextNode{path: "./", repo: project}
+    base_commit = Keyword.get(commits, :base_commit)
+    current_commit = Keyword.get(commits, :current_commit)
 
     meta = %SchedMeta{
       id: id,
@@ -520,7 +699,11 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
       status: :running,
       spec: %AgentSpec{
         context_node: context,
-        phylo_node: %PhyloGraphNode{},
+        phylo_node: %PhyloGraphNode{
+          repo: project,
+          base_commit: base_commit,
+          current_commit: current_commit
+        },
         agent_module: EvoGit.Agents.Manager,
         objective: "Fixture agent for #{task}"
       }
@@ -531,7 +714,8 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
       repo_root: project,
       llm_model: "test-model",
       max_retries: 1,
-      max_depth: 1
+      max_depth: 1,
+      current_commit: current_commit
     }
 
     on_exit(fn ->
