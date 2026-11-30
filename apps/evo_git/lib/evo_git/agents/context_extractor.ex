@@ -112,20 +112,6 @@ defmodule EvoGit.Agents.ContextExtractor do
       - Good: "Analyze `src/db/`. `search_history` shows a PostgreSQL→SQLite migration at abc1234 — use that to understand the current schema design."
       - Avoid: "Analyze `src/auth/` and establish its CONTEXT.md." (forces the subagent to re-discover everything)
 
-      ### Foreign Repository Delegation
-      """ <>
-      "When your routing table or objective references " <>
-      PromptFragments.foreign_repo_absolute_path_clause() <>
-      " you can spawn subagents in that repo by passing the absolute path as the `path` parameter.\n" <>
-      PromptFragments.writable_foreign_repo_clause() <>
-      "\n" <>
-      ~S"""
-      As a read-only extractor you cannot make writable foreign-repo spawns anyway; if extraction needs changes to a writable foreign repo, report the need up to your parent agent.
-      """ <>
-      PromptFragments.foreign_repo_spawn_right_level() <>
-      " (from the objective or previous investigation), spawn subagents directly at the relevant subdirectory — only start at the root with NO prior knowledge of the layout. Only gather foreign-repo structure relevant to YOUR node's scope; never analyze the entire foreign repo — child extractors handle their own areas. If you don't know where to look, start at the root with a focused objective.\n" <>
-      ~S"""
-
       ### Convergence
 
       Evaluate context changes on functional API-surface modifications only, not subjective phrasing. Do not exceed 3 passes per node — the cap prevents infinite loops.

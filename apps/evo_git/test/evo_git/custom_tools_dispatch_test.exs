@@ -87,29 +87,6 @@ defmodule EvoGit.CustomToolsDispatchTest do
     {module, path}
   end
 
-  # Agent operating inside a READ-ONLY foreign repo: the process-dict keys that
-  # `maybe_block_read_only_foreign_repo/5` reads are set so the id matches the
-  # foreign repo entry and the repo_path lives under the foreign root.
-  defp with_read_only_foreign_repo(tmp_dir, fun) do
-    foreign_root = Path.join(tmp_dir, "foreign")
-    repo_path = Path.join([foreign_root, ".genesis", "workers", "worker_T1_A1"])
-
-    Process.put(:foreign_repos, [
-      %EvoGit.Core.ForeignRepo{id: "orig", root: foreign_root, writable: false}
-    ])
-
-    Process.put(:evogit_repo_id, "orig")
-    Process.put(:repo_path, repo_path)
-
-    on_exit(fn ->
-      Process.delete(:foreign_repos)
-      Process.delete(:evogit_repo_id)
-      Process.delete(:repo_path)
-    end)
-
-    fun.(repo_path)
-  end
-
   # ---------------------------------------------------------------------------
   # Dispatch / gating through EvoGit.Agent.Tools.execute/5
   # ---------------------------------------------------------------------------
@@ -140,18 +117,6 @@ defmodule EvoGit.CustomToolsDispatchTest do
       assert result =~ "tool is disabled"
     end
 
-    test "a custom WRITE tool is blocked inside a read-only foreign repo", %{
-      tmp_dir: tmp_dir,
-      write_tool: tool
-    } do
-      with_read_only_foreign_repo(tmp_dir, fn repo_path ->
-        result = Tools.execute(tool, %{}, repo_path)
-
-        assert result =~ "read-only foreign repository"
-        assert result =~ tool
-      end)
-    end
-
     test "a read-only custom tool is NOT blocked for a repo-less agent", %{
       tmp_dir: tmp_dir,
       read_tool: tool
@@ -163,18 +128,6 @@ defmodule EvoGit.CustomToolsDispatchTest do
 
       assert result =~ "custom-tool-ran"
       refute result =~ "read-only access to the system"
-    end
-
-    test "a read-only custom tool is NOT blocked inside a read-only foreign repo", %{
-      tmp_dir: tmp_dir,
-      read_tool: tool
-    } do
-      with_read_only_foreign_repo(tmp_dir, fn repo_path ->
-        result = Tools.execute(tool, %{}, repo_path)
-
-        assert result =~ "custom-tool-ran"
-        refute result =~ "read-only foreign repository"
-      end)
     end
   end
 

@@ -9,7 +9,7 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
   use EvoGit.TaskRegistryCase, async: true
 
   alias EvoGit.Agent.Tools.ElixirEval.{Ancestry, Authorization}
-  alias EvoGit.Core.{ForeignRepo, PhyloGraphNode}
+  alias EvoGit.Core.PhyloGraphNode
   alias EvoGit.Store
   alias EvoGit.TestSupport.ElixirEvalFixture, as: Fixture
 
@@ -347,19 +347,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
       end
     end
 
-    test "foreign repositories are refused in both spec and options", %{fixture: fixture} do
-      foreign = %ForeignRepo{id: "foreign", root: "[foreign]", description: "Test foreign repo"}
-      Fixture.update_meta(fixture, &%{&1 | spec: %{&1.spec | foreign_repos: [foreign]}})
-      assert authorize(fixture) == @denied
-
-      Fixture.update_meta(fixture, fn meta ->
-        opts = Keyword.put(fixture.spec.opts, :foreign_repos, [foreign])
-        %{meta | spec: %{fixture.spec | opts: opts}}
-      end)
-
-      assert authorize(fixture) == @denied
-    end
-
     test "a phylogenetic worktree node disqualifies an otherwise reflective spec", %{
       fixture: fixture
     } do
@@ -398,12 +385,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
       Fixture.set_cancel(fixture, nil)
       refute Fixture.cancel_requested?(fixture)
       assert {:ok, _} = authorize(fixture)
-    end
-
-    test "state foreign repositories cannot be hidden by a clean spec", %{fixture: fixture} do
-      foreign = %ForeignRepo{id: "foreign", root: "[foreign]", description: "Test foreign repo"}
-      Fixture.update_state(fixture, &%{&1 | foreign_repos: [foreign]})
-      assert authorize(fixture) == @denied
     end
 
     test "missing live state fails closed", %{fixture: fixture} do
@@ -492,7 +473,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
           {"non-assistant module", :agent_module},
           {"foreign repository id", :repo_id},
           {"phylogenetic worktree node", :phylo_node},
-          {"spec foreign repositories", :spec_foreign_repos},
           {"missing repo-less flag", :repo_less_missing},
           {"false repo-less flag", :repo_less_false},
           {"missing interactive session mode", :session_mode_missing},
@@ -500,7 +480,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
           {"custom agent id", :custom_agent_id},
           {"custom root selection", :agent},
           {"task id in the opts", :opts_task_id},
-          {"state foreign repositories", :state_foreign_repos},
           {"state parent agent", :state_parent_id},
           {"graceful cancel requested", :cancel}
         ] do
@@ -831,12 +810,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
     Fixture.update_meta(fixture, &%{&1 | spec: %{&1.spec | phylo_node: phylo}})
   end
 
-  defp mutate(fixture, :spec_foreign_repos) do
-    Fixture.update_meta(
-      fixture,
-      &%{&1 | spec: %{&1.spec | foreign_repos: [foreign_repo()]}}
-    )
-  end
 
   defp mutate(fixture, :repo_less_missing),
     do: update_opts(fixture, &Keyword.delete(&1, :repo_less))
@@ -859,8 +832,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
   defp mutate(fixture, :opts_task_id),
     do: update_opts(fixture, &Keyword.put(&1, :task_id, "smuggled_task"))
 
-  defp mutate(fixture, :state_foreign_repos),
-    do: Fixture.update_state(fixture, &%{&1 | foreign_repos: [foreign_repo()]})
 
   defp mutate(fixture, :state_parent_id),
     do: Fixture.update_state(fixture, &%{&1 | parent_id: 123})
@@ -880,8 +851,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
     end)
   end
 
-  defp foreign_repo,
-    do: %ForeignRepo{id: "foreign", root: "[foreign]", description: "Test foreign repo"}
 
   defp identity_keys do
     [:evogit_agent_id, :evogit_task_id, :evogit_agent_pid, :evogit_task_registry_server]

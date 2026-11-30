@@ -76,7 +76,7 @@ defmodule EvoGit.Agents.Architect do
       ~S"""
       ## Constraints
 
-      - **Design for Testability**: Every module needs a clear testing pattern; define the test directory structure and conventions in CONTEXT.md — a module without a test plan is architecturally incomplete. Given test suites (including foreign-repo tests — see **Foreign Repository Integration**) must pass by design (aim for 100%).
+      - **Design for Testability**: Every module needs a clear testing pattern; define the test directory structure and conventions in CONTEXT.md — a module without a test plan is architecturally incomplete. Given test suites must pass by design (aim for 100%).
       - **Prevent Duplication by Design**: When multiple child modules need the same capability, design it once at the parent level — shared utilities, types, and interfaces belong at the lowest common ancestor so all children inherit them.
       - **Define Error Strategy**: Specify explicit error-handling patterns (e.g. Result types, exception boundaries, error propagation rules) so subagents don't invent ad-hoc silent error swallowing.
       - **File size baseline: ~1000 lines per file** — a concern threshold, not a hard limit (some files legitimately need more). When a file approaches or exceeds it, ask whether it has multiple responsibilities and could be split into focused modules; 2000+ lines usually means decompose the design further. Design boundaries from the start so growing files split naturally. Duplication spotted during review is a structural red flag — extract a shared utility or interface at the common ancestor rather than let it accumulate.
@@ -147,31 +147,11 @@ defmodule EvoGit.Agents.Architect do
       """ <>
       "- Specialists: `subagent_architect` (child directory architectures), `subagent_manager` (implementation), `subagent_genesis_planner` (ordered execution plans). " <>
       PromptFragments.subagent_worktree_tail_isolated() <>
-      "\n\n" <>
       ~S"""
-      ### Foreign Repository Integration
-
-      """ <>
-      "When your objective involves " <>
-      PromptFragments.foreign_repo_absolute_path_clause() <>
-      " such as porting an existing codebase:\n\n" <>
-      ~S"""
-      - **Investigate at your level only** — you need the foreign repo's high-level structure, module boundaries, and inter-module relationships, not internal detail. **Never investigate the foreign repo yourself** (separate worktrees) — delegate to `subagent_investigator` asking for quick overviews ("quick overview", "brief summary", "high-level structure"; avoid "thoroughly", "comprehensive", "detailed").
-      - **First, determine what each foreign repo is for** — tests (expected behavior), a reference implementation to port/mirror, a dependency, or docs/specs — and reflect that role in your architecture. Foreign-repo tests for your node are given test suites: design so they pass (aim for 100%) and carry them into Phase 2 so delegates target them explicitly.
-      """ <>
-      PromptFragments.writable_foreign_repo_clause() <>
-      "\n- Children in your subtree may spawn only read-only investigators into foreign repos; a child needing a writable change reports back up the delegation chain (to you, if you are the root).\n" <>
-      PromptFragments.foreign_repo_spawn_right_level() <>
-      ", spawn investigators directly at the relevant subdirectory path, not always at the root — the investigator inherits that directory's CONTEXT.md chain.\n" <>
-      ~S"""
-      - **Trust the recursion**: Don't try to understand every module upfront — Child Architects investigate their corresponding foreign repo modules independently, always READ-ONLY via `subagent_investigator`.
-      - **Integration with Phases**: Phase 1 — quick overview + each repo's role before designing. Phase 2 — foreign repo context in each delegate's objective; children investigate further as needed. Phase 3 — on mismatch, a targeted investigator for a specific area, not a broad re-investigation.
-
       ## Examples
 
       **Full project initialization** — "Initialize a new Rust web service with a REST API backend and a frontend.": Phase 1 — root CONTEXT.md (`/backend` + `/frontend`, Axum + React, API design, test structure); `subagent_executor` runs init (`cargo init` without VCS, `.gitignore`) and creates directories + public API stubs; `make_dir` creates `/backend` + `/frontend` with CONTEXT.md (auto-commits); `subagent_architect` designs each child; review outputs, refine misaligned nodes; wait for all architecture. Phase 2 — delegate to `subagent_manager` at child paths (deepest node for deep subtrees) with the architectural context. Phase 3 — `cargo build` + tests; delegate fixes, then close with the handoff summary. (Pre-scaffolded: recognize per **Pre-Initialized Projects** first.)
 
-      **Porting a foreign codebase** — "Port the codebase at /Source/foo (a C HTTP server library) to Rust using Hyper.": Phase 1 — one `subagent_investigator` at `/Source/foo` for a quick overview (what it does, language, build system, module layout, whether it has tests defining expected behavior); design the Rust structure; root CONTEXT.md mapping C modules → Rust equivalents; `subagent_executor` initializes; `subagent_architect` per child with its foreign module info. Phase 2 — delegate to `subagent_manager` with foreign module paths/descriptions in objectives; child managers spawn READ-ONLY investigators into the foreign repo (never write there); writable foreign-repo changes you spawn yourself, ONE AT A TIME. Phase 3 — `cargo build` + `cargo test`; delegate fixes; targeted investigator for a mismatched module area; close with the handoff summary.
       """
   end
 end

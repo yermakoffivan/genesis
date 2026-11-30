@@ -15,8 +15,7 @@ defmodule EvoGit.ToolRuntimeTest do
       result plus a `:killed` tracking record;
     * CONTEXT PROPAGATION into the spawned tool tasks — tmpdir, owner identity
       (`:evogit_agent_id` / `:evogit_task_id` / `:evogit_agent_pid`), repo paths
-      and the ROLE-GUARD inputs (`:repo_less` / `:foreign_repos` /
-      `:evogit_repo_id`) — the gap this runtime closed, because a spawned task
+      and the ROLE-GUARD inputs (`:repo_less` / `:evogit_repo_id`) — the gap this runtime closed, because a spawned task
       has an EMPTY process dictionary;
     * `EvoGit.ProcessManager` TRACKING — one `:tool_call` execution per call,
       `command` set only for the platform shell call, the PER-CALL backend
@@ -384,7 +383,6 @@ defmodule EvoGit.ToolRuntimeTest do
         taskdir: taskdir,
         role: %{
           repo_less: true,
-          foreign_repos: [%{"id" => "lib", "path" => "/nonexistent/genesis-tool-runtime/lib"}],
           repo_id: "lib"
         }
       )
@@ -396,7 +394,6 @@ defmodule EvoGit.ToolRuntimeTest do
              )
 
     assert output =~ "repo_less=true"
-    assert output =~ "foreign_ids=lib"
     assert output =~ ~s(repo_id="lib")
     assert output =~ "agent_id=#{agent_id}"
     assert output =~ ~s(task_id="#{task_id}")
@@ -420,8 +417,6 @@ defmodule EvoGit.ToolRuntimeTest do
              )
 
     assert output =~ "repo_less=false"
-    assert output =~ "foreign_ids="
-    refute output =~ "foreign_ids=lib"
     assert output =~ "repo_id=nil"
     # A normal request installs NO workspace fact at all, so its tool task's
     # process dictionary stays byte-identical.
@@ -708,14 +703,8 @@ defmodule EvoGit.ToolRuntimeTest do
   # (a spawned task starts with an empty process dictionary).
   defp echo_context_tool do
     fn _args, _repo_path, _repo_root, _node_path ->
-      foreign_ids =
-        :foreign_repos
-        |> Process.get([])
-        |> Enum.map_join(",", fn repo -> to_string(repo["id"] || repo[:id]) end)
-
       [
         "repo_less=#{inspect(Process.get(:repo_less))}",
-        "foreign_ids=#{foreign_ids}",
         "repo_id=#{inspect(Process.get(:evogit_repo_id))}",
         "agent_id=#{inspect(Process.get(:evogit_agent_id))}",
         "task_id=#{inspect(Process.get(:evogit_task_id))}",

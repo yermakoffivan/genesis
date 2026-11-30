@@ -411,12 +411,11 @@ defmodule EvoGit.ToolRuntime.Executor do
     Process.put(:genesis_repo_root, request.repo_root)
 
     # The ROLE-GUARD inputs `EvoGit.Agent.Tools.execute/5` consults
-    # (`maybe_block_repo_less/5`, `maybe_block_read_only_foreign_repo/5`).
+    # (`maybe_block_repo_less/5`).
     # Re-installed here because a spawned task has an EMPTY process dictionary —
-    # without them a repo-less or read-only-foreign-repo agent would silently
-    # bypass its write guards inside the task.
+    # without them a repo-less agent would silently bypass its write guard
+    # inside the task.
     Process.put(:repo_less, request.role.repo_less)
-    Process.put(:foreign_repos, request.role.foreign_repos)
     Process.put(:evogit_repo_id, request.role.repo_id)
 
     # The canonical VCT point is installed only when the role carries one, so a

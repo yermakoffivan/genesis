@@ -2,10 +2,9 @@ defmodule EvoGit.Agent.ContextBuilder do
   @moduledoc """
   Dynamic context building helpers extracted from `EvoGit.Agent.__using__/1`.
 
-  Builds the context tree, workspace and linked-projects sections for the first
-  user prompt, provides XML-like block wrappers for the context/objective
-  framing, and handles syncing agent state (context, usage, turn, tokens) to
-  ETS.
+  Builds the context tree and workspace sections for the first user prompt,
+  provides XML-like block wrappers for the context/objective framing, and
+  handles syncing agent state (context, usage, turn, tokens) to ETS.
   Also provides turn-tagging and creation-time timestamp stamping utilities
   for messages in the chat context (timestamps are Unix seconds).
 
@@ -14,24 +13,13 @@ defmodule EvoGit.Agent.ContextBuilder do
   A WORKSPACE run (the `%EvoGit.Agent.State{}` carries a non-empty
   `:workspace` map, `:workspace_view` and `:member_worktrees`) renders ONE
   `# Workspace` section
-  (`build_workspace_section/1`) in the SAME slot as the linked-projects
-  section, and it REPLACES it: the workspace display name, its VCT point, its
-  physical path, the ordered member table (`id`, role, repo path, cwd-relative
-  path), the per-member git rule, the role authority statement and the
-  delegation clause (wording lives in
-  `EvoGit.Agents.PromptFragments.workspace_clause/0` and
-  `workspace_spawn_clause/0`). `:linked_roots`/`:foreign_repos` render exactly as
-  before for every non-workspace run.
-
-  ## `foreign_repos` is a LEGACY input adapter
-
-  `# Linked Projects` (`build_linked_projects_section/1`) is ONE neutral table,
-  fed by the funnel `EvoGit.Core.LinkedRoot.for_task/2`: `foreign_repos` is from
-  here on a legacy task/config input that contributes roots to the same
-  representation as a workspace's members, so a prompt, a read grant and a
-  read-only rule are written once and its eventual removal is a deletion
-  (`docs/vct-links.md` §8). An empty merged list renders `""`, keeping
-  single-repo and repo-less tasks token-neutral.
+  (`build_workspace_section/1`) in the SAME slot as the retired linked-projects
+  table: the workspace display name, its VCT point, its physical path, the
+  ordered member table (`id`, role, repo path, cwd-relative path), the
+  per-member git rule, the role authority statement and the delegation clause
+  (wording lives in `EvoGit.Agents.PromptFragments.workspace_clause/0` and
+  `workspace_spawn_clause/0`). A non-workspace run renders no extra-root
+  section at all.
 
   ## The runtime-context snapshot carries a CLOCK
 
@@ -58,9 +46,6 @@ defmodule EvoGit.Agent.ContextBuilder do
   alias EvoGit.Agent.BackgroundJobNotice
   alias EvoGit.Agent.WorkspacePrompt
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
-  alias EvoGit.Core.LinkedRoot
-  alias EvoGit.Platform
   alias EvoGit.VCT
   alias EvoGit.VCT.Link
 
@@ -140,163 +125,6 @@ defmodule EvoGit.Agent.ContextBuilder do
   def build_workspace_section(%{} = state), do: WorkspacePrompt.section(state)
 
   @doc """
-  Builds the `# Linked Projects` markdown section of the first user prompt.
-
-  ONE neutral table for every EXTRA root this agent may read, whatever its
-  origin: `:foreign_repos` is funnelled by `EvoGit.Core.LinkedRoot.for_task/2`
-  (its legacy input adapter) and `:linked_roots` — a task's resolved workspace
-  members / linked projects, supplied by the execution cluster — is appended, the two
-  deduped by physical root path (first wins, so a project reached through both
-  inputs is granted once).
-
-  Columns: point/id, root (the physical path; a WRITABLE foreign repo also
-  exposes its persistent worktree path), description, and the access marker
-  (`writable` only for a foreign repo marked `writable: true` — a workspace
-  member is read-only by construction).
-
-  Input: a plain map with `:foreign_repos` and the optional `:linked_roots`.
-  Returns `""` when the merged list is empty (single-repo and repo-less tasks
-  stay token-neutral), mirroring `build_authority_section/1`'s convention.
-  """
-  @spec build_linked_projects_section(map()) :: String.t()
-  def build_linked_projects_section(%{} = state) do
-    {funnel_roots, _missing} =
-      LinkedRoot.for_task(Map.get(state, :foreign_repos) || [], [])
-
-    roots = merge_linked_roots(funnel_roots, Map.get(state, :linked_roots) || [])
-
-    case roots do
-      [] ->
-        ""
-
-      [first | _] ->
-        rows = Enum.map(roots, &linked_row/1) |> Enum.join("\n")
-
-        notes =
-          [
-            "Use absolute paths (e.g. `#{first.root}`) when reading or delegating inside a linked project.",
-            "Every entry without the `writable` marker is read-only: read anywhere inside it, never write through it.",
-            writable_note(roots)
-          ]
-          |> Enum.reject(&blank?/1)
-          |> Enum.join(" ")
-
-        "# Linked Projects\n\n" <>
-          "| Point | Root | Description | Access |\n" <>
-          "|------|------|-------------|--------|\n" <> rows <> "\n\n" <> notes
-    end
-  end
-
-  defp linked_row(linked) do
-    "| #{point_cell(linked)} | #{root_cell(linked)} | " <>
-      "#{description_cell(linked)} | #{access_cell(linked)} |"
-  end
-
-  # The point is the location name; the id stays visible because a foreign
-  # repo's id is what the task result's `repos` map is keyed by.
-  defp point_cell(linked) do
-    id = linked_cell_id(linked)
-
-    case Map.get(linked, :point) do
-      point when is_binary(point) ->
-        if blank?(point), do: ":#{id}", else: "`#{point}` (:#{id})"
-
-      _unlinked ->
-        ":#{id}"
-    end
-  end
-
-  # A WRITABLE foreign repo additionally exposes its persistent worktree path
-  # (a read-only checkout of the latest committed state);
-  # `ForeignRepo.worktree_path/1` is the ONE place that convention lives.
-  defp root_cell(%{writable: true, kind: :foreign_repo, id: id, root: root}) do
-    worktree = ForeignRepo.worktree_path(%ForeignRepo{id: id, root: root})
-    "#{root} (worktree: #{worktree})"
-  end
-
-  defp root_cell(%{root: root}), do: root
-
-  defp linked_cell_id(linked) do
-    case Map.get(linked, :id) do
-      id when is_binary(id) -> if blank?(id), do: "linked-root", else: id
-      _absent -> "linked-root"
-    end
-  end
-
-  defp description_cell(linked) do
-    case Map.get(linked, :description) do
-      description when is_binary(description) ->
-        if blank?(description), do: "(no description)", else: description
-
-      _absent ->
-        "(no description)"
-    end
-  end
-
-  defp access_cell(%{writable: true}), do: "writable"
-  defp access_cell(_linked), do: "read-only"
-
-  defp writable_note(roots) do
-    if Enum.any?(roots, &(Map.get(&1, :writable) == true)) do
-      "A `writable` entry is where delegated write work happens; its worktree is a read-only checkout of the latest committed state."
-    else
-      ""
-    end
-  end
-
-  # Funnel roots first (their order is the caller's), then the workspace
-  # members, deduped by normalized absolute path so the same project reached
-  # through both inputs renders once.
-  defp merge_linked_roots(funnel_roots, extra_roots) when is_list(extra_roots) do
-    (funnel_roots ++ extra_roots)
-    |> Enum.filter(&match?(%{root: root} when is_binary(root), &1))
-    |> Enum.uniq_by(fn %{root: root} -> root_key(root) end)
-  end
-
-  defp merge_linked_roots(funnel_roots, _extra_roots), do: merge_linked_roots(funnel_roots, [])
-
-  defp root_key(root) do
-    root
-    |> Platform.safe_expand()
-    |> Platform.normalize_separators()
-    |> Platform.trim_trailing_separators()
-  end
-
-  @doc """
-  Builds the delegation-authority markdown section for the first user prompt.
-
-  Authoritatively tells THIS agent whether it is the ROOT agent of the task
-  (`parent_id` nil == depth 0) or a NESTED agent, and which foreign-repo spawn
-  authority that role carries. Pinned wording — do not paraphrase.
-
-  Input: a plain map `%{parent_id: integer | nil, repo_less: boolean,
-  foreign_repos: [ForeignRepo.t()]}` — pure function, never reads the process
-  dictionary. Returns `""` when the agent is repo-less (the chat persona must
-  not read a task-role statement) or when the task has no non-primary foreign
-  repos (single-repo tasks stay token-neutral), mirroring
-  `build_linked_projects_section/1`'s empty-string convention so the runner's
-  existing blank-filter drops the section.
-  """
-  def build_authority_section(%{repo_less: true}), do: ""
-
-  def build_authority_section(%{parent_id: parent_id, foreign_repos: foreign_repos}) do
-    repos =
-      foreign_repos
-      |> Enum.reject(&ForeignRepo.primary?(&1.id))
-
-    cond do
-      repos == [] ->
-        ""
-
-      is_nil(parent_id) ->
-        "- **Delegation authority**: You are the **ROOT agent** of this task (depth 0 — you were not spawned by a parent). You MAY spawn write-capable (`:read_write`) subagents into writable foreign repos, one at a time (serialized: spawn one, wait for it to complete, then spawn the next — never parallel writable foreign-repo subagents). Read-only foreign-repo spawns (subagent_investigator / subagent_task_scheduler / subagent_context_extractor) are unrestricted for any agent at any depth."
-
-      true ->
-        "- **Delegation authority**: You are a **NESTED agent** (spawned by a parent agent — you are NOT the root agent of this task). You may spawn read-only agents (subagent_investigator / subagent_task_scheduler / subagent_context_extractor) into foreign repos freely, but you may NOT spawn write-capable (`:read_write`) subagents into a foreign repo. If the task needs writable changes in a foreign repo, report the need back up to your parent agent (the higher level in the delegation chain), which will handle it."
-    end
-  end
-
-  @doc """
   Builds the quality-level guidance markdown section for the first user prompt.
 
   Returns the ROOT agent's `:quality_level` guidance block (FAST speed block /
@@ -345,8 +173,8 @@ defmodule EvoGit.Agent.ContextBuilder do
 
   Pure and TOTAL: never raises (an unusable `TZ` value or a missing time-zone
   database falls back to the naive local wall clock), never reads the process
-  dictionary. Mirrors `build_authority_section/1`'s "plain map, robust to
-  missing keys" convention; the rendered line is never blank.
+  dictionary. Mirrors `build_quality_guidance_section/1`'s "plain map, robust
+  to missing keys" convention; the rendered line is never blank.
   """
   @spec build_clock_section(map()) :: String.t()
   def build_clock_section(%{} = state) do
@@ -436,7 +264,7 @@ defmodule EvoGit.Agent.ContextBuilder do
   `EvoGit.Runtime.Helpers.load_repo_notes/2` at root spec build) or `nil` when
   the repo has no gitlink/submodule entries (or detection failed). Returns the
   text as-is (trimmed), or `""` when nil/blank — mirroring
-  `build_linked_projects_section/1`'s "empty string when absent" convention so
+  `build_quality_guidance_section/1`'s "empty string when absent" convention so
   the runner's existing blank-filter drops it and no noise reaches prompts for
   repos without submodules.
   """
@@ -453,15 +281,14 @@ defmodule EvoGit.Agent.ContextBuilder do
   (`refresh_first_user_message/2`), so the two can never drift.
 
   Input: a plain map with keys `:node_path, :repo_path, :parent_id,
-  :repo_less, :foreign_repos, :repo_notes, :quality_level` plus the optional
+  :repo_less, :repo_notes, :quality_level` plus the optional
   clock seam `:now` (a `%DateTime{}`/`%NaiveDateTime{}` pins the rendered
   `Current local time:` line; `nil`/absent means the real local clock, now —
   see `build_clock_section/1`), the optional `:background_jobs` list (the
   agent's live/finished background shell jobs, rendered by
   `EvoGit.Agent.BackgroundJobNotice.section/1`; absent/`nil`/`[]` renders
   nothing, so the block stays byte-identical for an agent with no jobs), the
-  optional VCT location facts `:vct_point`, `:linked_roots`, `:linked_missing`
-  (see `build_linked_projects_section/1`), and the optional WORKSPACE facts
+  optional VCT location fact `:vct_point`, and the optional WORKSPACE facts
   `:workspace`, `:workspace_view`, `:member_worktrees` (see
   `build_workspace_section/1`). A `%EvoGit.Agent.State{}` satisfies this.
   Purely reads the CONTEXT.md chain from disk via `build_dynamic_context/1` —
@@ -470,21 +297,20 @@ defmodule EvoGit.Agent.ContextBuilder do
   `context_block/1`.
 
   Section order is pinned (environment band LAST, so the stable sections form a
-  cacheable prefix): `context tree`, `workspace` OR `linked projects`, delegation
-  authority, repo notes, quality guidance, background jobs, then the CLOCK line.
-  A workspace run renders the ONE `# Workspace` section in the linked-projects
-  slot and omits the linked-projects table.
+  cacheable prefix): `context tree`, `workspace`, repo notes, quality guidance,
+  background jobs, then the CLOCK line. Only a workspace run renders an
+  extra-root section (the ONE `# Workspace` section); every other run renders
+  none.
 
   Returns `""` when the joined body is blank (matching `context_block/1`'s
   convention), so the caller's blank-filter drops it.
 
   Robust to missing keys (`Map.get/3`), mirroring
-  `build_authority_section/1`/`build_quality_guidance_section/1`.
+  `build_quality_guidance_section/1`.
   """
   @spec build_context_block(map()) :: String.t()
   def build_context_block(%{} = state) do
     repo_less = Map.get(state, :repo_less) == true
-    foreign_repos = Map.get(state, :foreign_repos) || []
     parent_id = Map.get(state, :parent_id)
     workspace = Map.get(state, :workspace)
 
@@ -503,26 +329,12 @@ defmodule EvoGit.Agent.ContextBuilder do
         })
       end
 
-    # A workspace run renders ONE `# Workspace` section in the SAME slot as the
-    # linked-projects table and REPLACES it.
-    workspace_section = build_workspace_section(state)
-
-    linked_section =
-      case workspace_section do
-        "" -> build_linked_projects_section(state)
-        _workspace -> ""
-      end
-
+    # The ONE extra-root section: a workspace run renders `# Workspace` here;
+    # every other run renders none (the retired linked-projects table is gone).
     body =
       [
         context_tree,
-        workspace_section,
-        build_authority_section(%{
-          parent_id: parent_id,
-          repo_less: repo_less,
-          foreign_repos: foreign_repos
-        }),
-        linked_section,
+        build_workspace_section(state),
         build_repo_notes_section(Map.get(state, :repo_notes)),
         build_quality_guidance_section(%{
           parent_id: parent_id,
@@ -645,8 +457,8 @@ defmodule EvoGit.Agent.ContextBuilder do
 
   `msg` is the EXISTING first user message (as it sits in the conversation);
   `state` is a plain map (a `%EvoGit.Agent.State{}`) carrying
-  `:node_path, :repo_path, :parent_id, :repo_less, :foreign_repos,
-  :repo_notes, :quality_level` PLUS:
+  `:node_path, :repo_path, :parent_id, :repo_less, :repo_notes,
+  :quality_level` PLUS:
 
     * `:objective` — the RAW objective string (re-rendered through the SAME
       `objective_block/1`, so the `<objective>` block stays byte-identical);

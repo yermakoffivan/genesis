@@ -337,7 +337,6 @@ defmodule EvoGit.Agent.ContextCompressionTest do
             repo_path: nil,
             parent_id: nil,
             repo_less: false,
-            foreign_repos: [],
             repo_notes: nil,
             quality_level: nil,
             objective: "Do the thing.",

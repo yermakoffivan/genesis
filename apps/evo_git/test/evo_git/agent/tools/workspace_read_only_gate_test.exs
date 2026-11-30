@@ -53,8 +53,7 @@ defmodule EvoGit.Agent.Tools.WorkspaceReadOnlyGateTest do
     :workspace_point,
     :repo_path,
     :repo_root,
-    :evogit_repo_id,
-    :foreign_repos
+    :evogit_repo_id
   ]
 
   setup %{tmp_dir: tmp_dir} do
@@ -91,7 +90,6 @@ defmodule EvoGit.Agent.Tools.WorkspaceReadOnlyGateTest do
     Process.put(:repo_path, ws_dir)
     Process.put(:repo_root, ws_dir)
     Process.put(:evogit_repo_id, "primary")
-    Process.put(:foreign_repos, [])
     # Deliberately NO :member_worktrees — this agent owns none.
 
     on_exit(fn -> Enum.each(@pd_keys, &Process.delete/1) end)
