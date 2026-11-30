@@ -18,6 +18,7 @@ The app-wide Async-Safety Policy, the module census, the mount funnels, the glob
 - `./theme_color_test.exs` → the ONLY file asserting colour VALUES (exact OKLCH strings per mode)
 - `./model_label_test.exs` → the shared `EvoDashWeb.ModelLabel` task/agent model-line derivation
 - `./draft_scope_test.exs` → the shared `EvoDashWeb.DraftScope` draft-scope identity (VCT point beats path, verbatim tokens, `path/1` never returns a `vct:` value, the `dashboard_state` key shape)
+- `./draft_scope_test.exs` is the ONLY project/workspace/repo-identity surface at this node level; `helpers_test.exs`, `model_label_test.exs`, `content_text_test.exs` and `helpers_blob_preview_test.exs` carry no project, workspace or `foreign_repos` vocabulary (their only project mention is a comment in `helpers_test.exs:86` about `agent_status_label/1`).
 - `./content_text_test.exs` → content-text helpers
 
 ## API Surface — interactive-session coverage map
