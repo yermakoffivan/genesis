@@ -89,7 +89,7 @@ defmodule EvoDashWeb.HomeLive do
       connection_statuses={@connection_statuses}
       workbench_project={@draft_project}
       workbench_context_name={Workspace.context_name(assigns)}
-      workbench_git_project={@workspace && @workspace.path}
+      workbench_git_project={Workspace.git_project(assigns[:workspace])}
       workbench_draft={assigns[:workbench_draft]}
       workbench_draft_project={@draft_project}
       current_node_name={@current_node_name}

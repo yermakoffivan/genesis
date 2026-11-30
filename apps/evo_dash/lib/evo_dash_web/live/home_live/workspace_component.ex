@@ -103,6 +103,16 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
         <div :if={@workspace} id="workspace-current" class="assistant-project-current">
           <p class="assistant-menu-label">{current_label(@workspace)}</p>
           <p id="workspace-current-path" class="assistant-project-path">{@workspace.path}</p>
+          <p
+            :if={@workspace.kind == :workspace}
+            id="workspace-current-readonly"
+            class="assistant-project-path"
+          >
+            <span class="font-medium">{gettext("Read-only")}</span>
+            <%!-- zh_CN: 只读说明——工作区虚拟节点可读取每个已链接项目，但只有 CONTEXT.md 上下文文件可以修改 --%>{gettext(
+              "This conversation runs in the workspace node and can read every linked project, but only CONTEXT.md context files can change."
+            )}
+          </p>
           <ul
             :if={@workspace.missing != []}
             id="workspace-current-missing"
@@ -138,7 +148,7 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
                 phx-click="workspace_pick"
                 phx-value-point={entry.workspace.point}
                 disabled={@workspace_locked or @workspace_loading}
-                title={gettext("Use this workspace's first available project")}
+                title={gettext("Open this workspace as a read-only node")}
                 class="assistant-menu-item min-w-0 flex-1"
               >
                 <.icon name="hero-rectangle-stack" class="size-4" />
@@ -233,19 +243,12 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
     """
   end
 
-  # A workspace selection shows BOTH identities: the workspace it is scoped to
-  # and the concrete project it executes in (its first resolved member).
-  defp current_label(%{kind: :workspace, name: name} = workspace) do
-    gettext("Workspace %{workspace} · %{project}",
-      workspace: name,
-      project: workspace.members |> List.first() |> member_name(workspace.path)
-    )
-  end
+  # A workspace selection is labelled by the workspace itself: it is ONE
+  # read-only virtual node, not the member project it can read through.
+  defp current_label(%{kind: :workspace, name: name}),
+    do: gettext("Workspace %{workspace}", workspace: name)
 
   defp current_label(_workspace), do: gettext("Current project")
-
-  defp member_name(%{name: name}, _path) when is_binary(name) and name != "", do: name
-  defp member_name(_member, path), do: Path.basename(path)
 
   defp expanded?(%MapSet{} = expanded, point), do: MapSet.member?(expanded, point)
   defp expanded?(_expanded, _point), do: false
