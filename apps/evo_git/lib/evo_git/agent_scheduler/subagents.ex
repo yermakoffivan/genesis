@@ -261,6 +261,11 @@ defmodule EvoGit.AgentScheduler.Subagents do
   child node is a descendant of (or same as) the parent node when the
   child is a read-write agent.
 
+  A **WORKSPACE** child (`spec.opts[:workspace]`, `docs/workspace-model.md` §3)
+  is scoped BY MEMBER, never by repo ownership: its member ids must be a SUBSET
+  of the parent's, and no foreign-repo rule applies at all (a workspace member
+  is not a foreign repo).
+
   The 3-arity form treats the parent as the ROOT agent (depth 0) — it
   exists for backward compatibility; the full depth-aware validation runs
   through `validate_single_subagent/5`, which passes the parent's real
@@ -283,11 +288,17 @@ defmodule EvoGit.AgentScheduler.Subagents do
         ) :: :ok | {:error, term()}
   def validate_spatial_contract_for_spec(
         _parent_id,
-        %{context_node: parent_context, repo_id: parent_repo_id},
+        %{context_node: parent_context, repo_id: parent_repo_id} = parent_agent_state,
         spec,
         parent_depth
       ) do
     cond do
+      # A WORKSPACE child is scoped by MEMBER, not by repo ownership: it may only
+      # reach members its parent already holds, and no member is ever a foreign
+      # repo — so the writable-foreign rules below never apply to it.
+      workspace_spec?(spec) ->
+        validate_workspace_member_scope(parent_agent_state, spec)
+
       # Cross-repo delegation: read-write agents may only be spawned into
       # foreign repos whose TASK-LEVEL entry is explicitly marked writable.
       # The target repo's role is resolved from spec.foreign_repos (the
@@ -339,16 +350,102 @@ defmodule EvoGit.AgentScheduler.Subagents do
     end
   end
 
+  # --- Workspace Delegation Helpers ---
+
+  @doc """
+  Returns `true` when `spec` belongs to a VCT WORKSPACE run: its opts carry the
+  parent's `:workspace` facts (`docs/workspace-model.md` §3).
+
+  A workspace child is scoped BY MEMBER — never by repo ownership — so every
+  foreign-repo rule (read-only refusal, root-only, one-per-batch) skips it.
+  Never raises: any non-`%EvoGit.AgentSpec{}` input returns `false`.
+  """
+  @spec workspace_spec?(term()) :: boolean()
+  def workspace_spec?(%EvoGit.AgentSpec{opts: opts}) when is_list(opts),
+    do: is_map(Keyword.get(opts, :workspace))
+
+  def workspace_spec?(_spec), do: false
+
+  @doc """
+  Validates that a WORKSPACE child only reaches members its parent already holds.
+
+  The parent's own `workspace` facts (`%AgentState{}.workspace`) are already
+  restricted to the members it may touch; a child may narrow that list (its
+  requested node path scopes it to one member or to all of the parent's
+  members), never widen it. A child naming a member outside the parent's list is
+  refused with `{:error, {:workspace_member_out_of_scope, msg}}`.
+  """
+  @spec validate_workspace_member_scope(map(), EvoGit.AgentSpec.t()) ::
+          :ok | {:error, term()}
+  def validate_workspace_member_scope(parent_agent_state, %EvoGit.AgentSpec{} = spec) do
+    parent_ids = workspace_member_ids(Map.get(parent_agent_state, :workspace))
+    child_ids = workspace_member_ids(Keyword.get(spec.opts, :workspace))
+    out_of_scope = Enum.reject(child_ids, &(&1 in parent_ids))
+
+    cond do
+      child_ids == [] ->
+        {:error, {:workspace_member_out_of_scope, workspace_out_of_scope_msg([], parent_ids)}}
+
+      out_of_scope == [] ->
+        :ok
+
+      true ->
+        {:error,
+         {:workspace_member_out_of_scope, workspace_out_of_scope_msg(out_of_scope, parent_ids)}}
+    end
+  end
+
+  # The member ids of a workspace facts map (string-keyed, `"members"` in
+  # order); `nil`/garbage answers `[]`.
+  defp workspace_member_ids(%{} = workspace) do
+    case Map.get(workspace, "members") do
+      members when is_list(members) -> members |> Enum.map(&member_id/1) |> Enum.reject(&is_nil/1)
+      _ -> []
+    end
+  end
+
+  defp workspace_member_ids(_workspace), do: []
+
+  defp member_id(%{} = member), do: Map.get(member, "id")
+  defp member_id(_member), do: nil
+
+  defp workspace_out_of_scope_msg(out_of_scope, parent_ids) do
+    claimed =
+      case out_of_scope do
+        [] -> "its workspace names no member at all"
+        ids -> "it names member(s) #{Enum.join(Enum.map(ids, &"'#{&1}'"), ", ")}"
+      end
+
+    reachable =
+      case parent_ids do
+        [] -> "You are not running in a workspace."
+        ids -> "Your workspace holds: #{Enum.join(Enum.map(ids, &"'#{&1}'"), ", ")}."
+      end
+
+    """
+    A workspace subagent may only be scoped to the members its parent already holds, but #{claimed}. #{reachable}
+    Spawn the subagent with a path inside one of YOUR members ('./<member-id>' or './<member-id>/<path>'), or at './' to reach every member you own. Writing into a member outside your scope is a cross-boundary write — report the needed change back to the user or parent agent instead.
+    """
+  end
+
   # --- Foreign Repo Writable Delegation Helpers ---
 
   # The task-level foreign repo entry for this spec's target repo id, or nil
   # when the repo id is absent from spec.foreign_repos (unknown → read-only).
-  defp foreign_repo_entry(spec) do
-    Enum.find(spec.foreign_repos || [], fn
-      %{id: id} -> id == spec.repo_id
-      _ -> false
-    end)
+  # A WORKSPACE spec has NO foreign-repo entry: its members are workspace
+  # members, not repos owned by the task, so nothing here is ever consulted.
+  defp foreign_repo_entry(%EvoGit.AgentSpec{} = spec) do
+    if workspace_spec?(spec) do
+      nil
+    else
+      Enum.find(spec.foreign_repos || [], fn
+        %{id: id} -> id == spec.repo_id
+        _ -> false
+      end)
+    end
   end
+
+  defp foreign_repo_entry(_spec), do: nil
 
   @doc """
   Returns `true` when `spec` is an agent authorized to advance a foreign repo's
@@ -368,7 +465,7 @@ defmodule EvoGit.AgentScheduler.Subagents do
   """
   @spec writable_foreign_repo_agent?(term()) :: boolean()
   def writable_foreign_repo_agent?(%EvoGit.AgentSpec{} = spec) do
-    is_binary(spec.repo_id) and spec.repo_id != "primary" and
+    not workspace_spec?(spec) and is_binary(spec.repo_id) and spec.repo_id != "primary" and
       not is_nil(spec.agent_module) and spec.agent_module.agent_type() == :read_write and
       match?(%{writable: true}, foreign_repo_entry(spec))
   end
@@ -378,9 +475,12 @@ defmodule EvoGit.AgentScheduler.Subagents do
   # A spec is a "writable foreign repo spawn" when it is a CROSS-repo
   # (different repo id than the parent) `:read_write` spec whose target is
   # marked writable at the task level. Same-repo spawns within a foreign repo
-  # are never restricted.
+  # are never restricted, and a WORKSPACE child is never a foreign-repo child —
+  # workspace writes are scoped by member, not by repo ownership, so they are
+  # neither serialized nor root-only.
   defp writable_foreign_repo_spec?(parent_repo_id, spec) do
-    spec.repo_id != parent_repo_id and
+    not workspace_spec?(spec) and
+      spec.repo_id != parent_repo_id and
       spec.agent_module.agent_type() == :read_write and
       match?(%{writable: true}, foreign_repo_entry(spec))
   end
