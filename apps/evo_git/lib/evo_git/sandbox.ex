@@ -40,6 +40,36 @@ defmodule EvoGit.Sandbox do
   `EvoGit.Sandbox.None.warn_read_only_cwd/0` (one explanatory line per BEAM).
   An ordinary (non-virtual) process sees NO change: no extra option key, no
   changed argument list, no extra log line.
+
+  ## Writable member worktrees (VCT workspace run)
+
+  A process that carries `Process.get(:workspace_members)` — the
+  `%{id, path, worktree}` maps installed by the workspace runner, one per member
+  repository — runs a multi-repo WORKSPACE task. Its cwd is the workspace VIEW
+  directory (a real directory whose entries are symlinks to the members, and NOT
+  a git repository), while each member contributes its own real worktree the
+  agent is expected to modify.
+
+  The dispatcher therefore hands the backend a POSITIVE structural grant instead
+  of a narrowing:
+
+    * `write_roots: [member worktree …]` — one entry per member worktree, in
+      member order, deduplicated. The view directory is deliberately NOT a write
+      root: it stays read-only (macOS emits its read-only allow, Linux/bwrap
+      keep it inside the read-only root), and no real repository working tree is
+      writable either.
+    * `git_metadata_dir: [member git metadata dir …]` — derived per member
+      worktree by the SAME `EvoGit.Sandbox.Helpers.git_metadata_dir/2` the spec
+      uses, so a linked worktree (`.git` is a `gitdir:` FILE) yields the
+      repository's COMMON dir (objects/refs/config are shareable there).
+
+  A caller-supplied `:write_roots` is REPLACED by the member roots (the grant is
+  what the workspace run means), `read_only_cwd` is NOT forced, and every other
+  key (observability such as `:execution_id`) is preserved. A VCT VIRTUAL NODE
+  keeps its read-only narrowing, which is strictly narrower and therefore wins
+  if both markers were ever present. On `EvoGit.Sandbox.None` the same one-time
+  notice names the workspace case: the member worktrees are writable by the TOOLS
+  but protected only by them.
   """
 
   require Logger
@@ -272,20 +302,23 @@ defmodule EvoGit.Sandbox do
   to a read-only policy (see the moduledoc): the backend is called through its
   OPTIONAL `run/5` with the spec inputs `read_only_cwd: true` and
   `git_metadata_dir: nil`; a backend without it is still called through `run/4`
-  and the `EvoGit.Sandbox.None` warning is emitted by this layer.
+  and the `EvoGit.Sandbox.None` warning is emitted by this layer. A VCT WORKSPACE
+  run (`Process.get(:workspace_members)` non-empty) gets the positive grant
+  `write_roots: [member worktree …]` + `git_metadata_dir: [member git dir …]`
+  through the same OPTIONAL `run/5`; an ordinary process keeps the 4-arity call.
   """
   @spec run(String.t(), String.t(), [String.t()], String.t() | nil) ::
           {String.t(), non_neg_integer()}
   def run(cwd, executable, args \\ [], repo_root \\ nil) do
     warn_if_unisolated()
     resolved = EvoGit.Executable.resolve(executable)
+    backend = backend()
 
-    case virtual_node_spec_opts() do
-      [] ->
-        backend().run(cwd, resolved, args, repo_root)
+    case process_spec_opts() do
+      :none ->
+        backend.run(cwd, resolved, args, repo_root)
 
-      spec_opts ->
-        backend = backend()
+      {_kind, spec_opts} ->
         maybe_warn_read_only_cwd(backend)
         run_with_spec_opts(backend, cwd, resolved, args, repo_root, spec_opts)
     end
@@ -320,7 +353,10 @@ defmodule EvoGit.Sandbox do
     caller can narrow the policy itself. A VCT VIRTUAL NODE process
     (`Process.get(:virtual_node) == true`) gets them forced to
     `read_only_cwd: true` + `git_metadata_dir: nil` with any caller-supplied
-    `:write_roots` dropped (see the moduledoc); an ordinary process's `opts`
+    `:write_roots` dropped; a VCT WORKSPACE run
+    (`Process.get(:workspace_members)` non-empty) gets its caller-supplied
+    `:write_roots`/`:git_metadata_dir` REPLACED by the member worktree roots and
+    their git metadata dirs (see the moduledoc); an ordinary process's `opts`
     list is passed through UNCHANGED.
 
   ## Returns
@@ -353,13 +389,13 @@ defmodule EvoGit.Sandbox do
     resolved = EvoGit.Executable.resolve(executable)
 
     opts =
-      case virtual_node_spec_opts() do
-        [] ->
+      case process_spec_opts() do
+        :none ->
           opts
 
-        spec_opts ->
+        {kind, spec_opts} ->
           maybe_warn_read_only_cwd(backend)
-          narrow_spec_opts(opts, spec_opts)
+          merge_spec_opts(opts, kind, spec_opts)
       end
 
     if Code.ensure_loaded?(backend) and function_exported?(backend, :run_with_partial, 7) do
@@ -534,10 +570,97 @@ defmodule EvoGit.Sandbox do
     if Process.get(:virtual_node) == true, do: @read_only_virtual_node_opts, else: []
   end
 
+  # --- VCT workspace run (writable member worktrees) --------------------------
+  #
+  # The structural spec GRANT for a VCT WORKSPACE run: the calling process
+  # carries `Process.get(:workspace_members)` — one `%{id, path, worktree}` map per
+  # member repository (repo root + that agent's member worktree) — installed by
+  # the workspace runner. The run's cwd is the workspace VIEW directory (a real
+  # directory of member symlinks, NOT a git repository), so a `[cwd]` root would
+  # grant nothing useful while leaving the view writable.
+  #
+  #   * `write_roots` = each member worktree path, in MEMBER ORDER, deduplicated.
+  #     The view dir is deliberately ABSENT (read-only), and so is every real
+  #     repository working tree — only the isolated member worktrees are writable.
+  #   * `git_metadata_dir` = the git metadata dir of each member worktree, derived
+  #     by the SAME `EvoGit.Sandbox.Helpers.git_metadata_dir/2` the spec uses, so
+  #     a linked worktree (`.git` is a `gitdir:` FILE) yields its repository's
+  #     COMMON dir (objects/refs/logs/config live there). Nils are dropped.
+  #
+  # `[]` for an ordinary process (and whenever no member yields a worktree), which
+  # keeps every dispatch path byte-identical: no extra option key, no changed
+  # argument list.
+  defp workspace_spec_opts do
+    case Process.get(:workspace_members) do
+      members when is_list(members) and members != [] ->
+        write_roots =
+          members
+          |> Enum.map(&member_worktree/1)
+          |> Enum.filter(&(is_binary(&1) and &1 != ""))
+          |> Enum.uniq()
+
+        if write_roots == [] do
+          []
+        else
+          git_metadata_dirs =
+            members
+            |> Enum.map(&member_git_metadata_dir/1)
+            |> Enum.filter(&is_binary/1)
+            |> Enum.uniq()
+
+          [write_roots: write_roots, git_metadata_dir: git_metadata_dirs]
+        end
+
+      _other ->
+        []
+    end
+  end
+
+  # The member's worktree path. The runner installs ATOM-keyed maps; a STRING-keyed
+  # map is accepted too so a JSON/term round-trip cannot silently drop the grant.
+  # Anything else (a malformed entry) yields `nil` and is filtered out.
+  defp member_worktree(%{worktree: path}) when is_binary(path), do: path
+  defp member_worktree(%{"worktree" => path}) when is_binary(path), do: path
+  defp member_worktree(_member), do: nil
+
+  # The member repository ROOT (`base` for the git metadata resolution), same
+  # atom/string tolerance as `member_worktree/1`.
+  defp member_repo_root(%{path: path}) when is_binary(path), do: path
+  defp member_repo_root(%{"path" => path}) when is_binary(path), do: path
+  defp member_repo_root(_member), do: nil
+
+  defp member_git_metadata_dir(member) do
+    case member_worktree(member) do
+      worktree when is_binary(worktree) ->
+        EvoGit.Sandbox.Helpers.git_metadata_dir(worktree, member_repo_root(member))
+
+      _other ->
+        nil
+    end
+  end
+
+  # The process-scoped spec inputs and HOW they are applied to a caller's opts:
+  # `:none` (an ordinary process — every dispatch stays byte-identical),
+  # `{:narrow, opts}` (a VCT VIRTUAL NODE — read-only wins) or `{:grant, opts}`
+  # (a VCT WORKSPACE run — writable member worktrees). A virtual node is strictly
+  # narrower, so it wins if both markers were ever set.
+  defp process_spec_opts do
+    case virtual_node_spec_opts() do
+      [] ->
+        case workspace_spec_opts() do
+          [] -> :none
+          grant -> {:grant, grant}
+        end
+
+      narrow ->
+        {:narrow, narrow}
+    end
+  end
+
   # `EvoGit.Sandbox.None` performs no filesystem isolation at all, so it cannot
-  # honour a read-only cwd spec: the degradation is stated ONCE per BEAM by the
-  # backend's own latch instead of being silently assumed. Every renderer
-  # backend enforces the spec natively and needs no notice.
+  # honour a read-only cwd spec OR a member-worktree grant: the degradation is
+  # stated ONCE per BEAM by the backend's own latch instead of being silently
+  # assumed. Every renderer backend enforces the spec natively and needs no notice.
   defp maybe_warn_read_only_cwd(EvoGit.Sandbox.None), do: EvoGit.Sandbox.None.warn_read_only_cwd()
   defp maybe_warn_read_only_cwd(_backend), do: :ok
 
@@ -562,6 +685,19 @@ defmodule EvoGit.Sandbox do
     Enum.reduce(spec_opts, Keyword.delete(opts, :write_roots), fn {key, value}, acc ->
       Keyword.put(acc, key, value)
     end)
+  end
+
+  # Applies the process-scoped spec inputs to a caller's `opts`: the read-only
+  # NARROWING of a virtual node (`narrow_spec_opts/2`), or the positive GRANT of a
+  # workspace run, where the member worktree roots REPLACE a caller-supplied
+  # `:write_roots` (and the member git metadata dirs replace `:git_metadata_dir`).
+  # `read_only_cwd` is NOT forced for a grant — the explicit root list already
+  # leaves the workspace view dir read-only, and every other key (observability
+  # such as `:execution_id`) is preserved untouched.
+  defp merge_spec_opts(opts, :narrow, spec_opts), do: narrow_spec_opts(opts, spec_opts)
+
+  defp merge_spec_opts(opts, :grant, spec_opts) do
+    Enum.reduce(spec_opts, opts, fn {key, value}, acc -> Keyword.put(acc, key, value) end)
   end
 
   # Returns the backend module selected by platform capability detection
