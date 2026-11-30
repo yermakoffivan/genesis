@@ -11,7 +11,7 @@ defmodule EvoGit.Store.RepoScopeTest do
   path, on a raise, and across nesting.
 
   Each instance's database file starts as a byte copy of the module's
-  schema-complete template (`EvoGit.TestSupport.StoreTemplate`), so the six
+  schema-complete template (`EvoGit.TestSupport.StoreTemplate`), so the eleven
   migrations' DDL is paid once per module instead of once per test.
 
   The default binding of a fresh test process is the canonical NAMED instance
@@ -24,7 +24,7 @@ defmodule EvoGit.Store.RepoScopeTest do
   alias EvoGit.Repo
   alias EvoGit.Store.Boot
   alias EvoGit.Store.RepoScope
-  alias EvoGit.Store.Schemas.VctMountRow
+  alias EvoGit.Store.Schemas.VctLinkRow
   alias EvoGit.TestSupport.StoreTemplate
 
   @canonical_default Repo
@@ -88,13 +88,13 @@ defmodule EvoGit.Store.RepoScopeTest do
     pid
   end
 
-  # VctMountRow's `last_opened_at` is a `Types.TaskTimestamp` — a %DateTime{}
+  # VctLinkRow's `last_opened_at` is a `Types.TaskTimestamp` — a %DateTime{}
   # dumps to the fixed-ms ISO wire format, so insert_all through the TYPED
   # schema is the correct write path (raw schemas are read-projection only).
   # Every column is supplied explicitly: `insert_all` bypasses the schema's
   # `kind` default, and the column is NOT NULL.
-  defp insert_mount(point, path, name) do
-    Repo.insert_all(VctMountRow, [
+  defp insert_link(point, path, name) do
+    Repo.insert_all(VctLinkRow, [
       [
         point: point,
         path: path,
@@ -105,8 +105,8 @@ defmodule EvoGit.Store.RepoScopeTest do
     ])
   end
 
-  defp mount_count do
-    Repo.aggregate(VctMountRow, :count)
+  defp link_count do
+    Repo.aggregate(VctLinkRow, :count)
   end
 
   # ── with_repo/2 happy path ───────────────────────────────────────────────
@@ -116,7 +116,7 @@ defmodule EvoGit.Store.RepoScopeTest do
       pid = start_repo!(:happy)
 
       assert RepoScope.with_repo(pid, fn ->
-               {insert_mount("vct:///projects/x", "/tmp/x", "X"), mount_count()}
+               {insert_link("vct:///projects/x", "/tmp/x", "X"), link_count()}
              end) == {{1, nil}, 1}
     end
 
@@ -124,11 +124,11 @@ defmodule EvoGit.Store.RepoScopeTest do
       pid = start_repo!(:readback)
 
       RepoScope.with_repo(pid, fn ->
-        insert_mount("vct:///projects/y", "/tmp/y", "Y")
+        insert_link("vct:///projects/y", "/tmp/y", "Y")
       end)
 
       assert RepoScope.with_repo(pid, fn ->
-               Repo.get(VctMountRow, "vct:///projects/y").name
+               Repo.get(VctLinkRow, "vct:///projects/y").name
              end) == "Y"
     end
 
@@ -195,17 +195,17 @@ defmodule EvoGit.Store.RepoScopeTest do
         assert Repo.get_dynamic_repo() == pid_a
 
         RepoScope.with_repo(pid_b, fn ->
-          insert_mount("vct:///projects/b", "/tmp/b", "B")
+          insert_link("vct:///projects/b", "/tmp/b", "B")
 
           # Inside the inner scope the binding is pid_b, and its writes land
           # in pid_b's database — NOT pid_a's.
           assert Repo.get_dynamic_repo() == pid_b
-          assert mount_count() == 1
+          assert link_count() == 1
         end)
 
         # The inner call restored the OUTER binding — still pid_a.
         assert Repo.get_dynamic_repo() == pid_a
-        assert mount_count() == 0
+        assert link_count() == 0
       end)
 
       # Only the outermost call returns the process to its original state.
@@ -217,19 +217,19 @@ defmodule EvoGit.Store.RepoScopeTest do
       pid_b = start_repo!(:iso_b)
 
       RepoScope.with_repo(pid_a, fn ->
-        insert_mount("vct:///projects/a", "/tmp/a", "A")
+        insert_link("vct:///projects/a", "/tmp/a", "A")
       end)
 
       RepoScope.with_repo(pid_b, fn ->
-        insert_mount("vct:///projects/b", "/tmp/b", "B")
+        insert_link("vct:///projects/b", "/tmp/b", "B")
       end)
 
       assert RepoScope.with_repo(pid_a, fn ->
-               {mount_count(), Repo.get(VctMountRow, "vct:///projects/a").name}
+               {link_count(), Repo.get(VctLinkRow, "vct:///projects/a").name}
              end) == {1, "A"}
 
       assert RepoScope.with_repo(pid_b, fn ->
-               {mount_count(), Repo.get(VctMountRow, "vct:///projects/b").name}
+               {link_count(), Repo.get(VctLinkRow, "vct:///projects/b").name}
              end) == {1, "B"}
     end
   end

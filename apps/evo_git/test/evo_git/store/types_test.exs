@@ -26,7 +26,7 @@ defmodule EvoGit.Store.TypesTest do
 
   alias EvoGit.Agent.Usage
   alias EvoGit.Store.Codec
-  alias EvoGit.Store.Schemas.VctMountRow
+  alias EvoGit.Store.Schemas.VctLinkRow
   alias EvoGit.Store.Schemas.TaskRow
   alias EvoGit.Store.Types
 
@@ -935,12 +935,16 @@ defmodule EvoGit.Store.TypesTest do
     end
   end
 
-  describe "VctMountRow schema end-to-end" do
+  describe "VctLinkRow schema end-to-end" do
     test "columns/0 matches the schema's own field list" do
-      assert VctMountRow.columns() ==
-               VctMountRow.__schema__(:fields) |> Enum.map(&Atom.to_string/1)
+      assert VctLinkRow.columns() ==
+               VctLinkRow.__schema__(:fields) |> Enum.map(&Atom.to_string/1)
 
-      assert VctMountRow.columns() == [
+      # The schema is bound to the CURRENT table name — migration 12 renamed
+      # the historical `vct_mounts` to `vct_links`.
+      assert VctLinkRow.__schema__(:source) == "vct_links"
+
+      assert VctLinkRow.columns() == [
                "point",
                "path",
                "name",
@@ -951,8 +955,8 @@ defmodule EvoGit.Store.TypesTest do
              ]
     end
 
-    test "schema dump/load round-trips a mount row through its declared types" do
-      mount = %{
+    test "schema dump/load round-trips a link row through its declared types" do
+      link = %{
         point: "vct:///projects/repo",
         path: "/tmp/repo",
         name: "My Repo",
@@ -962,12 +966,12 @@ defmodule EvoGit.Store.TypesTest do
         description: nil
       }
 
-      dumped = dump_row(VctMountRow, mount)
+      dumped = dump_row(VctLinkRow, link)
 
       # `last_opened_at` is a `TaskTimestamp`: fixed-millisecond ISO-8601 TEXT.
       # `members`/`description` are plain TEXT columns — no Ecto type of their
-      # own, the JSON boundary lives in `Store.Operations.VctMounts` — so both
-      # dump unchanged and a git mount carries no members and no description.
+      # own, the JSON boundary lives in `Store.Operations.VctLinks` — so both
+      # dump unchanged and a git link carries no members and no description.
       assert dumped == %{
                point: "vct:///projects/repo",
                path: "/tmp/repo",
@@ -981,11 +985,11 @@ defmodule EvoGit.Store.TypesTest do
       loaded =
         for {field, value} <- dumped,
             into: %{} do
-          {:ok, cast} = Ecto.Type.load(VctMountRow.__schema__(:type, field), value)
+          {:ok, cast} = Ecto.Type.load(VctLinkRow.__schema__(:type, field), value)
           {field, cast}
         end
 
-      assert loaded == mount
+      assert loaded == link
     end
 
     test "a WORKSPACE row round-trips with no path, ordered members and a description" do
@@ -1004,7 +1008,7 @@ defmodule EvoGit.Store.TypesTest do
         description: "every project I touch"
       }
 
-      dumped = dump_row(VctMountRow, workspace)
+      dumped = dump_row(VctLinkRow, workspace)
 
       assert dumped == %{
                point: "vct:///workspaces/all",
@@ -1020,15 +1024,15 @@ defmodule EvoGit.Store.TypesTest do
       assert Jason.decode!(loaded_members) == members
 
       # `path` is a nullable plain string, so a workspace's NULL survives.
-      assert Ecto.Type.load(VctMountRow.__schema__(:type, :path), nil) == {:ok, nil}
+      assert Ecto.Type.load(VctLinkRow.__schema__(:type, :path), nil) == {:ok, nil}
     end
 
     test "a nil last_opened_at stays NULL and the point is the primary key" do
-      assert VctMountRow.__schema__(:primary_key) == [:point]
-      assert VctMountRow.__schema__(:type, :kind) == :string
+      assert VctLinkRow.__schema__(:primary_key) == [:point]
+      assert VctLinkRow.__schema__(:type, :kind) == :string
 
-      assert dump_row(VctMountRow, %{last_opened_at: nil}) == %{last_opened_at: nil}
-      assert Ecto.Type.load(VctMountRow.__schema__(:type, :last_opened_at), nil) == {:ok, nil}
+      assert dump_row(VctLinkRow, %{last_opened_at: nil}) == %{last_opened_at: nil}
+      assert Ecto.Type.load(VctLinkRow.__schema__(:type, :last_opened_at), nil) == {:ok, nil}
     end
   end
 

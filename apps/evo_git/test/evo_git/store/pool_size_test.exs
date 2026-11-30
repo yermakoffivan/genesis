@@ -219,16 +219,18 @@ defmodule EvoGit.Store.PoolSizeTest do
 
       assert results == List.duplicate(expected["tasks"], size)
 
-      # The mount table replaced the retired `projects` table; its PRIMARY KEY
+      # The VCT link table replaced the retired `projects` table; its PRIMARY KEY
       # and UNIQUE `path` give it implicit indexes, so the per-table inventory
-      # is non-empty and every connection must report it.
-      mounts =
+      # is non-empty and every connection must report it. The table is
+      # `vct_links` (migration 12 renamed the historical `vct_mounts`).
+      links =
         on_every_connection(pid, size, fn conn ->
-          Enum.sort(raw_rows!(conn, "PRAGMA index_list(vct_mounts)") |> Enum.map(&Enum.at(&1, 1)))
+          Enum.sort(raw_rows!(conn, "PRAGMA index_list(vct_links)") |> Enum.map(&Enum.at(&1, 1)))
         end)
 
-      assert mounts == List.duplicate(expected["vct_mounts"], size)
-      assert expected["tasks"] != [] and expected["vct_mounts"] != []
+      assert links == List.duplicate(expected["vct_links"], size)
+      assert expected["tasks"] != [] and expected["vct_links"] != []
+      refute Map.has_key?(expected, "vct_mounts")
     end
   end
 
