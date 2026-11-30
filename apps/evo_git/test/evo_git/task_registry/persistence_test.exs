@@ -345,7 +345,7 @@ defmodule EvoGit.TaskRegistry.PersistenceTest do
       XqliteNIF.close(raw_conn)
 
       :ok =
-        EvoGit.Store.save_vct_mounts(store(), [
+        EvoGit.Store.save_vct_links(store(), [
           %{
             point: "vct:///projects/some-path",
             path: "/some/path",
@@ -403,9 +403,9 @@ defmodule EvoGit.TaskRegistry.PersistenceTest do
       paths = TaskRegistry.get_unique_paths()
       assert is_list(paths)
 
-      # the VCT mount table is still readable
+      # the VCT link table is still readable
       assert [%{"point" => "vct:///projects/some-path"}] =
-               EvoGit.Store.list_vct_mounts(store())
+               EvoGit.Store.list_vct_links(store())
     end
   end
 
