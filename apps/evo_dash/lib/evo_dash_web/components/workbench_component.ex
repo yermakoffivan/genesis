@@ -28,8 +28,7 @@ defmodule EvoDashWeb.WorkbenchComponent do
   #     is what the user came for, so the row opens the review page.
   #   * LIVE — the run is still in flight, so the row opens THAT run's detail on
   #     the tasks page (`?task=<id>` is the page's focus mode: it filters the
-  #     list to the one task and opens its card). `/agents` is NOT a valid target
-  #     here — it accepts no task param and would land on the whole inspector.
+  #     list to the one task and opens its card).
   # A status outside both classes (an unknown/future value) falls back to the
   # live destination, which focuses the task without claiming it is reviewable.
   @finished_task_statuses [:completed, :failed, :cancelled]
