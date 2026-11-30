@@ -479,6 +479,8 @@ defmodule EvoGit.AgentScheduler.Store do
     :status,
     :depth,
     :worktree,
+    :member_worktrees,
+    :workspace_view,
     :session_pid,
     :mode,
     :phase,

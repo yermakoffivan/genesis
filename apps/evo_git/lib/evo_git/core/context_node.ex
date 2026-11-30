@@ -33,11 +33,23 @@ defmodule EvoGit.Core.ContextNode do
   node-local note never leaks into a leaf agent's prompt. The divider logic
   lives in the pure `EvoGit.Core.ContextScope` module, and the design record is
   `docs/context-scopes.md`.
+
+  ## Workspace runs
+
+  A WORKSPACE run's node path is workspace-relative: `"./"` is the workspace
+  itself and `"./<member-id>/src"` is inside member `<member-id>`.
+  `build_context/3` accepts `:workspace`, `:workspace_root`,
+  `:member_worktrees` and `:view_dir`, and then renders the WORKSPACE's own
+  `CONTEXT.md` first (labelled `File: ./CONTEXT.md`, read from the real
+  workspace directory) followed by the chain of every REACHED member read from
+  ITS worktree (labelled `File: <member-id>/CONTEXT.md`). The workspace root is
+  not a git repository, so `is_ignored?/1,2` probes a member's OWN worktree for
+  a member-relative path and never refuses a workspace-level path.
   """
   require Logger
 
   @enforce_keys [:path, :repo]
-  defstruct [:path, :repo, :vct_path, repo_id: "primary"]
+  defstruct [:path, :repo, :vct_path, :workspace, repo_id: "primary", member_worktrees: %{}]
 
   alias EvoGit.Adapters.Git
   alias EvoGit.Core.ContextScope
@@ -47,17 +59,66 @@ defmodule EvoGit.Core.ContextNode do
           path: String.t(),
           repo: String.t(),
           vct_path: String.t() | nil,
-          repo_id: String.t()
+          repo_id: String.t(),
+          workspace: map() | nil,
+          member_worktrees: %{optional(String.t()) => String.t()}
         }
 
   @doc """
   Checks if the given node's path is ignored by git (according to .gitignore).
   Returns true if the path or any parent directory is ignored.
+
+  On a node carrying workspace facts (see `build_context/3`) the probe resolves
+  the MEMBER's own worktree for a member-relative path, and a workspace-level
+  path (the view directory, which is not a git repository) is never ignored.
+  An ordinary node keeps the original in-repo probe byte-for-byte.
   """
   @spec is_ignored?(t()) :: boolean()
-  def is_ignored?(%__MODULE__{path: path, repo: repo_path}) do
-    check_path_ignored(path, repo_path)
+  def is_ignored?(%__MODULE__{} = node), do: is_ignored?(node, [])
+
+  @doc """
+  Workspace-aware ignore probe.
+
+  `opts` may carry `:workspace` (the workspace facts map) and
+  `:member_worktrees` (`%{member_id => worktree_path}`), overriding the values
+  carried on the node struct. `"./<member-id>/…"` probes the member's own
+  worktree with the member-relative path; `"./"` (the workspace view directory)
+  and an unresolvable member are never ignored, so a workspace member node is
+  never refused as `:path_ignored`.
+  """
+  @spec is_ignored?(t(), keyword()) :: boolean()
+  def is_ignored?(%__MODULE__{} = node, opts) when is_list(opts) do
+    case workspace_ignore_target(node, opts) do
+      :workspace_root -> false
+      {:member, worktree, path} -> check_path_ignored(path, worktree)
+      :non_workspace -> check_path_ignored(node.path, node.repo)
+    end
   end
+
+  def is_ignored?(_node, _opts), do: false
+
+  defp workspace_ignore_target(%__MODULE__{} = node, opts) do
+    workspace = Keyword.get(opts, :workspace, node.workspace)
+    worktrees = Keyword.get(opts, :member_worktrees, node.member_worktrees)
+
+    if is_map(workspace) and map_size(workspace) > 0 do
+      case split_workspace_path(node.path) do
+        :workspace_root ->
+          :workspace_root
+
+        {:member, member_id, relative} ->
+          case fetch_member_worktree(worktrees, member_id) do
+            nil -> :workspace_root
+            worktree -> {:member, worktree, member_relative_path(relative)}
+          end
+      end
+    else
+      :non_workspace
+    end
+  end
+
+  # (The node argument is always a struct here — `is_ignored?/2`'s head guard
+  # already rejects anything else — so no extra fallback clause is needed.)
 
   # Check if a path (and all its parent components) is ignored by git
   defp check_path_ignored(path, repo_path) when is_binary(path) and path not in [".", "./"] do
@@ -250,7 +311,7 @@ defmodule EvoGit.Core.ContextNode do
   Builds the context string for a task, naming the LOCATION the agent runs in.
 
   The 2-arity form is the ordinary project task; this form adds the VCT
-  location facts.
+  location facts and the workspace-run facts.
 
   ## Options
 
@@ -262,11 +323,26 @@ defmodule EvoGit.Core.ContextNode do
     * `:vct_point` — the `"vct:///…"` point naming `repo_path`, or `nil`. For a
       project task it only ADDS one location line; the worktree line stays.
       Default `nil`.
+    * `:workspace` — the workspace facts as a plain STRING-KEYED map
+      (`%{"point", "slug", "name", "description", "path",
+      "members" => [%{"id", "role", "name", "path", "point"}]}`), scope-limited
+      to the members this agent may touch. When present (and non-empty) the
+      node path is WORKSPACE-RELATIVE: `"./"` is the workspace itself and
+      `"./<member-id>/src"` is inside member `<member-id>`. The WORKSPACE's own
+      `CONTEXT.md` renders first as `File: ./CONTEXT.md`, then every REACHED
+      member's chain from ITS worktree. Default `nil` (an ordinary repo run).
+    * `:workspace_root` — the workspace's PHYSICAL directory (where its own
+      `CONTEXT.md` lives), overriding `workspace["path"]`. Default `nil`.
+    * `:member_worktrees` — `%{member_id => worktree_path}`, the worktree THIS
+      agent owns for each member. A member with no worktree renders nothing.
+      Default `%{}`.
+    * `:view_dir` — the agent's workspace view directory (also `repo_path`),
+      named in the location block. Default `nil`.
 
-  Byte identity is a hard requirement: with `virtual: false` and no
-  `:vct_point` the output (and therefore message #1 of every existing prompt)
-  is byte-identical to the 2-arity form. The point is taken from the opts ONLY
-  — this module never asks the VCT server for it.
+  Byte identity is a hard requirement: with `virtual: false`, no
+  `:vct_point` and no `:workspace` the output (and therefore message #1 of
+  every existing prompt) is byte-identical to the 2-arity form. The point is
+  taken from the opts ONLY — this module never asks the VCT server for it.
   """
   @spec build_context(String.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, :invalid_path}
@@ -274,6 +350,16 @@ defmodule EvoGit.Core.ContextNode do
     virtual = Keyword.get(opts, :virtual, false) == true
     vct_point = normalize_vct_point(Keyword.get(opts, :vct_point))
 
+    case Keyword.get(opts, :workspace) do
+      %{} = workspace when map_size(workspace) > 0 ->
+        build_workspace_context(relative_path, repo_path, opts, workspace, vct_point)
+
+      _non_workspace ->
+        build_repo_context(relative_path, repo_path, virtual, vct_point)
+    end
+  end
+
+  defp build_repo_context(relative_path, repo_path, virtual, vct_point) do
     case hierarchy_nodes(relative_path, repo_path) do
       {:ok, nodes} ->
         context_max = context_max_bytes()
@@ -294,18 +380,189 @@ defmodule EvoGit.Core.ContextNode do
 
         location_info = location_info(relative_path, repo_path, virtual, vct_point)
 
-        case stages do
-          [] ->
-            {:ok, location_info}
-
-          rendered ->
-            {:ok, "# Context Tree\n" <> Enum.join(rendered, "\n\n") <> "\n\n" <> location_info}
-        end
+        {:ok, render_context_tree(stages, location_info)}
 
       {:error, reason} ->
         {:error, reason}
     end
   end
+
+  # A workspace run reads the WORKSPACE's own CONTEXT.md from the real
+  # workspace directory and each REACHED member's chain from THAT member's
+  # worktree — never the real repository, never through the view-directory
+  # symlink. The workspace stage is the assigned node only for `"./"`;
+  # otherwise it is an ancestor and contributes Shared text only.
+  defp build_workspace_context(relative_path, repo_path, opts, workspace, vct_point) do
+    if valid_relative_path?(relative_path) do
+      context_max = context_max_bytes()
+      node_path = normalize_relpath(relative_path)
+      view_dir = Keyword.get(opts, :view_dir) || repo_path
+      workspace_root = Keyword.get(opts, :workspace_root) || Map.get(workspace, "path")
+      member_worktrees = Keyword.get(opts, :member_worktrees) || %{}
+
+      workspace_stage =
+        case workspace_root do
+          root when is_binary(root) and root != "" ->
+            scope = if workspace_root_node?(node_path), do: :all, else: :shared
+            stage_from(root, "./CONTEXT.md", context_max, scope)
+
+          _absent ->
+            []
+        end
+
+      member_stages =
+        workspace_member_stages(workspace, member_worktrees, node_path, context_max)
+
+      stages = global_stage(context_max) ++ workspace_stage ++ member_stages
+
+      location_info =
+        workspace_location_info(node_path, workspace, view_dir, vct_point)
+
+      {:ok, render_context_tree(stages, location_info)}
+    else
+      {:error, :invalid_path}
+    end
+  end
+
+  defp render_context_tree(stages, location_info) do
+    case stages do
+      [] -> location_info
+      rendered -> "# Context Tree\n" <> Enum.join(rendered, "\n\n") <> "\n\n" <> location_info
+    end
+  end
+
+  defp valid_relative_path?(path) when is_binary(path) do
+    Path.type(path) == :relative and not String.starts_with?(path, "..")
+  end
+
+  defp valid_relative_path?(_path), do: false
+
+  defp workspace_root_node?(node_path), do: node_path in [".", "./"]
+
+  # Renders one stage per member the node path REACHES: every member for the
+  # workspace root, exactly the one named by `"./<member-id>/…"` otherwise.
+  # Each member's chain is rendered ONCE (members are addressed by id).
+  defp workspace_member_stages(workspace, member_worktrees, node_path, context_max) do
+    members = workspace_members(workspace)
+
+    case split_workspace_path(node_path) do
+      :workspace_root ->
+        Enum.flat_map(members, fn member ->
+          member_chain(member, member_worktrees, "", context_max, :shared)
+        end)
+
+      {:member, member_id, relative_path} ->
+        members
+        |> Enum.filter(&(member_id(&1) == member_id))
+        |> Enum.flat_map(fn member ->
+          member_chain(member, member_worktrees, relative_path, context_max, :all)
+        end)
+    end
+  end
+
+  # The member root chain (`<id>/CONTEXT.md`) then, when the node path is
+  # deeper inside the member, every ancestor stage up to the assigned node —
+  # the assigned node renders `assigned_scope` (`:all` when it is this agent's
+  # node, `:shared` when the member is only an ancestor of a workspace-root
+  # agent), its ancestors `:shared`.
+  defp member_chain(member, member_worktrees, relative_path, context_max, assigned_scope) do
+    id = member_id(member)
+
+    case fetch_member_worktree(member_worktrees, id) do
+      nil ->
+        []
+
+      worktree ->
+        paths = member_paths(relative_path)
+        last_index = length(paths) - 1
+
+        paths
+        |> Enum.with_index()
+        |> Enum.flat_map(fn {path, index} ->
+          scope = if index == last_index, do: assigned_scope, else: :shared
+
+          stage_from(
+            member_stage_dir(worktree, path),
+            member_stage_label(id, path),
+            context_max,
+            scope
+          )
+        end)
+    end
+  end
+
+  # `""` is the member ROOT; every deeper element is one ancestor level.
+  defp member_paths(relative_path) when relative_path in ["", ".", "./"], do: [""]
+
+  defp member_paths(relative_path) when is_binary(relative_path) do
+    segments =
+      relative_path
+      |> String.split("/")
+      |> Enum.reject(&(&1 in ["", "."]))
+
+    ["" | Enum.scan(segments, "", fn segment, acc -> Path.join(acc, segment) end)]
+  end
+
+  defp member_paths(_relative_path), do: [""]
+
+  defp member_stage_dir(worktree, ""), do: worktree
+  defp member_stage_dir(worktree, path), do: Path.join(worktree, path)
+
+  defp member_stage_label(id, ""), do: "#{id}/CONTEXT.md"
+  defp member_stage_label(id, path), do: "#{id}/#{path}/CONTEXT.md"
+
+  # Splits a workspace-relative node path: `"./"` is the workspace root,
+  # `"./<member-id>"` is that member's root and `"./<member-id>/src/auth"` is
+  # inside it. A path with no member segment is treated as the workspace root
+  # (there is nothing else at the workspace level).
+  defp split_workspace_path(node_path) when node_path in [".", "./", "", nil], do: :workspace_root
+
+  defp split_workspace_path(node_path) when is_binary(node_path) do
+    case node_path |> normalize_relpath() |> String.replace_prefix("./", "") do
+      "" ->
+        :workspace_root
+
+      stripped ->
+        case String.split(stripped, "/", parts: 2) do
+          [member_id, relative_path] -> {:member, member_id, relative_path}
+          [member_id] -> {:member, member_id, ""}
+        end
+    end
+  end
+
+  defp split_workspace_path(_node_path), do: :workspace_root
+
+  defp member_relative_path(""), do: "./"
+  defp member_relative_path(relative_path), do: "./" <> relative_path
+
+  defp workspace_members(%{} = workspace) do
+    case Map.get(workspace, "members") do
+      members when is_list(members) -> Enum.filter(members, &is_map/1)
+      _absent -> []
+    end
+  end
+
+  defp workspace_members(_workspace), do: []
+
+  defp member_id(%{} = member) do
+    case Map.get(member, "id") do
+      id when is_binary(id) and id != "" -> id
+      _absent -> ""
+    end
+  end
+
+  defp member_id(_member), do: ""
+
+  # A missing/unusable member worktree yields `nil` so the caller renders
+  # nothing for that member instead of raising.
+  defp fetch_member_worktree(worktrees, member_id) when is_map(worktrees) do
+    case Map.get(worktrees, member_id) do
+      path when is_binary(path) and path != "" -> path
+      _absent -> nil
+    end
+  end
+
+  defp fetch_member_worktree(_worktrees, _member_id), do: nil
 
   # The location block: the ONE place the absolute path of the run appears.
   #
@@ -367,6 +624,75 @@ defmodule EvoGit.Core.ContextNode do
     "IMPORTANT: Subagents you spawn share this SAME virtual node — its physical path is their cwd too, and nothing is checked out for them. Never include worktree paths or `cd` commands in subagent objectives — just tell them what to do (e.g., \"read './CONTEXT.md'\")."
   end
 
+  # The workspace location block: the workspace is NOT a git repository, so it
+  # replaces the worktree line with the point + the view directory and keeps
+  # the assigned node line. Every non-workspace line stays byte-identical.
+  defp workspace_location_info(node_path, workspace, view_dir, vct_point) do
+    [
+      workspace_line(workspace, vct_point),
+      assigned_node_line(node_path),
+      workspace_view_line(view_dir),
+      workspace_fixed_location_line(),
+      workspace_subagent_line()
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+  end
+
+  defp workspace_line(workspace, vct_point) do
+    point = workspace_point(workspace, vct_point)
+    name = workspace_name(workspace)
+
+    base =
+      case point do
+        nil ->
+          "Current Workspace: this workspace (not a git repository)."
+
+        point ->
+          "Current Workspace: '#{point}' (not a git repository)."
+      end
+
+    suffix =
+      case name do
+        nil -> ""
+        name -> " Workspace name: '#{name}'."
+      end
+
+    base <> suffix <> " The current working directory (cwd) is this workspace's view directory."
+  end
+
+  defp workspace_view_line(view_dir) when is_binary(view_dir) and view_dir != "" do
+    "Current Workspace View: '#{view_dir}'. Each member repository appears inside it as a directory symlink named by its member id."
+  end
+
+  defp workspace_view_line(_view_dir), do: nil
+
+  defp workspace_fixed_location_line do
+    "IMPORTANT: The workspace view path is fixed for this agent's lifetime and the cwd is set to it. Always use relative paths when referring to files in this workspace."
+  end
+
+  defp workspace_subagent_line do
+    "IMPORTANT: Subagents you spawn each get their OWN workspace view with one worktree per member their node path reaches. Never include worktree paths or `cd` commands in subagent objectives — just tell them what to do (e.g., \"run `mix test`\")."
+  end
+
+  defp workspace_point(%{} = workspace, vct_point) do
+    case Map.get(workspace, "point") do
+      point when is_binary(point) and point != "" -> point
+      _absent -> vct_point
+    end
+  end
+
+  defp workspace_point(_workspace, vct_point), do: vct_point
+
+  defp workspace_name(%{} = workspace) do
+    case Map.get(workspace, "name") do
+      name when is_binary(name) and name != "" -> name
+      _absent -> nil
+    end
+  end
+
+  defp workspace_name(_workspace), do: nil
+
   defp normalize_vct_point(point) when is_binary(point) do
     case String.trim(point) do
       "" -> nil
@@ -389,18 +715,25 @@ defmodule EvoGit.Core.ContextNode do
   defp in_repo_stage(%__MODULE__{} = node, context_max, scope) do
     abs_path = Platform.safe_expand(node.path, node.repo)
 
-    if File.dir?(abs_path) do
+    file =
+      if node.path == "./" do
+        "./CONTEXT.md"
+      else
+        Path.join(node.path, "CONTEXT.md")
+      end
+
+    stage_from(abs_path, file, context_max, scope)
+  end
+
+  # Renders the stage of an explicit directory + label. Used by the ordinary
+  # in-repo chain (label derived from the node path) and by a workspace run
+  # (the workspace's own directory and each reached member's worktree).
+  defp stage_from(dir, file, context_max, scope) when is_binary(dir) do
+    if File.dir?(dir) do
       content =
-        case File.read(Path.join(abs_path, "CONTEXT.md")) do
+        case File.read(Path.join(dir, "CONTEXT.md")) do
           {:ok, c} -> c
           _ -> ""
-        end
-
-      file =
-        if node.path == "./" do
-          "./CONTEXT.md"
-        else
-          Path.join(node.path, "CONTEXT.md")
         end
 
       render_stage(content, file, context_max, scope) |> List.wrap()
@@ -408,6 +741,8 @@ defmodule EvoGit.Core.ContextNode do
       []
     end
   end
+
+  defp stage_from(_dir, _file, _context_max, _scope), do: []
 
   # Renders one context stage, or `nil` when the content is absent/blank after
   # scope selection and YAML front-matter stripping (a stage with nothing to

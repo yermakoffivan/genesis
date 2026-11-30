@@ -172,12 +172,11 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   and persisted — the non-raising counterpart of `persistent_state/1`, because
   it runs inside the registry GenServer (a raise there would kill the registry).
 
-  - a VIRTUAL NODE task (`:virtual_node`, set by `admit_task_path/1` when the
-    task runs on a workspace point) → `{:ok, opts}` with `persistent_state:
-    false`, whatever was asked for: a virtual node owns no worktree and no
-    branch, so there is no restorable run — the task must never claim
-    restorability (`EvoGit.TaskRegistry.Pause` refuses pausing it for the same
-    reason);
+  - a WORKSPACE RUN (`:workspace`, set by `admit_task_path/1` when the task runs
+    on a workspace point) → `{:ok, opts}` with `persistent_state: false`,
+    whatever was asked for: a workspace run owns one worktree PER member and no
+    single restorable run of its own, so it must never claim restorability
+    (`EvoGit.TaskRegistry.Pause` refuses pausing it for the same reason);
   - absent → `{:ok, opts}` unchanged; the default `true` applies at build time,
     so the opt is never required and no existing caller changes;
   - `nil` → `{:ok, opts}` unchanged (`nil` means "unset", i.e. the default);
@@ -188,7 +187,7 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   @spec admit_persistent_state(keyword()) ::
           {:ok, keyword()} | {:error, :invalid_persistent_state}
   def admit_persistent_state(opts) do
-    if virtual_node?(opts) do
+    if workspace_run?(opts) do
       {:ok, Keyword.put(opts, :persistent_state, false)}
     else
       case Keyword.fetch(opts, :persistent_state) do
@@ -204,14 +203,16 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
 
   @doc """
   Admits a task's `:path`, RESOLVING a Virtual Context Tree point into the OS
-  path the task runs in (`docs/vct-links.md` §3, §6).
+  path the task runs in (`docs/vct-links.md` §3, §6, `docs/workspace-model.md`
+  §3).
 
-  A `vct:///…` point is a location name: a WORKSPACE point is an executable,
-  read-only VIRTUAL NODE (its physical directory inside the VCT root), while a
-  project or reserved link point executes in the OS path it binds. Admission
-  keeps the data-plane contract — `:path` is an OS path before enqueue — by
-  REWRITING it, and records where it came from so the runtime knows the task's
-  location (`:vct_point`, and `:virtual_node: true` for a workspace).
+  A `vct:///…` point is a location name: a WORKSPACE point is a WORKSPACE RUN
+  (the root agent sits one directory ABOVE every member repository, which are
+  all writable), while a project or reserved link point executes in the OS path
+  it binds. Admission keeps the data-plane contract — `:path` is an OS path
+  before enqueue — by REWRITING it, and records where it came from so the
+  runtime knows the task's location (`:vct_point`, plus the workspace facts
+  `:workspace` / `:workspace_point` for a workspace run).
 
   Non-raising by contract — it runs inside the registry GenServer, where a raise
   would kill the registry (`build_common_runtime_opts/3` is the raising
@@ -221,19 +222,24 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
     no path, and that must stay valid);
   - a binary starting with `"vct:"` → resolved through
     `EvoGit.VCT.executable_location/1` (the ONE shared point resolution):
-    - a WORKSPACE point → `{:ok, opts}` with `:path` rewritten to the point's
-      physical directory, `:vct_point` set to the canonical point and
-      `:virtual_node` set to `true` (the tree is reconciled, best effort, first);
+    - a WORKSPACE point → `{:ok, opts}` with `:path` rewritten to the
+      workspace's physical directory, `:vct_point` and `:workspace_point` set to
+      the canonical point, `:workspace` set to the STRING-keyed workspace map
+      (`EvoGit.Core.Workspace.to_map/1`, read through
+      `EvoGit.VCT.workspace_entries/2` with `workspace_for_path/1` as the
+      fallback) and `:persistent_state` FORCED to `false` (a workspace run is
+      non-persistent and non-pausable — there is no restorable one-repo run);
     - any other point (project, reserved system link) → `{:ok, opts}` with
       `:path` rewritten to the link's OS target and `:vct_point` set (NO
-      `:virtual_node`: it is an ordinary repository task);
+      workspace keys: it is an ordinary repository task);
     - an unresolvable point (no row, unparseable `"vct:garbage"`, a dead VCT
       server) → `{:error, :vct_link_unresolvable}` — a point that names nothing
-      has nowhere to execute;
+      has nowhere to execute, and a workspace whose every member is unresolved
+      is refused the SAME way;
   - any other present, non-binary value (atom, number, map, …) →
     `{:error, :invalid_path}`;
   - every ordinary binary → `{:ok, opts}` UNCHANGED (its `:vct_point` /
-    `:virtual_node` keys, if a resumed row carries them, are preserved).
+    workspace keys, if a resumed row carries them, are preserved).
     Absoluteness and existence are deliberately NOT validated here: this gate
     only resolves VCT points, so no existing caller's path handling changes.
   """
@@ -267,31 +273,121 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   # fact from the caller's point of view. The resolution itself lives in
   # `EvoGit.VCT.executable_location/1`, shared with interactive-session start.
   defp admit_vct_point(opts, point) do
-    case EvoGit.VCT.executable_location(point) do
-      {:ok, %{point: canonical_point, path: os_path, virtual_node?: virtual_node?}} ->
-        opts =
-          opts
-          |> Keyword.put(:path, os_path)
-          |> Keyword.put(:vct_point, canonical_point)
+    if EvoGit.Core.Workspace.point?(point) do
+      admit_workspace_point(opts, point)
+    else
+      admit_link_point(opts, point)
+    end
+  end
 
-        {:ok, if(virtual_node?, do: Keyword.put(opts, :virtual_node, true), else: opts)}
+  # A project / reserved system point: an ordinary repository task in the OS
+  # path the link binds, carrying the canonical point.
+  defp admit_link_point(opts, point) do
+    case EvoGit.VCT.executable_location(point) do
+      {:ok, %{point: canonical_point, path: os_path}} ->
+        {:ok,
+         opts
+         |> Keyword.put(:path, os_path)
+         |> Keyword.put(:vct_point, canonical_point)}
 
       {:error, :vct_link_unresolvable} ->
         {:error, :vct_link_unresolvable}
     end
   end
 
+  # A WORKSPACE point: a workspace RUN. The workspace's members are all
+  # writable and the root agent works ONE level above them, so the run's path is
+  # the workspace's own (materialized) directory and the workspace facts ride the
+  # opts for the runtime. Non-persistent by construction: there is no single
+  # restorable repo run, so `:persistent_state` is FORCED `false` here whatever
+  # the caller asked for.
+  defp admit_workspace_point(opts, point) do
+    case workspace_entry(point) do
+      {:ok, entry} ->
+        workspace = EvoGit.Core.Workspace.from_entry(entry)
+
+        case {workspace.members, workspace_run_path(entry, point)} do
+          {[_member | _rest], path} when is_binary(path) ->
+            {:ok,
+             opts
+             |> Keyword.put(:path, path)
+             |> Keyword.put(:vct_point, workspace.point)
+             |> Keyword.put(:workspace, EvoGit.Core.Workspace.to_map(workspace))
+             |> Keyword.put(:workspace_point, workspace.point)
+             |> Keyword.put(:persistent_state, false)}
+
+          # A workspace with no RESOLVED member has nothing to execute in, and a
+          # point that names no directory has nowhere to execute: both are the
+          # ONE refusal the caller can act on.
+          _unresolvable ->
+            {:error, :vct_link_unresolvable}
+        end
+
+      {:error, _reason} ->
+        {:error, :vct_link_unresolvable}
+    end
+  end
+
+  # The workspace facts, read from the ONE batched workspace read. A point that
+  # the single-workspace form does not know is retried through
+  # `workspace_for_path/1` (the "which workspace owns this point/path" read), so
+  # a caller-supplied spelling that only the ownership index knows still
+  # admits. Anything else propagates its own refusal.
+  defp workspace_entry(point) do
+    case EvoGit.VCT.workspace_entries(point, []) do
+      {:ok, entry} when is_map(entry) and map_size(entry) > 0 -> {:ok, entry}
+      {:error, :not_found} -> EvoGit.VCT.workspace_for_path(point)
+      {:error, reason} -> {:error, reason}
+      _not_found -> {:error, :not_found}
+    end
+  end
+
+  # The directory the workspace run executes in: the workspace's materialized
+  # directory (`<vct_dir>/workspaces/<slug>`), or the location resolver's
+  # physical path when the entry carries none. The resolver is still asked for
+  # its side effect — it reconciles the VCT tree, best effort — but its answer
+  # never overrides an entry path.
+  defp workspace_run_path(entry, point) do
+    entry_path = entry |> entry_field(:path) |> blank_to_nil()
+
+    case EvoGit.VCT.executable_location(point) do
+      {:ok, %{path: os_path}} -> entry_path || blank_to_nil(os_path)
+      {:error, :vct_link_unresolvable} -> entry_path
+    end
+  end
+
+  # Reads a field of a workspace ENTRY under either spelling: the live
+  # `EvoGit.VCT.workspace_entry/2` shape is atom-keyed, a JSON-restored one is
+  # string-keyed.
+  defp entry_field(entry, key) when is_map(entry) do
+    case Map.get(entry, key) do
+      nil -> Map.get(entry, Atom.to_string(key))
+      value -> value
+    end
+  end
+
+  defp entry_field(_entry, _key), do: nil
+
+  defp blank_to_nil(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp blank_to_nil(_value), do: nil
+
   # The RAISING counterpart of the point resolution inside `admit_task_path/1`,
   # for direct builders that bypass the registry admission gate. Returns the OS
-  # path to run in plus the location facts, and turns an unresolvable point into
-  # a descriptive `ArgumentError` (a spec error) rather than a silent run in a
-  # nonexistent location. A non-point path is returned untouched, so every
-  # existing caller stays byte-identical.
+  # path to run in plus the canonical point (or `nil`), and turns an unresolvable
+  # point into a descriptive `ArgumentError` (a spec error) rather than a silent
+  # run in a nonexistent location. A non-point path is returned untouched, so
+  # every existing caller stays byte-identical.
   defp executable_location!(path) when is_binary(path) do
     if vct_point?(path) do
       case EvoGit.VCT.executable_location(path) do
-        {:ok, %{point: canonical_point, path: os_path, virtual_node?: virtual_node?}} ->
-          {os_path, canonical_point, virtual_node?}
+        {:ok, %{point: canonical_point, path: os_path}} ->
+          {os_path, canonical_point}
 
         {:error, :vct_link_unresolvable} ->
           raise ArgumentError,
@@ -299,11 +395,11 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
                   "executable OS path (no link row names it, or the VCT is unavailable)"
       end
     else
-      {path, nil, false}
+      {path, nil}
     end
   end
 
-  defp executable_location!(path), do: {path, nil, false}
+  defp executable_location!(path), do: {path, nil}
 
   @doc """
   Builds common runtime options for genesis and evolve tasks.
@@ -314,15 +410,17 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   Returns `{nil, runtime_opts}` — the first element is `nil` (the input arg,
   unused for genesis/evolve; resume-from tasks prepend context to the objective
   separately). `:persistent_state` is ALWAYS present as a boolean (`true` when
-  the task did not opt out); every other optional key is omitted when unset.
+  the task did not opt out, and `false` for a workspace run); every other
+  optional key is omitted when unset.
 
   A task whose `:path` is still a `vct:` point (a direct caller that bypassed
   `admit_task_path/1`) is resolved here — through
   `EvoGit.VCT.executable_location/1` — and `:repo_path` becomes the OS path it
   names, while an unresolvable point raises a descriptive `ArgumentError`. The
-  location facts (`:vct_point`, and `:virtual_node: true` for a workspace) are
-  carried on for an ADMITTED point, from the point itself when it was just
-  resolved and from the task opts otherwise.
+  location facts (`:vct_point`, and `:workspace` / `:workspace_point` for a
+  workspace run) are carried on for an ADMITTED point, from the point itself
+  when it was just resolved and from the task opts otherwise. An ordinary task's
+  runtime opts are UNCHANGED: the workspace keys are simply absent for it.
 
   The PAIR is load-bearing: EVERY caller discards element 0, but ~20 tests
   pattern-match the tuple, so the arity and shape must not change. Element 0 is
@@ -336,17 +434,22 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
     # RESOLVES a VCT point before a task is enqueued; a direct caller of this
     # builder never saw that gate, so it resolves the point here and raises
     # instead of silently running a task in a location that names nothing.
-    {repo_path, derived_point, derived_virtual} =
-      executable_location!(Keyword.fetch!(opts, :path))
+    {repo_path, derived_point} = executable_location!(Keyword.fetch!(opts, :path))
 
     # The location facts of an admitted point: the point just resolved wins
     # (it is the authoritative spelling), otherwise the task opts carry them from
-    # admission. `:vct_point` / `:virtual_node` ARE in `EvoGit.Store.Codec`'s
-    # atomized set, so a decoded row hands them back atom-keyed like a caller's
-    # opts; the readers below still accept both spellings defensively, which is
-    # harmless (an atom key wins, the string fallback never fires).
+    # admission. `:vct_point` / `:workspace` / `:workspace_point` ARE in
+    # `EvoGit.Store.Codec`'s atomized set, so a decoded row hands them back
+    # atom-keyed like a caller's opts; the readers below still accept both
+    # spellings defensively, which is harmless (an atom key wins, the string
+    # fallback never fires).
     vct_point = derived_point || point_opt(opts, :vct_point)
-    virtual_node = derived_virtual or virtual_node?(opts)
+
+    # The workspace facts of a WORKSPACE RUN (`docs/workspace-model.md` §3): the
+    # STRING-keyed workspace map plus its canonical point. Both are ABSENT for
+    # every ordinary task, whose runtime opts stay byte-identical.
+    workspace = EvoGit.Core.Workspace.from_opts(point_opt(opts, :workspace))
+    workspace_point = workspace_point(workspace, point_opt(opts, :workspace_point))
 
     mode = Keyword.get(opts, :mode, "simple")
 
@@ -357,8 +460,10 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
     # per-agent state, and the runtime reads an explicit boolean. Strictness is
     # the same convention as `:mode` / `:session_mode` (an invalid data-plane
     # value raises), while `admit_persistent_state/1` is the non-raising gate
-    # the registry calls before enqueue.
-    persistent_state = persistent_state(Keyword.get(opts, :persistent_state))
+    # the registry calls before enqueue. A workspace run is FORCED `false`: there
+    # is no single restorable repo run behind it.
+    persistent_state =
+      if workspace, do: false, else: persistent_state(Keyword.get(opts, :persistent_state))
 
     runtime_opts = [
       repo_path: repo_path,
@@ -433,7 +538,10 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
       |> put_if(:quality_level, quality_level, fn value -> value != "balanced" end)
       |> put_if(:session_mode, session_mode, fn value -> value != "oneshot" end)
       |> put_if(:vct_point, vct_point, fn value -> is_binary(value) and value != "" end)
-      |> put_if_true(:virtual_node, virtual_node)
+      |> put_if(:workspace, workspace_to_map(workspace), fn value -> is_map(value) end)
+      |> put_if(:workspace_point, workspace_point, fn value ->
+        is_binary(value) and value != ""
+      end)
       |> put_if(:resume_kind, resume_kind, fn value ->
         value in [:clean_pause, :dirty_pause]
       end)
@@ -442,11 +550,12 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
     {nil, runtime_opts}
   end
 
-  # Reads a task opt under EITHER spelling: `:vct_point` / `:virtual_node` are
-  # set by `admit_task_path/1` with atom keys AND `EvoGit.Store.Codec` atomizes
-  # them, so a DECODED persisted row hands them back atom-keyed too; the string
-  # fallback is kept defensively (it never fires for a decoded row) so a resumed
-  # or continued task finds them under either shape.
+  # Reads a task opt under EITHER spelling: `:vct_point` / `:workspace` /
+  # `:workspace_point` are set by `admit_task_path/1` with atom keys AND
+  # `EvoGit.Store.Codec` atomizes them, so a DECODED persisted row hands them
+  # back atom-keyed too; the string fallback is kept defensively (it never fires
+  # for a decoded row) so a resumed or continued task finds them under either
+  # shape.
   defp point_opt(opts, key) when is_list(opts) do
     case Keyword.fetch(opts, key) do
       {:ok, value} ->
@@ -462,9 +571,39 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
 
   defp point_opt(_opts, _key), do: nil
 
-  # `true` only for the literal `true` (the marker `admit_task_path/1` sets for a
-  # workspace point); both key spellings are accepted, as above.
-  defp virtual_node?(opts), do: point_opt(opts, :virtual_node) == true
+  # `true` when the opts carry the workspace facts `admit_task_path/1` sets for a
+  # workspace run. Keyed on the `:workspace` opt (either spelling) — a mere
+  # `:workspace_point` never marks a run on its own — and any non-nil value
+  # counts, so a malformed map still refuses pausing/persistence instead of
+  # silently admitting them.
+  defp workspace_run?(opts) do
+    case point_opt(opts, :workspace) do
+      nil -> false
+      false -> false
+      _workspace -> true
+    end
+  end
+
+  # The canonical point of an ADMITTED workspace run: the explicit
+  # `:workspace_point` opt when present, else the point the `:workspace` map
+  # itself carries (a caller that supplied only the map still yields a usable
+  # pair). `nil` for every ordinary task.
+  defp workspace_point(nil, _explicit), do: nil
+
+  defp workspace_point(%EvoGit.Core.Workspace{point: point}, explicit) do
+    cond do
+      is_binary(explicit) and explicit != "" -> explicit
+      is_binary(point) and point != "" -> point
+      true -> nil
+    end
+  end
+
+  # The STRING-keyed map carried on the runtime opts (`nil` for an ordinary
+  # task, omitted by the `put_if` predicate).
+  defp workspace_to_map(nil), do: nil
+
+  defp workspace_to_map(%EvoGit.Core.Workspace{} = workspace),
+    do: EvoGit.Core.Workspace.to_map(workspace)
 
   # Forwards the resume facts (see `resume_fact_keys/0`) PRESENCE-based: a key
   # present on the task opts is put with its value (`nil` included), an absent

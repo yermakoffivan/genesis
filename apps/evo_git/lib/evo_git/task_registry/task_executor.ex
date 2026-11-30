@@ -5,6 +5,11 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   These functions run in spawned processes under `Task.Supervisor` — NOT in the
   GenServer process. They call into `EvoGit.Runtime.*` modules to perform the
   actual genesis, evolution, or skill extraction work.
+
+  A task admitted on a VCT WORKSPACE point is a WORKSPACE RUN
+  (`docs/workspace-model.md` §3): `:evolve` runs the workspace runtime (the root
+  agent works one level above every member repository) and `:genesis` stays
+  repository-scoped by running in the PRIMARY member.
   """
 
   alias EvoGit.TaskRegistry.MergeContext
@@ -47,34 +52,44 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # `Keyword.get/3` so a nil/missing `:path` (repo-less/`:reflect` tasks) does
   # not crash the wrapper and correctly falls back to system mode.
   #
-  # A VIRTUAL NODE (`vct:///workspaces/<name>`) runs in its physical directory,
-  # which lies INSIDE the VCT root git repository and is READ-ONLY, so with
-  # `[tmp] mode = "per_repo"` the per-repo dir would be created as
-  # `<node>/.genesis/tmp` — an untracked artifact inside the node. Passing `nil`
-  # as the primary path makes `TaskTmpdir` fall back to its system root.
+  # A WORKSPACE RUN (`vct:///workspaces/<slug>`) executes in the workspace's
+  # materialized directory, which lies INSIDE the VCT root git repository, so
+  # with `[tmp] mode = "per_repo"` the per-repo dir would be created as
+  # `<workspace>/.genesis/tmp` — an untracked artifact inside the VCT tree.
+  # Passing `nil` as the primary path makes `TaskTmpdir` fall back to its system
+  # root.
   defp ensure_task_tmpdir(task_id, opts) do
     _ = EvoGit.TaskTmpdir.ensure(task_id, tmpdir_repo_path(opts))
     :ok
   end
 
-  # The primary-repo path handed to `EvoGit.TaskTmpdir` (test seam). A virtual
-  # node answers `nil` so `[tmp] mode = "per_repo"` resolves to the system root
-  # instead of `<node>/.genesis/tmp`; every other task type keeps `opts[:path]`.
+  # The primary-repo path handed to `EvoGit.TaskTmpdir` (test seam). A workspace
+  # run answers `nil` so `[tmp] mode = "per_repo"` resolves to the system root
+  # instead of `<workspace>/.genesis/tmp`; every other task type keeps
+  # `opts[:path]`.
   @doc false
   def tmpdir_repo_path(opts) when is_list(opts) do
-    if virtual_node_task?(opts), do: nil, else: Keyword.get(opts, :path)
+    if workspace_task?(opts), do: nil, else: Keyword.get(opts, :path)
   end
 
+  # Genesis stays REPOSITORY-SCOPED even on a workspace point: it creates one
+  # new codebase in ONE repository, so it runs in the workspace's PRIMARY member
+  # exactly like an ordinary repo task (`docs/workspace-model.md` §3).
   defp do_execute_task(:genesis, opts, task_id) do
     register_task_process(task_id)
-    {_input_arg, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, task_id, :genesis)
+
+    {_input_arg, runtime_opts} =
+      opts
+      |> genesis_repo_opts!()
+      |> RuntimeOpts.build_common_runtime_opts(task_id, :genesis)
+
     prompt = Keyword.get(opts, :prompt, "")
     EvoGit.Runtime.Genesis.run(prompt, runtime_opts)
   end
 
   defp do_execute_task(:evolve, opts, task_id) do
-    if virtual_node_task?(opts) do
-      do_execute_virtual_node(opts, task_id)
+    if workspace_task?(opts) do
+      do_execute_workspace(opts, task_id)
     else
       do_execute_evolve(opts, task_id)
     end
@@ -135,33 +150,71 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
     end
   end
 
-  # A VCT workspace point is a NON-pausable, NON-persistent virtual node: it
-  # runs in its physical directory with no worktree, so `merge_from` /
-  # `resume_from` (both worktree/branch concepts) are deliberately skipped.
-  defp do_execute_virtual_node(opts, task_id) do
+  # A WORKSPACE RUN is NON-pausable and NON-persistent: its root agent works one
+  # level ABOVE every member repository with one worktree per member. `merge_from`
+  # and `resume_from` are deliberately NOT applied: both name ONE repository's
+  # branch/worktree history, and a workspace run has no such single run to merge
+  # from or resume. Their task-level equivalents are per-member review merges /
+  # a fresh task, which the review surface owns.
+  defp do_execute_workspace(opts, task_id) do
     register_task_process(task_id)
     {_input_arg, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, task_id, :evolve)
-    EvoGit.Runtime.VirtualNode.run(Keyword.get(opts, :objective, ""), runtime_opts)
+    EvoGit.Runtime.Workspace.run(Keyword.get(opts, :objective, ""), runtime_opts)
   end
 
-  # `:virtual_node` is set atom-keyed by `RuntimeOpts.admit_task_path/1`, but a
-  # DECODED persisted row hands it back STRING-keyed (`EvoGit.Store.Codec` does
-  # not atomize it), so both spellings are read.
-  defp virtual_node_task?(opts) when is_list(opts) do
-    case Keyword.fetch(opts, :virtual_node) do
+  # Rewrites a workspace run's opts into an ORDINARY single-repository genesis run
+  # in the PRIMARY member: `:path` becomes that member's OS path and every
+  # workspace fact is dropped, so the builder produces exactly the runtime opts an
+  # ordinary genesis task gets. Raising is correct here — the caller persisted a
+  # workspace whose primary member has no path, which is a spec error, not a
+  # runtime condition.
+  defp genesis_repo_opts!(opts) do
+    if workspace_task?(opts) do
+      workspace = EvoGit.Core.Workspace.from_opts(workspace_opt(opts))
+
+      case EvoGit.Core.Workspace.primary(workspace) do
+        %EvoGit.Core.Workspace.Member{path: path} when is_binary(path) and path != "" ->
+          opts
+          |> Keyword.put(:path, path)
+          |> Keyword.drop([
+            :workspace,
+            "workspace",
+            :workspace_point,
+            "workspace_point",
+            :vct_point,
+            "vct_point"
+          ])
+
+        _no_usable_primary ->
+          raise ArgumentError,
+                "a genesis task on a workspace needs a resolvable primary member with an " <>
+                  "OS path: #{EvoGit.Core.Workspace.describe(workspace)} has none"
+      end
+    else
+      opts
+    end
+  end
+
+  # `:workspace` is set atom-keyed by `RuntimeOpts.admit_task_path/1`, and
+  # `EvoGit.Store.Codec` atomizes it too, so a DECODED persisted row hands it
+  # back atom-keyed; the string spelling is accepted defensively.
+  defp workspace_task?(opts) when is_list(opts), do: not is_nil(workspace_opt(opts))
+
+  defp workspace_opt(opts) do
+    case Keyword.fetch(opts, :workspace) do
       {:ok, value} ->
-        value == true
+        value
 
       :error ->
-        case List.keyfind(opts, "virtual_node", 0) do
-          {_key, value} -> value == true
-          nil -> false
+        case List.keyfind(opts, "workspace", 0) do
+          {_key, value} -> value
+          nil -> nil
         end
     end
   end
 
-  # The ordinary evolve path, byte-identical to the pre-virtual-node body. The
-  # split exists only so a virtual node can be selected BEFORE `merge_from` /
+  # The ordinary evolve path, byte-identical to the pre-workspace body. The split
+  # exists only so a workspace run can be selected BEFORE `merge_from` /
   # `resume_from` are applied.
   defp do_execute_evolve(opts, task_id) do
     register_task_process(task_id)

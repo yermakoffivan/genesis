@@ -59,13 +59,11 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   message. The resolved OS path and the CANONICAL point go into the spec; the
   supplied point never does.
 
-  - A WORKSPACE point (`vct:///workspaces/<slug>`) has no repository of its
-    own, so it builds the VIRTUAL-NODE spec: `:path` becomes the workspace's
-    physical directory, `:vct_point` is the canonical point, `phylo_node` is
-    `nil`, `virtual_node: true` is set and there is no worktree, branch or
-    merge. Such a spec is inherently NOT DURABLE, so `persistent_state` is
-    forced `false` (a caller `true` is overridden) — nothing about a virtual
-    node is restorable.
+  - A WORKSPACE point (`vct:///workspaces/<slug>`) is a WORKSPACE RUN
+    (`docs/workspace-model.md` §3), which needs one writable worktree per member
+    and a cwd above them. An interactive session cannot express that yet, so it
+    is refused ONCE here as `{:error, :workspace_session_unsupported}`; a later
+    stage owns workspace sessions.
   - A PROJECT or RESERVED point resolves to the OS path it binds and builds an
     ORDINARY repo session in that target (`build_repo_spec/6`), with
     `:vct_point` forwarded so the prompt teaching section names the containing
@@ -238,10 +236,14 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
 
   defp resolve_point(point) do
     case EvoGit.VCT.executable_location(point) do
-      {:ok, %{point: canonical, path: os_path, virtual_node?: true}} ->
-        {:ok, {:virtual, os_path, canonical}}
+      # A WORKSPACE point is a workspace RUN (`docs/workspace-model.md` §3): its
+      # members are writable and its root agent works one level above them, which
+      # an interactive session cannot express yet. Refused ONCE here, with its own
+      # reason, rather than building a spec the runtime cannot honour.
+      {:ok, %{point: _canonical, path: _os_path, workspace?: true}} ->
+        {:error, :workspace_session_unsupported}
 
-      {:ok, %{point: canonical, path: os_path, virtual_node?: false}} ->
+      {:ok, %{point: canonical, path: os_path, workspace?: false}} ->
         {:ok, {:repo, os_path, canonical}}
 
       {:error, :vct_link_unresolvable} ->

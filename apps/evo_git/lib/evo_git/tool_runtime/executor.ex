@@ -432,6 +432,13 @@ defmodule EvoGit.ToolRuntime.Executor do
       Process.put(:vct_point, request.role.vct_point)
     end
 
+    # A WORKSPACE run (one agent over several member repositories) re-installs
+    # its scope keys ONLY when the role carries them, so an ordinary tool task's
+    # process dictionary stays byte-identical. The guards and the path-scope
+    # maths read them from the pd, never from the caller's (a spawned task does
+    # not inherit it).
+    install_workspace_role(request.role)
+
     # Read by the shell tool to attach the real OS handle to this execution.
     Process.put(:evogit_execution_id, exec_id)
 
@@ -474,6 +481,27 @@ defmodule EvoGit.ToolRuntime.Executor do
         {:tool_crashed, kind, reason, __STACKTRACE__}
     end
   end
+
+  # The WORKSPACE-run pd keys, installed ONLY when present: an absent fact
+  # leaves the key unset, so an ordinary tool task's process dictionary is
+  # exactly what it was before this ever existed.
+  defp install_workspace_role(role) do
+    role = if is_map(role), do: role, else: %{}
+
+    put_present(:workspace, Map.get(role, :workspace))
+    put_present(:workspace_view, Map.get(role, :workspace_view))
+    put_present(:workspace_context_root, Map.get(role, :workspace_context_root))
+    put_present(:workspace_primary_worktree, Map.get(role, :workspace_primary_worktree))
+    put_present(:workspace_point, Map.get(role, :workspace_point))
+    put_present(:member_worktrees, Map.get(role, :member_worktrees))
+  end
+
+  defp put_present(key, value) when is_binary(value) and value != "", do: Process.put(key, value)
+
+  defp put_present(key, value) when is_map(value) and map_size(value) > 0,
+    do: Process.put(key, value)
+
+  defp put_present(_key, _absent), do: :ok
 
   # Only exact valid write/sudo tiers can wait on evaluator approval. Missing
   # tier means read; invalid values fail fast in the tool without this floor.

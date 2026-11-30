@@ -162,6 +162,9 @@ defmodule EvoGit.Agent.Tools.Context do
   direct callers/tests). The target directory is scope-checked BEFORE any
   existence check, read or string replacement, so an out-of-node path leaves
   both the filesystem and the repository untouched.
+
+  A WORKSPACE agent's anchor is `Process.get(:workspace_context_root)` — see
+  `execute_write/4`.
   """
   def execute_edit(args, repo_path, repo_root, node_path \\ nil) do
     with {:ok, dir_path} <- Shared.fetch_string_arg(args, "dir_path"),
@@ -170,13 +173,14 @@ defmodule EvoGit.Agent.Tools.Context do
          {:ok, replace_all} <- Shared.validate_replace_all(Map.get(args, "replace_all", false)),
          {:ok, commit} <- Shared.validate_commit(Map.get(args, "commit", true)),
          {:ok, scope} <- ContextScope.parse_scope(Map.get(args, "scope", "shared")),
-         full_dir = Shared.expand_path(dir_path, repo_path),
+         anchor = context_anchor(repo_path),
+         full_dir = Shared.expand_path(dir_path, anchor),
          :ok <-
-           Shared.validate_file_scope(
+           Shared.validate_workspace_context_scope(
              full_dir,
              node_path,
-             repo_path,
-             &Shared.format_context_scope_error/2
+             &Shared.format_context_scope_error/2,
+             anchor
            ) do
       do_context_edit(
         full_dir,
@@ -186,11 +190,22 @@ defmodule EvoGit.Agent.Tools.Context do
         replace_all,
         commit,
         scope,
-        repo_path,
+        anchor,
         repo_root
       )
     else
       {:error, message} -> Failure.error(message)
+    end
+  end
+
+  # The directory `write_context`/`edit_context` resolve `dir_path` against and
+  # commit in. A WORKSPACE agent writes the workspace's OWN context (its
+  # physical directory under the VCT root), never the member-symlink view; every
+  # other agent keeps its worktree, byte-identically.
+  defp context_anchor(repo_path) do
+    case Process.get(:workspace_context_root) do
+      root when is_binary(root) and root != "" -> root
+      _absent -> repo_path
     end
   end
 
@@ -375,20 +390,26 @@ defmodule EvoGit.Agent.Tools.Context do
   `node_path` is the agent's assigned node; `nil` means unrestricted (kept for
   direct callers/tests). The target directory is scope-checked BEFORE
   `File.mkdir_p`, so an out-of-node path creates nothing and commits nothing.
+
+  A WORKSPACE agent's anchor is `Process.get(:workspace_context_root)` (the
+  workspace's physical directory, inside the VCT root repository) instead of the
+  view directory, and the commit goes through that anchor so the VCT root
+  records the workspace's own CONTEXT.md.
   """
   def execute_write(args, repo_path, repo_root, node_path \\ nil) do
     with {:ok, dir_path} <- Shared.fetch_string_arg(args, "dir_path"),
          {:ok, content} <- Shared.fetch_string_arg(args, "content"),
          {:ok, commit} <- Shared.validate_commit(Map.get(args, "commit", true)),
-         full_dir = Shared.expand_path(dir_path, repo_path),
+         anchor = context_anchor(repo_path),
+         full_dir = Shared.expand_path(dir_path, anchor),
          :ok <-
-           Shared.validate_file_scope(
+           Shared.validate_workspace_context_scope(
              full_dir,
              node_path,
-             repo_path,
-             &Shared.format_context_scope_error/2
+             &Shared.format_context_scope_error/2,
+             anchor
            ) do
-      do_context_write(full_dir, dir_path, content, commit, repo_path, repo_root)
+      do_context_write(full_dir, dir_path, content, commit, anchor, repo_root)
     else
       {:error, message} -> Failure.error(message)
     end

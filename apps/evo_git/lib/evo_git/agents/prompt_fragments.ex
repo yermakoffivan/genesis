@@ -429,6 +429,34 @@ Genesis models the codebase as a **Context Tree**: every directory node has a `C
     "- **Writable vs read-only foreign repos**: Foreign repos may be **writable** (`writable = true` in `genesis.toml` `[foreign_repos.<id>]`). Read-only access is **unrestricted** — any agent may spawn a read-only agent into any foreign repo. Write-capable (`:read_write`) spawns are **root-agent-only** (depth 0; nested agents may NOT) and **one at a time** (spawn, wait for completion, then the next — never parallel). Why: the sandbox grants write access only to the agent's LOCAL path, so parallel foreign-repo writes create merge conflicts the spawner cannot control; parallelism inside a writable foreign repo belongs to its internal Manager. Writable changes go to `evogit-agent-*` branches, **tracked by the task** (per-repo commit + branch in the final report), and are NEVER merged into the foreign repo's default branch by the task (that happens later via the dashboard review page). Nested agents needing foreign-repo changes report up to their parent agent (next level up the delegation chain) to handle it. Your first-user context states whether you are the ROOT or a NESTED agent and your exact foreign-repo authority."
   end
 
+  # ── Workspace (writable multi-repo project) ──────────────────────────────
+  @doc """
+  "This workspace is NOT itself a git repository …"
+  ONE teaching paragraph for a WORKSPACE run: the agent's cwd is a workspace
+  view directory above several member repositories, so git must be run per
+  member and every write goes to a member worktree; the context tools write the
+  WORKSPACE's own `CONTEXT.md`.
+  Deliberately names NO `subagent_*` tool: the workspace section is rendered for
+  any role (root or nested), so a concrete tool name would be a capability claim
+  that is false for at least one reader — a role names its own spawnable tools
+  in its own prompt.
+  """
+  def workspace_clause do
+    "This workspace is NOT itself a git repository: its root is a directory of member repositories, one directory symlink per member named by its id, so a bare `git` command at the workspace root fails. Run git per member (`git -C <member-id>/...`), and direct every write to a member worktree, never to a real repository's working tree. The context tools write the WORKSPACE's own `CONTEXT.md` (at `./CONTEXT.md`), not a member's."
+  end
+
+  @doc """
+  "Delegation: a subagent's node path is workspace-relative …"
+  Workspace delegation paragraph: a subagent's workspace-relative node path
+  picks the member(s) it may touch (a subagent at the workspace root gets every
+  member), and each subagent owns its own worktree per reached member — so a
+  narrower node path costs fewer worktrees.
+  Deliberately names NO `subagent_*` tool (same reason as `workspace_clause/0`).
+  """
+  def workspace_spawn_clause do
+    "Delegation: a subagent's node path is workspace-relative — `./<member-id>/…` scopes it to that member, while `./` gives it every member. Spawn at the level the work belongs to: each subagent gets its own worktree for every member it reaches, so a narrower node path costs fewer worktrees."
+  end
+
   # ── Objective scope (Executor + ContextExtractor) ───────────────────────────
 
   @doc """

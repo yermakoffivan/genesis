@@ -157,7 +157,11 @@ defmodule EvoGit.Agent.Tools do
   role gate (`maybe_block_read_only_foreign_repo/5`), which treats
   `run_git` as a write tool alongside the file/shell/skill writers. A virtual
   context-tree node is likewise READ-ONLY (`maybe_block_virtual_node/5`) with
-  only the context-tool pair exempted.
+  only the context-tool pair exempted. A WORKSPACE agent — one run over the
+  member repositories of a VCT workspace point — is the opposite case: it owns
+  one real worktree per member, so `maybe_allow_workspace/5` lets every write
+  tool through and `Shared.validate_file_scope/4` confines each write to the
+  member worktrees mapped to that agent.
   """
   def read_only_schemas do
     schemas =
@@ -249,10 +253,10 @@ defmodule EvoGit.Agent.Tools do
   - `{:error, reason}` — the dispatch/tool failed; the caller surfaces it as an
     `"Error: …"` string.
 
-  The three write guards (`maybe_block_repo_less/5`,
-  `maybe_block_virtual_node/5`, `maybe_block_read_only_foreign_repo/5`) and
-  every other guard path return a plain `String.t()` `"Error: …"` message,
-  never a `%ToolOutput{}`.
+  The write guards (`maybe_block_repo_less/5`, the workspace ALLOWANCE
+  `maybe_allow_workspace/5`, `maybe_block_virtual_node/5`,
+  `maybe_block_read_only_foreign_repo/5`) and every other guard path return a
+  plain `String.t()` `"Error: …"` message, never a `%ToolOutput{}`.
   """
   @spec execute(
           String.t(),
@@ -615,14 +619,14 @@ defmodule EvoGit.Agent.Tools do
   # even though it is not a tool name); ordinary tools route through here.
   # The reserved evaluator instead enforces its own owner/lifecycle boundary.
   # The repo-less guard runs FIRST
-  # (ordered before the virtual-node gate), then the virtual-node gate, then the
-  # foreign-repo gate, then `execute_tool`.
+  # (ordered before the workspace gate), then the workspace gate, then the
+  # virtual-node gate, then the foreign-repo gate, then `execute_tool`.
   defp maybe_block_repo_less(tool_name, args, repo_path, repo_root, node_path) do
     cond do
       # Boolean-safe on purpose (`!= true` / `not`, never bare `nil && …` inside
       # `not/1`): `Process.get(:repo_less)` is simply UNSET for ordinary agents.
       Process.get(:repo_less) != true or not write_call?(tool_name, args) ->
-        maybe_block_virtual_node(tool_name, args, repo_path, repo_root, node_path)
+        maybe_allow_workspace(tool_name, args, repo_path, repo_root, node_path)
 
       # The NARROW case is tested FIRST, deliberately: the shell tool is itself
       # in `@write_tools`, so a purely name-based arm placed before it would
@@ -640,6 +644,27 @@ defmodule EvoGit.Agent.Tools do
         # `write_call?/2` held and the call is not a background start, so the
         # name-based write set is what matched (plus custom write tools).
         "Error: this agent has read-only access to the system — the #{tool_name} tool is disabled."
+    end
+  end
+
+  # Defense-in-depth WRITE ALLOWANCE for a WORKSPACE agent — one run over the
+  # member repositories of a VCT workspace point (marked via a non-empty
+  # `Process.get(:member_worktrees)`, the `member_id => worktree_path` map of
+  # THIS agent's scope). Such an agent owns one real git worktree per member
+  # repository and is WRITABLE: no write-blocking arm applies.
+  # The per-path limit is enforced downstream by
+  # `Shared.validate_file_scope/4`, which allows a write only when the target
+  # RESOLVES under one of those member worktrees. This gate is ordered AFTER the
+  # repo-less gate and BEFORE the virtual-node gate (a workspace agent never
+  # carries `:virtual_node`), and an ABSENT/empty map falls through to the
+  # virtual-node gate so every existing branch evaluates exactly as before.
+  defp maybe_allow_workspace(tool_name, args, repo_path, repo_root, node_path) do
+    case Process.get(:member_worktrees) do
+      worktrees when is_map(worktrees) and map_size(worktrees) > 0 ->
+        dispatch_tool_call_guarded(tool_name, args, repo_path, repo_root, node_path)
+
+      _absent ->
+        maybe_block_virtual_node(tool_name, args, repo_path, repo_root, node_path)
     end
   end
 
@@ -723,10 +748,7 @@ defmodule EvoGit.Agent.Tools do
       # agents (not inside any foreign repo), so it must never be fed to `not/1`.
       is_nil(resolved_repo) or resolved_repo.writable == true or
           not write_call?(tool_name, args) ->
-        case test_tool_override(tool_name) do
-          nil -> execute_tool(tool_name, args, repo_path, repo_root, node_path)
-          fun -> fun.(args, repo_path, repo_root, node_path)
-        end
+        dispatch_tool_call_guarded(tool_name, args, repo_path, repo_root, node_path)
 
       # Same ordering rule as `maybe_block_repo_less/5`: the narrow
       # background-start case is tested BEFORE the name-based arm, because the
@@ -743,6 +765,17 @@ defmodule EvoGit.Agent.Tools do
         "Error: this agent operates in a read-only foreign repository (#{resolved_repo.root}) — " <>
           "the #{tool_name} tool is disabled. Writable foreign repos are the only foreign repos " <>
           "that accept modifications; read-only foreign repos are for investigation only."
+    end
+  end
+
+  # The ONE un-gated dispatch tail: the test-only override seam first (see
+  # `test_tool_override/1`), then the built-in/custom dispatch. Shared by every
+  # arm that has decided the call is ALLOWED — the read-only-foreign-repo gate
+  # and the workspace allowance — so both paths run the identical plumbing.
+  defp dispatch_tool_call_guarded(tool_name, args, repo_path, repo_root, node_path) do
+    case test_tool_override(tool_name) do
+      nil -> execute_tool(tool_name, args, repo_path, repo_root, node_path)
+      fun -> fun.(args, repo_path, repo_root, node_path)
     end
   end
 

@@ -18,7 +18,17 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
     - :blocked — waiting for an LLM or tool slot to become available
     - :awaiting_input — an INTERACTIVE session idle between exchanges: live,
       cancellable and closeable, but not busy (no worker, no slot, no timer)
-  - `worktree` — path to the assigned worktree, or `nil` when unassigned
+  - `worktree` — path to the assigned worktree, or `nil` when unassigned. For a
+    WORKSPACE run (an agent working in every member repository of a workspace)
+    this is the PRIMARY member's worktree, so every single-repo consumer keeps
+    working unchanged; the full set lives in `member_worktrees`.
+  - `member_worktrees` — `%{member_id => worktree_path}`, the worktree of every
+    member repository of a workspace run (`%{}` for an ordinary single-repo
+    agent). The names are the member `id`s, i.e. the symlink names of the agent's
+    `EvoGit.Runtime.Workspace.View` directory.
+  - `workspace_view` — the agent's private workspace VIEW directory (the cwd a
+    workspace run's agent sits in, one directory symlink per member), or `nil`
+    for an ordinary run.
   - `session_pid` — the agent's `EvoGit.Agent.Session` owner pid, or `nil`
   - `mode` — `:oneshot | :interactive`. `:oneshot` is the default (one exchange,
     then the session ends); `:interactive` is ROOT-ONLY and lets one session
@@ -115,6 +125,8 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
     :spec,
     status: :pending,
     worktree: nil,
+    member_worktrees: %{},
+    workspace_view: nil,
     session_pid: nil,
     mode: :oneshot,
     phase: nil,
@@ -135,6 +147,8 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
           depth: non_neg_integer(),
           status: status(),
           worktree: String.t() | nil,
+          member_worktrees: %{optional(String.t()) => String.t()},
+          workspace_view: String.t() | nil,
           session_pid: pid() | nil,
           mode: mode(),
           phase: phase(),

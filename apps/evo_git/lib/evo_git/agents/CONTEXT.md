@@ -33,7 +33,7 @@ All agents `use EvoGit.Agent` and implement overridable callbacks.
 - Fragments carry **NO trailing newline**; callers add `"\n"` explicitly (or mid-line `" "` joiners) so mid-line composition stays exact.
 - Near-duplicates are **deliberate separate functions** (or stay inline in the owning module) — never normalized/merged.
 
-All 30 fragments are **unconditional single-clause arity-0 functions returning a fixed String** — none takes arguments, none returns `""`, none has a variant/no-op clause.
+All 32 fragments are **unconditional single-clause arity-0 functions returning a fixed String** — none takes arguments, none returns `""`, none has a variant/no-op clause.
 The only prompt-builder that returns `""` in a no-op case is `EvoGit.Agent.ContextBuilder.build_authority_section/1` (`../agent/context_builder.ex:113` — `%{repo_less: true}` → `""`; `:115` the general clause; omitted for tasks with no non-primary foreign repos) — that lives in `../agent/`, NOT here.
 
 ### SelfReflective — Local Prompt and Tool Contract
@@ -81,7 +81,7 @@ The `:read` agent metadata and repo-less behavior remain unchanged; neither impl
 
 <!-- genesis:local -->
 
-**Function inventory (30 functions, grouped by theme; verbatim first lines live in `prompt_fragments.ex`):**
+**Function inventory (32 functions, grouped by theme; verbatim first lines live in `prompt_fragments.ex`):**
 
 | Theme | Functions (users) |
 |---|---|
@@ -94,6 +94,7 @@ The `:read` agent metadata and repo-less behavior remain unchanged; neither impl
 | **CONTEXT.md = current state, not history** | `context_current_state_clause/0` (Manager, Architect, Investigator, ContextExtractor) — the shared "current state, not history" paragraph + active-maintenance guidance (keep CONTEXT.md concise by pruning when adding; one sentence per line for granular git diffs; write findings at the best-fit child/descendant node with a routing-table entry at the current level; extract oversized sections into skills) + the TWO-SCOPE model (Shared text before a lone `<!-- genesis:local -->` line applies to the node and all its descendants, Local text after it is read only by agents assigned to that directory, and a file without the divider is entirely Shared) + per-stage truncation advice (a `... [Content Truncated] ...` marker means the SELECTED SCOPE as rendered exceeded ~64 KB — the Shared part for a descendant, the whole file for the assigned agent — not the chain; prune it and push detail down). Detail: `docs/context-scopes.md`. Architect and ContextExtractor each add one line that the CONTEXT.md they generate is Shared, so no divider is needed. |
 | **Shared canonical phrases** | `standard_sections_enum/0` (Architect, Investigator); `context_chain_example/0` (Manager, Architect); `genesis_context_header/0` (TaskScheduler, GenesisPlanner) |
 | **Foreign repositories** | `foreign_repo_absolute_path_clause/0`, `foreign_repo_spawn_right_level/0`, `writable_foreign_repo_clause/0` (Architect, ContextExtractor) |
+| **Workspace** | `workspace_clause/0` (the ONE `# Workspace` section: the workspace root is NOT a git repository, run git per member, write only to member worktrees, the context tools write the WORKSPACE's own `CONTEXT.md`); `workspace_spawn_clause/0` (a subagent's workspace-relative node path picks the member(s) it may touch; `./` gives every member) — both assembled by `EvoGit.Agent.ContextBuilder.build_workspace_section/1`, and neither names a concrete `subagent_*` tool because the section renders for any role |
 | **Objective scope** | `objective_not_in_node_prefix/0` (Executor, ContextExtractor) |
 
 ## Notes for Agents (prompt composition)

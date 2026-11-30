@@ -314,6 +314,120 @@ defmodule EvoGit.Agent.ContextBuilderTest do
     end
   end
 
+  describe "build_workspace_section/1" do
+    defp workspace_facts do
+      %{
+        "point" => "vct:///workspaces/acme",
+        "slug" => "acme",
+        "name" => "Acme",
+        "description" => "Two repositories",
+        "path" => "/data/vct/workspaces/acme",
+        "members" => [
+          %{
+            "id" => "genesis",
+            "role" => "primary",
+            "name" => "genesis",
+            "path" => "/Source/genesis",
+            "point" => "vct:///projects/genesis"
+          },
+          %{
+            "id" => "docs",
+            "role" => "member",
+            "name" => "docs",
+            "path" => "/Source/docs",
+            "point" => nil
+          }
+        ]
+      }
+    end
+
+    test "renders ONE # Workspace section with the facts, the ordered table and the rules" do
+      section = ContextBuilder.build_workspace_section(%{workspace: workspace_facts()})
+
+      assert String.starts_with?(section, "# Workspace\n")
+      assert section =~ "Name: `Acme`"
+      assert section =~ "VCT point: `vct:///workspaces/acme`"
+      assert section =~ "Physical path: `/data/vct/workspaces/acme`"
+      assert section =~ "Description: `Two repositories`"
+
+      assert section =~
+               "| id | role | repo path | cwd-relative path |"
+
+      assert section =~ "| `genesis` | primary | `/Source/genesis` | `./genesis` |"
+      assert section =~ "| `docs` | member | `/Source/docs` | `./docs` |"
+      # The member order is the workspace's order.
+      {genesis_at, _} = :binary.match(section, "| `genesis` |")
+      {docs_at, _} = :binary.match(section, "| `docs` |")
+      assert genesis_at < docs_at
+
+      assert section =~ "NOT itself a git repository"
+      assert section =~ "git -C <member-id>/..."
+      assert section =~ "context tools write the WORKSPACE's own `CONTEXT.md`"
+      assert section =~ "ROOT agent"
+      assert section =~ "workspace-relative"
+      # No stale foreign-repo teaching and no concrete subagent tool names.
+      refute section =~ "Linked Projects"
+      refute section =~ "Virtual Context Tree"
+      refute section =~ ~r/subagent_[a-z_]+/
+    end
+
+    test "a nested agent gets the NESTED authority statement" do
+      section =
+        ContextBuilder.build_workspace_section(%{workspace: workspace_facts(), parent_id: 7})
+
+      assert section =~ "NESTED agent"
+      assert section =~ "report changes that belong outside that scope up to your parent agent"
+      refute section =~ "ROOT agent"
+    end
+
+    test "returns an empty string for a non-workspace run" do
+      assert ContextBuilder.build_workspace_section(%{}) == ""
+      assert ContextBuilder.build_workspace_section(%{workspace: nil}) == ""
+      assert ContextBuilder.build_workspace_section(%{workspace: %{}}) == ""
+    end
+
+    test "a workspace run replaces BOTH virtual-tree sections in the context block" do
+      repo = temp_repo("# View\nview body\n", "# Docs\ndocs body\n")
+
+      workspace_root =
+        Path.join(System.tmp_dir!(), "evogit_ws_#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(workspace_root)
+      File.write!(Path.join(workspace_root, "CONTEXT.md"), "# Workspace\nworkspace rules\n")
+      on_exit(fn -> File.rm_rf!(workspace_root) end)
+
+      block =
+        ContextBuilder.build_context_block(%{
+          node_path: "./",
+          repo_path: repo,
+          parent_id: nil,
+          repo_less: false,
+          virtual_node: true,
+          vct_point: "vct:///workspaces/acme",
+          foreign_repos: [ForeignRepo.new("ref", "/tmp/ref", description: "A reference")],
+          workspace: %{workspace_facts() | "path" => workspace_root},
+          workspace_view: repo,
+          member_worktrees: %{},
+          repo_notes: nil,
+          quality_level: nil,
+          now: ~U[2025-06-14 09:32:00Z]
+        })
+
+      assert block =~ "# Workspace\n"
+      assert block =~ "workspace rules"
+      refute block =~ "# Virtual Context Tree"
+      refute block =~ "# Linked Projects"
+      assert block =~ "Current Workspace: 'vct:///workspaces/acme' (not a git repository)"
+
+      # Pinned slot: after the context tree, before the clock.
+      {tree_at, _} = :binary.match(block, "# Context Tree")
+      {workspace_at, _} = :binary.match(block, "# Workspace")
+      {clock_at, _} = :binary.match(block, "Current local time:")
+      assert tree_at < workspace_at
+      assert workspace_at < clock_at
+    end
+  end
+
   describe "build_linked_projects_section/1" do
     test "returns an empty string when there are no extra roots" do
       assert ContextBuilder.build_linked_projects_section(%{foreign_repos: []}) == ""
