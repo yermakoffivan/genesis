@@ -3,8 +3,8 @@ defmodule Mix.Tasks.Vct.Workspace do
   Seed and inspect Virtual Context Tree (VCT) workspaces in the task database.
 
   A **workspace** is the VCT's one grouping layer: a `vct:///workspaces/<name>`
-  mount with NO OS path, an ORDERED member list and an optional description
-  (`EvoGit.VCT.create_workspace/3`). Members are project mount points
+  link with NO OS path, an ORDERED member list and an optional description
+  (`EvoGit.VCT.create_workspace/3`). Members are project link points
   (`vct:///projects/<name>`) or absolute OS paths, kept in the order they were
   given, and workspaces never nest.
 
@@ -49,7 +49,7 @@ defmodule Mix.Tasks.Vct.Workspace do
 
   ## `show`
 
-  Resolves one workspace (by point or bare name) against the CURRENT mount
+  Resolves one workspace (by point or bare name) against the CURRENT link
   table and prints the same block as `create`, but with the resolved members
   and their `MISSING:` / `NESTED:` lines. A name that is not a workspace raises
   with the real reason instead of printing an empty block.
@@ -82,7 +82,7 @@ defmodule Mix.Tasks.Vct.Workspace do
   @requirements ["app.config"]
 
   alias EvoGit.VCT
-  alias EvoGit.VCT.Mount
+  alias EvoGit.VCT.Link
 
   @switches [member: :keep, description: :string, data_dir: :string]
 
@@ -210,7 +210,7 @@ defmodule Mix.Tasks.Vct.Workspace do
     end
   end
 
-  defp print_list_entry(%Mount{} = workspace) do
+  defp print_list_entry(%Link{} = workspace) do
     shell().info("")
     print_workspace_header(workspace)
 
@@ -228,7 +228,7 @@ defmodule Mix.Tasks.Vct.Workspace do
       end
 
     case VCT.create_workspace(name, ctx.members, opts) do
-      {:ok, %Mount{} = workspace} ->
+      {:ok, %Link{} = workspace} ->
         print_workspace_header(workspace)
         print_stored_members(workspace)
 
@@ -255,15 +255,15 @@ defmodule Mix.Tasks.Vct.Workspace do
 
   ## Printing
 
-  defp print_workspace_header(%Mount{} = workspace) do
+  defp print_workspace_header(%Link{} = workspace) do
     shell().info("Workspace: #{workspace.point}")
     shell().info("  name: #{workspace.name}")
     shell().info("  description: #{describe_description(workspace.description)}")
   end
 
-  defp print_stored_members(%Mount{members: []}), do: shell().info("  members: (none)")
+  defp print_stored_members(%Link{members: []}), do: shell().info("  members: (none)")
 
-  defp print_stored_members(%Mount{members: members}) do
+  defp print_stored_members(%Link{members: members}) do
     shell().info("  members (stored order):")
     Enum.each(members, fn ref -> shell().info("    - #{ref_label(ref)}") end)
   end
@@ -274,7 +274,7 @@ defmodule Mix.Tasks.Vct.Workspace do
 
   defp print_resolved_members(%{members: members, missing: missing, nested: nested}) do
     shell().info("  members (resolved, stored order):")
-    Enum.each(members, fn mount -> shell().info("    - #{mount.point}") end)
+    Enum.each(members, fn link -> shell().info("    - #{link.point}") end)
     Enum.each(missing, fn ref -> shell().info("    MISSING: #{ref_label(ref)}") end)
     Enum.each(nested, fn ref -> shell().info("    NESTED: #{ref_label(ref)}") end)
   end
@@ -397,7 +397,7 @@ defmodule Mix.Tasks.Vct.Workspace do
 
   defp describe_error(:not_a_workspace),
     do:
-      "that key resolves to a mount that is NOT a workspace (workspaces are vct:///workspaces/<name>)"
+      "that key resolves to a link that is NOT a workspace (workspaces are vct:///workspaces/<name>)"
 
   defp describe_error(:invalid_point),
     do: "that key is neither a vct:///workspaces/<name> point nor a bare workspace name"
