@@ -154,11 +154,8 @@ defmodule EvoGit.Agent.ToolDispatch do
   # owned `%State{}` at the turn checkpoint — no ETS write happens here.
   def sync_current_commit_after_tools(%State{}) do
     cond do
-      # Repo-less agents have no worktree and no commit — skip git entirely. A
-      # VCT point has no repository of its own either: its physical directory
-      # may live INSIDE the VCT root git repository, so a `rev-parse` here would
-      # record the VCT ROOT's HEAD as this agent's commit. Skip git for both.
-      Process.get(:repo_less) == true or Process.get(:virtual_node) == true ->
+      # Repo-less agents have no worktree and no commit — skip git entirely.
+      Process.get(:repo_less) == true ->
         :ok
 
       workspace_agent?() ->
@@ -1135,8 +1132,8 @@ defmodule EvoGit.Agent.ToolDispatch do
             # subagent tools this role can actually spawn (its
             # `subagent_modules/0`).
             state.agent_module,
-            # …and the OWNED state, so the VCT virtual-node role markers reach
-            # every tool task explicitly.
+            # …and the OWNED state, so the role markers reach every tool task
+            # explicitly.
             state
           )
 
@@ -1155,11 +1152,11 @@ defmodule EvoGit.Agent.ToolDispatch do
     end
   end
 
-  # One VCT virtual-node role marker: the OWNED state wins (a turn-loop caller),
+  # The VCT point role marker: the OWNED state wins (a turn-loop caller),
   # else this process's dictionary (a direct caller — `execute_batch/2` folds it
   # in as well, so both channels agree).
-  defp virtual_role_marker(%State{} = state, :vct_point), do: Map.get(state, :vct_point)
-  defp virtual_role_marker(_state, :vct_point), do: Process.get(:vct_point)
+  defp point_role_marker(%State{} = state, :vct_point), do: Map.get(state, :vct_point)
+  defp point_role_marker(_state, :vct_point), do: Process.get(:vct_point)
 
   # The WORKSPACE-run role facts. All are ABSENT for an ordinary agent (the
   # `%State{}` fields arrive with the workspace run, a parallel change), so every
@@ -1245,9 +1242,9 @@ defmodule EvoGit.Agent.ToolDispatch do
 
   @doc false
   # `role_state` is the caller's OWNED `%EvoGit.Agent.State{}` when there is one
-  # (the turn loop always passes it): the VCT virtual-node role markers are then
-  # taken from the struct instead of this process's dictionary, so a tool task
-  # inherits the read-only node even if the caller's process context was rebuilt.
+  # (the turn loop always passes it): the role markers are then taken from the
+  # struct instead of this process's dictionary, so a tool task inherits them
+  # even if the caller's process context was rebuilt.
   # Direct/unit callers pass nothing and keep the process-dictionary value, which
   # `EvoGit.ToolRuntime.execute_batch/2` folds in anyway.
   def batch_execute_tools(
@@ -1302,17 +1299,17 @@ defmodule EvoGit.Agent.ToolDispatch do
         delegation_level: delegation_level,
         agent_module: agent_module,
         # The ROLE-GUARD inputs `EvoGit.Agent.Tools.execute/5` consults; the
-        # runtime re-installs them in every tool task. The VCT virtual-node
-        # markers are copied from the OWNED state (not only from this process's
-        # dictionary): the role is what a tool task inherits, so a read-only node
-        # stays read-only even if a caller's process context was rebuilt.
+        # runtime re-installs them in every tool task. The VCT point marker is
+        # copied from the OWNED state (not only from this process's dictionary):
+        # the role is what a tool task inherits, so it survives a rebuilt caller
+        # process context.
         # The WORKSPACE-run facts ride along the same way: absent for an
         # ordinary agent (nil / %{}), so its tool tasks are unchanged.
         role: %{
           repo_less: Process.get(:repo_less) == true,
           foreign_repos: Process.get(:foreign_repos, []),
           repo_id: Process.get(:evogit_repo_id),
-          vct_point: virtual_role_marker(role_state, :vct_point),
+          vct_point: point_role_marker(role_state, :vct_point),
           workspace: workspace_role_map(role_state),
           workspace_view: workspace_role_path(role_state, :workspace_view),
           member_worktrees: workspace_member_worktrees(role_state),

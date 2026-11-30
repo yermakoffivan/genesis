@@ -41,9 +41,8 @@ defmodule EvoGit.Sandbox.None do
 
   alias EvoGit.{Nix, Sandbox.Helpers}
 
-  # One-time (per BEAM) latch for the "read-only working directory is
-  # tool-enforced only here" notice — the same `:persistent_term` shape as
-  # `EvoGit.Sandbox.warn_if_unisolated/0`.
+  # One-time (per BEAM) latch for the "tool-enforced only here" notice — the
+  # same `:persistent_term` shape as `EvoGit.Sandbox.warn_if_unisolated/0`.
   @read_only_notice_key {__MODULE__, :read_only_cwd_notice_emitted}
 
   @doc "Always returns false — no sandbox available."
@@ -68,11 +67,10 @@ defmodule EvoGit.Sandbox.None do
   """
   @spec read_only_reason() :: String.t()
   def read_only_reason do
-    "Sandbox: a workspace run's member worktree grants and its " <>
-      "read-only view directory are tool-enforced only on #{EvoGit.Platform.os()}: " <>
-      "this platform has no OS-level sandbox, so nothing below the tool layer " <>
-      "prevents a write there; a workspace run's member worktrees are WRITABLE by " <>
-      "the tools but equally PROTECTED only by them"
+    "Sandbox: #{EvoGit.Platform.os()} has no OS-level sandbox, so a workspace " <>
+      "run's member worktrees are writable but protected only by the tool layer, " <>
+      "and its view directory stays read-only by tool policy alone — nothing " <>
+      "below the tools prevents a write in either place"
   end
 
   @doc """

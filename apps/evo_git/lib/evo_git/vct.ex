@@ -313,12 +313,14 @@ defmodule EvoGit.VCT do
 
   - the returned `:point` is the CANONICAL spelling from the link row, never the
     caller's spelling;
-  - a WORKSPACE point is a VIRTUAL NODE (`virtual_node?: true`): read-only, with
-    no repository, and `:path` is its physical directory inside the VCT root;
+  - a WORKSPACE point is a WORKSPACE RUN (`workspace?: true`): `:path` is the
+    workspace's physical directory inside the VCT root (one symlink per member
+    plus the workspace's own `CONTEXT.md`), and each of the run's agents works
+    in its own private VIEW directory above its own member worktrees;
   - every other link (project, reserved system link) runs in the OS path it
-    binds (`virtual_node?: false`);
+    binds (`workspace?: false`);
   - `:path` is best effort — the tree is reconciled (best effort, total) before
-    a workspace node is handed over, and the path is never required to exist;
+    a workspace point is handed over, and the path is never required to exist;
   - any failure (no row, an unparseable point, a dead VCT server, `:not_a_link`
     on a workspace whose directory cannot be resolved, …) answers exactly
     `{:error, :vct_link_unresolvable}` — callers never have to know which
@@ -328,7 +330,7 @@ defmodule EvoGit.VCT do
     `{:error, :vct_link_unresolvable}` — this function resolves POINTS only.
   """
   @spec executable_location(term()) ::
-          {:ok, %{point: VctPath.point(), path: String.t(), virtual_node?: boolean()}}
+          {:ok, %{point: VctPath.point(), path: String.t(), workspace?: boolean()}}
           | {:error, :vct_link_unresolvable}
   def executable_location(point), do: ExecutableLocation.locate(point)
 

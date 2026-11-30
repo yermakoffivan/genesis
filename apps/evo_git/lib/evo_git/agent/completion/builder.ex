@@ -14,10 +14,9 @@ defmodule EvoGit.Agent.Completion.Builder do
     1. commit any pending worktree work
        (`EvoGit.AgentScheduler.Dispatch.commit_pending_in_worktree/0`) so the
        reported sha is reviewable;
-    2. read the POST-commit worktree HEAD (repo-less agents and VCT virtual
-       nodes have none → `nil`, with NO `git rev-parse`; a WORKSPACE agent reads
-       its PRIMARY member's worktree HEAD, and `nil` when that worktree is
-       unreadable);
+    2. read the POST-commit worktree HEAD (repo-less agents have none → `nil`,
+       with NO `git rev-parse`; a WORKSPACE agent reads its PRIMARY member's
+       worktree HEAD, and `nil` when that worktree is unreadable);
     3. refresh that sha against the live worktree HEAD
        (`EvoGit.Agent.Runner.refresh_commit_sha/1`);
     4. build the `%Result{}` and write the completion side effects once.
@@ -82,10 +81,8 @@ defmodule EvoGit.Agent.Completion.Builder do
   # --- steps ---
 
   # Reads the current commit for the completion payload (no ETS write). Repo-less
-  # agents and VCT virtual nodes have no worktree and no commit of their own;
-  # completion receives a `nil` sha. A virtual node MUST short-circuit here: its
-  # physical directory may live INSIDE the VCT root git repository, so a
-  # `rev-parse` would answer the VCT root's HEAD (and never raise either way).
+  # agents have no worktree and no commit of their own, so completion receives a
+  # `nil` sha for them.
   #
   # A WORKSPACE agent's `:repo_path` is its synthetic VIEW directory, which is
   # not a git repository: its commit is the PRIMARY member's worktree HEAD,
@@ -95,9 +92,6 @@ defmodule EvoGit.Agent.Completion.Builder do
   defp sync_and_get_current_commit do
     cond do
       Process.get(:repo_less) == true ->
-        nil
-
-      Process.get(:virtual_node) == true ->
         nil
 
       workspace_agent?() ->
@@ -189,15 +183,14 @@ defmodule EvoGit.Agent.Completion.Builder do
   # byte-identical. No conversation/loop value is read from ETS here — notably
   # `compression_count` comes from the owned state.
   defp complete(%State{} = state, result_text, commit_sha, agent_state, meta) do
-    # Repo-less agents, VCT virtual nodes and WORKSPACE agents have no single
+    # Repo-less agents and WORKSPACE agents have no single
     # spec phylo node whose base commit describes the run — passing nil
     # base_commit is safe: Completion.complete/4 guards git-note/archive writes
     # on base_commit being truthy, so they are skipped for those runs.
     base_commit =
-      if Process.get(:repo_less) == true or Process.get(:virtual_node) == true or
-           workspace_agent?(),
-         do: nil,
-         else: meta.spec.phylo_node && meta.spec.phylo_node.base_commit
+      if Process.get(:repo_less) == true or workspace_agent?(),
+        do: nil,
+        else: meta.spec.phylo_node && meta.spec.phylo_node.base_commit
 
     Completion.complete(
       state.agent_id,

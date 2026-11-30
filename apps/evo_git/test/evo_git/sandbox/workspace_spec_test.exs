@@ -295,8 +295,8 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
 
       log = capture_log(fn -> Sandbox.run(view_dir(tmp_dir), "true") end)
 
-      assert log =~ "tool-enforced only"
-      assert log =~ "member worktrees are WRITABLE"
+      assert log =~ "no OS-level sandbox"
+      assert log =~ "member worktrees are writable but protected only by the tool layer"
     end
 
     test "an ordinary process emits NO read-only notice" do

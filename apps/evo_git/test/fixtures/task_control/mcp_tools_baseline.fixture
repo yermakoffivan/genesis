@@ -4,7 +4,7 @@ defmodule EvoGit.TestSupport.MCPToolsBaseline do
   @path %{
     type: "string",
     description:
-      "Absolute project directory on the Genesis host, or a vct:/// link point (a workspace point runs as a read-only virtual node)."
+      "Absolute project directory on the Genesis host, or a vct:/// link point (a workspace point runs a writable multi-repo task over every member)."
   }
   @id %{type: "string", description: "Task ID returned by Genesis."}
   @tools [

@@ -982,8 +982,9 @@ defmodule EvoGit.TaskRegistry do
         # OS path its task runs in (a workspace point to its physical directory,
         # a project/reserved link to its target), so the opts that are enqueued,
         # spawned and PERSISTED below already carry the rewritten `:path` plus
-        # `:vct_point` (and `:virtual_node` for a workspace); an unresolvable
-        # point replies `{:error, :vct_link_unresolvable}` and enqueues nothing.
+        # `:vct_point` (and the `:workspace` / `:workspace_point` facts for a
+        # workspace run); an unresolvable point replies
+        # `{:error, :vct_link_unresolvable}` and enqueues nothing.
         with {:ok, opts} <- RuntimeOpts.admit_task_path(opts),
              {:ok, opts} <- RuntimeOpts.admit_model_selection(opts, EvoGit.Config.resolve()),
              {:ok, opts} <- RuntimeOpts.admit_session_mode(opts),

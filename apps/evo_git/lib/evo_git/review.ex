@@ -55,10 +55,10 @@ defmodule EvoGit.Review do
   Returns `{:ok, commits}` or `{:error, reason}`.
 
   A nil/blank `branch_name` answers `{:error, :no_branch}` BEFORE any git call —
-  a virtual-node task (a `vct:///workspaces/<name>` point) has no worktree or
-  branch, so the persisted `branch_name` is nil and must never reach the Git
-  adapter, whose functions are `is_binary`-guarded. Any other git failure keeps
-  the historical `{:ok, []}` answer.
+  a repo-less task has no worktree or branch, so the persisted `branch_name` is
+  nil and must never reach the Git adapter, whose functions are
+  `is_binary`-guarded. Any other git failure keeps the historical `{:ok, []}`
+  answer.
   """
   def list_commits(repo_path, branch_name) do
     if valid_branch_name?(branch_name) do
@@ -80,7 +80,8 @@ defmodule EvoGit.Review do
   The base is the merge-base between HEAD and the branch tip, so only the branch's changes are shown.
 
   Returns `{:error, reason}` on failure; a nil/blank `branch_name` answers
-  `{:error, :no_branch}` BEFORE any git call (a virtual node has no branch).
+  `{:error, :no_branch}` BEFORE any git call (a task with no branch has nothing
+  to show).
   """
   def load_review_data(repo_path, branch_name) do
     if valid_branch_name?(branch_name) do
@@ -124,7 +125,8 @@ defmodule EvoGit.Review do
   is computed directly by git rather than summed from per-file entries.
 
   Returns `{:error, reason}` on failure; a nil/blank `branch_name` answers
-  `{:error, :no_branch}` BEFORE any git call (a virtual node has no branch).
+  `{:error, :no_branch}` BEFORE any git call (a task with no branch has nothing
+  to show).
   """
   def load_review_metadata(repo_path, branch_name) do
     if valid_branch_name?(branch_name) do
