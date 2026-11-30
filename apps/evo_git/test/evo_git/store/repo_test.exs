@@ -367,7 +367,7 @@ defmodule EvoGit.Store.RepoTest do
     test "exact 7-column shape with point as the TEXT primary key and a nullable path" do
       pid = start_repo!(:vct_links)
 
-      # `path` is NULLABLE (a workspace mount has no OS path) and still UNIQUE;
+      # `path` is NULLABLE (a workspace link has no OS path) and still UNIQUE;
       # `members`/`description` are the nullable workspace columns.
       assert query_rows(pid, "PRAGMA table_info(#{@vct_links_table})") == [
                [0, "point", "TEXT", 1, nil, 1],
