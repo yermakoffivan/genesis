@@ -30,7 +30,7 @@ defmodule EvoGit.Store.MaintenanceTest do
   alias EvoGit.Store.Boot
   alias EvoGit.Store.Maintenance
   alias EvoGit.Store.RepoScope
-  alias EvoGit.Store.Schemas.VctMountRow
+  alias EvoGit.Store.Schemas.VctLinkRow
   alias EvoGit.TestSupport.StoreTemplate
 
   @moduletag :tmp_dir
@@ -38,13 +38,14 @@ defmodule EvoGit.Store.MaintenanceTest do
   @db_filename "tasks.sqlite"
 
   # Every shipped store migration: baseline adoption, data normalization, the
-  # two index migrations, the archive table, the redundant-index prune and the
-  # VCT mount table, and the `session_mode` adoption — so `schema_migrations`
-  # holds 8 rows.
-  @migration_count 10
+  # two index migrations, the archive table, the redundant-index prune, the VCT
+  # link table (created as `vct_mounts`), the `session_mode` adoption, the
+  # `pause_kind` adoption, the workspace-column rebuild and the frozen rename to
+  # `vct_links` — so `schema_migrations` holds 11 rows (version 10 is RETIRED).
+  @migration_count 11
 
   # One schema-complete, CHECKPOINTED database built per module
-  # (`EvoGit.TestSupport.StoreTemplate`): a brand-new file plus the nine
+  # (`EvoGit.TestSupport.StoreTemplate`): a brand-new file plus the eleven
   # migrations costs ~12 ms per boot, a byte copy of this template ~0.1 ms.
   # Every test still gets its own isolated file with the identical schema, so
   # the isolation semantics are unchanged. The `:template` context value is the
@@ -483,7 +484,7 @@ defmodule EvoGit.Store.MaintenanceTest do
     end)
   end
 
-  # Seeds `count` VCT mount rows into a per-test database built from the
+  # Seeds `count` VCT link rows into a per-test database built from the
   # module's migrated template, then closes it — a small, realistic database
   # for the mix task.
   defp seed_db!(template, path, count) do
@@ -493,7 +494,7 @@ defmodule EvoGit.Store.MaintenanceTest do
 
     RepoScope.with_repo(pid, fn ->
       Repo.insert_all(
-        VctMountRow,
+        VctLinkRow,
         for i <- 1..count do
           [
             point: "vct:///projects/seed-#{i}",
@@ -526,7 +527,7 @@ defmodule EvoGit.Store.MaintenanceTest do
   end
 
   defp row_count(path) do
-    [[count]] = raw_query(path, "SELECT COUNT(*) FROM vct_mounts")
+    [[count]] = raw_query(path, "SELECT COUNT(*) FROM vct_links")
     count
   end
 

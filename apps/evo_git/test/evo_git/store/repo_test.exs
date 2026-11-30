@@ -7,7 +7,7 @@ defmodule EvoGit.Store.RepoTest do
 
   Pinned contracts:
 
-    * `start_dynamic/1` applies exactly the nine shipped migration versions
+    * `start_dynamic/1` applies exactly the eleven shipped migration versions
     * the resulting `tasks` table has the exact 21-column shape (names, ORDER,
       DDL types, notnull/pk flags) — declared in ONE step by the baseline
       migration, which never creates the retired `archive_metadata` column (only
@@ -20,8 +20,9 @@ defmodule EvoGit.Store.RepoTest do
       four redundant single-column indexes `20260815000006_prune_redundant_indexes`
       drops are GONE; `task_agent_archives`
       carries its `(task_id, depth, agent_id)` index and its composite
-      `(task_id, agent_id)` PK autoindex; `vct_mounts` carries its TEXT-PK
-      autoindex plus the UNIQUE-path autoindex
+      `(task_id, agent_id)` PK autoindex; `vct_links` carries its TEXT-PK
+      autoindex plus the UNIQUE-path autoindex, and the historical
+      `vct_mounts` name is GONE (migration 12 renames the table)
     * `Boot.run_migrations/1` is idempotent (a re-run migrates nothing)
     * committed rows survive `Boot.stop/1` → `start_dynamic/1` on the same path
     * two dynamic instances on distinct paths coexist with independent data
@@ -50,7 +51,7 @@ defmodule EvoGit.Store.RepoTest do
   alias EvoGit.Store.Boot
   alias EvoGit.Store.Codec
   alias EvoGit.Store.RepoScope
-  alias EvoGit.Store.Schemas.VctMountRow
+  alias EvoGit.Store.Schemas.VctLinkRow
   alias EvoGit.Store.Schemas.TaskAgentArchiveRow
   alias EvoGit.Store.Schemas.TaskRow
 
@@ -64,17 +65,19 @@ defmodule EvoGit.Store.RepoTest do
   @session_mode_version 20_260_815_000_008
   @task_pause_kind_version 20_260_815_000_009
   @workspace_mounts_version 20_260_815_000_011
+  @vct_links_version 20_260_815_000_012
   # Ascending, exactly as `schema_migrations` reports it: the ONE schema-creating
   # baseline, the data normalization, the two shipped index migrations (the
   # `(equality, started_at)` composites, then the covering pair), the merged
   # archive-table migration (legacy fan-out + `archive_metadata` drop, both
-  # skipped on a fresh database), the redundant-index prune, the VCT mount table
-  # (which also retires any legacy `projects` table), the probe-guarded
-  # `tasks.session_mode` adoption, the probe-guarded `tasks.pause_kind` adoption
-  # (both no-ops on a fresh database, whose baseline CREATE TABLE already
-  # declares the columns) and the `vct_mounts` rebuild that adds the two
-  # workspace columns and makes `path` nullable (version 10 is RETIRED and must
-  # never be reused).
+  # skipped on a fresh database), the redundant-index prune, the VCT link table
+  # (created as `vct_mounts`, which also retires any legacy `projects` table),
+  # the probe-guarded `tasks.session_mode` adoption, the probe-guarded
+  # `tasks.pause_kind` adoption (both no-ops on a fresh database, whose baseline
+  # CREATE TABLE already declares the columns), the `vct_mounts` rebuild that
+  # adds the two workspace columns and makes `path` nullable, and the frozen
+  # rename `vct_mounts` → `vct_links` (version 10 is RETIRED and must never be
+  # reused).
   @migration_versions [
     @baseline_version,
     @normalization_version,
@@ -85,7 +88,8 @@ defmodule EvoGit.Store.RepoTest do
     @vct_mounts_version,
     @session_mode_version,
     @task_pause_kind_version,
-    @workspace_mounts_version
+    @workspace_mounts_version,
+    @vct_links_version
   ]
 
   # `tasks` columns RETIRED from the live table: the per-agent archive moved to
@@ -173,6 +177,19 @@ defmodule EvoGit.Store.RepoTest do
   # SQLite's implicit UNIQUE backing index for the tasks TEXT PK.
   @tasks_pk_autoindex "sqlite_autoindex_tasks_1"
 
+  # The VCT link table: `20260815000007_vct_mounts` creates it (and
+  # `20260815000011_vct_workspace_mounts` rebuilds it) under the historical
+  # `vct_mounts` name, then `20260815000012_vct_links` renames it, so a booted
+  # database carries `vct_links` and NEVER `vct_mounts`.
+  @vct_links_table "vct_links"
+  @vct_mounts_table "vct_mounts"
+
+  # `ALTER TABLE … RENAME` moves the table's own autoindexes with it, and SQLite
+  # re-derives their names from the NEW table name: the TEXT PK keeps `_1` and
+  # the UNIQUE `path` keeps `_2`, exactly as migration 12 documents.
+  @vct_links_pk_autoindex "sqlite_autoindex_vct_links_1"
+  @vct_links_path_autoindex "sqlite_autoindex_vct_links_2"
+
   # ── Helpers ──────────────────────────────────────────────────────────────
 
   # Starts an unnamed dynamic repo on a UNIQUE tmp database file (per test
@@ -225,9 +242,10 @@ defmodule EvoGit.Store.RepoTest do
     File.rm(path <> "-shm")
   end
 
-  defp query!(pid, sql), do: RepoScope.with_repo(pid, fn -> Repo.query!(sql) end)
+  defp query!(pid, sql, params \\ []),
+    do: RepoScope.with_repo(pid, fn -> Repo.query!(sql, params) end)
 
-  defp query_rows(pid, sql), do: query!(pid, sql).rows
+  defp query_rows(pid, sql, params \\ []), do: query!(pid, sql, params).rows
 
   defp migration_versions(pid) do
     RepoScope.with_repo(pid, fn ->
@@ -235,14 +253,14 @@ defmodule EvoGit.Store.RepoTest do
     end)
   end
 
-  # VctMountRow's `last_opened_at` is a `Types.TaskTimestamp` — a %DateTime{}
+  # VctLinkRow's `last_opened_at` is a `Types.TaskTimestamp` — a %DateTime{}
   # dumps to the fixed-ms ISO wire format, so insert_all through the TYPED
   # schema is the correct write path (mirrors repo_scope_test.exs). Every column
   # is supplied explicitly: `insert_all` bypasses the schema's `kind` default,
   # and the column is NOT NULL.
-  defp insert_mount(pid, point, path, name) do
+  defp insert_link(pid, point, path, name) do
     RepoScope.with_repo(pid, fn ->
-      Repo.insert_all(VctMountRow, [
+      Repo.insert_all(VctLinkRow, [
         [
           point: point,
           path: path,
@@ -281,7 +299,15 @@ defmodule EvoGit.Store.RepoTest do
                pid,
                "SELECT name FROM sqlite_master WHERE type = 'table' " <>
                  "AND name NOT LIKE 'sqlite_stat%' ORDER BY name"
-             ) == [["schema_migrations"], [@archive_table], ["tasks"], ["vct_mounts"]]
+             ) == [["schema_migrations"], [@archive_table], ["tasks"], [@vct_links_table]]
+
+      # The historical name is frozen history only: migration 12 RENAMED the
+      # table, so a booted database must not carry `vct_mounts` at all.
+      assert query_rows(
+               pid,
+               "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+               [@vct_mounts_table]
+             ) == []
     end
   end
 
@@ -335,15 +361,15 @@ defmodule EvoGit.Store.RepoTest do
     end
   end
 
-  # ── vct_mounts table shape ───────────────────────────────────────────────
+  # ── vct_links table shape ────────────────────────────────────────────────
 
-  describe "vct_mounts table shape" do
+  describe "vct_links table shape" do
     test "exact 7-column shape with point as the TEXT primary key and a nullable path" do
-      pid = start_repo!(:vct_mounts)
+      pid = start_repo!(:vct_links)
 
       # `path` is NULLABLE (a workspace mount has no OS path) and still UNIQUE;
       # `members`/`description` are the nullable workspace columns.
-      assert query_rows(pid, "PRAGMA table_info(vct_mounts)") == [
+      assert query_rows(pid, "PRAGMA table_info(#{@vct_links_table})") == [
                [0, "point", "TEXT", 1, nil, 1],
                [1, "path", "TEXT", 0, nil, 0],
                [2, "name", "TEXT", 1, nil, 0],
@@ -355,13 +381,13 @@ defmodule EvoGit.Store.RepoTest do
     end
 
     test "point PK and UNIQUE path are each backed by an autoindex" do
-      pid = start_repo!(:vct_mounts_pk)
+      pid = start_repo!(:vct_links_pk)
 
-      assert query_rows(pid, "PRAGMA index_list(vct_mounts)")
+      assert query_rows(pid, "PRAGMA index_list(#{@vct_links_table})")
              |> Enum.map(fn [_seq, name | rest] -> [name | rest] end)
              |> Enum.sort() == [
-               ["sqlite_autoindex_vct_mounts_1", 1, "pk", 0],
-               ["sqlite_autoindex_vct_mounts_2", 1, "u", 0]
+               [@vct_links_pk_autoindex, 1, "pk", 0],
+               [@vct_links_path_autoindex, 1, "u", 0]
              ]
     end
   end
@@ -473,8 +499,8 @@ defmodule EvoGit.Store.RepoTest do
                      [@archive_index_name, @archive_table],
                      [@archive_pk_autoindex, @archive_table],
                      ["sqlite_autoindex_tasks_1", "tasks"],
-                     ["sqlite_autoindex_vct_mounts_1", "vct_mounts"],
-                     ["sqlite_autoindex_vct_mounts_2", "vct_mounts"]
+                     [@vct_links_pk_autoindex, @vct_links_table],
+                     [@vct_links_path_autoindex, @vct_links_table]
                    ]
                )
     end
@@ -527,8 +553,8 @@ defmodule EvoGit.Store.RepoTest do
         remove_db(path)
       end)
 
-      assert RepoScope.with_repo(pid, fn -> Repo.aggregate(VctMountRow, :count) end) == 0
-      assert insert_mount(pid, "vct:///projects/durable", "/r6a/durable", "Durable") == {1, nil}
+      assert RepoScope.with_repo(pid, fn -> Repo.aggregate(VctLinkRow, :count) end) == 0
+      assert insert_link(pid, "vct:///projects/durable", "/r6a/durable", "Durable") == {1, nil}
 
       :ok = Boot.stop(pid)
 
@@ -536,7 +562,7 @@ defmodule EvoGit.Store.RepoTest do
       Process.unlink(pid2)
       on_exit(fn -> stop_quietly(pid2) end)
 
-      row = RepoScope.with_repo(pid2, fn -> Repo.get(VctMountRow, "vct:///projects/durable") end)
+      row = RepoScope.with_repo(pid2, fn -> Repo.get(VctLinkRow, "vct:///projects/durable") end)
 
       assert {row.path, row.name, row.last_opened_at} ==
                {"/r6a/durable", "Durable", ~U[2024-05-05 05:05:05.555Z]}
@@ -550,17 +576,17 @@ defmodule EvoGit.Store.RepoTest do
       pid_a = start_repo!(:coexist_a)
       pid_b = start_repo!(:coexist_b)
 
-      assert insert_mount(pid_a, "vct:///projects/a", "/r6a/a", "A") == {1, nil}
-      assert insert_mount(pid_b, "vct:///projects/b", "/r6a/b", "B") == {1, nil}
+      assert insert_link(pid_a, "vct:///projects/a", "/r6a/a", "A") == {1, nil}
+      assert insert_link(pid_b, "vct:///projects/b", "/r6a/b", "B") == {1, nil}
 
       assert RepoScope.with_repo(pid_a, fn ->
-               {Repo.aggregate(VctMountRow, :count),
-                Repo.get(VctMountRow, "vct:///projects/a").name}
+               {Repo.aggregate(VctLinkRow, :count),
+                Repo.get(VctLinkRow, "vct:///projects/a").name}
              end) == {1, "A"}
 
       assert RepoScope.with_repo(pid_b, fn ->
-               {Repo.aggregate(VctMountRow, :count),
-                Repo.get(VctMountRow, "vct:///projects/b").name}
+               {Repo.aggregate(VctLinkRow, :count),
+                Repo.get(VctLinkRow, "vct:///projects/b").name}
              end) == {1, "B"}
     end
   end

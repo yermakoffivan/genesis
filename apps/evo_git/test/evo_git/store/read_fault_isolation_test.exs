@@ -112,7 +112,7 @@ defmodule EvoGit.Store.ReadFaultIsolationTest do
           assert Store.select_tasks_summary(store) == []
           assert Store.select_tasks_summary_by_path(store, "/no/such/project") == []
           assert Store.select_tasks_changed_since(store, "1970-01-01T00:00:00.000000Z") == []
-          assert Store.list_vct_mounts(store) == []
+          assert Store.list_vct_links(store) == []
           assert Store.safe_select_all_tasks(store) == []
 
           # … a paginated read keeps its {list, count} shape …
@@ -137,7 +137,7 @@ defmodule EvoGit.Store.ReadFaultIsolationTest do
             "get_task_lite",
             "get_task_status",
             "select_task_ids",
-            "list_vct_mounts",
+            "list_vct_links",
             "size",
             "safe_select_paginated_tasks"
           ] do

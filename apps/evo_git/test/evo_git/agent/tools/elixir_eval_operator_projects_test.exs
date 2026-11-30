@@ -5,8 +5,8 @@ defmodule EvoGit.Agent.Tools.ElixirEval.OperatorProjectsTest do
   Genuine-Dune operator project discovery and exact-MFA refusal.
 
   Synchronous because the broker's runtime Task uses the app-global VCT, not
-  TaskRegistryCase's process-local VCT seam. Only uniquely named test mounts
-  are inserted and forgotten; the app's reserved mounts are never changed.
+  TaskRegistryCase's process-local VCT seam. Only uniquely named test links
+  are inserted and forgotten; the app's reserved links are never changed.
   Approval assertions inspect the app-global CommandApproval pending roster.
   No scheduler settings, environment variables or runtime seams are changed.
   """
@@ -26,44 +26,44 @@ defmodule EvoGit.Agent.Tools.ElixirEval.OperatorProjectsTest do
     Phoenix.PubSub.subscribe(EvoGit.PubSub, CommandApproval.topic())
     token = "operator-project-#{fixture.agent_id}"
 
-    mounts =
+    links =
       for suffix <- ["alpha", "beta"] do
         path = Path.expand(Path.join(dir, "#{token}-#{suffix}"))
         refute File.exists?(path)
-        {:ok, mount} = VCT.mount(path, name: "#{token}-#{suffix}")
-        on_exit(fn -> assert :ok = GenServer.call(VCT, {:forget, mount.point}, 30_000) end)
-        mount
+        {:ok, link} = VCT.link(path, name: "#{token}-#{suffix}")
+        on_exit(fn -> assert :ok = GenServer.call(VCT, {:forget, link.point}, 30_000) end)
+        link
       end
 
-    %{fixture: fixture, mounts: mounts, token: token}
+    %{fixture: fixture, links: links, token: token}
   end
 
   @moduletag :tmp_dir
 
-  test "projects/0,1 return real Mounts including missing paths but never reserved mounts", ctx do
+  test "projects/0,1 return real Links including missing paths but never reserved links", ctx do
     {:ok, _} = VCT.resolve("vct:///genesis-source")
     expected = VCT.projects()
-    assert Enum.all?(ctx.mounts, &(&1 in expected))
+    assert Enum.all?(ctx.links, &(&1 in expected))
     refute Enum.any?(expected, &(&1.point == "vct:///genesis-source"))
     assert_value(ctx, "EvoGit.VCT.projects()", expected)
     assert_value(ctx, "EvoGit.VCT.projects(limit: 1)", Enum.take(expected, 1))
 
     assert read(ctx, """
            projects = EvoGit.VCT.projects()
-           {Enum.all?(projects, fn mount ->
-             Atom.to_string(mount.__struct__) == "Elixir.EvoGit.VCT.Mount"
-           end), Enum.any?(projects, fn mount -> mount.point == "vct:///genesis-source" end)}
+           {Enum.all?(projects, fn link ->
+             Atom.to_string(link.__struct__) == "Elixir.EvoGit.VCT.Link"
+           end), Enum.any?(projects, fn link -> link.point == "vct:///genesis-source" end)}
            """) == "Result: {true, false}"
 
-    for mount <- ctx.mounts, do: refute(File.exists?(mount.path))
+    for link <- ctx.links, do: refute(File.exists?(link.path))
     assert_no_approval(ctx)
   end
 
   test "search/1,2 forward real case-insensitive name, path, point and blank queries", ctx do
     for query <- [
           String.upcase(ctx.token),
-          hd(ctx.mounts).path,
-          hd(ctx.mounts).point,
+          hd(ctx.links).path,
+          hd(ctx.links).point,
           "",
           "no-match-#{ctx.token}"
         ] do
@@ -80,16 +80,16 @@ defmodule EvoGit.Agent.Tools.ElixirEval.OperatorProjectsTest do
   end
 
   test "no VCT mutation is admitted at either interpreted tier and read never escalates", ctx do
-    mount = hd(ctx.mounts)
+    link = hd(ctx.links)
     before = VCT.projects()
     context_before = VCT.global_context()
 
     for code <- [
-          "EvoGit.VCT.mount(#{inspect(mount.path)})",
-          "EvoGit.VCT.mount(#{inspect(mount.path)}, name: \"forbidden\")",
-          "EvoGit.VCT.ensure_mount(#{inspect(mount.point)}, #{inspect(mount.path)})",
-          "EvoGit.VCT.ensure_mount(#{inspect(mount.point)}, #{inspect(mount.path)}, name: \"forbidden\")",
-          "EvoGit.VCT.forget(#{inspect(mount.point)})",
+          "EvoGit.VCT.link(#{inspect(link.path)})",
+          "EvoGit.VCT.link(#{inspect(link.path)}, name: \"forbidden\")",
+          "EvoGit.VCT.ensure_link(#{inspect(link.point)}, #{inspect(link.path)})",
+          "EvoGit.VCT.ensure_link(#{inspect(link.point)}, #{inspect(link.path)}, name: \"forbidden\")",
+          "EvoGit.VCT.forget(#{inspect(link.point)})",
           "EvoGit.VCT.put_global_context(\"forbidden\")"
         ] do
       assert read(ctx, code) =~ "Error: Evaluation rejected a restricted operation."
@@ -115,7 +115,7 @@ defmodule EvoGit.Agent.Tools.ElixirEval.OperatorProjectsTest do
   end
 
   test "workspace reads resolve real members, remember missing refs and cover projects", ctx do
-    [alpha, beta] = ctx.mounts
+    [alpha, beta] = ctx.links
     name = "#{ctx.token}-workspace"
     missing_ref = %{"point" => "vct:///projects/#{ctx.token}-missing-project", "path" => nil}
 
@@ -165,12 +165,12 @@ defmodule EvoGit.Agent.Tools.ElixirEval.OperatorProjectsTest do
     |> Fixture.await()
   end
 
-  # A workspace resolution is compared with the SAME Mount projection for the
+  # A workspace resolution is compared with the SAME Link projection for the
   # workspace and its resolved members, while the stored unresolved and nested
   # refs are compared unexpanded and unprojected.
   defp assert_value(ctx, code, {:ok, resolution}) do
     expected =
-      {:ok, {project_mount(resolution.workspace), Enum.map(resolution.members, &project_mount/1)}}
+      {:ok, {project_link(resolution.workspace), Enum.map(resolution.members, &project_link/1)}}
 
     literal = inspect(expected, limit: :infinity, printable_limit: :infinity)
 
@@ -183,9 +183,9 @@ defmodule EvoGit.Agent.Tools.ElixirEval.OperatorProjectsTest do
                 nil -> nil
                 timestamp -> DateTime.to_iso8601(timestamp)
               end)},
-             Enum.map(resolution.members, fn mount ->
-               {Atom.to_string(mount.__struct__),
-                Map.update!(Map.from_struct(mount), :last_opened_at, fn
+             Enum.map(resolution.members, fn link ->
+               {Atom.to_string(link.__struct__),
+                Map.update!(Map.from_struct(link), :last_opened_at, fn
                   nil -> nil
                   timestamp -> DateTime.to_iso8601(timestamp)
                 end)}
@@ -204,15 +204,15 @@ defmodule EvoGit.Agent.Tools.ElixirEval.OperatorProjectsTest do
 
   defp assert_value(ctx, code, expected) do
     # Dune does not intern unadmitted struct alias segments from source literals.
-    # Preserve every Mount field and its struct identity, rendering only the
-    # DateTime as ISO8601 instead of synthesizing a Mount/DateTime literal.
-    expected = Enum.map(expected, &project_mount/1)
+    # Preserve every Link field and its struct identity, rendering only the
+    # DateTime as ISO8601 instead of synthesizing a Link/DateTime literal.
+    expected = Enum.map(expected, &project_link/1)
     literal = inspect(expected, limit: :infinity, printable_limit: :infinity)
 
     assert read(ctx, """
-           Enum.map((#{code}), fn mount ->
-             {Atom.to_string(mount.__struct__),
-              Map.update!(Map.from_struct(mount), :last_opened_at, fn
+           Enum.map((#{code}), fn link ->
+             {Atom.to_string(link.__struct__),
+              Map.update!(Map.from_struct(link), :last_opened_at, fn
                 nil -> nil
                 timestamp -> DateTime.to_iso8601(timestamp)
               end)}
@@ -220,9 +220,9 @@ defmodule EvoGit.Agent.Tools.ElixirEval.OperatorProjectsTest do
            """) == "Result: true"
   end
 
-  defp project_mount(mount) do
-    {Atom.to_string(mount.__struct__),
-     Map.update!(Map.from_struct(mount), :last_opened_at, fn
+  defp project_link(link) do
+    {Atom.to_string(link.__struct__),
+     Map.update!(Map.from_struct(link), :last_opened_at, fn
        nil -> nil
        timestamp -> DateTime.to_iso8601(timestamp)
      end)}
