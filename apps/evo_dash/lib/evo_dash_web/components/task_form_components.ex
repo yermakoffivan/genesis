@@ -937,4 +937,35 @@ defmodule EvoDashWeb.TaskFormComponents do
   # No name or form association: the launch path reads the server assign.
   def persist_agent_state_toggle(assigns),
     do: TaskOptionsComponents.persist_agent_state_toggle(assigns)
+
+  @doc """
+  Read-only note for a WORKSPACE VCT point — an executable but read-only
+  VIRTUAL NODE: nothing is cloned, there is no worktree and no branch, and
+  the agent works inside the VCT tree where linked member projects are
+  symlinks. Neutral/informational styling (never error or warning); the
+  point renders on its own line when present.
+  """
+  attr(:point, :string, default: nil)
+
+  def virtual_node_note(assigns) do
+    ~H"""
+    <div
+      id="virtual-node-read-only-note"
+      class="rounded-lg border border-base-300 bg-base-200 p-4 text-sm text-base-content/70"
+    >
+      <span class="badge badge-ghost badge-sm">{gettext("Read-only")}</span>
+      <%!-- zh_CN: 这是虚拟节点：智能体可以读取所有已链接成员，但只能修改本节点的 CONTEXT.md，不会写入任何代码。 --%>
+      <p class="mt-2">
+        {gettext(
+          "This is a virtual node: the agent can read every linked member, but it can only evolve this node's context (CONTEXT.md) — no code is written here."
+        )}
+      </p>
+      <%= if @point do %>
+        <p data-virtual-node-point class="mt-1 break-all font-mono text-xs text-base-content/60">
+          {@point}
+        </p>
+      <% end %>
+    </div>
+    """
+  end
 end

@@ -34,52 +34,62 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   attr(:remote, :boolean, default: false)
   attr(:inline, :boolean, default: false, doc: "Use the surrounding composer's section spacing.")
 
+  attr(:virtual_node?, :boolean,
+    default: false,
+    doc:
+      "A `vct:///workspaces/<slug>` target owns no repository, so project settings do not apply."
+  )
+
   @doc "Renders visible Task Options and a collapsed Project Settings disclosure."
   def task_configuration(assigns) do
     ~H"""
-    <EvoDashWeb.TaskFormComponents.task_options_tab
-      mode={@task_mode}
-      node_path={@task_node_path}
-      starting_commit={@task_starting_commit}
-      resume_from={@task_resume_from}
-      archive={@task_archive}
-      persist_agent_state?={@persist_agent_state?}
-      build_systems={@build_systems}
-      selected_build_system={@task_build_system}
-    />
-    <details
-      id="workbench-task-settings"
-      class={["group border-t border-base-300", !@inline && "mt-4"]}
-      phx-mounted={JS.ignore_attributes("open")}
-    >
-      <summary
-        id="workbench-task-settings-title"
-        class="min-h-[var(--row-h)] pointer-coarse:min-h-[var(--touch-target)] cursor-pointer flex items-center gap-2 text-sm font-semibold"
+    <%= if @virtual_node? do %>
+      <EvoDashWeb.ProjectComponents.project_settings_virtual_node_note class="border-t border-base-300 pt-4" />
+    <% else %>
+      <EvoDashWeb.TaskFormComponents.task_options_tab
+        mode={@task_mode}
+        node_path={@task_node_path}
+        starting_commit={@task_starting_commit}
+        resume_from={@task_resume_from}
+        archive={@task_archive}
+        persist_agent_state?={@persist_agent_state?}
+        build_systems={@build_systems}
+        selected_build_system={@task_build_system}
+      />
+      <details
+        id="workbench-task-settings"
+        class={["group border-t border-base-300", !@inline && "mt-4"]}
+        phx-mounted={JS.ignore_attributes("open")}
       >
-        <.icon name="hero-chevron-right" class="size-4 shrink-0 group-open:rotate-90" />
-        {gettext("Project Settings")}
-      </summary>
-      <div class="pb-4">
-        <EvoDashWeb.ProjectComponents.project_settings_tab
-          active_project={@active_project_path}
-          project_config={@project_config}
-          worktree_script={@worktree_script}
-          commands={@commands}
-          foreign_repos={@foreign_repos}
-          foreign_repo_path_suggestions={@foreign_repo_path_suggestions}
-          show_add_foreign_repo={@show_add_foreign_repo_form}
-          new_repo_id={@new_repo_id}
-          new_repo_path={@new_repo_path}
-          new_repo_description={@new_repo_description}
-          new_repo_base_sha={@new_repo_base_sha}
-          editing_foreign_repo_id={@editing_foreign_repo_id}
-          foreign_repo_edit_form={@foreign_repo_edit_form}
-          tauri_detected={@tauri_detected}
-          platform={@platform}
-          remote={@remote}
-        />
-      </div>
-    </details>
+        <summary
+          id="workbench-task-settings-title"
+          class="min-h-[var(--row-h)] pointer-coarse:min-h-[var(--touch-target)] cursor-pointer flex items-center gap-2 text-sm font-semibold"
+        >
+          <.icon name="hero-chevron-right" class="size-4 shrink-0 group-open:rotate-90" />
+          {gettext("Project Settings")}
+        </summary>
+        <div class="pb-4">
+          <EvoDashWeb.ProjectComponents.project_settings_tab
+            active_project={@active_project_path}
+            project_config={@project_config}
+            worktree_script={@worktree_script}
+            commands={@commands}
+            foreign_repos={@foreign_repos}
+            foreign_repo_path_suggestions={@foreign_repo_path_suggestions}
+            show_add_foreign_repo={@show_add_foreign_repo_form}
+            new_repo_id={@new_repo_id}
+            new_repo_path={@new_repo_path}
+            new_repo_description={@new_repo_description}
+            new_repo_base_sha={@new_repo_base_sha}
+            editing_foreign_repo_id={@editing_foreign_repo_id}
+            foreign_repo_edit_form={@foreign_repo_edit_form}
+            tauri_detected={@tauri_detected}
+            platform={@platform}
+            remote={@remote}
+          />
+        </div>
+      </details>
+    <% end %>
     """
   end
 

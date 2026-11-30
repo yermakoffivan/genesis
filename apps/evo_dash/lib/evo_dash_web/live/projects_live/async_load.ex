@@ -44,6 +44,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   alias EvoGit.Platform
 
   alias EvoDash.NodeContext
+  alias EvoDashWeb.DraftScope
   alias EvoDashWeb.LLMSelection
   alias EvoDashWeb.ProjectsLive.Notifications
   alias EvoDashWeb.ProjectsLive.ModelSelectionScope
@@ -384,7 +385,8 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   resolution contract; each resolved member is a flat
   `%{point: point, name: name, path: path}` map).
 
-  A workspace is a pure GROUPING point with `path: nil`, so its rows must
+  A workspace has `path: nil` (it is an executable READ-ONLY VIRTUAL NODE whose
+  OWN point is the execution path, never an OS path), so its rows must
   NEVER pass through `filter_absolute_projects/1` (that filter would drop
   every one of them). A pending/error remote context (`remote? == false` with
   a `current_node_id` set) returns `[]` — another node's workspaces must never
@@ -493,32 +495,54 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   # task mode + info message. Omitted entirely for local nodes so the
   # continuation never touches those assigns.
   defp remote_extras(node, true, path) do
-    if is_binary(path) do
-      config = NodeContext.read_project_config(node, path)
+    cond do
+      not is_binary(path) ->
+        %{}
 
-      {project_config, worktree_script, commands} =
-        Project.load_project_config(node, path, config)
+      DraftScope.point?(path) ->
+        virtual_node_extras()
 
-      foreign_repos = Project.load_foreign_repos(node, path, config)
-      mode = Project.detect_mode(node, path)
+      true ->
+        config = NodeContext.read_project_config(node, path)
 
-      %{
-        project_config: project_config,
-        # Mtime is a local-filesystem freshness gate. The remote path could
-        # also exist on this host, so never stat it here.
-        project_config_mtime: nil,
-        worktree_script: worktree_script,
-        commands: commands,
-        foreign_repos: foreign_repos,
-        task_mode: mode,
-        task_mode_info: EvoDashWeb.Helpers.mode_info_message(mode)
-      }
-    else
-      %{}
+        {project_config, worktree_script, commands} =
+          Project.load_project_config(node, path, config)
+
+        foreign_repos = Project.load_foreign_repos(node, path, config)
+        mode = Project.detect_mode(node, path)
+
+        %{
+          project_config: project_config,
+          # Mtime is a local-filesystem freshness gate. The remote path could
+          # also exist on this host, so never stat it here.
+          project_config_mtime: nil,
+          worktree_script: worktree_script,
+          commands: commands,
+          foreign_repos: foreign_repos,
+          task_mode: mode,
+          task_mode_info: EvoDashWeb.Helpers.mode_info_message(mode)
+        }
     end
   end
 
   defp remote_extras(_node, false, _path), do: %{}
+
+  # A workspace point is a read-only virtual node: no genesis.toml and no repo
+  # exists for it on this host, so degrade honestly instead of reading another
+  # project's config.
+  defp virtual_node_extras do
+    mode = "evolve_simple"
+
+    %{
+      project_config: nil,
+      project_config_mtime: nil,
+      worktree_script: nil,
+      commands: %{},
+      foreign_repos: [],
+      task_mode: mode,
+      task_mode_info: EvoDashWeb.Helpers.mode_info_message(mode)
+    }
+  end
 
   defp stale_scope?(socket, %{load_scope: scope}) do
     scope.seq != socket.assigns[:projects_load_seq] or
