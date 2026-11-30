@@ -12,8 +12,9 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   repository) — ONE-SHOT by default, and INTERACTIVE when the task opts carry
   `session_mode: "interactive"`, which drives the session phase
   `EvoGit.Runtime.WorkspaceSession` with the same spec shape, worktrees, view
-  directory and per-member report. `:genesis` stays repository-scoped by running
-  in the PRIMARY member. Both evolve branches share ONE context helper, so
+  directory and per-member report. `:genesis` and `:extract_skills` stay
+  repository-scoped by running in the PRIMARY member. Both evolve branches share
+  ONE context helper, so
   `:merge_from` / `:resume_from` seed a continued workspace task's per-member
   starting commits (`:workspace_bases`) exactly like an ordinary evolve task.
   """
@@ -78,6 +79,19 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
     if workspace_task?(opts), do: nil, else: Keyword.get(opts, :path)
   end
 
+  # The ONE repository a single-repository task (skill extraction) works on (test
+  # seam). A workspace task answers its PRIMARY member's OS path, never the
+  # workspace's materialized directory — that is a mirror dir inside the VCT root
+  # repo, not a git repository — and raises `ArgumentError` when the workspace has
+  # no usable primary. Every other task answers `opts[:path]` verbatim
+  # (`Keyword.fetch!/2`, so a missing path still raises `KeyError`).
+  @doc false
+  def extract_skills_repo_path(opts) when is_list(opts) do
+    if workspace_task?(opts),
+      do: workspace_primary_path!(opts),
+      else: Keyword.fetch!(opts, :path)
+  end
+
   # Genesis stays REPOSITORY-SCOPED even on a workspace point: it creates one
   # new codebase in ONE repository, so it runs in the workspace's PRIMARY member
   # exactly like an ordinary repo task (`docs/workspace-model.md` §3).
@@ -101,9 +115,14 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
     end
   end
 
+  # Skill extraction is SINGLE-repository work: it reads one repository's history.
+  # On a workspace task that repository is the PRIMARY member (`workspace_primary_path!/1`),
+  # never the workspace's materialized directory — that is a mirror dir inside the
+  # VCT root repo, not a git repository. No workspace fact is forwarded, so the
+  # `EvoGit.Runtime.SkillExtraction` opts stay single-repo.
   defp do_execute_task(:extract_skills, opts, task_id) do
     register_task_process(task_id)
-    repo_path = Keyword.fetch!(opts, :path)
+    repo_path = extract_skills_repo_path(opts)
     Application.ensure_all_started(:evo_git)
 
     runtime_opts =
@@ -183,35 +202,45 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   end
 
   # Rewrites a workspace run's opts into an ORDINARY single-repository genesis run
-  # in the PRIMARY member: `:path` becomes that member's OS path and every
+  # in the PRIMARY member: `:path` becomes that member's OS path
+  # (`workspace_primary_path!/1`, shared with `:extract_skills`) and every
   # workspace fact is dropped, so the builder produces exactly the runtime opts an
-  # ordinary genesis task gets. Raising is correct here — the caller persisted a
-  # workspace whose primary member has no path, which is a spec error, not a
-  # runtime condition.
+  # ordinary genesis task gets.
   defp genesis_repo_opts!(opts) do
     if workspace_task?(opts) do
-      workspace = EvoGit.Core.Workspace.from_opts(workspace_opt(opts))
-
-      case EvoGit.Core.Workspace.primary(workspace) do
-        %EvoGit.Core.Workspace.Member{path: path} when is_binary(path) and path != "" ->
-          opts
-          |> Keyword.put(:path, path)
-          |> Keyword.drop([
-            :workspace,
-            "workspace",
-            :workspace_point,
-            "workspace_point",
-            :vct_point,
-            "vct_point"
-          ])
-
-        _no_usable_primary ->
-          raise ArgumentError,
-                "a genesis task on a workspace needs a resolvable primary member with an " <>
-                  "OS path: #{EvoGit.Core.Workspace.describe(workspace)} has none"
-      end
+      opts
+      |> Keyword.put(:path, workspace_primary_path!(opts))
+      |> Keyword.drop([
+        :workspace,
+        "workspace",
+        :workspace_point,
+        "workspace_point",
+        :vct_point,
+        "vct_point"
+      ])
     else
       opts
+    end
+  end
+
+  # The OS path of a workspace's PRIMARY member: the ONE repository that stands in
+  # for a workspace task whose work is single-repository (genesis, skill
+  # extraction). Raising is correct here — the caller persisted a workspace whose
+  # primary member has no path, which is a spec error, not a runtime condition.
+  # `EvoGit.Core.Workspace.from_opts/1` and `primary/1` are TOTAL, so a garbage
+  # workspace fact raises this ONE descriptive error instead of failing somewhere
+  # further into the run.
+  defp workspace_primary_path!(opts) do
+    workspace = EvoGit.Core.Workspace.from_opts(workspace_opt(opts))
+
+    case EvoGit.Core.Workspace.primary(workspace) do
+      %EvoGit.Core.Workspace.Member{path: path} when is_binary(path) and path != "" ->
+        path
+
+      _no_usable_primary ->
+        raise ArgumentError,
+              "a task on a workspace needs a resolvable primary member with an " <>
+                "OS path: #{EvoGit.Core.Workspace.describe(workspace)} has none"
     end
   end
 
