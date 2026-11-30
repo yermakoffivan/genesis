@@ -13,12 +13,14 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistenceTest do
 
   use ExUnit.Case, async: true
 
+  alias EvoDashWeb.DraftScope
   alias EvoDashWeb.ProjectsLive.StatePersistence
   alias EvoGit.Core.ForeignRepo
 
   # Differs from `node()` (:nonode@nohost) so the remote branches run; the
   # tests never connect to it.
   @remote_node :"genesis_remote@127.0.0.1"
+  @workspace_point "vct:///workspaces/foobar"
 
   # Minimal LiveView socket with the assigns the function reads.
   # `__changed__: nil` keeps Phoenix's assign/3 on the simple Map.put path.
@@ -193,6 +195,30 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistenceTest do
 
       assert restore!(local, StatePersistence.serialize_foreign_repos(primary)).foreign_repos ==
                primary
+    end
+  end
+
+  describe "draft_scope/1 — workspace selection" do
+    test "answers the workspace point set on `overview_workspace_point`" do
+      assigns = %{overview_workspace_point: @workspace_point}
+
+      assert StatePersistence.draft_scope(assigns) == @workspace_point
+    end
+
+    test "answers the workspace point carried by the reconnect project param" do
+      assigns = %{workbench_reconnect_params: %{"project" => @workspace_point}}
+
+      assert StatePersistence.draft_scope(assigns) == @workspace_point
+    end
+
+    test "the resulting token keeps the byte-identical dashboard_state key" do
+      token = StatePersistence.draft_scope(%{overview_workspace_point: @workspace_point})
+
+      assert DraftScope.store_key("local", token) ==
+               "dashboard_state:" <> Jason.encode!(["local", token])
+
+      assert DraftScope.store_key("local", token) ==
+               ~S(dashboard_state:["local","vct:///workspaces/foobar"])
     end
   end
 end

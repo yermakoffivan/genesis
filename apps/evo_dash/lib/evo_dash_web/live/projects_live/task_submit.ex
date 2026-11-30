@@ -39,8 +39,18 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
   already enforces it): an over-cap payload answers
   `{:error, :attachments_over_cap}` so the caller can keep the staged state and
   let the user trim it.
+
+  ## Workspace scope
+
+  A submitted workspace point (`vct:///workspaces/<slug>`) is an executable
+  read-only virtual node: the workspace's linked members ARE its extra roots, so
+  `build_opts/6` forwards no `:foreign_repos` for it — sending them again would
+  duplicate them. A project scope forwards `assigns[:foreign_repos]` exactly as
+  before, and that assign is never mutated or dropped, so switching back to a
+  project still carries the pending values.
   """
 
+  alias EvoDashWeb.DraftScope
   alias EvoDashWeb.ProjectsLive.LaunchOptions
 
   # Mirrors `EvoGit.Attachments`' per-task attachment cap and per-file RAW byte
@@ -88,7 +98,7 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
       |> put_build_system(params["build_system"], task_type)
       |> put_node_path(params["node_path"], task_type)
       |> put_starting_commit(params["starting_commit"], task_type)
-      |> put_foreign_repos(assigns[:foreign_repos])
+      |> put_foreign_repos(assigns[:foreign_repos], path)
       |> put_archive(params["archive"])
       |> put_resume_from(params["resume_from"], task_type)
       |> put_attachments(assigns[:staged_attachments])
@@ -134,7 +144,18 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
 
   defp put_starting_commit(opts, _starting_commit, _task_type), do: opts
 
-  defp put_foreign_repos(opts, foreign_repos) do
+  # A workspace point's linked members are its extra roots already, so foreign
+  # repos are deliberately not forwarded for it (they stay in the assigns).
+  defp put_foreign_repos(opts, foreign_repos, path) when is_binary(path) do
+    if DraftScope.workspace_point?(path),
+      do: opts,
+      else: do_put_foreign_repos(opts, foreign_repos)
+  end
+
+  defp put_foreign_repos(opts, foreign_repos, _path),
+    do: do_put_foreign_repos(opts, foreign_repos)
+
+  defp do_put_foreign_repos(opts, foreign_repos) do
     case foreign_repos || [] do
       [] -> opts
       repos -> Keyword.put(opts, :foreign_repos, repos)
