@@ -59,10 +59,15 @@ defmodule EvoDashWeb.HomeLive.WorkspaceTest do
       missing: [%{"point" => "vct:///projects/gone"}]
     }
 
+    # A workspace is a READ-ONLY VIRTUAL NODE: its `path` IS its own point (the
+    # execution/admission value), never a member's OS path.
     assert Workspace.normalize(selection) ==
-             Map.put(selection, :missing, [%{point: "vct:///projects/gone", path: nil}])
+             selection
+             |> Map.put(:path, "vct:///workspaces/group")
+             |> Map.put(:missing, [%{point: "vct:///projects/gone", path: nil}])
 
-    # The draft token is the WORKSPACE point, never the member's execution path.
+    # The draft token is the WORKSPACE point — the virtual node it is — while
+    # the member rows stay display-only.
     assert Workspace.draft_token(selection) == "vct:///workspaces/group"
     # A project with no point falls back to the raw path token (legacy identity).
     assert Workspace.draft_token(normalized_project()) == "/tmp/project"
@@ -81,6 +86,91 @@ defmodule EvoDashWeb.HomeLive.WorkspaceTest do
     assert Workspace.draft_token(pointed) == point
     assert Workspace.normalize(%{pointed | kind: nil}) == pointed
     assert Workspace.normalize(%{pointed | kind: nil, point: nil}).kind == :project
+
+    # A workspace SHAPE without a workspace point is not a workspace at all: an
+    # absolute path falls back to a plain project selection…
+    assert %{kind: :project, point: nil, path: "/tmp/project", members: [], missing: []} =
+             Workspace.normalize(%{
+               kind: :workspace,
+               path: "/tmp/project",
+               node: node(),
+               name: "project"
+             })
+
+    # …while a relative one is unusable (a project path must be absolute).
+    assert Workspace.normalize(%{kind: :workspace, path: "relative", node: node()}) == nil
+  end
+
+  test "an older persisted workspace selection is MIGRATED to the point execution model" do
+    workspace_point = "vct:///workspaces/group-#{System.unique_integer([:positive])}"
+    member_point = "vct:///projects/member-#{System.unique_integer([:positive])}"
+
+    # What an older page persisted: the workspace point in `:point`, but a
+    # MEMBER's OS path in `:path`.
+    legacy = %{
+      kind: :workspace,
+      point: workspace_point,
+      path: "/tmp/member",
+      name: "group",
+      node: node(),
+      node_id: nil,
+      members: [%{point: member_point, path: "/tmp/member", name: "member"}],
+      missing: []
+    }
+
+    # Normalizing rewrites the path to the point — a workspace executes at its
+    # own point, in its own VCT directory, read-only.
+    assert %{
+             kind: :workspace,
+             point: ^workspace_point,
+             path: ^workspace_point,
+             members: [%{path: "/tmp/member"}]
+           } = Workspace.normalize(legacy)
+
+    # `restore/2` migrates it for the SAME scope instead of dropping it.
+    assert %{kind: :workspace, path: ^workspace_point} = Workspace.restore(legacy, {nil, node()})
+    assert Workspace.restore(legacy, {"another-node", node()}) == nil
+    assert Workspace.restore(legacy, {nil, :remote@host}) == nil
+
+    # A ChatHistory round-trip migrates it too: the persisted old map restores
+    # with `path == point` and keeps its conversation identity.
+    restored =
+      %{workspace: legacy, assistant_conversation_id: 321}
+      |> ChatState.build()
+      |> ChatState.restore()
+
+    assert %{
+             kind: :workspace,
+             point: ^workspace_point,
+             path: ^workspace_point,
+             members: [%{point: ^member_point, path: "/tmp/member"}]
+           } = restored.workspace
+
+    assert restored.assistant_conversation_id == 321
+  end
+
+  test "the workbench identity is the workspace point while git only ever sees a project path" do
+    workspace = normalized_workspace()
+    project = normalized_pointed_project()
+
+    # A workspace's workbench identity (the tab/draft scope) is its POINT.
+    assert Workspace.draft_project(%{workspace: workspace}) == workspace.point
+    assert Workspace.draft_project(%{workspace: project}) == project.path
+    # It owns no git repository, so no git/Source-Control surface may receive a
+    # `vct:` value.
+    assert Workspace.git_project(workspace) == nil
+    assert Workspace.git_project(project) == project.path
+    assert Workspace.git_project(nil) == nil
+
+    # A point-keyed draft key with no resolved workspace contributes nothing
+    # (a legacy path-keyed one still names its project).
+    point_key = {nil, node(), "vct:///workspaces/other", "123456789012345678901234"}
+    path_key = {nil, node(), "/tmp/project", "123456789012345678901234"}
+
+    assert Workspace.draft_project(%{workbench_draft_key: point_key, workspace: nil}) == nil
+
+    assert Workspace.draft_project(%{workbench_draft_key: path_key, workspace: nil}) ==
+             "/tmp/project"
   end
 
   test "a workbench draft re-settles onto the resolved point and keeps its legacy spelling" do
@@ -212,4 +302,32 @@ defmodule EvoDashWeb.HomeLive.WorkspaceTest do
 
   defp normalized_project,
     do: Map.merge(legacy_project(), %{kind: :project, point: nil, members: [], missing: []})
+
+  # The settled shape of a read-only VIRTUAL NODE: path == point.
+  defp normalized_workspace do
+    point = "vct:///workspaces/group-#{System.unique_integer([:positive])}"
+
+    %{
+      kind: :workspace,
+      point: point,
+      path: point,
+      name: "group",
+      node: node(),
+      node_id: nil,
+      members: [
+        %{
+          point: "vct:///projects/member-#{System.unique_integer([:positive])}",
+          path: "/tmp/member",
+          name: "member"
+        }
+      ],
+      missing: []
+    }
+  end
+
+  defp normalized_pointed_project,
+    do: %{
+      normalized_project()
+      | point: "vct:///projects/pointed-#{System.unique_integer([:positive])}"
+    }
 end

@@ -267,11 +267,39 @@ defmodule EvoDashWeb.HomeLiveRenderTest do
     assert Floki.find(dom, "button[form='chat-form'][type='submit'][disabled]") != []
     assert Floki.find(dom, "#chat-form textarea[disabled]") == []
 
-    scoped = page(workspace: %{path: "/example", name: "Example", missing: []})
+    scoped =
+      page(
+        workspace: %{kind: :project, point: nil, path: "/example", name: "Example", missing: []}
+      )
+
     assert text(scoped, "#assistant-welcome h2") == "How can I help?"
 
     assert text(scoped, "#assistant-welcome p") ==
              "Ask about this project, share an idea, or talk through a problem."
+
+    # A workspace selection is a READ-ONLY VIRTUAL NODE: the current block names
+    # the workspace, shows its POINT and explains the read-only contract in
+    # terms of CONTEXT.md — never a chat running inside a member repository.
+    workspace =
+      page(
+        workspace: %{
+          kind: :workspace,
+          point: "vct:///workspaces/group",
+          path: "vct:///workspaces/group",
+          name: "Group",
+          missing: []
+        }
+      )
+
+    assert text(workspace, "#assistant-welcome p") ==
+             "Ask about this project, share an idea, or talk through a problem."
+
+    assert text(workspace, "#workspace-toggle") == "Group"
+    assert attr(workspace, "#workspace-toggle", "title") == ["vct:///workspaces/group"]
+    assert text(workspace, "#workspace-current") =~ "Workspace Group"
+    assert text(workspace, "#workspace-current-path") == "vct:///workspaces/group"
+    assert text(workspace, "#workspace-current-readonly") =~ "Read-only"
+    assert text(workspace, "#workspace-current-readonly") =~ "CONTEXT.md"
   end
 
   test "empty chat offers actionable prompts below the composer" do
