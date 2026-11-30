@@ -284,6 +284,18 @@ A crash RETRY sleeps `30_000 * retries` in the session's start task (`agent/sess
    Reclaim is keyed ONLY by the agent process monitor — never by task completion — and the ETS rows are deleted by `Lifecycle.recycle_agent/2`, not here.
    `task_number` comes from `Dispatch.next_task_number/1` (`File.ls` for `worker_T<n>_` maxima, `1` when missing) ONCE per task from the ROOT's repo root and every subagent inherits it — each repo owns its own `.genesis/workers`, so dir and branch names REPEAT across repos (unique per repo, never task-globally).
 
+## Single-Repo Coupling Points (ONE repo root, worktree and branch per agent)
+The dispatch contract is scalar in repo identity: `Dispatch.do_try_dispatch/4` resolves `repo_root` ONCE (`resolve_agent_repo_root/2`, `dispatch.ex:993`), derives `worktree_path` ONCE (`dispatch_worktree_path/4`, `dispatch.ex:918`) and stores `%SchedMeta{worktree: …}` (`dispatch.ex:357`).
+`SpawnFacts.build_dispatch_ctx/6` (`spawn_facts.ex:130`) carries scalar `:repo_root`, `:repo_id` and `:worktree_path`, and the session binds `Process.put(:repo_path, worktree_path)` (`agent/session/setup.ex:144`) — one cwd per agent.
+`WorktreeManager`'s per-agent registration is `%{worktree_path, repo_root, branch_name, base_sha}` (`worktree_manager.ex:743-750`) and reclaim deletes exactly ONE branch (`destroy_worktree/3`, `worktree_manager.ex:923`).
+`%AgentState{repo_id, repo_root}` (`agent_state.ex:80-81`) are single-valued summary fields, so an agent working in several repos has no summary representation.
+`Worktrees.repo_root_from_worktree/1` (`worktrees.ex:34`) infers repo identity from the literal `/.genesis/workers/` split, so any change to the worktree path SHAPE breaks repo-root derivation for cleanup and salvage.
+`ResumePlan.plan/5` verifies every base candidate with `Salvage.commit_exists?(repo_root, sha)` against ONE `repo_root` (`resume_plan.ex:186-203`) and only `apply_base/3` (`resume_plan.ex:245`) rewrites it — a nil phylo node (virtual node) never gets a base.
+`Worktrees.assign_and_prepare_worktree/3` binds ONE commit and ONE branch (`worktrees.ex:525-530`), so per-repo bases for a single agent are not expressible.
+`run_init_script/3` runs for the PRIMARY repo only (`worktrees.ex:154`) and `maybe_init_repo/3`'s destructive wipe keys on `ForeignRepo.primary?(spec.repo_id)` (`worktree_manager.ex:298,307`), i.e. repo identity is a fixed primary/foreign split, not a member list.
+`resolve_source_path/2` (`worktrees.ex:473`) picks ONE CoW source (the parent's worktree, else the repo root) — an agent rooted above N member repos would need one source per member.
+`SchedMeta.foreign_repo_commits` (`sched_meta.ex:128`) is the only cross-repo commit map, written ONLY by `Subagents.roll_up_foreign_repo_commits/3` (`subagents.ex:527`) gated on `writable_foreign_repo_agent?/1` and injected into the result by `Lifecycle.inject_foreign_repo_commits/2` (`lifecycle.ex:458`).
+`InteractiveRoot.session_meta?/3` (`interactive_root.ex:63`) requires `repo_id: "primary"`, `foreign_repos: []`, `phylo_node: nil` and a repo-less SelfReflective module, so a workspace-scoped interactive root fails both the `elixir_eval` authorization and `CommandApproval.request_eval/5` admission until that shape check learns about workspaces.
 ## Known Issues
 
 - A hung create leaks its admission slot: `creating_count` drops only when the create task reports back, so a task that never returns stalls the creation queue until the manager restarts.
