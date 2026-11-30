@@ -57,6 +57,21 @@ Task admission of a ROOT node path is stricter than `load/2,3`: `EvoGit.Runtime.
 No virtual/synthetic/file/skill node types exist: skills are per-DIRECTORY frontmatter on the same directory nodes (`EvoGit.Skills.ContextIntegration.hierarchical_skill_names/2` walks the same hierarchy and keeps existing dirs only; `find_skill_node/3` returns a plain relative node path).
 `is_ignored?/1` returns `true` when the path or ANY parent is gitignored, and `false` (not an error) when `git check-ignore` fails.
 
+### A non-git `repo` directory (a VCT workspace as the run root)
+The chain and every stage are GIT-INDEPENDENT: `hierarchy_nodes/2,3` is purely syntactic and `in_repo_stage/3` uses only `File.dir?/1` + `File.read/1` (`context_node.ex:389-410`), so `repo` may be ANY real directory — including `<data_dir>/vct/workspaces/<slug>`, which is neither a git repository nor one of its member repos.
+`Runtime.VirtualNode` already runs this way: it passes the workspace's physical directory as `repo_path` with `node_path "./"` (`runtime/virtual_node.ex:70-111`), so the workspace's OWN `CONTEXT.md` renders as the root stage `File: ./CONTEXT.md` (scope `:all`, it being the last node) and `EvoGit.VCT.global_context()` is the only stage above it.
+Every node rooted in a workspace PHYSICAL path has `vct_path: nil`: `EvoGit.VCT.Table.link_for_path/2` drops a link with no OS path (`vct/table.ex:295-314`) and a workspace link owns none, so no `vct:///workspaces/…` URL is ever produced for a file.
+A member repo's own `CONTEXT.md` is reachable through its symlink NAME as `./<member>/CONTEXT.md` (a symlinked directory satisfies `File.dir?/1`), but the label stays workspace-relative and `vct_path` stays `nil` (the physical path is under the VCT root, not under the member link's OS target).
+`is_ignored?/1` is the ONLY git-dependent read on such a node and it resolves the enclosing VCT root repository, whose `.gitignore` covers `workspaces/*/*` — it answers `true` for a member-dir node, so `AgentScheduler.Subagents.validate_subagent_not_ignored/1` refuses that spawn with `{:error, :path_ignored}` (`agent_scheduler/subagents.ex:227-233`).
+`PhyloGraphNode` is ONE `{repo, base_commit, current_commit}` tuple, so a workspace root has no single repo/commit to give it (a virtual-node run passes `phylo_node: nil` and needs a per-repo graph instead).
+`ForeignRepo.resolve/2` and `normalize_path/2` compare LEXICAL absolute paths (`Platform.safe_expand` never resolves symlinks), so a member addressed through its workspace symlink is NOT inside that member's own `root` — per-member identity needs real paths or a per-member root.
+
+### `EvoGit.Core.LinkedRoot` (`linked_root.ex`) — the ONE extra-root funnel
+`for_task(foreign_repos, workspace_members) :: {[%__MODULE__{}], [String.t()]}`: foreign-repo roots first (input order, `writable: true` only when the repo says so), then one `kind: :workspace_member`, `writable: false` root per RESOLVED member, deduped by normalized absolute path (first wins) — plus the points that resolved to nothing.
+`workspace_members` accepts the `{:ok, resolution}` returned by `EvoGit.VCT.workspace_members/1` (`%{members: [%Link{}], missing: [ref], nested: [ref]}`), the bare resolution map, or a bare member list; anything else degrades to `{[], []}`.
+A member root is `EvoGit.VCT.link_target(point)` → `EvoGit.VCT.physical_path(point)` → the member's recorded `path`; its `id` is the point's LAST segment (the member's symlink name in the workspace directory) and its `point` is the canonical `vct:///…`, so ONE call already yields what a per-member context chain needs (`root` for `ContextNode.load("./", root)`, `point` for the location block, `id` as the symlink node path).
+`kind` is exactly `:foreign_repo | :workspace_member` and a workspace member is read-only BY CONSTRUCTION, so a writable or primary member would need both the enum and the flag extended.
+
 ### `EvoGit.Core.ContextScope` (`context_scope.ex`)
 
 The ONE source of truth for the two-scope divider: PURE (no file/system I/O, no config reads), so it is safe anywhere and cheap to test.
