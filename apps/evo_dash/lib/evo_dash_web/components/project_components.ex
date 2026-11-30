@@ -965,9 +965,12 @@ defmodule EvoDashWeb.ProjectComponents do
   attr(:editing_foreign_repo_id, :string, default: nil)
   attr(:foreign_repo_edit_form, :map, default: nil)
   attr(:virtual_node?, :boolean, default: false)
+  attr(:point, :string, default: nil)
+  attr(:physical_path, :string, default: nil)
 
   def project_settings_tab(assigns) do
     ~H"""
+    <.project_link_identity point={@point} physical_path={@physical_path} />
     <%= if @virtual_node? do %>
       <.project_settings_virtual_node_note />
     <% else %>
@@ -975,6 +978,55 @@ defmodule EvoDashWeb.ProjectComponents do
         <.project_settings_body {assigns} />
       </div>
     <% end %>
+    """
+  end
+
+  @doc """
+  Compact, read-only VCT identity for the active selection: its link point
+  (`vct:///…`, from the VCT registry — never computed here) and its physical
+  path (`<data_dir>/vct/<segments>`, resolved by the CORE through
+  `EvoDash.NodeContext.physical_path/2`).
+
+  Degrades to rendering NOTHING: no point means no row at all (an unlinked
+  project or an older remote node), and a failed/unavailable physical-path read
+  renders no physical-path row — never a placeholder or a stray label.
+  """
+  attr(:point, :string, default: nil)
+  attr(:physical_path, :string, default: nil)
+
+  def project_link_identity(assigns) do
+    ~H"""
+    <div
+      :if={is_binary(@point) and @point != ""}
+      id="project-link-identity"
+      class="space-y-1.5"
+    >
+      <div class="bg-base-200/40 rounded-lg p-2.5 border border-base-200">
+        <%!-- zh_CN: 链接点 = 该项目的 VCT 链接地址（vct:///…），规范的规范化位置名 --%>
+        <p class="text-2xs text-base-content/70 font-medium uppercase tracking-wide">
+          {gettext("Link point")}
+        </p>
+        <p data-project-link-point class="text-xs font-mono mt-0.5 truncate" title={@point}>
+          {@point}
+        </p>
+      </div>
+      <div
+        :if={is_binary(@physical_path) and @physical_path != ""}
+        class="bg-base-200/40 rounded-lg p-2.5 border border-base-200"
+      >
+        <%!-- zh_CN: 物理路径 = 链接点在磁盘上的实际位置（由核心解析，前端不拼接） --%>
+        <p class="text-2xs text-base-content/70 font-medium uppercase tracking-wide">
+          {gettext("Physical path")}
+        </p>
+        <p
+          data-project-physical-path
+          class="text-xs font-mono mt-0.5 truncate"
+          title={@physical_path}
+        >
+          {@physical_path}
+        </p>
+      </div>
+    </div>
     """
   end
 

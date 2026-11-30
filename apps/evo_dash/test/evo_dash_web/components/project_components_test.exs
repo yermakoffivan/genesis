@@ -859,6 +859,68 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
   end
 
+  # The project-settings identity rows: the VCT LINK POINT (registry-owned) and
+  # the core-resolved PHYSICAL PATH. Link vocabulary only — the retired
+  # "mount" word never appears — and both rows degrade to rendering nothing.
+  describe "project_settings_tab/1 VCT link identity" do
+    test "renders the link point and the physical path as compact read-only rows" do
+      html =
+        render_component(&ProjectComponents.project_settings_tab/1,
+          active_project: "/home/user/project",
+          point: "vct:///projects/project",
+          physical_path: "/home/user/.local/share/genesis/vct/projects/project"
+        )
+
+      doc = parse(html)
+      assert [_] = Floki.find(doc, "#project-link-identity")
+
+      assert [point_row] = Floki.find(doc, "#project-link-identity [data-project-link-point]")
+      assert Floki.text(point_row) =~ "vct:///projects/project"
+      assert attribute(html, "[data-project-link-point]", "title") == ["vct:///projects/project"]
+
+      assert [path_row] = Floki.find(doc, "[data-project-physical-path]")
+
+      assert Floki.text(path_row) =~ "/home/user/.local/share/genesis/vct/projects/project"
+
+      assert attribute(html, "[data-project-physical-path]", "title") == [
+               "/home/user/.local/share/genesis/vct/projects/project"
+             ]
+
+      text = Floki.text(doc)
+      assert text =~ "Link point"
+      assert text =~ "Physical path"
+      refute String.downcase(text) =~ "mount"
+    end
+
+    test "renders nothing at all without a point (no placeholder, no stray label)" do
+      html =
+        render_component(&ProjectComponents.project_settings_tab/1,
+          active_project: "/home/user/project"
+        )
+
+      doc = parse(html)
+      assert Floki.find(doc, "#project-link-identity") == []
+      assert Floki.find(doc, "[data-project-link-point]") == []
+      assert Floki.find(doc, "[data-project-physical-path]") == []
+      refute Floki.text(doc) =~ "Link point"
+      refute Floki.text(doc) =~ "Physical path"
+    end
+
+    test "a failed/unavailable physical-path read omits only the physical-path row" do
+      html =
+        render_component(&ProjectComponents.project_settings_tab/1,
+          active_project: "/home/user/project",
+          point: "vct:///projects/project",
+          physical_path: nil
+        )
+
+      doc = parse(html)
+      assert [_] = Floki.find(doc, "[data-project-link-point]")
+      assert Floki.find(doc, "[data-project-physical-path]") == []
+      refute Floki.text(doc) =~ "Physical path"
+    end
+  end
+
   # The foreign-repository feature keeps working exactly as before, but the
   # panel now says out loud that it is the LEGACY mechanism (superseded by VCT
   # links and workspace members). Event names, form ids and DOM ids stay put.

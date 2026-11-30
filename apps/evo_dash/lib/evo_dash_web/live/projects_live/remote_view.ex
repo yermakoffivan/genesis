@@ -44,6 +44,13 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   attr(:editing_foreign_repo_id, :string, default: nil)
   attr(:foreign_repo_edit_form, :map, default: nil)
   attr(:remote, :boolean, default: false)
+  attr(:point, :string, default: nil, doc: "The selection's VCT link point, when known.")
+
+  attr(:physical_path, :string,
+    default: nil,
+    doc: "The core-resolved physical path of the link point; nil until it lands."
+  )
+
   attr(:inline, :boolean, default: false, doc: "Use the surrounding composer's section spacing.")
 
   attr(:virtual_node?, :boolean,
@@ -84,11 +91,17 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
         {gettext("Project Settings")}
       </summary>
       <%= if @virtual_node? do %>
+        <EvoDashWeb.ProjectComponents.project_link_identity
+          point={@point}
+          physical_path={@physical_path}
+        />
         <EvoDashWeb.ProjectComponents.project_settings_virtual_node_note class="pb-4" />
       <% else %>
         <div class="pb-4">
           <EvoDashWeb.ProjectComponents.project_settings_tab
             active_project={@active_project_path}
+            point={@point}
+            physical_path={@physical_path}
             project_config={@project_config}
             worktree_script={@worktree_script}
             commands={@commands}

@@ -142,6 +142,12 @@ defmodule EvoDashWeb.TaskFormComponents do
   attr(:staged_attachments, :list, default: [])
   attr(:quality_level, :string, default: "balanced")
 
+  attr(:virtual_node?, :boolean,
+    default: false,
+    doc:
+      "A `vct:///workspaces/<slug>` target owns no repository, so genesis modes are unavailable: only evolution applies."
+  )
+
   slot(:controls)
 
   def task_form(assigns) do
@@ -171,6 +177,14 @@ defmodule EvoDashWeb.TaskFormComponents do
         :use_llm_selection?,
         assigns.provider_profiles != [] or assigns.model_selections != [] or
           assigns.model_spec not in [nil, %{}]
+      )
+
+    assigns =
+      assign(
+        assigns,
+        :virtual_node_hint,
+        # zh_CN: 虚拟节点（vct:///workspaces/…）没有可搭建的仓库，因此只能演进。
+        gettext("This virtual node has no repository to scaffold — only evolution applies.")
       )
 
     ~H"""
@@ -609,15 +623,25 @@ defmodule EvoDashWeb.TaskFormComponents do
                       role="listbox"
                       aria-label={gettext("Mode")}
                     >
+                      <p
+                        :if={@virtual_node?}
+                        id="mode-capsule-virtual-node-hint"
+                        class="px-2 py-1 text-xs text-base-content/60"
+                      >
+                        {@virtual_node_hint}
+                      </p>
                       <button
                         type="button"
                         id="mode-option-genesis_existing"
                         phx-click="task_change"
                         phx-value-mode="genesis_existing"
-                        disabled={@disabled}
+                        disabled={@disabled or @virtual_node?}
+                        aria-disabled={@virtual_node? && "true"}
+                        title={@virtual_node? && @virtual_node_hint}
                         class={[
                           "capsule-item flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-left",
-                          @mode == "genesis_existing" && "capsule-item-active"
+                          @mode == "genesis_existing" && "capsule-item-active",
+                          @virtual_node? && "opacity-50 cursor-not-allowed"
                         ]}
                       >
                         <span class="capsule-item-label min-w-0 flex-1 truncate">
@@ -637,10 +661,13 @@ defmodule EvoDashWeb.TaskFormComponents do
                         id="mode-option-genesis_new"
                         phx-click="task_change"
                         phx-value-mode="genesis_new"
-                        disabled={@disabled}
+                        disabled={@disabled or @virtual_node?}
+                        aria-disabled={@virtual_node? && "true"}
+                        title={@virtual_node? && @virtual_node_hint}
                         class={[
                           "capsule-item flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-left",
-                          @mode == "genesis_new" && "capsule-item-active"
+                          @mode == "genesis_new" && "capsule-item-active",
+                          @virtual_node? && "opacity-50 cursor-not-allowed"
                         ]}
                       >
                         <span class="capsule-item-label min-w-0 flex-1 truncate">

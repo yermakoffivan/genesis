@@ -28,7 +28,8 @@ defmodule EvoDashWeb.ProjectsLive do
     Workspace,
     ForeignRepos,
     VirtualNode,
-    Overview
+    Overview,
+    PhysicalPath
   }
 
   alias EvoDashWeb.DraftScope
@@ -293,6 +294,7 @@ defmodule EvoDashWeb.ProjectsLive do
                     starting_commit={@task_starting_commit}
                     resume_from={@task_resume_from}
                     show_options={false}
+                    virtual_node?={DraftScope.workspace_point?(@active_project_path)}
                     archive={@task_archive}
                     persist_agent_state?={@persist_agent_state?}
                     provider_profiles={@provider_profiles}
@@ -361,6 +363,8 @@ defmodule EvoDashWeb.ProjectsLive do
                   <RemoteView.task_configuration
                     inline={true}
                     virtual_node?={DraftScope.workspace_point?(@active_project_path)}
+                    point={PhysicalPath.active_point(assigns)}
+                    physical_path={@physical_path}
                     active_project_path={@active_project_path}
                     tauri_detected={@tauri_detected}
                     platform={@platform}
@@ -630,7 +634,14 @@ defmodule EvoDashWeb.ProjectsLive do
           # `{node, exec_path}` of the last overview read: a repeat for the same
           # target never re-reads (the async continuation points call
           # Overview.maybe_spawn/1 too), a changed path does.
-          overview_loaded_for: nil
+          overview_loaded_for: nil,
+          # Physical path of the active project's VCT point (resolved by the
+          # CORE through NodeContext.physical_path/2, never joined here) and
+          # its async stale-guard/cache key. nil = not read yet, no point, or a
+          # failed read (rendered as nothing).
+          physical_path: nil,
+          physical_path_for: nil,
+          physical_path_seq: 0
         )
 
       socket = Assigns.assign_form_defaults(socket)
@@ -933,6 +944,11 @@ defmodule EvoDashWeb.ProjectsLive do
     # or this exact `{node, path}` was already loaded — never a blocking read on
     # the LiveView process.
     socket = Overview.maybe_spawn(socket)
+
+    # Physical path of the active VCT point — off-process, cached per
+    # `{node, point}`, and a pure no-op when the selection has no point (an
+    # unlinked project or an older remote node): nothing renders then.
+    socket = PhysicalPath.maybe_spawn(socket)
 
     # Preserve starting_commit from URL query param (e.g. ?starting_commit=abc123)
     socket =
@@ -1291,6 +1307,10 @@ defmodule EvoDashWeb.ProjectsLive do
 
   @impl true
   def handle_event("task_change", %{"mode" => mode}, socket) do
+    # A virtual node owns no repository, so a genesis mode (a crafted payload or
+    # a stale client) settles on the evolve default instead of being selected.
+    mode = TaskSubmit.settle_ui_mode(mode, socket.assigns.active_project_path)
+
     # Custom Agent mode requires a chosen agent (task_submit re-validates
     # it). When the user switches TO custom mode with no agent selected,
     # default to the first custom agent so the visible select always matches
@@ -1493,6 +1513,15 @@ defmodule EvoDashWeb.ProjectsLive do
         else
           StatePersistence.maybe_restore_task_mode(socket, params["task_mode"])
         end
+
+      # A restored/legacy genesis mode can never select a genesis task for a
+      # virtual node — settle on the evolve default the capsule offers.
+      socket =
+        assign(
+          socket,
+          :task_mode,
+          TaskSubmit.settle_ui_mode(socket.assigns.task_mode, socket.assigns.active_project_path)
+        )
 
       # The URL owns project activation, including while a remote load is pending.
       socket =
@@ -2431,7 +2460,10 @@ defmodule EvoDashWeb.ProjectsLive do
     else
       case result do
         {:ok, projects} ->
-          {:noreply, assign(socket, :projects, projects)}
+          # The VCT registry is the point source for a URL-activated project
+          # whose activation ran before this list landed — re-run the physical
+          # path lookup now that the point is known (still one read per key).
+          {:noreply, socket |> assign(:projects, projects) |> PhysicalPath.maybe_spawn()}
 
         {:error, _reason} ->
           {:noreply, socket}
@@ -2825,6 +2857,16 @@ defmodule EvoDashWeb.ProjectsLive do
     {:noreply, GitHub.handle_fix_result(socket, path, node, number, result)}
   end
 
+  # Physical path of the active VCT point — the continuation of
+  # PhysicalPath.maybe_spawn/1's supervised `SafeCall.start/4` read. The tag is
+  # NESTED, and the result is accepted only for the CURRENT generation, the
+  # viewed node and the active point; a node/project switch drops it. Failure
+  # leaves `:physical_path` nil, so the settings row renders nothing.
+  @impl true
+  def handle_info({{:physical_path_loaded, seq, node, point}, result}, socket) do
+    {:noreply, PhysicalPath.handle_result(socket, seq, node, point, result)}
+  end
+
   # Project overview payload — the continuation of Overview.maybe_spawn/1's
   # supervised `SafeCall.start/4` read. The tag is NESTED (that is how
   # `start/4` delivers a multi-element tag), and the result is accepted only for
@@ -2882,7 +2924,8 @@ defmodule EvoDashWeb.ProjectsLive do
         socket
       end
 
-    {:noreply, socket |> GitHub.maybe_check() |> Overview.maybe_spawn()}
+    {:noreply,
+     socket |> GitHub.maybe_check() |> Overview.maybe_spawn() |> PhysicalPath.maybe_spawn()}
   end
 
   # Async remote project activation — the continuation for the task spawned by
@@ -2938,6 +2981,10 @@ defmodule EvoDashWeb.ProjectsLive do
               |> maybe_flag_resume_foreign_repos()
               |> maybe_reset_github_state(project_changed?)
               |> GitHub.maybe_check()
+
+            # The remote activation result carries the project's own link point;
+            # resolve its physical path off-process (no-op when none arrived).
+            socket = PhysicalPath.maybe_spawn(socket)
 
             same_project_url? = socket.assigns.workbench_reconnect_params["project"] == path
 
@@ -3395,7 +3442,7 @@ defmodule EvoDashWeb.ProjectsLive do
   # up: the attachment-cap refusal, the async launch and the flashes.
   defp do_task_submit(prompt, combined_mode, params, socket) do
     path = socket.assigns.active_project_path
-    {task_type, mode} = TaskSubmit.mode(combined_mode)
+    {task_type, mode} = TaskSubmit.mode(combined_mode) |> TaskSubmit.settle(path)
 
     case TaskSubmit.build_opts(prompt, task_type, mode, path, params, socket.assigns) do
       {:ok, opts} ->

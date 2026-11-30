@@ -2221,15 +2221,17 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # point among the selection's own facts).
       html = enter_composer(view)
 
-      # The palette is closed, so the project identity shown in the omnibox
-      # trigger is the link's display name (bold label) beside the OS path
-      # (mono secondary span) — the VCT point is not rendered as the identity.
+      # The omnibox identity is the display name + OS path, never the point; the
+      # link point renders as its own settings identity row (the VCT link
+      # identity), beside the OS path rather than in its place.
       refute html =~ ~s(id="palette-search-input")
       assert html =~ Path.basename(project_a)
       assert html =~ project_a
-      # The point appears ONLY as the draft-scope data attribute (its one
-      # legitimate rendering), never as element text.
-      refute html =~ ~r{>\s*#{Regex.escape(link.point)}\s*<}
+
+      [point_row] =
+        html |> Floki.parse_fragment!() |> Floki.find("[data-project-link-point]")
+
+      assert point_row |> Floki.text() |> String.trim() == link.point
       assert html =~ ~s(data-task-draft-scope="#{link.point}")
     end
 
@@ -2283,9 +2285,12 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       html = render_click(view, "forget_project", %{"point" => link_a.point})
 
-      # Removed from the palette UI OPTIMISTICALLY (this render)
+      # Removed from the palette UI OPTIMISTICALLY (this render): no row and no
+      # per-entry forget button for it. (The sidebar's own recents section is
+      # refreshed by the later `:vct_updated` broadcast, so it may still carry
+      # the point in its title until then.)
       refute html =~ ~s(phx-value-path="#{project_a}")
-      refute html =~ link_a.point
+      refute html =~ ~s(aria-label="Forget #{Path.basename(project_a)}")
       # The row's open-project action did NOT fire — project_b is still active
       assert assigns(view)[:active_project_path] == project_b
       # The palette stays open so more entries can be managed
@@ -2340,7 +2345,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       assert assigns(view)[:palette_selected_index] == 0
       refute html =~ ~s(phx-value-path="#{project_a}")
-      refute html =~ link_a.point
+      refute html =~ ~s(aria-label="Forget #{Path.basename(project_a)}")
     end
 
     test "palette_menu shows Create New Project and Open by Path actions", %{conn: conn} do
@@ -6366,6 +6371,24 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       refute has_element?(view, "#workbench-project-overview")
       assert assigns(view)[:compose_task?] == true
 
+      # The mode capsule offers ONLY evolution for a virtual node: both genesis
+      # stops are disabled and explained, evolve is the active default.
+      assert has_element?(view, "#mode-speed-capsule #mode-option-genesis_new[disabled]")
+      assert has_element?(view, "#mode-speed-capsule #mode-option-genesis_existing[disabled]")
+      assert has_element?(view, "#mode-speed-capsule #mode-capsule-virtual-node-hint")
+
+      assert has_element?(
+               view,
+               "#mode-speed-capsule #mode-option-evolve_simple.capsule-item-active"
+             )
+
+      assert assigns(view)[:task_mode] == "evolve_simple"
+
+      # A forged/restored genesis mode can never select a genesis task for the
+      # point: the server settles it on evolve/simple.
+      render_click(view, "task_change", %{"mode" => "genesis_new"})
+      assert assigns(view)[:task_mode] == "evolve_simple"
+
       # The dashboard's submit boundary takes the POINT and forwards no
       # foreign repos (a workspace's members are its extra roots already).
       assert {:ok, submit_opts} =
@@ -6381,15 +6404,41 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert submit_opts[:path] == workspace.point
       refute Keyword.has_key?(submit_opts, :foreign_repos)
 
-      # Launch the REAL rendered form. `node_path: "./nonexistent-dir"` keeps
-      # the spawned wrapper on the doomed path: it dies at node-path validation
-      # before any agent/LLM dispatch (see "task_submit clears the prompt").
+      # A genesis request for the same point settles on evolve/simple instead
+      # of failing at submit.
+      assert TaskSubmit.settle(TaskSubmit.mode("genesis_new"), workspace.point) ==
+               {:evolve, "simple"}
+
+      assert {:ok, settled_opts} =
+               TaskSubmit.build_opts(
+                 "walk the workspace",
+                 :genesis,
+                 "new",
+                 workspace.point,
+                 %{},
+                 assigns(view)
+               )
+
+      assert settled_opts[:mode] == "simple"
+      assert settled_opts[:objective] == "walk the workspace"
+      refute Keyword.has_key?(settled_opts, :prompt)
+
+      # Launch the REAL rendered form, forging a genesis mode payload: the
+      # server settles it on an EVOLVE task (the flash names the task type).
+      # `node_path: "./nonexistent-dir"` keeps the spawned wrapper on the doomed
+      # path: it dies at node-path validation before any agent/LLM dispatch
+      # (see "task_submit clears the prompt").
       _html =
         view
         |> element("#task-form")
-        |> render_submit(%{prompt: "walk the workspace", node_path: "./nonexistent-dir"})
+        |> render_submit(%{
+          prompt: "walk the workspace",
+          mode: "genesis_new",
+          node_path: "./nonexistent-dir"
+        })
 
       html = await_task_launch(view)
+      assert html =~ "Evolve task started with ID:"
       [id] = Regex.run(~r/task started with ID: ([a-f0-9]{16})/, html, capture: :all_but_first)
 
       on_exit(fn ->

@@ -94,6 +94,40 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     # owns no repository.
     assert has_element?(view, "#workbench-task-composer #task-options")
 
+    # The mode capsule is LOCKED to evolution for a virtual node: both genesis
+    # stops render disabled with the explanation, and evolve is the active mode.
+    assert has_element?(view, "#mode-speed-capsule #mode-option-genesis_new[disabled]")
+    assert has_element?(view, "#mode-speed-capsule #mode-option-genesis_existing[disabled]")
+    assert has_element?(view, "#mode-speed-capsule #mode-capsule-virtual-node-hint")
+
+    assert has_element?(
+             view,
+             "#mode-speed-capsule #mode-option-evolve_simple.capsule-item-active"
+           )
+
+    assert assigns(view)[:task_mode] == "evolve_simple"
+
+    # The Project Settings body carries the VCT identity: the link point is the
+    # workspace point, and the physical path arrives from the CORE (an async,
+    # node/point-guarded read — never joined in the dashboard).
+    assert has_element?(
+             view,
+             "#workbench-task-settings [data-project-link-point]",
+             workspace.point
+           )
+
+    assert {:ok, physical_path} = VCT.physical_path(workspace.point)
+
+    wait_until!("the workspace physical path did not land", fn ->
+      has_element?(view, "#workbench-task-settings [data-project-physical-path]")
+    end)
+
+    assert has_element?(
+             view,
+             "#workbench-task-settings [data-project-physical-path]",
+             physical_path
+           )
+
     assert has_element?(
              view,
              "#workbench-task-composer #workbench-task-settings #project-settings-virtual-node[role=status]"

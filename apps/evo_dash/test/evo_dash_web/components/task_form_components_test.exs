@@ -404,6 +404,55 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       refute html =~ ~s(phx-value-mode="reflect")
     end
 
+    test "a virtual node offers no selectable genesis mode, only evolution" do
+      html =
+        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+          prompt: "",
+          mode: "evolve_simple",
+          virtual_node?: true
+        )
+
+      doc = parse(html)
+
+      # The DOM ids stay put (stable selectors), but both genesis stops are
+      # DISABLED and explained — a virtual node has no repository to scaffold.
+      for id <- ["mode-option-genesis_existing", "mode-option-genesis_new"] do
+        [button] = Floki.find(doc, "##{id}")
+        assert {"disabled", _} = List.keyfind(button |> elem(1), "disabled", 0)
+        assert {"aria-disabled", "true"} in elem(button, 1)
+        assert {"title", hint} = List.keyfind(elem(button, 1), "title", 0)
+        assert hint =~ "no repository to scaffold"
+      end
+
+      for id <- ["mode-option-evolve_simple", "mode-option-custom_agent"] do
+        [button] = Floki.find(doc, "##{id}")
+        refute List.keyfind(elem(button, 1), "disabled", 0)
+        refute List.keyfind(elem(button, 1), "aria-disabled", 0)
+      end
+
+      [hint] = Floki.find(doc, "#mode-capsule-virtual-node-hint")
+      assert Floki.text(hint) =~ "no repository to scaffold — only evolution applies"
+
+      # The evolved default is the active mode and the only one carried to the
+      # submit payload.
+      assert [_] = Floki.find(doc, "#mode-option-evolve_simple.capsule-item-active")
+      assert Floki.attribute(doc, "input[name=mode]", "value") == ["evolve_simple"]
+    end
+
+    test "a project target keeps every genesis stop enabled and shows no hint" do
+      html = render_component(&EvoDashWeb.TaskFormComponents.task_form/1, prompt: "")
+
+      doc = parse(html)
+
+      for id <- ["mode-option-genesis_existing", "mode-option-genesis_new"] do
+        [button] = Floki.find(doc, "##{id}")
+        refute List.keyfind(elem(button, 1), "disabled", 0)
+        refute List.keyfind(elem(button, 1), "aria-disabled", 0)
+      end
+
+      assert Floki.find(doc, "#mode-capsule-virtual-node-hint") == []
+    end
+
     test "Launch button carries the server-rendered data-mode attribute" do
       # Default mode is genesis_new when no mode attr is passed.
       html = render_component(&EvoDashWeb.TaskFormComponents.task_form/1, prompt: "")
