@@ -92,7 +92,9 @@ defmodule EvoDashWeb.AgentsLive.LoadData do
        objective: opts[:objective] || opts[:prompt] || Map.get(task, :objective),
        project_path: Map.get(task, :project_path) || opts[:path],
        status: Map.get(task, :status),
-       type: Map.get(task, :type)
+       type: Map.get(task, :type),
+       opts: opts,
+       result: Map.get(task, :result)
      }}
   end
 
