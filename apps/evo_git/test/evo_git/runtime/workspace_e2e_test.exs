@@ -223,8 +223,11 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
 
       # --- the close ---------------------------------------------------------
       # An idle session ends ONLY by an explicit close (there is no idle TTL):
-      # that is what lets the phase's `await_close/2` return.
-      assert :ok = close_idle_session!(agent_id)
+      # that is what lets the phase's `await_close/2` return. ONE close is enough
+      # here: the `:awaiting_input` mirror this test awaited above is published
+      # from the session's own post-transition notice, so the machine has already
+      # left `:running` and the close is admitted, never `{:bad_state, :running}`.
+      assert :ok = EvoGit.AgentScheduler.close_session(agent_id)
 
       assert {:ok, report} = Task.await(phase, @receive_timeout)
 
@@ -312,8 +315,18 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
       # A NORMAL exit: nothing to salvage, so the reclaim is the plain destroy.
       send(owner, :stop)
 
+      # A destroy is rm_rf → prune → branch delete, so each member's BRANCH
+      # removal FOLLOWS its directory removal: they are two independent signals
+      # and need ONE wait predicate (never a bare assertion after a dir-only
+      # wait — the branch delete is simply not reached yet when the dir appears
+      # gone). The budget only absorbs host latency; the reclaimed state is
+      # still required, and re-asserted bare below.
       wait_until(
-        fn -> not File.dir?(first_worktree) and not File.dir?(second_worktree) end,
+        fn ->
+          not File.dir?(first_worktree) and not File.dir?(second_worktree) and
+            not Git.branch_exists?(first.path, branch) and
+            not Git.branch_exists?(second.path, branch)
+        end,
         @receive_timeout
       )
 
@@ -653,16 +666,6 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
 
   defp idle_session(task_id) do
     Enum.find(SessionOpts.idle_sessions(), &(&1.task_id == task_id))
-  end
-
-  # `close_session/1` answers `:ok` when the session ACCEPTED the close. The
-  # yield signal reaches the scheduler's mirror BEFORE the session finishes its
-  # own transition out of `:running`, so a close issued the instant the mirror
-  # appears can still land in `:running` (`{:error, {:session, {:bad_state,
-  # :running}}}`). Await admission (bounded) instead of racing it.
-  defp close_idle_session!(agent_id) do
-    wait_until(fn -> EvoGit.AgentScheduler.close_session(agent_id) == :ok end, @receive_timeout)
-    :ok
   end
 
   defp do_wait_until(fun, deadline, original_timeout, interval) do

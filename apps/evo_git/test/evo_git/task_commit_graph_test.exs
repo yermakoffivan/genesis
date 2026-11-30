@@ -240,7 +240,8 @@ defmodule EvoGit.TaskCommitGraphTest do
     # branch, and its persisted result carries `commit_sha: nil`,
     # `branch_name: nil`, `"repos" => %{}` plus a `"vct"` map. Nothing in that
     # row may be treated as a repo branch source, and the task's physical dir
-    # (which lives INSIDE the VCT root repo) must never be handed to git.
+    # (a plain temp dir in this fixture; a PRODUCTION workspace lives at
+    # `<data_dir>/vct/workspaces/<slug>`) must never be handed to git.
     test "a workspace-shaped result yields an empty graph and never touches git" do
       unique = System.unique_integer([:positive])
       physical = Path.join(System.tmp_dir!(), "evogit_vnode_physical_#{unique}")
