@@ -437,12 +437,15 @@ defmodule EvoGit.VCT do
     do:
       Call.call(server(), {:create_workspace, name, nil, members, []}, {:error, :vct_unavailable})
 
+  # The LEGACY `(name, members, opts)` shape (the `mix vct.workspace` CLI and
+  # `RemoteAPI.create_workspace/3`): its `:description` option becomes the
+  # description argument, exactly like the pre-slug contract.
   @spec create_workspace(term(), term(), term()) :: {:ok, t()} | {:error, error_reason()}
   def create_workspace(name, members, opts) when is_list(members) and is_list(opts),
     do:
       Call.call(
         server(),
-        {:create_workspace, name, nil, members, opts},
+        {:create_workspace, name, Keyword.get(opts, :description), members, opts},
         {:error, :vct_unavailable}
       )
 
