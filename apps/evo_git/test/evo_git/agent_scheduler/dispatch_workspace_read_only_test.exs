@@ -43,7 +43,6 @@ defmodule EvoGit.AgentScheduler.DispatchWorkspaceReadOnlyTest do
         context_node: %ContextNode{path: "./", repo: "/tmp/evogit-fixture"},
         objective: "fixture",
         repo_id: "primary",
-        foreign_repos: [],
         phylo_node: nil,
         opts: [repo_less: true, session_mode: :interactive]
       }
@@ -101,7 +100,6 @@ defmodule EvoGit.AgentScheduler.DispatchWorkspaceReadOnlyTest do
       context_node: %ContextNode{path: "./", repo: context_repo},
       objective: "fixture",
       repo_id: "primary",
-      foreign_repos: [],
       phylo_node: nil,
       workspace: workspace,
       opts: [

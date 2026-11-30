@@ -7,7 +7,6 @@ defmodule EvoGit.AgentScheduler.DispatchTest do
   alias EvoGit.AgentScheduler.State
   alias EvoGit.AgentScheduler.Store
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.PhyloGraphNode
 
   # A valid `EvoGit.Agent` role. Nothing in THIS module runs it: the tests below
@@ -76,93 +75,35 @@ defmodule EvoGit.AgentScheduler.DispatchTest do
     end
   end
 
-  describe "resolve_agent_repo_root/2 with foreign repo" do
-    test "returns foreign repo root when repo exists in spec" do
-      original_root = Path.expand("/home/user/original-proj")
-
+  describe "resolve_agent_repo_root/2 with a non-primary repo id" do
+    test "falls back to the spec's own phylo node repo root (worktree suffix stripped)" do
       spec = %AgentSpec{
-        context_node: %ContextNode{path: "./", repo: "/home/user/primary"},
+        context_node: %ContextNode{path: "./", repo: "/home/user/member"},
         phylo_node: %PhyloGraphNode{
-          repo: "/home/user/primary",
+          repo: "/home/user/member/.genesis/workers/worker_T1_A1",
           base_commit: "abc123",
           current_commit: "abc123"
         },
         agent_module: DummyAgent,
         objective: "test",
-        repo_id: "original",
-        foreign_repos: [
-          ForeignRepo.new("original", "/home/user/original-proj"),
-          ForeignRepo.new("reference", "/home/user/reference-proj")
-        ]
+        repo_id: "member-a"
       }
 
       state = %State{}
-
-      assert Dispatch.resolve_agent_repo_root(spec, state) == original_root
+      assert Dispatch.resolve_agent_repo_root(spec, state) == "/home/user/member"
     end
 
-    test "returns nil when foreign repo does not exist in spec" do
+    test "answers nil when the spec has neither workspace facts nor a phylo node" do
       spec = %AgentSpec{
-        context_node: %ContextNode{path: "./", repo: "/home/user/primary"},
-        phylo_node: %PhyloGraphNode{
-          repo: "/home/user/primary",
-          base_commit: "abc123",
-          current_commit: "abc123"
-        },
+        context_node: %ContextNode{path: "./", repo: "/home/user/member"},
+        phylo_node: nil,
         agent_module: DummyAgent,
         objective: "test",
-        repo_id: "unknown_repo",
-        foreign_repos: [
-          ForeignRepo.new("original", "/home/user/original-proj")
-        ]
+        repo_id: "member-a"
       }
 
       state = %State{}
-
       assert Dispatch.resolve_agent_repo_root(spec, state) == nil
-    end
-
-    test "returns nil when foreign_repos list is empty" do
-      spec = %AgentSpec{
-        context_node: %ContextNode{path: "./", repo: "/home/user/primary"},
-        phylo_node: %PhyloGraphNode{
-          repo: "/home/user/primary",
-          base_commit: "abc123",
-          current_commit: "abc123"
-        },
-        agent_module: DummyAgent,
-        objective: "test",
-        repo_id: "original",
-        foreign_repos: []
-      }
-
-      state = %State{}
-
-      assert Dispatch.resolve_agent_repo_root(spec, state) == nil
-    end
-
-    test "resolves correct repo among multiple foreign repos" do
-      reference_root = Path.expand("/home/user/reference-proj")
-
-      spec = %AgentSpec{
-        context_node: %ContextNode{path: "./", repo: "/home/user/primary"},
-        phylo_node: %PhyloGraphNode{
-          repo: "/home/user/primary",
-          base_commit: "abc123",
-          current_commit: "abc123"
-        },
-        agent_module: DummyAgent,
-        objective: "test",
-        repo_id: "reference",
-        foreign_repos: [
-          ForeignRepo.new("original", "/home/user/original-proj"),
-          ForeignRepo.new("reference", "/home/user/reference-proj")
-        ]
-      }
-
-      state = %State{}
-
-      assert Dispatch.resolve_agent_repo_root(spec, state) == reference_root
     end
   end
 

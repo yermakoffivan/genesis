@@ -328,8 +328,8 @@ defmodule EvoGit.AgentScheduler.SubagentReattach do
 
   # Clears the whole batch exactly once: the results, the index map, the spec
   # count, the waiter and the pending set. The agent is left `:running` so no
-  # gate reads it as `:waiting`. `foreign_repo_commits` is deliberately kept —
-  # it is the subtree's tracked per-repo working commits, not batch state.
+  # gate reads it as `:waiting`; the subtree's tracked per-repo working commits
+  # are NOT batch state and are deliberately kept.
   defp clear_batch(agent_id, meta) do
     Store.put_sched_meta(agent_id, %{
       meta

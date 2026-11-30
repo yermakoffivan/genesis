@@ -19,8 +19,8 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
   the workspace's PHYSICAL directory, the STRING-keyed `:workspace` map plus
   `:workspace_point`/`:vct_point` in the opts, and `:persistent_state` FORCED
   `false`) or, with `repo_less: true`, the READ-ONLY workspace-scoped assistant
-  spec (`repo_less: true`, `repo_id: "primary"`, `foreign_repos: []`, still no
-  phylo node, and `:persistent_state` left at the caller's value). An
+  spec (`repo_less: true`, `repo_id: "primary"`, still no phylo node, and
+  `:persistent_state` left at the caller's value). An
   unresolvable point — including a workspace with no RESOLVED member — is
   refused ONCE and TOTALly as
   `{:error, {:invalid_session_opts, {:vct_link_unresolvable, supplied_point}}}`.
@@ -34,9 +34,9 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       the key, `EvoGit.Agent.Session.Setup.build_initial_state/3` would fall back
       to its `true` default and a task opt-out would silently stop working.
     * every other documented forwarded key (`:task_id`, `:model_id`, `:archive`,
-      `:attachments`, `:quality_level`, `:foreign_repos`, `:repo_notes`,
-      `:notify`) arrives with its exact value, and `:repo_notes` /
-      `:foreign_repos` are ALSO hoisted onto the struct by `AgentSpec.new/5`.
+      `:attachments`, `:quality_level`, `:repo_notes`, `:notify`) arrives with
+      its exact value, and `:repo_notes` is ALSO hoisted onto the struct by
+      `AgentSpec.new/5`.
     * the keys the builder CONSUMES (`:agent_module`, `:objective`, `:path`,
       `:node_path`, `:depth`, `:parent_id`) never leak into the spec opts.
     * `:session_mode` is normalized, not forwarded as given: `"interactive"`
@@ -103,7 +103,6 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
         attachments: @attachments,
         quality_level: :high,
         persistent_state: true,
-        foreign_repos: [],
         repo_notes: "notes block",
         notify: {self(), :tag},
         session_mode: "interactive",
@@ -123,7 +122,6 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       assert Keyword.get(spec.opts, :attachments) == @attachments
       assert Keyword.get(spec.opts, :quality_level) == :high
       assert Keyword.get(spec.opts, :repo_notes) == "notes block"
-      assert Keyword.get(spec.opts, :foreign_repos) == []
       assert Keyword.get(spec.opts, :notify) == {self(), :tag}
 
       # `:session_mode` is normalized (the string form is never forwarded).
@@ -140,7 +138,6 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       assert spec.objective == "session opts objective"
       assert spec.repo_id == "primary"
       assert spec.repo_notes == "notes block"
-      assert spec.foreign_repos == []
       assert %PhyloGraphNode{repo: ^repo, base_commit: ^head_sha} = spec.phylo_node
       assert spec.context_node.path == "./"
       assert spec.context_node.repo == repo
@@ -270,7 +267,7 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
 
       # A workspace run's member worktrees and view dir are computed by the
       # dispatch, never carried in from the caller.
-      for key <- [:repo_less, :foreign_repos, :member_worktrees, :workspace_view] do
+      for key <- [:repo_less, :member_worktrees, :workspace_view] do
         refute Keyword.has_key?(spec.opts, key),
                "expected #{inspect(key)} to be absent from a writable workspace spec"
       end
@@ -299,7 +296,6 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       assert spec.context_node.repo == physical_dir
       assert Keyword.get(spec.opts, :repo_less) == true
       assert Keyword.get(spec.opts, :repo_id) == "primary"
-      assert Keyword.get(spec.opts, :foreign_repos) == []
 
       # The SAME workspace facts the writable shape carries.
       assert %{"point" => point} = Keyword.get(spec.opts, :workspace)

@@ -21,7 +21,6 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
   alias EvoGit.AgentScheduler.WorkspaceWorktrees
   alias EvoGit.AgentSpec
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.PhyloGraphNode
   alias EvoGit.Core.Workspace
 
@@ -845,12 +844,12 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
 
   # ==========================================================================
   # Worktrees.assign_and_prepare_worktree/3 — linked-worktree guard
-  # (foreign-repo main-HEAD-leak hardening)
+  # (main-HEAD-leak hardening)
   # ==========================================================================
   #
   # `Git.clean`/`Git.checkout` against a PLAIN unregistered dir act on the
   # repo's MAIN working copy — moving its HEAD onto the agent branch (the
-  # foreign-repo main-HEAD leak). The guard (`ensure_linked_worktree/2`)
+  # main-HEAD leak). The guard (`ensure_linked_worktree/2`)
   # asserts `wt` is a REGISTERED linked worktree (a `.git` FILE whose
   # `gitdir:` content points under `<repo_root>/.git/worktrees/`) BEFORE any
   # git runs.
@@ -923,23 +922,23 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
   end
 
   # ==========================================================================
-  # per-repo init scoping — foreign repos preserve real task branches
+  # per-repo init scoping — member repos preserve real task branches
   # ==========================================================================
   #
   # `maybe_init_repo/3` is private; it runs inside the public
   # `create_worktree_for_agent/6` GenServer call, gated on
-  # `EvoGit.Core.ForeignRepo.primary?(spec.repo_id)` (worktree_manager.ex:152/161).
+  # `spec.repo_id == "primary"` (worktree_manager.ex).
   # On a repo's FIRST create request (persistent per-repo init marker
   # `:evogit_worktree_repos` absent) it wipes the workers dir AND deletes EVERY
-  # `evogit-agent-*` branch — but ONLY for the PRIMARY repo. Foreign repos may
-  # hold REAL task work from previous runs, so their lazy init must skip the
-  # destructive steps. Each test uses its own fresh temp repo (no marker yet)
-  # so the first-create path is what runs.
-  describe "per-repo init scoping (foreign vs primary)" do
+  # `evogit-agent-*` branch — but ONLY for the PRIMARY repo. A workspace MEMBER
+  # repository may hold REAL task work from previous runs, so its lazy init must
+  # skip the destructive steps. Each test uses its own fresh temp repo (no
+  # marker yet) so the first-create path is what runs.
+  describe "per-repo init scoping (member vs primary)" do
     # Opt out of the setup's init-marker pre-seed: THIS test is about the
     # genuine FIRST-create lazy init (see setup/1).
     @tag lazy_init: true
-    test "foreign repo first init preserves real task branches (no orphan cleanup)", %{
+    test "member repo first init preserves real task branches (no orphan cleanup)", %{
       tmp_dir: tmp_dir,
       base_sha: base_sha
     } do
@@ -951,11 +950,11 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
       assert Git.branch_exists?(tmp_dir, real_branch)
 
       # First create for this repo (fresh temp repo — no persistent marker
-      # yet), with a FOREIGN repo id: the lazy per-repo init must skip the
+      # yet), with a MEMBER repo id: the lazy per-repo init must skip the
       # destructive wipe (rm_rf workers dir + orphaned-branch cleanup).
       agent_id = unique_agent_id()
-      {spec, meta} = register_agent(agent_id, tmp_dir, base_sha, repo_id: "original")
-      refute ForeignRepo.primary?(spec.repo_id)
+      {spec, meta} = register_agent(agent_id, tmp_dir, base_sha, repo_id: "member-a")
+      refute spec.repo_id == "primary"
       wt_path = Path.join(Worktrees.workers_dir(tmp_dir), "worker_T1_A1")
 
       # The create call runs inside a spawned stand-in agent (the manager
@@ -965,7 +964,7 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
 
       assert_receive {:agent_ready, ^agent, {:ok, ^wt_path}}, 30_000
 
-      # The real task branch must SURVIVE the foreign-repo init. (The create
+      # The real task branch must SURVIVE the member-repo init. (The create
       # itself makes its own evogit-agent-T1-A1 worktree branch — assert only
       # on the pre-existing real branch.)
       assert Git.branch_exists?(tmp_dir, real_branch)
@@ -989,7 +988,7 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
       # dir + `clean_orphaned_branches/1` deletes EVERY evogit-agent-* branch.
       agent_id = unique_agent_id()
       {spec, meta} = register_agent(agent_id, tmp_dir, base_sha, repo_id: "primary")
-      assert ForeignRepo.primary?(spec.repo_id)
+      assert spec.repo_id == "primary"
       wt_path = Path.join(Worktrees.workers_dir(tmp_dir), "worker_T1_A1")
 
       # The create call runs inside a spawned stand-in agent (the manager

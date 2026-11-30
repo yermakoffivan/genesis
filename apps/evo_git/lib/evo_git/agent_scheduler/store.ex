@@ -494,8 +494,7 @@ defmodule EvoGit.AgentScheduler.Store do
     :total_sub_specs,
     :pending_sub_agents,
     :sub_agent_results,
-    :sub_agent_indices,
-    :foreign_repo_commits
+    :sub_agent_indices
   ]
 
   # Fields to compare for agent-state change detection (the summary field set).
@@ -515,7 +514,6 @@ defmodule EvoGit.AgentScheduler.Store do
     :archive,
     :repo_id,
     :repo_root,
-    :foreign_repos,
     :parent_id,
     :max_retries,
     :max_depth,

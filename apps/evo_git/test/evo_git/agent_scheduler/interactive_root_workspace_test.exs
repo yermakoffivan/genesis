@@ -180,7 +180,6 @@ defmodule EvoGit.AgentScheduler.InteractiveRootWorkspaceTest do
       context_node: %ContextNode{path: ".", repo: "/tmp/evogit-fixture"},
       objective: "fixture",
       repo_id: "primary",
-      foreign_repos: [],
       phylo_node: nil,
       opts: [repo_less: true, session_mode: :interactive]
     }
@@ -204,7 +203,6 @@ defmodule EvoGit.AgentScheduler.InteractiveRootWorkspaceTest do
       context_node: %ContextNode{path: "./", repo: "/tmp/evogit-workspace"},
       objective: "fixture",
       repo_id: "primary",
-      foreign_repos: [],
       phylo_node: nil,
       workspace: Workspace.from_opts(Keyword.get(opts, :workspace)),
       opts: opts
@@ -220,7 +218,6 @@ defmodule EvoGit.AgentScheduler.InteractiveRootWorkspaceTest do
       context_node: %ContextNode{path: "./", repo: "/tmp/evogit-workspace"},
       objective: "fixture",
       repo_id: "primary",
-      foreign_repos: [],
       phylo_node: nil,
       workspace: workspace,
       opts: [
@@ -280,7 +277,6 @@ defmodule EvoGit.AgentScheduler.InteractiveRootWorkspaceTest do
          max_depth: nil,
          parent_id: nil,
          repo_id: "primary",
-         foreign_repos: [],
          mode: :interactive,
          status: :awaiting_input
        }}

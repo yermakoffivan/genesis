@@ -27,7 +27,6 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   alias EvoGit.AgentScheduler.WorkspaceDispatch
   alias EvoGit.AgentSpec
   alias EvoGit.Config.Keys
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.Workspace
   alias EvoGit.AgentScheduler.Subagents
 
@@ -177,7 +176,6 @@ defmodule EvoGit.AgentScheduler.Dispatch do
       repo_root: agent_repo_root,
       task_local_id: task_local_id,
       archive: Keyword.get(spec.opts, :archive, false),
-      foreign_repos: spec.foreign_repos,
       repo_notes: spec.repo_notes
     })
 
@@ -1010,7 +1008,6 @@ defmodule EvoGit.AgentScheduler.Dispatch do
 
   For primary repo agents, derives from phylo_node.repo (which is either
   the repo root for top-level agents or a worktree path for subagents).
-  For foreign repo agents, looks up the foreign_repos map.
   """
   @spec resolve_agent_repo_root(AgentSpec.t(), State.t()) :: String.t() | nil
   def resolve_agent_repo_root(%AgentSpec{} = spec, state) do
@@ -1054,25 +1051,21 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     end
   end
 
-  # Regular repo-root resolution (primary worktree-suffix strip / foreign repo
-  # lookup), unchanged.
-  defp resolve_agent_repo_root_regular(spec, _state) do
-    if spec.repo_id == "primary" do
-      # spec.phylo_node.repo is either:
-      # - A repo root (e.g., "/home/bill/Source/evoclass") for top-level agents
-      # - A worktree path (e.g., ".../.genesis/workers/worker_T1_A1") for subagents
-      # Derive the repo root by stripping the worktree suffix if present.
-      Worktrees.repo_root_from_worktree(spec.phylo_node.repo)
-    else
-      # Foreign repo — resolve from the spec's foreign_repos list
-      spec.foreign_repos
-      |> Enum.find(fn repo -> repo.id == spec.repo_id end)
-      |> case do
-        %ForeignRepo{root: root} -> root
-        nil -> nil
-      end
-    end
+  # Regular repo-root resolution: the repo the spec's OWN phylo node points at,
+  # with the `.genesis/workers/` suffix stripped. The PRIMARY id always reaches
+  # it; a workspace member is resolved by the workspace arm above, and any other
+  # non-primary id falls back to the same phylo fact rather than a nil root the
+  # dispatch could not name a worktree in (total, never raising).
+  defp resolve_agent_repo_root_regular(%AgentSpec{repo_id: "primary"} = spec, _state) do
+    Worktrees.repo_root_from_worktree(spec.phylo_node.repo)
   end
+
+  defp resolve_agent_repo_root_regular(%AgentSpec{phylo_node: %{repo: repo}}, _state)
+       when is_binary(repo) do
+    Worktrees.repo_root_from_worktree(repo)
+  end
+
+  defp resolve_agent_repo_root_regular(_spec, _state), do: nil
 
   # Repo-less root resolution — single source of truth:
   # `EvoGit.SelfReflectiveSource.reference_path/0` (`:self_reflective_source_root`

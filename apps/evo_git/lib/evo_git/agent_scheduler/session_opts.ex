@@ -33,8 +33,8 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     spec opts.
   - `:node_path` — in-repo relative path inside the context tree (default `"./"`)
   - `:task_id`, `:model_id`, `:model_spec`, `:archive`, `:attachments`,
-    `:quality_level`, `:persistent_state`, `:foreign_repos`, `:repo_notes`,
-    `:notify`, `:session_mode` — forwarded into the spec opts verbatim (model
+    `:quality_level`, `:persistent_state`, `:repo_notes`, `:notify`,
+    `:session_mode` — forwarded into the spec opts verbatim (model
     selection is normalized through
     `EvoGit.Runtime.Helpers.normalize_model_selection_opts/1`, exactly like the
     self-reflective builder, so an explicit `:model_spec` wins over a legacy
@@ -74,10 +74,9 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     member, so there is no single restorable run (the same rule
     `EvoGit.TaskRegistry.RuntimeOpts.admit_persistent_state/1` applies).
     With `:repo_less` the SAME facts build the READ-ONLY workspace-scoped
-    assistant shape instead (`repo_less: true`, `repo_id: "primary"`,
-    `foreign_repos: []`, no phylo node, no worktree), which reads the members
-    through the workspace directory's symlinks and leaves `:persistent_state`
-    at the caller's value.
+    assistant shape instead (`repo_less: true`, `repo_id: "primary"`, no phylo
+    node, no worktree), which reads the members through the workspace
+    directory's symlinks and leaves `:persistent_state` at the caller's value.
     A workspace with no RESOLVED member, and one with no usable physical path,
     is not executable: both answer the ONE refusal below.
   - A PROJECT or RESERVED point resolves to the OS path it binds and builds an
@@ -428,7 +427,6 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       opts
       |> spec_opts(mode)
       |> delete_option(:repo_less)
-      |> delete_option(:foreign_repos)
       |> delete_option(:member_worktrees)
       |> delete_option(:workspace_view)
       |> put_workspace_facts(workspace)
@@ -457,8 +455,6 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       |> Keyword.put(:repo_less, true)
       |> delete_option(:repo_id)
       |> Keyword.put(:repo_id, "primary")
-      |> delete_option(:foreign_repos)
-      |> Keyword.put(:foreign_repos, [])
       |> delete_option(:member_worktrees)
       |> delete_option(:workspace_view)
       |> put_workspace_facts(workspace)

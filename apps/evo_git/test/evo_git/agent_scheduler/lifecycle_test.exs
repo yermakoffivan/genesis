@@ -55,7 +55,6 @@ defmodule EvoGit.AgentScheduler.LifecycleTest do
   alias EvoGit.AgentScheduler.Lifecycle
   alias EvoGit.AgentScheduler.SchedMeta
   alias EvoGit.AgentScheduler.State
-  alias EvoGit.AgentScheduler.Subagents
   alias EvoGit.AgentSpec
   alias EvoGit.Core.ContextNode
   alias EvoGit.Core.PhyloGraphNode
@@ -1000,8 +999,7 @@ defmodule EvoGit.AgentScheduler.LifecycleTest do
         spec: agent_spec(),
         task_id: task_id,
         from: from,
-        session_pid: self(),
-        foreign_repo_commits: %{"foreign1" => "sha-1"}
+        session_pid: self()
       })
 
       state = base_state(task_agent_counts: %{task_id => 3})
@@ -1013,8 +1011,6 @@ defmodule EvoGit.AgentScheduler.LifecycleTest do
       assert replied.result == "done"
       # Whole-run accounting: the root's result carries the full agent count.
       assert replied.agent_count == 3
-      # The subtree's foreign-repo commits ride along on the root reply too.
-      assert replied.foreign_repo_commits == %{"foreign1" => "sha-1"}
       # The per-task counter is consumed, and the row is marked as replied so a
       # later `:DOWN` recycles instead of treating it as a crash.
       assert new_state.task_agent_counts == %{}
@@ -1075,104 +1071,6 @@ defmodule EvoGit.AgentScheduler.LifecycleTest do
 
       assert {:noreply, ^state} =
                Lifecycle.handle_session_result(missing_id, result, state)
-    end
-  end
-
-  describe "store_sub_result/3,4 — 3-level foreign-repo-commits roll-up" do
-    # Seeds a SchedMeta row for an agent that has spawned subagents, carrying
-    # the given pre-accumulated foreign repo commits.
-    defp frc_sched_meta(agent_id, sub_indices, frc) do
-      %SchedMeta{
-        id: agent_id,
-        depth: 0,
-        spec: agent_spec(),
-        sub_agent_indices: sub_indices,
-        sub_agent_results: %{},
-        foreign_repo_commits: frc
-      }
-    end
-
-    test "rolls up foreign-repo commits across three levels, child wins for shared keys" do
-      # 3-level tree: root agent1 -> sub-manager agent2 -> executor agent3
-      # (per-test-unique ids — see the moduledoc).
-      agent1 = unique_agent_id()
-      agent2 = unique_agent_id()
-      agent3 = unique_agent_id()
-
-      # agent1 already has its OWN direct foreign work on "foreign1" before
-      # delegating — a pre-existing entry the deeper subtree view must override.
-      put_sched_meta(
-        agent1,
-        frc_sched_meta(agent1, %{agent2 => 0}, %{"foreign1" => "agent1_sha"})
-      )
-
-      put_sched_meta(agent2, frc_sched_meta(agent2, %{agent3 => 0}, %{}))
-
-      # Level 3: the executor completes with its own foreign-repo commit.
-      Subagents.store_sub_result(
-        agent2,
-        agent3,
-        {:ok,
-         %Result{
-           result: "exec done",
-           commit_sha: nil,
-           foreign_repo_commits: %{"foreign1" => "exec_sha"}
-         }},
-        %AgentSpec{
-          context_node: context_node(),
-          phylo_node: phylo_node(),
-          agent_module: EvoGit.Agents.Executor,
-          objective: "foreign work",
-          repo_id: "foreign1",
-          foreign_repos: [%{id: "foreign1", root: "/tmp/foreign1", writable: true}]
-        }
-      )
-
-      {:ok, agent2_meta} = get_sched_meta(agent2)
-      assert agent2_meta.foreign_repo_commits == %{"foreign1" => "exec_sha"}
-
-      # Level 2: the sub-manager completes. Its completion result carries BOTH
-      # its subtree view (agent3's commits, as injected by Lifecycle) AND its
-      # own direct foreign work (commit_sha "mid_sha" on repo "foreign2").
-      result2 =
-        {:ok,
-         %Result{
-           result: "mid done",
-           commit_sha: "mid_sha",
-           repo_id: "foreign2",
-           foreign_repo_commits: %{"foreign1" => "exec_sha"}
-         }}
-
-      Subagents.store_sub_result(agent1, agent2, result2, %AgentSpec{
-        context_node: context_node(),
-        phylo_node: phylo_node(),
-        agent_module: EvoGit.Agents.Executor,
-        objective: "foreign work",
-        repo_id: "foreign2",
-        foreign_repos: [%{id: "foreign2", root: "/tmp/foreign2", writable: true}]
-      })
-
-      {:ok, agent1_meta} = get_sched_meta(agent1)
-      # Map.merge is child-wins: agent2's subtree view (carrying agent3's deeper
-      # "exec_sha") overrides agent1's own "agent1_sha" for "foreign1", while the
-      # direct commit on "foreign2" is recorded via Map.put.
-      assert agent1_meta.foreign_repo_commits == %{
-               "foreign1" => "exec_sha",
-               "foreign2" => "mid_sha"
-             }
-
-      # Root reply: Lifecycle.inject_foreign_repo_commits replaces the result's
-      # field with the accumulated subtree map from sched_meta.
-      root_result =
-        Lifecycle.inject_foreign_repo_commits(
-          {:ok, %Result{result: "root done", commit_sha: nil}},
-          agent1_meta.foreign_repo_commits
-        )
-
-      assert {:ok, %Result{} = root} = root_result
-      # Use Map.get — the field may be absent in some result shapes.
-      assert Map.get(root, :foreign_repo_commits) ==
-               %{"foreign1" => "exec_sha", "foreign2" => "mid_sha"}
     end
   end
 end

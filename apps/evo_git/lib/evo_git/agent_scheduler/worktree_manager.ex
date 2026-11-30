@@ -60,10 +60,9 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
       defensive via `:ets.whereis` (a missing table means "uninitialized").
     * The destructive steps (rm_rf workers base + orphaned `evogit-agent-*`
       branch cleanup) run for the PRIMARY repo only (`primary?` flag, derived
-      at the call sites from `spec.repo_id` via `ForeignRepo.primary?/1`).
-      Foreign repos — which may be writable per-task and hold real
-      `evogit-agent-*` task branches — get only the non-destructive prune +
-      workers-dir ensure + init marker.
+      at the call sites from `spec.repo_id == "primary"`). A WORKSPACE member
+      repository may already hold real `evogit-agent-*` task branches, so it
+      gets only the non-destructive prune + workers-dir ensure + init marker.
     * On restart, live agents are re-monitored from their scheduler ETS rows
       (`:evogit_sched_meta` worktree + `session_pid`, `:evogit_agent_summary`
       repo_root + task_local_id), so `:DOWN`-driven cleanup keeps working for
@@ -369,7 +368,7 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
         state = %{state | monitors: Map.delete(state.monitors, old_ref)}
 
         state =
-          maybe_init_repo(state, repo_root, EvoGit.Core.ForeignRepo.primary?(spec.repo_id))
+          maybe_init_repo(state, repo_root, spec.repo_id == "primary")
 
         state =
           accept_request(state, agent_id, repo_root, worktree_path, spec, meta, agent_pid, from)
@@ -378,7 +377,7 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
 
       nil ->
         state =
-          maybe_init_repo(state, repo_root, EvoGit.Core.ForeignRepo.primary?(spec.repo_id))
+          maybe_init_repo(state, repo_root, spec.repo_id == "primary")
 
         state =
           accept_request(state, agent_id, repo_root, worktree_path, spec, meta, agent_pid, from)
@@ -772,13 +771,13 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   #   do not start the app) → treated as marker absent → full wipe, mirroring
   #   the `:evogit_cancelling_tasks` defensive pattern.
   #
-  # `primary?` scopes the DESTRUCTIVE steps to the primary repo: writable
-  # foreign repos may hold REAL task work (`evogit-agent-*` branches + live
-  # worktrees from previous runs), so their lazy init must never rm_rf the
+  # `primary?` scopes the DESTRUCTIVE steps to the primary repo: a WORKSPACE
+  # member repository may hold REAL task work (`evogit-agent-*` branches + live
+  # worktrees from previous runs), so its lazy init must never rm_rf the
   # workers base nor delete orphaned agent branches. The non-destructive
   # `Git.prune_worktrees` (admin metadata only), the loud workers-dir ensure,
-  # and the per-repo init marker run for BOTH primary and foreign repos —
-  # lazy init + the marker-gated skip path are still needed for foreign repos.
+  # and the per-repo init marker run for EVERY repo — lazy init + the
+  # marker-gated skip path are needed for primary and member repos alike.
   defp maybe_init_repo(state, repo_root, primary?) do
     worker_base = workers_dir(repo_root)
 
@@ -811,7 +810,7 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
         end
 
         # Clean up orphaned evogit-agent branches from previous runs — PRIMARY
-        # repos only: foreign repos may carry real task branches.
+        # repos only: a workspace member may carry real task branches.
         clean_orphaned_branches(repo_root)
       end
 
@@ -1074,10 +1073,10 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   # Main-HEAD-leak safety: `Git.prune_worktrees` runs ONLY after the dir is
   # actually gone. A dir that survives rm_rf WITH its `.git` file +
   # registration is a SAFE registered worktree; pruning it away would turn it
-  # into a PLAIN unregistered dir — the foreign-repo main-HEAD leak
-  # precondition. So on rm_rf failure we log at ERROR level and skip BOTH the
-  # prune and the branch delete, keeping the dir+registration pair consistent
-  # for a later create/cleanup to rm_rf properly.
+  # into a PLAIN unregistered dir — the main-HEAD leak precondition. So on
+  # rm_rf failure we log at ERROR level and skip BOTH the prune and the branch
+  # delete, keeping the dir+registration pair consistent for a later
+  # create/cleanup to rm_rf properly.
   defp destroy_worktree(worktree_path, repo_root, branch_name) do
     # A detached background job whose cwd is inside this directory must never
     # outlive it — a still-running job would hold the dir open and break rm_rf.

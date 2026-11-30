@@ -278,7 +278,6 @@ defmodule EvoGit.AgentScheduler.FailureArmsTest do
          parent_id: nil,
          repo_id: "primary",
          task_local_id: 7,
-         foreign_repos: [],
          mode: :oneshot,
          status: :running
        }}
