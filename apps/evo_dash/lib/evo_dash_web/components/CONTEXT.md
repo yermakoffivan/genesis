@@ -251,6 +251,8 @@ The project-settings editor implements the multi-repo read-write UI on `%EvoGit.
 - **Defensive assigns** (seeded by ProjectsLive; tests build maps manually): `new_repo_base_sha` (""), `editing_foreign_repo_id` (nil), `foreign_repo_edit_form` (nil — `%{description:, writable:, base_sha:}`, may carry `path`/`repo_id`); ⚠️ `Map.get(nil, ...)` raises `BadMapError`, so normalize (`Map.get(assigns, :foreign_repo_edit_form) || %{}`).
 - **Events** (handled by ProjectsLive): `edit_foreign_repo` / `save_foreign_repo` / `cancel_edit_foreign_repo`; `add_foreign_repo`/`remove_foreign_repo` also receive `writable`/`base_sha`; do NOT add `phx-click` to `foreign-repo-path-browse-button` (double-fire Known Issue).
 - `project_components.ex` is deliberately EXTENDED past the per-file line policy (a split into `project_components/` is the sanctioned refactor); tests: `project_components_test.exs` ("foreign repo writable/base_sha UI").
+- **No project/workspace rename UI exists in this subtree** — the only editable identity fields are `#new-workspace-form` (`palette_new_workspace/1`: name + description + ordered member picker, an idempotent slug-keyed UPSERT) and `ProjectWindow`'s create-only `#workbench-project-name`; `display_name/1` (name → point → path) and `project_link_identity/1` are read-only, and `project_settings_tab/1`'s `virtual_node?/1` branch renders only `project_settings_virtual_node_note/1`.
+- Consequence: a workspace rename / member-management surface belongs either in the New Workspace upsert (`#new-workspace-form`) or in the `project_settings_tab/1` virtual-node branch, which today carries no form at all.
 
 ### Command Palette (`project_omnibox`) — client-side wiring
 
