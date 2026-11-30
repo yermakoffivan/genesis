@@ -2,9 +2,11 @@ defmodule EvoGit.Agent.Tools.ShowWorkspace do
   @moduledoc """
   Command handler for the `ShowWorkspace.workspace_members` command, invoked by
   `EvoGit.CommandShell` via the `run_command` tool. Shows ONE Virtual Context
-  Tree workspace and its members: the workspace header, every member that
-  resolves against the current link table, and one diagnostic line per member
-  ref the VCT cannot use (missing, or nesting another workspace).
+  Tree workspace and its members: the workspace header (point, display name,
+  description and physical path — the workspace's real directory under the VCT
+  root), every member that resolves against the current link table, and one
+  diagnostic line per member ref the VCT cannot use (missing, or nesting
+  another workspace).
 
   ## Return contract
 
@@ -25,7 +27,9 @@ defmodule EvoGit.Agent.Tools.ShowWorkspace do
   argument, an unknown key (`:not_found`), a key naming a non-workspace link
   (`:not_a_workspace`) or an unusable key (`:invalid_point`). Never raises:
   `EvoGit.VCT.workspace_members/1` answers its documented `{:error, reason}`
-  instead of exiting when the VCT is unavailable.
+  instead of exiting when the VCT is unavailable, and the header's physical
+  path comes from the equally total `EvoGit.VCT.physical_path/1`, degrading to
+  the `<unavailable>` placeholder inside the report.
   """
   def execute(args, _repo_path, _repo_root) do
     with {:ok, key} <- fetch_workspace_key(args) do
@@ -73,8 +77,19 @@ defmodule EvoGit.Agent.Tools.ShowWorkspace do
     point = Map.get(workspace, :point) || "<unknown>"
     name = display_name(Map.get(workspace, :name))
     description = Map.get(workspace, :description)
+    physical = format_physical_path(Map.get(workspace, :point))
 
-    "#{point} | #{name} | #{description || "-"}"
+    "#{point} | #{name} | #{description || "-"} | physical path: #{physical}"
+  end
+
+  # `EvoGit.VCT.physical_path/1` is TOTAL: an unavailable path (an absent/dead
+  # VCT server or an unusable point) degrades to the placeholder rather than
+  # failing the report.
+  defp format_physical_path(point) do
+    case EvoGit.VCT.physical_path(point) do
+      {:ok, path} -> path
+      {:error, _reason} -> "<unavailable>"
+    end
   end
 
   defp display_name(name) when is_binary(name) and name != "", do: name
