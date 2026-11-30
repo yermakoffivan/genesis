@@ -29,9 +29,11 @@ defmodule EvoGit.Agent.Runner do
   # worktree HEAD. Public (@doc false) solely so it can be tested directly
   # against a real temporary git repository.
   #
-  # Repo-less agents are returned COMPLETELY unchanged (their `:repo_path` may
-  # point at the real Genesis source root — git must never run there). Success
-  # shapes carrying a commit sha (`%EvoGit.Agent.Result{}`, a plain map with a
+  # Repo-less agents and VCT virtual nodes are returned COMPLETELY unchanged
+  # (a repo-less agent's `:repo_path` may point at the real Genesis source root —
+  # git must never run there — and a virtual node owns no repository at all, so
+  # any HEAD read there would answer the VCT ROOT's commit). Success shapes
+  # carrying a commit sha (`%EvoGit.Agent.Result{}`, a plain map with a
   # `:commit_sha` key, or either of those wrapped in `{:ok, inner}`) are
   # refreshed; `{:error, ...}` and every other shape are returned untouched, so
   # a successful result is never turned into a failure. When the HEAD cannot be
@@ -39,7 +41,7 @@ defmodule EvoGit.Agent.Runner do
   # the input is returned unchanged.
   @doc false
   def refresh_commit_sha(result) do
-    if Process.get(:repo_less) == true do
+    if no_git_agent?() do
       result
     else
       refresh_success_shape(result)
@@ -71,11 +73,11 @@ defmodule EvoGit.Agent.Runner do
   # Reads the worktree HEAD of THIS process's agent. Never raises:
   # `Git.rev_parse/2` pre-checks the path and returns `{:error, {:enoent, _}}`
   # for a missing directory and `{:error, {code, output}}` for a non-git
-  # directory. A repo-less agent, a blank/unset `:repo_path`, a non-git
-  # directory or a git error is `:error`, so a caller can leave its own value
-  # untouched instead of failing.
+  # directory. A repo-less agent, a VCT VIRTUAL NODE, a blank/unset
+  # `:repo_path`, a non-git directory or a git error is `:error`, so a caller
+  # can leave its own value untouched instead of failing.
   def current_commit_sha do
-    if Process.get(:repo_less) == true do
+    if no_git_agent?() do
       :error
     else
       case Process.get(:repo_path) do
@@ -89,6 +91,15 @@ defmodule EvoGit.Agent.Runner do
           :error
       end
     end
+  end
+
+  # The ONE "this agent has no repository of its own" predicate of the git
+  # helpers here. A repo-less agent has no worktree at all, and a VCT VIRTUAL
+  # NODE's physical directory may live INSIDE the VCT root git repository — a
+  # `rev_parse` there would answer the VCT ROOT's HEAD, which must never be
+  # mistaken for the agent's own commit (there is none).
+  defp no_git_agent? do
+    Process.get(:repo_less) == true or Process.get(:virtual_node) == true
   end
 
   # --- Compatibility delegations (bodies in `Exchange.{Warnings,Pending,Grace}`) ---

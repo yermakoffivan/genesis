@@ -697,6 +697,55 @@ defmodule EvoGit.ReviewTest do
       assert Review.reject_branch(tmp_dir, "") == {:error, :no_branch}
       assert Review.reject_branch(tmp_dir, "   ") == {:error, :no_branch}
     end
+
+    # A virtual-node task (a `vct:///workspaces/<name>` point) has no worktree
+    # and no branch, so its persisted `branch_name` is nil. Every review loader
+    # must answer the documented error and NEVER raise a FunctionClauseError out
+    # of the `is_binary`-guarded git adapter.
+    test "list_commits/2 returns {:error, :no_branch} for a nil or blank branch",
+         %{tmp_dir: tmp_dir} do
+      {:ok, _sha} = commit_file(tmp_dir, "file.txt", "x\n", "Initial commit")
+
+      assert Review.list_commits(tmp_dir, nil) == {:error, :no_branch}
+      assert Review.list_commits(tmp_dir, "") == {:error, :no_branch}
+      assert Review.list_commits(tmp_dir, "   ") == {:error, :no_branch}
+    end
+
+    test "load_review_data/2 returns {:error, :no_branch} for a nil or blank branch",
+         %{tmp_dir: tmp_dir} do
+      {:ok, _sha} = commit_file(tmp_dir, "file.txt", "x\n", "Initial commit")
+
+      assert Review.load_review_data(tmp_dir, nil) == {:error, :no_branch}
+      assert Review.load_review_data(tmp_dir, "") == {:error, :no_branch}
+      assert Review.load_review_data(tmp_dir, "   ") == {:error, :no_branch}
+    end
+
+    test "load_review_metadata/2 returns {:error, :no_branch} for a nil or blank branch",
+         %{tmp_dir: tmp_dir} do
+      {:ok, _sha} = commit_file(tmp_dir, "file.txt", "x\n", "Initial commit")
+
+      assert Review.load_review_metadata(tmp_dir, nil) == {:error, :no_branch}
+      assert Review.load_review_metadata(tmp_dir, "") == {:error, :no_branch}
+      assert Review.load_review_metadata(tmp_dir, "   ") == {:error, :no_branch}
+    end
+
+    test "the review loaders still work for a real branch", %{tmp_dir: tmp_dir} do
+      {:ok, base_sha} = commit_file(tmp_dir, "file.txt", "x\n", "Initial commit")
+      rename_current_branch(tmp_dir, "main")
+      Git.create_branch(tmp_dir, "agent_branch", base_sha)
+      Git.checkout(tmp_dir, "agent_branch")
+      {:ok, tip_sha} = commit_file(tmp_dir, "feature.txt", "y\n", "Add feature")
+      Git.checkout(tmp_dir, "main")
+
+      assert {:ok, [%Review.CommitInfo{sha: ^tip_sha}]} =
+               Review.list_commits(tmp_dir, "agent_branch")
+
+      assert {:ok, %{commit_sha: ^tip_sha, base_sha: ^base_sha}} =
+               Review.load_review_data(tmp_dir, "agent_branch")
+
+      assert {:ok, %{commit_sha: ^tip_sha, base_sha: ^base_sha, diff: nil}} =
+               Review.load_review_metadata(tmp_dir, "agent_branch")
+    end
   end
 
   test "review pre-merge reads show a non-empty diff and stay non-mutating while HEAD is on the original branch",

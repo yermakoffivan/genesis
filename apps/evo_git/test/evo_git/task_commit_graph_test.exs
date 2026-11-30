@@ -232,6 +232,63 @@ defmodule EvoGit.TaskCommitGraphTest do
                {:ok, %{commits: [], refs: %{}, truncated: false}}
     end
 
+    # A virtual node (a `vct:///workspaces/<name>` task) has NO worktree and NO
+    # branch, and its persisted result carries `commit_sha: nil`,
+    # `branch_name: nil`, `"repos" => %{}` plus a `"vct"` map. Nothing in that
+    # row may be treated as a repo branch source, and the task's physical dir
+    # (which lives INSIDE the VCT root repo) must never be handed to git.
+    test "a virtual-node-shaped result yields an empty graph and never touches git" do
+      unique = System.unique_integer([:positive])
+      physical = Path.join(System.tmp_dir!(), "evogit_vnode_physical_#{unique}")
+      File.mkdir_p!(physical)
+      on_exit(fn -> File.rm_rf!(physical) end)
+
+      task_id = "vnode_#{unique}"
+
+      EvoGit.Store.put_task(store(), %TaskInfo{
+        id: task_id,
+        type: :evolve,
+        status: :completed,
+        project_path: physical,
+        opts: [path: physical, virtual_node: true],
+        commit_sha: nil,
+        branch_name: nil,
+        base_sha: nil,
+        result:
+          {:ok,
+           %{
+             "commit_sha" => nil,
+             "branch_name" => nil,
+             "repos" => %{},
+             "vct" => %{"point" => "vct:///workspaces/demo", "commit_sha" => "abc1234"}
+           }}
+      })
+
+      # Sync so the cast has been processed.
+      EvoGit.TaskRegistry.list_tasks()
+
+      assert TaskCommitGraph.resolve_refs(%TaskInfo{
+               id: task_id,
+               type: :evolve,
+               project_path: physical,
+               result:
+                 {:ok,
+                  %{
+                    "commit_sha" => nil,
+                    "branch_name" => nil,
+                    "repos" => %{},
+                    "vct" => %{"point" => "vct:///workspaces/demo"}
+                  }}
+             }) == %{base_sha: nil, tips: [], project_path: physical}
+
+      assert TaskCommitGraph.for_task(task_id, physical, [], []) ==
+               {:ok, %{commits: [], refs: %{}, truncated: false}}
+
+      # No git call ran in the node's physical directory: it stays untouched.
+      refute File.exists?(Path.join(physical, ".git"))
+      refute File.exists?(Path.join(physical, ".genesis"))
+    end
+
     test "carries truncated through the whole resolve → range-fetch pipeline", %{repo: repo} do
       shas = for i <- 1..5, do: commit!(repo, "f#{i}.txt", "#{i}\n", "commit #{i}")
       [base | _] = shas

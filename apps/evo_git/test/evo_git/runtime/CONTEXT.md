@@ -2,7 +2,7 @@
 
 ## Intent
 
-ExUnit suites for `EvoGit.Runtime.*` (Genesis, Evolution, SelfReflective, Helpers, PullRequest,
+ExUnit suites for `EvoGit.Runtime.*` (Genesis, Evolution, SelfReflective, Assistant, VirtualNode, Helpers, PullRequest,
 RootAgentHelpers/`Runtime.Helpers`, WorktreeInitScript).
 Each file mirrors its source module path under `apps/evo_git/lib/evo_git/runtime/`.
 Full per-file inventory lives one level up in `../CONTEXT.md` — do not duplicate it here.
@@ -20,6 +20,9 @@ forces serialization — keep it accurate when the forcing state changes. Do NOT
   app env and the `GENESIS_SOURCE_ROOT` OS env var (read by production
   `EvoGit.Runtime.SelfReflective.source_root/0` / `EvoGit.SelfReflectiveSource.reference_path/0`),
   plus the live scheduler's `model_profiles`.
+- **`virtual_node_test.exs`** — the `:virtual_node_run_fun` app env, read at call time by
+  `VirtualNode.run/2` so task selection routes to the seam instead of the scheduler (no LLM). It is
+  installed/removed per test; the completion tests need no global state (temp git roots only).
 
 Genuinely `async: true` (verified to mutate no BEAM-global state):
 
@@ -92,3 +95,12 @@ Helper `make_git_repo!/1` (lines 31–48) makes a fresh git repo with one commit
 - No test of branch-creation-failure tolerance (`create_foreign_branch` / primary `Git.create_branch` error → entry kept with `branch_name: nil`, helpers.ex:162–181).
 - No test of the rev_parse-error outer arm of `merge_and_report/4` (`helpers.ex:87–96`).
 - No test of a writable-foreign-repo RUNTIME path (simple/custom evolve advancing a foreign repo's commit and rolling it into `repos`) — the roll-up is covered only in sibling nodes (`agent_scheduler/lifecycle_test.exs`), not end-to-end here.
+
+## Virtual-Node Runtime Coverage (`virtual_node_test.exs`)
+
+`virtual_node_test.exs` (`async: false`) never runs an LLM: task selection is proved through the `:virtual_node_run_fun` app-env seam, which `VirtualNode.run/2` consults before the scheduler.
+It pins the spec shape (`phylo_node == nil`, `EvoGit.Agents.Manager` root, `virtual_node == true`, context node `repo` = the physical directory, `node_path` default `"./"` and normalisation of an explicit one), the virtual-node opt pass-through (`:vct_point`, `:linked_roots`, `:linked_missing`, task/model/persistent keys), and that `:repo_path` never leaks into `spec.opts`.
+`linked_roots` is derived through `LinkedRoot.for_task/2`: with no resolvable VCT member it is `[]`, and a task `:foreign_repos` entry becomes a `:foreign_repo`/`linked` root.
+Selection is pinned for BOTH the atom-keyed and the decoded STRING-keyed `:virtual_node` opt, asserting the runtime opts handed to `VirtualNode` carry `repo_path` = the physical directory, `virtual_node: true` and `vct_point`.
+Completion tests build a real temp git "VCT root": a changed `workspaces/<name>/CONTEXT.md` records `vct.point` + a 12-char commit sha, commits ONLY that path (`vct: update context for <point>`), leaves `repos == %{}` and top-level `commit_sha` nil; an unchanged node and a non-git root both return `{:ok, _}` with `vct.commit_sha == nil`; a directory outside the VCT root and a non-workspace point are skipped.
+Not covered here: the live `AgentScheduler.run_agent/1` success path (no fake-LLM harness), so the seam proves routing but not a real chat; and the workspace-member resolution against a populated VCT (`linked_roots` degrades to `[]` in the fixture).

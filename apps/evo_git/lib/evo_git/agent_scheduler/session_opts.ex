@@ -30,6 +30,12 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     expressible: no `%PhyloGraphNode{}`, no worktree, `repo_less: true` in the
     spec opts.
   - `:node_path` — in-repo relative path inside the context tree (default `"./"`)
+  - `:virtual_node` — `true` builds a VCT VIRTUAL-NODE spec: `:path` is the
+    node's real physical directory (a workspace directory that is NOT its own
+    git repository), the context tree is loaded from it, `phylo_node` is `nil`
+    and no git validation happens (the directory need not be a git repo).
+    `:vct_point` is forwarded as the canonical VCT point string. Both keys are
+    read in atom AND string form (a decoded persisted row is string-keyed).
   - `:task_id`, `:model_id`, `:model_spec`, `:archive`, `:attachments`,
     `:quality_level`, `:persistent_state`, `:foreign_repos`, `:repo_notes`,
     `:notify`, `:session_mode` — forwarded into the spec opts verbatim (model
@@ -177,6 +183,13 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     path = repo_path(opts)
 
     cond do
+      # A VCT virtual node wins over everything: its `:path` is a REAL
+      # directory that is not a git repository, so it is never validated as
+      # one. `phylo_node` is `nil` (no temporal anchor, no worktree) and the
+      # spec carries `virtual_node: true` + the canonical `:vct_point`.
+      virtual_node?(opts) ->
+        build_virtual_node_spec(agent_module, objective, node_path, mode, opts, path)
+
       # `:repo_less` wins over a set `:path`: no worktree and no phylo node,
       # while the context tree is still loaded from that directory.
       Keyword.get(opts, :repo_less) ->
@@ -190,6 +203,45 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
         build_repo_less_spec(agent_module, objective, node_path, mode, opts, nil)
     end
   end
+
+  # The VCT VIRTUAL-NODE shape (see the moduledoc): the context tree loads from
+  # the node's physical directory, there is NO `%PhyloGraphNode{}` and no git
+  # validation whatsoever, and the flag/point are forwarded so every scheduler
+  # worktree/git seam can no-op.
+  defp build_virtual_node_spec(agent_module, objective, node_path, mode, opts, path) do
+    context_node = ContextNode.load(node_path, path || "[system]")
+
+    spec_opts =
+      opts
+      |> spec_opts(mode)
+      |> delete_option(:virtual_node)
+      |> delete_option(:vct_point)
+      |> Keyword.put(:virtual_node, true)
+      |> put_vct_point(fetch_option(opts, :vct_point))
+
+    AgentSpec.new(context_node, nil, agent_module, objective, spec_opts)
+  end
+
+  # --- virtual-node option reading (atom AND string keys: a decoded persisted
+  # row is string-keyed) ---
+
+  defp virtual_node?(opts) when is_list(opts), do: fetch_option(opts, :virtual_node) == true
+
+  defp fetch_option(opts, key) do
+    case Keyword.fetch(opts, key) do
+      {:ok, value} -> value
+      :error -> :proplists.get_value(to_string(key), opts, nil)
+    end
+  end
+
+  # Atom AND string key (a decoded persisted row is string-keyed); `List` works
+  # with any key term where `Keyword` insists on atoms.
+  defp delete_option(opts, key) do
+    opts |> List.keydelete(key, 0) |> List.keydelete(to_string(key), 0)
+  end
+
+  defp put_vct_point(spec_opts, nil), do: spec_opts
+  defp put_vct_point(spec_opts, point), do: Keyword.put(spec_opts, :vct_point, point)
 
   # The blank/absent `:path` keeps the `"[system]"` repo placeholder; with a
   # path the context tree loads from that directory (repo-less, still backed by

@@ -66,6 +66,22 @@ defmodule EvoGit.Sandbox.Linux do
   @spec run(String.t(), String.t(), [String.t()], String.t() | nil) ::
           {String.t(), non_neg_integer()}
   def run(cwd, executable, args \\ [], repo_root \\ nil) when is_list(args) do
+    run(cwd, executable, args, repo_root, [])
+  end
+
+  @doc """
+  Runs command via systemd-run, narrowing the sandbox policy with spec inputs.
+
+  OPTIONAL capability (like `run_with_partial/7`), used by
+  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a VCT virtual
+  node): `opts` carries `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
+  and is forwarded to `args/5`, whose `Spec` then renders them. Absent keys keep
+  the historical argv byte-for-byte; the disabled (non-sandbox) path ignores
+  them exactly as `run/4` always has, because no renderer runs there.
+  """
+  @spec run(String.t(), String.t(), [String.t()], String.t() | nil, keyword()) ::
+          {String.t(), non_neg_integer()}
+  def run(cwd, executable, args, repo_root, opts) when is_list(args) do
     if enabled?() do
       ensure_initialized()
       unit = EvoGit.SandboxProcessRegistry.register()
@@ -73,7 +89,10 @@ defmodule EvoGit.Sandbox.Linux do
       # pipe (overriding StandardInput=null), so we redirect on our side.
       is_git = EvoGit.GitEnv.git_command?(executable)
       wrapped_cmd = Helpers.build_shell_command(executable, args) <> " < /dev/null"
-      sandbox_args = inject_unit(args(cwd, "bash", ["-c", wrapped_cmd], repo_root), unit)
+
+      sandbox_args =
+        inject_unit(args(cwd, "bash", ["-c", wrapped_cmd], repo_root, opts), unit)
+
       # args/4 won't detect git on "bash", so append git env manually
       sandbox_args = maybe_append_git_env(sandbox_args, is_git, cwd)
       result = System.cmd("systemd-run", sandbox_args, stderr_to_stdout: true)
@@ -451,7 +470,10 @@ defmodule EvoGit.Sandbox.Linux do
   `opts` is the observability option list (only `:execution_id` is defined): the
   sandboxed path attaches the transient unit name as a `:systemd_unit` handle to
   that live execution, while the non-sandbox path attaches a pid-less `:posix`
-  handle (see the comment at the attach point).
+  handle (see the comment at the attach point). It also carries the spec inputs
+  `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`, forwarded verbatim to
+  `args/5` (a VCT virtual node's read-only narrowing rides here); absent keys
+  keep the historical argv byte-for-byte.
 
   Returns:
     * `{:ok, output, exit_code}` — command completed within timeout
@@ -494,7 +516,7 @@ defmodule EvoGit.Sandbox.Linux do
       # where the execution's real OS identity becomes known. Best-effort.
       Helpers.attach_execution(opts, :systemd_unit, unit: unit, backend: __MODULE__)
 
-      sandbox_args = inject_unit(args(cwd, "bash", ["-c", wrapped_cmd], repo_root), unit)
+      sandbox_args = inject_unit(args(cwd, "bash", ["-c", wrapped_cmd], repo_root, opts), unit)
 
       # Append git env vars for the inner command (args/4 won't detect git on "bash")
       sandbox_args = maybe_append_git_env(sandbox_args, is_git, cwd)

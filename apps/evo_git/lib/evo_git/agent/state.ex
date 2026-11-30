@@ -57,7 +57,8 @@ defmodule EvoGit.Agent.State do
   ### identity (immutable after start)
 
   `agent_id`, `agent_module`, `task_id`, `depth`, `parent_id`, `node_path`,
-  `context_node`, `repo_id`, `repo_root`, `repo_less`, `custom_agent_id`,
+  `context_node`, `repo_id`, `repo_root`, `repo_less`, `virtual_node`,
+  `vct_point`, `linked_roots`, `linked_missing`, `custom_agent_id`,
   `mode`, `archive`, `persistent_state`, `worktree`, plus the durable run facts
   `branch`, `base_commit`, `spawn_turn`, `spawn_index` and `redispatch`.
 
@@ -116,6 +117,10 @@ defmodule EvoGit.Agent.State do
   - `repo_id` — string identifying which repo this agent belongs to (`"primary"` for main, or a foreign repo id)
   - `repo_root` — absolute filesystem path to the repo root (for display/grouping), or `nil` before assignment
   - `repo_less` — `true` when this agent runs without a git worktree (chatbot-style self-reflective agent). Gates the authority/quality sections + attachments off in the `<context>` block.
+  - `virtual_node` — `true` when this agent runs AT a VCT virtual context-tree node (`docs/vct-links.md` §6): it works in the node's PHYSICAL directory, READ-ONLY, with NO worktree, NO branch, NO merge and NO git repository of its own. Every git-reading/writing seam (`Runner`, `ToolDispatch`, `Completion.Builder`, subagent spawning) treats it like the repo-less path, and its children inherit the SAME virtual node. Defaults to `false`, so an ordinary agent stays byte-identical.
+  - `vct_point` — the canonical `vct:///…` point of that virtual node (for a workspace point `vct:///workspaces/<slug>`), or `nil`. Rendered by the prompt's `# Virtual Context Tree` section and named in the tool layer's read-only refusal.
+  - `linked_roots` — the virtual node's resolved member projects, ordered (`[%EvoGit.Core.LinkedRoot{}]`); rendered as the Linked Projects roster and handed to a child spec unchanged. Empty for an ordinary agent.
+  - `linked_missing` — member point strings that resolved to nothing (reported to the agent, never silently dropped). Empty for an ordinary agent.
   - `custom_agent_id` — the custom agent definition's id when this agent was created from `<config_dir>/agents.toml`, else `nil`
   - `mode` — `:oneshot` (today's agents) or `:interactive` (opt-in sessions); decides only what a tool-free reply means
   - `archive` — whether task archiving is enabled for this agent (writes git refs + a `task_agent_archives` row on completion)
@@ -191,6 +196,12 @@ defmodule EvoGit.Agent.State do
     repo_id: "primary",
     repo_root: nil,
     repo_less: false,
+    # VCT virtual node (docs/vct-links.md §6): the read-only marker, its
+    # canonical point and the member roster its prompt renders.
+    virtual_node: false,
+    vct_point: nil,
+    linked_roots: [],
+    linked_missing: [],
     custom_agent_id: nil,
     mode: :oneshot,
     archive: false,
@@ -266,6 +277,10 @@ defmodule EvoGit.Agent.State do
           repo_id: String.t(),
           repo_root: String.t() | nil,
           repo_less: boolean(),
+          virtual_node: boolean(),
+          vct_point: String.t() | nil,
+          linked_roots: [map()],
+          linked_missing: [String.t()],
           custom_agent_id: String.t() | nil,
           mode: mode(),
           archive: boolean(),

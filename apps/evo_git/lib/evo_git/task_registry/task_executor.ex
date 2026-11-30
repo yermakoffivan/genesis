@@ -46,9 +46,23 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # warranted. `opts[:path]` is the task's PRIMARY repo path — deliberately
   # `Keyword.get/3` so a nil/missing `:path` (repo-less/`:reflect` tasks) does
   # not crash the wrapper and correctly falls back to system mode.
+  #
+  # A VIRTUAL NODE (`vct:///workspaces/<name>`) runs in its physical directory,
+  # which lies INSIDE the VCT root git repository and is READ-ONLY, so with
+  # `[tmp] mode = "per_repo"` the per-repo dir would be created as
+  # `<node>/.genesis/tmp` — an untracked artifact inside the node. Passing `nil`
+  # as the primary path makes `TaskTmpdir` fall back to its system root.
   defp ensure_task_tmpdir(task_id, opts) do
-    _ = EvoGit.TaskTmpdir.ensure(task_id, Keyword.get(opts, :path))
+    _ = EvoGit.TaskTmpdir.ensure(task_id, tmpdir_repo_path(opts))
     :ok
+  end
+
+  # The primary-repo path handed to `EvoGit.TaskTmpdir` (test seam). A virtual
+  # node answers `nil` so `[tmp] mode = "per_repo"` resolves to the system root
+  # instead of `<node>/.genesis/tmp`; every other task type keeps `opts[:path]`.
+  @doc false
+  def tmpdir_repo_path(opts) when is_list(opts) do
+    if virtual_node_task?(opts), do: nil, else: Keyword.get(opts, :path)
   end
 
   defp do_execute_task(:genesis, opts, task_id) do
@@ -59,40 +73,11 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   end
 
   defp do_execute_task(:evolve, opts, task_id) do
-    register_task_process(task_id)
-
-    opts =
-      case Keyword.get(opts, :merge_from) do
-        merge_from when is_binary(merge_from) ->
-          trimmed = String.trim(merge_from)
-
-          if trimmed != "" do
-            MergeContext.apply_merge_context(
-              opts,
-              task_id,
-              trimmed,
-              Keyword.get(opts, :merge_target)
-            )
-          else
-            opts
-          end
-
-        _ ->
-          opts
-      end
-
-    resume_from = Keyword.get(opts, :resume_from)
-
-    {objective, runtime_opts} =
-      if is_binary(resume_from) and String.trim(resume_from) != "" do
-        ResumeContext.apply_resume_context(opts, task_id, String.trim(resume_from))
-      else
-        objective = Keyword.get(opts, :objective, "")
-        {_input_arg, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, task_id, :evolve)
-        {objective, runtime_opts}
-      end
-
-    EvoGit.Runtime.Evolution.run(objective, runtime_opts)
+    if virtual_node_task?(opts) do
+      do_execute_virtual_node(opts, task_id)
+    else
+      do_execute_evolve(opts, task_id)
+    end
   end
 
   defp do_execute_task(:extract_skills, opts, task_id) do
@@ -148,6 +133,71 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
     else
       EvoGit.Runtime.SelfReflective.run(opts ++ [task_id: task_id])
     end
+  end
+
+  # A VCT workspace point is a NON-pausable, NON-persistent virtual node: it
+  # runs in its physical directory with no worktree, so `merge_from` /
+  # `resume_from` (both worktree/branch concepts) are deliberately skipped.
+  defp do_execute_virtual_node(opts, task_id) do
+    register_task_process(task_id)
+    {_input_arg, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, task_id, :evolve)
+    EvoGit.Runtime.VirtualNode.run(Keyword.get(opts, :objective, ""), runtime_opts)
+  end
+
+  # `:virtual_node` is set atom-keyed by `RuntimeOpts.admit_task_path/1`, but a
+  # DECODED persisted row hands it back STRING-keyed (`EvoGit.Store.Codec` does
+  # not atomize it), so both spellings are read.
+  defp virtual_node_task?(opts) when is_list(opts) do
+    case Keyword.fetch(opts, :virtual_node) do
+      {:ok, value} ->
+        value == true
+
+      :error ->
+        case List.keyfind(opts, "virtual_node", 0) do
+          {_key, value} -> value == true
+          nil -> false
+        end
+    end
+  end
+
+  # The ordinary evolve path, byte-identical to the pre-virtual-node body. The
+  # split exists only so a virtual node can be selected BEFORE `merge_from` /
+  # `resume_from` are applied.
+  defp do_execute_evolve(opts, task_id) do
+    register_task_process(task_id)
+
+    opts =
+      case Keyword.get(opts, :merge_from) do
+        merge_from when is_binary(merge_from) ->
+          trimmed = String.trim(merge_from)
+
+          if trimmed != "" do
+            MergeContext.apply_merge_context(
+              opts,
+              task_id,
+              trimmed,
+              Keyword.get(opts, :merge_target)
+            )
+          else
+            opts
+          end
+
+        _ ->
+          opts
+      end
+
+    resume_from = Keyword.get(opts, :resume_from)
+
+    {objective, runtime_opts} =
+      if is_binary(resume_from) and String.trim(resume_from) != "" do
+        ResumeContext.apply_resume_context(opts, task_id, String.trim(resume_from))
+      else
+        objective = Keyword.get(opts, :objective, "")
+        {_input_arg, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, task_id, :evolve)
+        {objective, runtime_opts}
+      end
+
+    EvoGit.Runtime.Evolution.run(objective, runtime_opts)
   end
 
   # The interactive-session driver selector. `:session_mode` is a STRING at the

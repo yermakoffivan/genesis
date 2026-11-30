@@ -212,6 +212,23 @@ defmodule EvoGit.Sandbox.Bwrap do
   @spec run(String.t(), String.t(), [String.t()], String.t() | nil) ::
           {String.t(), non_neg_integer()}
   def run(cwd, executable, args \\ [], repo_root \\ nil) when is_list(args) do
+    run(cwd, executable, args, repo_root, [])
+  end
+
+  @doc """
+  Runs command via bwrap, narrowing the sandbox policy with spec inputs.
+
+  OPTIONAL capability (like `run_with_partial/7`), used by
+  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a VCT virtual
+  node): `opts` carries `:write_roots`, `:read_only_cwd`, `:git_metadata_dir`
+  (plus the caller-resolved `:tmpdir` / `:task_tmpdir`) and is forwarded to
+  `args/5`, whose `Spec` then renders them. Absent keys keep the historical argv
+  byte-for-byte; the disabled (non-sandbox) path ignores them exactly as `run/4`
+  always has, because no renderer runs there.
+  """
+  @spec run(String.t(), String.t(), [String.t()], String.t() | nil, keyword()) ::
+          {String.t(), non_neg_integer()}
+  def run(cwd, executable, args, repo_root, opts) when is_list(args) do
     if enabled?() do
       ensure_initialized()
       # Wrap in bash with stdin redirect from /dev/null, exactly like the other
@@ -219,7 +236,7 @@ defmodule EvoGit.Sandbox.Bwrap do
       # stdin on missing args must get immediate EOF instead of hanging.
       is_git = EvoGit.GitEnv.git_command?(executable)
       wrapped_cmd = Helpers.build_shell_command(executable, args) <> " < /dev/null"
-      sandbox_args = args(cwd, "bash", ["-c", wrapped_cmd], repo_root)
+      sandbox_args = args(cwd, "bash", ["-c", wrapped_cmd], repo_root, opts)
       # args/4 can't detect git on the wrapped "bash", so inject the resolved
       # git identity explicitly — BEFORE the command (bwrap's GOption parser
       # stops at the first non-option argument).
@@ -486,7 +503,11 @@ defmodule EvoGit.Sandbox.Bwrap do
 
   `opts` is the observability option list (only `:execution_id` is defined): the
   enabled path attaches a `:posix` handle carrying bwrap's own pid, the disabled
-  path a pid-less one (the child is a `System.cmd` inside an internal Task).
+  path a pid-less one (the child is a `System.cmd` inside an internal Task). It
+  also carries the spec inputs `:write_roots`, `:read_only_cwd` and
+  `:git_metadata_dir`, forwarded verbatim to `args/5` (a VCT virtual node's
+  read-only narrowing rides here); absent keys keep the historical argv
+  byte-for-byte.
 
   Returns:
     * `{:ok, output, exit_code}` — command completed within timeout
@@ -522,7 +543,7 @@ defmodule EvoGit.Sandbox.Bwrap do
 
     if enabled?() do
       ensure_initialized()
-      sandbox_args = args(cwd, "bash", ["-c", wrapped_cmd], repo_root)
+      sandbox_args = args(cwd, "bash", ["-c", wrapped_cmd], repo_root, opts)
       # Same GOption ordering constraint as run/4: git --setenv BEFORE command.
       sandbox_args = if is_git, do: git_env_args(cwd) ++ sandbox_args, else: sandbox_args
 

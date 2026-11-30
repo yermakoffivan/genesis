@@ -985,6 +985,135 @@ defmodule EvoGit.Agent.ToolDispatchTest do
   end
 
   # ---------------------------------------------------------------------------
+  # batch_execute_tools/6 — the VCT virtual-node role marker
+  # ---------------------------------------------------------------------------
+  describe "batch_execute_tools/6 for a virtual node" do
+    test "carries the owned state's virtual node role into every tool task" do
+      repo_root =
+        Path.join(
+          System.tmp_dir!(),
+          "tool_dispatch_virtual_role_#{:erlang.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(repo_root)
+      on_exit(fn -> File.rm_rf!(repo_root) end)
+
+      test_pid = self()
+
+      install_fake_tools(%{
+        "probe_virtual_role" => fn _args, _repo_path, _repo_root, _node_path ->
+          send(test_pid, {:role_marker, Process.get(:virtual_node), Process.get(:vct_point)})
+          "ok"
+        end
+      })
+
+      agent_id = 9_995_000 + :erlang.unique_integer([:positive])
+
+      :ok =
+        EvoGit.AgentScheduler.Store.put_agent_state(agent_id, %EvoGit.AgentScheduler.AgentState{
+          context_node: %EvoGit.Core.ContextNode{path: "./", repo: repo_root},
+          llm_model: "test:model",
+          max_retries: 1,
+          max_depth: 1
+        })
+
+      Process.put(:evogit_agent_id, agent_id)
+      Process.put(:repo_path, repo_root)
+      Process.put(:genesis_repo_root, repo_root)
+      # Deliberately NO `:virtual_node`/`:vct_point` on this process dictionary:
+      # the OWNED `%State{}` passed as `role_state` is the only carrier.
+      Process.delete(:virtual_node)
+      Process.delete(:vct_point)
+
+      state = %State{
+        agent_id: agent_id,
+        agent_module: EvoGit.Agents.Investigator,
+        depth: 0,
+        node_path: "./",
+        context: ReqLLM.Context.new(),
+        virtual_node: true,
+        vct_point: "vct:///workspaces/demo"
+      }
+
+      calls = [{ReqLLM.ToolCall.new("call_1", "probe_virtual_role", "{}"), 0}]
+
+      try do
+        assert [{0, _id, "probe_virtual_role", "ok"}] =
+                 ToolDispatch.batch_execute_tools(calls, 1_800_000, repo_root, :low, nil, state)
+
+        # The read-only marker reached the spawned tool task, proving the
+        # request role carried it (a spawned task inherits no process dict).
+        assert_received {:role_marker, true, "vct:///workspaces/demo"}
+      after
+        EvoGit.AgentScheduler.Store.delete_agent_state(agent_id)
+        Process.delete(:evogit_agent_id)
+        Process.delete(:repo_path)
+        Process.delete(:genesis_repo_root)
+        Process.delete(:virtual_node)
+        Process.delete(:vct_point)
+      end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # sync_current_commit_after_tools/1 virtual-node short-circuit
+  # ---------------------------------------------------------------------------
+  describe "sync_current_commit_after_tools/1 for a virtual node" do
+    test "is a no-op on a dirty real repository (never records or commits)" do
+      repo =
+        Path.join(
+          System.tmp_dir!(),
+          "tool_dispatch_virtual_sync_#{:erlang.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(repo)
+      {:ok, _} = EvoGit.Adapters.Git.init(repo)
+      File.write!(Path.join(repo, "tracked.txt"), "tracked\n")
+      {:ok, _} = EvoGit.Adapters.Git.add(repo, "tracked.txt")
+      {:ok, _} = EvoGit.Adapters.Git.commit(repo, "Initial commit")
+      {:ok, head} = EvoGit.Adapters.Git.rev_parse(repo)
+
+      # Uncommitted work: an ordinary agent's sync would record this repo's HEAD
+      # (and the auto-commit seam would create a commit); a virtual node must
+      # touch neither.
+      File.write!(Path.join(repo, "dirty.txt"), "dirty\n")
+
+      Process.delete(:repo_less)
+      Process.delete(:evogit_current_commit)
+      Process.put(:repo_path, repo)
+      Process.put(:virtual_node, true)
+      Process.put(:vct_point, "vct:///workspaces/demo")
+
+      state = %State{
+        agent_id: :erlang.unique_integer([:positive]),
+        agent_module: EvoGit.Agents.Investigator,
+        depth: 0,
+        node_path: "./",
+        context: ReqLLM.Context.new(),
+        virtual_node: true,
+        vct_point: "vct:///workspaces/demo"
+      }
+
+      try do
+        assert ToolDispatch.sync_current_commit_after_tools(state) == :ok
+
+        # No per-process commit was recorded and no commit was created.
+        refute Process.get(:evogit_current_commit)
+        assert {:ok, ^head} = EvoGit.Adapters.Git.rev_parse(repo)
+        assert {:ok, status} = EvoGit.Adapters.Git.run(["status", "--porcelain"], repo)
+        assert status =~ "dirty.txt"
+      after
+        Process.delete(:evogit_current_commit)
+        Process.delete(:repo_path)
+        Process.delete(:virtual_node)
+        Process.delete(:vct_point)
+        Process.delete(:repo_less)
+        File.rm_rf!(repo)
+      end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
   # sync_current_commit_after_tools/1 records a PER-PROCESS current_commit
   # ---------------------------------------------------------------------------
 

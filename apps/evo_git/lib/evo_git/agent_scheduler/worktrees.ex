@@ -38,6 +38,21 @@ defmodule EvoGit.AgentScheduler.Worktrees do
     end
   end
 
+  # A VCT VIRTUAL NODE marker (the `%AgentSpec{virtual_node}` field or the
+  # `:virtual_node` spec opt in atom OR string form — a decoded persisted row is
+  # string-keyed). Total: a non-map spec answers false.
+  defp virtual_node?(spec) when is_map(spec) do
+    Map.get(spec, :virtual_node) == true or option_true?(Map.get(spec, :opts), :virtual_node)
+  end
+
+  defp virtual_node?(_spec), do: false
+
+  defp option_true?(opts, key) when is_list(opts) do
+    Keyword.get(opts, key) == true or :proplists.get_value(to_string(key), opts, nil) == true
+  end
+
+  defp option_true?(_opts, _key), do: false
+
   @doc """
   Single source of truth for the agent branch-name derivation.
   """
@@ -104,6 +119,18 @@ defmodule EvoGit.AgentScheduler.Worktrees do
           EvoGit.AgentScheduler.SchedMeta.t()
         ) :: {:ok, String.t()} | {:error, term()}
   def prepare_new_worktree(agent_id, repo_root, worktree_path, spec, meta) do
+    if virtual_node?(spec) do
+      # A VCT VIRTUAL NODE has no worktree at all: the primary caller (session
+      # setup) skips this call, so reaching it is a belt-and-braces case — the
+      # answer is the same total no-op success instead of a git error against a
+      # directory that is not a repository.
+      {:ok, worktree_path}
+    else
+      do_prepare_new_worktree(agent_id, repo_root, worktree_path, spec, meta)
+    end
+  end
+
+  defp do_prepare_new_worktree(agent_id, repo_root, worktree_path, spec, meta) do
     with {:ok, agent_state} <- Store.get_agent_state(agent_id),
          branch_name = branch_for(meta, agent_state.task_local_id, spec),
          # A RESUMED run re-establishes its base from the durable anchor when the
@@ -268,6 +295,16 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   defp spec_opts(_spec), do: []
 
   defp create_worktree(agent_id, repo_root, worktree_path, spec, branch_name, source_path) do
+    if virtual_node?(spec) do
+      # Belt-and-braces: a virtual node never creates a worktree and never runs
+      # git. Guarded BEFORE `spec.phylo_node.current_commit` (nil phylo node).
+      :ok
+    else
+      do_create_worktree(agent_id, repo_root, worktree_path, spec, branch_name, source_path)
+    end
+  end
+
+  defp do_create_worktree(agent_id, repo_root, worktree_path, spec, branch_name, source_path) do
     commit_sha = spec.phylo_node.current_commit
 
     cow_result =
@@ -455,7 +492,7 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   Assigns the given worktree to an agent and prepares its git state.
 
   Asserts `wt` is a REGISTERED linked worktree of the repo rooted at
-  `repo_root` BEFORE running any git against it (see `ensure_linked_worktree/2`)
+  `repo_root` BEFORE running any git against it (see `ensure_linked_worktree/3`)
   — `Git.clean`/`Git.checkout` against a plain unregistered dir would act on
   the repo's MAIN working copy, moving its HEAD onto the agent branch (the
   foreign-repo main-HEAD leak). Then cleans the worktree, checks out the
@@ -471,7 +508,7 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   raising.
   """
   @spec assign_and_prepare_worktree(pos_integer(), String.t(), String.t()) ::
-          {:ok, String.t()} | {:error, term()}
+          {:ok, String.t() | nil} | {:error, term()}
   def assign_and_prepare_worktree(agent_id, wt, repo_root) do
     # Both rows are written/deleted by other processes, so a missing row is a
     # normal race rather than a crash: report it in the final error shape.
@@ -479,29 +516,36 @@ defmodule EvoGit.AgentScheduler.Worktrees do
          {:ok, %AgentState{} = agent_state} <- Store.get_agent_state(agent_id) do
       spec = meta.spec
 
-      commit_sha = spec.phylo_node.current_commit
-      branch_name = branch_for(meta, agent_state.task_local_id, spec)
-
-      with :ok <- ensure_linked_worktree(wt, repo_root),
-           {:ok, _} <- Git.clean(wt),
-           {:ok, _} <- Git.checkout(wt, branch_name) do
-        # The worktree is prepared at `commit_sha`: record it as the agent's
-        # current commit (registration write — the session publishes it onwards).
-        Store.put_agent_state(agent_id, %AgentState{agent_state | current_commit: commit_sha})
-
-        {:ok, commit_sha}
+      if virtual_node?(spec) do
+        # A VCT virtual node owns no worktree and no commit to bind. Belt-and-
+        # braces: the create pipeline already no-ops before reaching this step,
+        # and `spec.phylo_node` is nil, so nothing below may be evaluated.
+        {:ok, nil}
       else
-        # Guard failures arrive in the FINAL error shape already — log and
-        # re-emit it with its outer `:error` tag (no double wrapping; the bare
-        # inner pair never escapes this function).
-        {:error, {:worktree_prepare_failed, _} = reason} ->
-          Logger.error("AgentScheduler: Failed to prepare worktree #{wt}: #{inspect(reason)}")
-          {:error, reason}
+        commit_sha = spec.phylo_node.current_commit
+        branch_name = branch_for(meta, agent_state.task_local_id, spec)
 
-        {:error, {_tag, _output} = error} ->
-          Logger.error("AgentScheduler: Failed to prepare worktree #{wt}: #{inspect(error)}")
+        with :ok <- ensure_linked_worktree(wt, repo_root, spec),
+             {:ok, _} <- Git.clean(wt),
+             {:ok, _} <- Git.checkout(wt, branch_name) do
+          # The worktree is prepared at `commit_sha`: record it as the agent's
+          # current commit (registration write — the session publishes it onwards).
+          Store.put_agent_state(agent_id, %AgentState{agent_state | current_commit: commit_sha})
 
-          {:error, {:worktree_prepare_failed, error}}
+          {:ok, commit_sha}
+        else
+          # Guard failures arrive in the FINAL error shape already — log and
+          # re-emit it with its outer `:error` tag (no double wrapping; the bare
+          # inner pair never escapes this function).
+          {:error, {:worktree_prepare_failed, _} = reason} ->
+            Logger.error("AgentScheduler: Failed to prepare worktree #{wt}: #{inspect(reason)}")
+            {:error, reason}
+
+          {:error, {_tag, _output} = error} ->
+            Logger.error("AgentScheduler: Failed to prepare worktree #{wt}: #{inspect(error)}")
+
+            {:error, {:worktree_prepare_failed, error}}
+        end
       end
     else
       :error ->
@@ -529,7 +573,19 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   #
   # Never runs git — plain `File.read`/`Path` only, so a failure can never
   # touch the main copy.
-  defp ensure_linked_worktree(wt, repo_root) do
+  #
+  # A VCT VIRTUAL NODE answer is a total no-op `:ok`: it has no linked worktree
+  # to verify. The virtual marker is accepted as the spec argument (preferred)
+  # or read from the agent process dictionary (`Process.get(:virtual_node)`).
+  defp ensure_linked_worktree(wt, repo_root, spec) do
+    if virtual_node?(spec) or Process.get(:virtual_node) == true do
+      :ok
+    else
+      ensure_linked_worktree_impl(wt, repo_root)
+    end
+  end
+
+  defp ensure_linked_worktree_impl(wt, repo_root) do
     expected_prefix = Platform.safe_expand(Path.join(repo_root, ".git/worktrees"))
 
     case File.read(Path.join(wt, ".git")) do

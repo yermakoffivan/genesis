@@ -29,7 +29,11 @@ defmodule EvoGit.Sandbox.None do
   A READ-ONLY working directory (a VCT virtual node) therefore cannot be
   enforced here at all: the tool layer is the only barrier, so a caller that
   resolves this backend for one calls `warn_read_only_cwd/0` and gets exactly
-  one explanatory line instead of a silent downgrade.
+  one explanatory line instead of a silent downgrade. The dispatch layer
+  (`EvoGit.Sandbox.run/4` / `run_with_partial/7`) is that caller: it narrows
+  every command of a process marked `Process.get(:virtual_node) == true` to a
+  read-only spec and, on THIS backend, emits the notice — `run/5` accepts the
+  same spec inputs and ignores them, because there is no isolation to narrow.
   """
 
   @behaviour EvoGit.Sandbox.Behaviour
@@ -106,6 +110,23 @@ defmodule EvoGit.Sandbox.None do
     else
       run_unix(cwd, executable, args)
     end
+  end
+
+  @doc """
+  The OPTIONAL `run/5` capability, for a caller that threads spec inputs.
+
+  This backend applies NO filesystem isolation and NO writable-path gating, so
+  `:write_roots` / `:read_only_cwd` / `:git_metadata_dir` have nothing to
+  narrow here and are deliberately IGNORED: the read-only working directory of
+  a VCT virtual node is tool-enforced only, and the DISPATCHER states that
+  degradation by calling `warn_read_only_cwd/0`. The capability exists so
+  `EvoGit.Sandbox.run/4` can take one uniform optional-arity path for every
+  backend.
+  """
+  @spec run(String.t(), String.t(), [String.t()], String.t() | nil, keyword()) ::
+          {String.t(), non_neg_integer()}
+  def run(cwd, executable, args, repo_root, _opts) do
+    run(cwd, executable, args, repo_root)
   end
 
   defp run_unix(cwd, executable, args) do

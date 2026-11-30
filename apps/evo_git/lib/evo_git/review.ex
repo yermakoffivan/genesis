@@ -51,44 +51,63 @@ defmodule EvoGit.Review do
 
   @doc """
   Lists commits between base and branch tip, returning a list of CommitInfo structs.
-  Returns {:ok, commits} or {:error, reason}.
+
+  Returns `{:ok, commits}` or `{:error, reason}`.
+
+  A nil/blank `branch_name` answers `{:error, :no_branch}` BEFORE any git call —
+  a virtual-node task (a `vct:///workspaces/<name>` point) has no worktree or
+  branch, so the persisted `branch_name` is nil and must never reach the Git
+  adapter, whose functions are `is_binary`-guarded. Any other git failure keeps
+  the historical `{:ok, []}` answer.
   """
   def list_commits(repo_path, branch_name) do
-    with {:ok, commit_sha} <- Git.rev_parse(repo_path, branch_name),
-         {:ok, base_sha} <- resolve_merge_base(repo_path, commit_sha) do
-      do_list_commits(repo_path, ["--format=#{@commit_format}", "#{base_sha}..#{commit_sha}"])
+    if valid_branch_name?(branch_name) do
+      with {:ok, commit_sha} <- Git.rev_parse(repo_path, branch_name),
+           {:ok, base_sha} <- resolve_merge_base(repo_path, commit_sha) do
+        do_list_commits(repo_path, ["--format=#{@commit_format}", "#{base_sha}..#{commit_sha}"])
+      else
+        _ -> {:ok, []}
+      end
     else
-      _ -> {:ok, []}
+      {:error, :no_branch}
     end
   end
 
   @doc """
   Loads all review data for a given branch in a repository.
+
   Returns a map with :commit_sha, :base_sha, :diff_stat, :diff, :files, :changed_files_count, :total_additions, :total_deletions.
   The base is the merge-base between HEAD and the branch tip, so only the branch's changes are shown.
+
+  Returns `{:error, reason}` on failure; a nil/blank `branch_name` answers
+  `{:error, :no_branch}` BEFORE any git call (a virtual node has no branch).
   """
   def load_review_data(repo_path, branch_name) do
-    with {:ok, commit_sha} <- Git.rev_parse(repo_path, branch_name),
-         {:ok, base_sha} <- resolve_merge_base(repo_path, commit_sha) do
-      {:ok, diff_stat} = Git.diff_stat(repo_path, base_sha, commit_sha)
-      {:ok, diff} = Git.diff(repo_path, base_sha, commit_sha)
+    if valid_branch_name?(branch_name) do
+      with {:ok, commit_sha} <- Git.rev_parse(repo_path, branch_name),
+           {:ok, base_sha} <- resolve_merge_base(repo_path, commit_sha) do
+        {:ok, diff_stat} = Git.diff_stat(repo_path, base_sha, commit_sha)
+        {:ok, diff} = Git.diff(repo_path, base_sha, commit_sha)
 
-      files = parse_diff_into_files(diff)
-      {total_additions, total_deletions} = count_changes(files)
+        files = parse_diff_into_files(diff)
+        {total_additions, total_deletions} = count_changes(files)
 
-      {:ok,
-       %{
-         commit_sha: commit_sha,
-         base_sha: base_sha,
-         diff_stat: diff_stat,
-         diff: diff,
-         files: files,
-         changed_files_count: length(files),
-         total_additions: total_additions,
-         total_deletions: total_deletions
-       }}
+        {:ok,
+         %{
+           commit_sha: commit_sha,
+           base_sha: base_sha,
+           diff_stat: diff_stat,
+           diff: diff,
+           files: files,
+           changed_files_count: length(files),
+           total_additions: total_additions,
+           total_deletions: total_deletions
+         }}
+      else
+        error -> error
+      end
     else
-      error -> error
+      {:error, :no_branch}
     end
   end
 
@@ -103,37 +122,44 @@ defmodule EvoGit.Review do
 
   Uses `git diff --shortstat` for accurate total line counts, since the summary
   is computed directly by git rather than summed from per-file entries.
+
+  Returns `{:error, reason}` on failure; a nil/blank `branch_name` answers
+  `{:error, :no_branch}` BEFORE any git call (a virtual node has no branch).
   """
   def load_review_metadata(repo_path, branch_name) do
-    with {:ok, commit_sha} <- Git.rev_parse(repo_path, branch_name),
-         {:ok, base_sha} <- resolve_merge_base(repo_path, commit_sha) do
-      {:ok, diff_stat} = Git.diff_numstat(repo_path, base_sha, commit_sha)
+    if valid_branch_name?(branch_name) do
+      with {:ok, commit_sha} <- Git.rev_parse(repo_path, branch_name),
+           {:ok, base_sha} <- resolve_merge_base(repo_path, commit_sha) do
+        {:ok, diff_stat} = Git.diff_numstat(repo_path, base_sha, commit_sha)
 
-      files = parse_diff_stat_into_files(diff_stat)
+        files = parse_diff_stat_into_files(diff_stat)
 
-      # Use --shortstat for accurate totals (single line from git, no per-file summing)
-      totals =
-        case Git.diff_shortstat(repo_path, base_sha, commit_sha) do
-          {:ok, shortstat} ->
-            totals = parse_shortstat(shortstat)
-            # Log discrepancy if per-file summing differs from shortstat
-            per_file = count_changes(files)
+        # Use --shortstat for accurate totals (single line from git, no per-file summing)
+        totals =
+          case Git.diff_shortstat(repo_path, base_sha, commit_sha) do
+            {:ok, shortstat} ->
+              totals = parse_shortstat(shortstat)
+              # Log discrepancy if per-file summing differs from shortstat
+              per_file = count_changes(files)
 
-            if totals != per_file do
-              Logger.warning(
-                "Review totals mismatch for #{branch_name}: shortstat=#{inspect(totals)}, per_file=#{inspect(per_file)}"
-              )
-            end
+              if totals != per_file do
+                Logger.warning(
+                  "Review totals mismatch for #{branch_name}: shortstat=#{inspect(totals)}, per_file=#{inspect(per_file)}"
+                )
+              end
 
-            totals
+              totals
 
-          _ ->
-            count_changes(files)
-        end
+            _ ->
+              count_changes(files)
+          end
 
-      {:ok, build_metadata_map(base_sha, commit_sha, diff_stat, files, totals)}
+        {:ok, build_metadata_map(base_sha, commit_sha, diff_stat, files, totals)}
+      else
+        error -> error
+      end
     else
-      error -> error
+      {:error, :no_branch}
     end
   end
 
