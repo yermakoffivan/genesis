@@ -4,19 +4,26 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
   pure `keyword() -> %EvoGit.AgentSpec{}` seam behind
   `EvoGit.AgentScheduler.start_session/1`.
 
-  Two shapes are covered: a REPO-BACKED session (`:path` at a real git repo, so
-  the spec is anchored on a `%EvoGit.Core.PhyloGraphNode{}` at HEAD) and a
-  REPO-LESS one (`repo_less: true`, no `:path`, so `phylo_node` is `nil`).
+  The two PLAIN-PATH shapes are covered: a REPO-BACKED session (`:path` at a
+  real git repo, so the spec is anchored on a `%EvoGit.Core.PhyloGraphNode{}` at
+  HEAD) and a REPO-LESS one (`repo_less: true`, no `:path`, so `phylo_node` is
+  `nil`).
 
   A THIRD `:path` form is a VCT POINT (`"vct:…"`), resolved ONCE at build time
   through `EvoGit.VCT.executable_location/1` in the CALLING process — so the
   isolated stack a test boots through `EvoGit.VCTTest.Helpers.start_stack/1`
   (the `:evogit_vct_server` process-dictionary seam) is what the builder sees.
-  A WORKSPACE point is a WORKSPACE RUN (one writable worktree per member), which
-  an interactive session cannot express yet, so it is refused ONCE with
-  `{:error, :workspace_session_unsupported}`; a PROJECT point builds an ordinary
-  repo session in the OS path it binds, and an unresolvable point is refused
-  ONCE and TOTALly with the SUPPLIED spelling.
+  A PROJECT or RESERVED point builds an ordinary repo session in the OS path it
+  binds, carrying the canonical `:vct_point`. A WORKSPACE point builds one of
+  TWO shapes: the WRITABLE workspace-run spec (no phylo node, context tree at
+  the workspace's PHYSICAL directory, the STRING-keyed `:workspace` map plus
+  `:workspace_point`/`:vct_point` in the opts, and `:persistent_state` FORCED
+  `false`) or, with `repo_less: true`, the READ-ONLY workspace-scoped assistant
+  spec (`repo_less: true`, `repo_id: "primary"`, `foreign_repos: []`, still no
+  phylo node, and `:persistent_state` left at the caller's value). An
+  unresolvable point — including a workspace with no RESOLVED member — is
+  refused ONCE and TOTALly as
+  `{:error, {:invalid_session_opts, {:vct_link_unresolvable, supplied_point}}}`.
 
   ## What is pinned here
 
@@ -166,7 +173,7 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
     end
   end
 
-  describe "build/1 no longer has a read-only shape" do
+  describe "build/1 treats a non-point :path as an ordinary repo" do
     test "a bare (non-point) directory path builds an ORDINARY repo session",
          %{tmp_dir: tmp_dir} do
       # The retired `virtual_node` marker used to short-circuit git validation
@@ -217,49 +224,156 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
     end
   end
 
-  # A `:path` that is a VCT POINT is resolved ONCE at build time through
-  # `EvoGit.VCT.executable_location/1` in the CALLING process, so the isolated
-  # stack these tests boot is the one the builder resolves against.
-  describe "build/1 with a VCT point :path" do
-    test "a WORKSPACE point is refused as :workspace_session_unsupported",
-         %{tmp_dir: tmp} do
-      %{stack: stack, workspace: workspace, physical_dir: physical_dir} =
-        workspace_fixture!(tmp)
-
-      # The workspace resolved (its physical directory exists inside this
-      # stack's own materialized tree), so the refusal is about the SHAPE an
-      # interactive session cannot express — one writable worktree per member —
-      # never about a missing location.
-      assert String.starts_with?(physical_dir, stack.data_dir)
-      assert File.dir?(physical_dir)
+  # A WORKSPACE point is a project unit: the writable workspace-run shape (the
+  # same one a one-shot workspace task uses) or, with `repo_less: true`, the
+  # read-only workspace-scoped assistant shape.
+  describe "build/1 with a WORKSPACE point :path" do
+    test "builds the WRITABLE workspace-run shape", %{tmp_dir: tmp} do
+      %{workspace: workspace, physical_dir: physical_dir} = workspace_fixture!(tmp)
 
       opts =
         base_opts(workspace.point,
           session_mode: "interactive",
-          task_id: "task-vct-workspace-1"
+          task_id: "task-vct-workspace-1",
+          persistent_state: true
         )
 
-      # The reason is its OWN shape (NOT wrapped in `:invalid_session_opts`), so
-      # the dashboard can phrase it as "not supported yet" rather than "bad
-      # input", and it is answered ONCE at build time.
-      assert SessionOpts.build(opts) == {:error, :workspace_session_unsupported}
+      assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
+
+      # The context tree sits at the workspace's PHYSICAL directory, and a
+      # multi-repo run has no single temporal anchor.
+      assert spec.phylo_node == nil
+      assert spec.context_node.repo == physical_dir
+
+      # `AgentSpec.new/5` hoists the workspace facts onto the struct.
+      assert %EvoGit.Core.Workspace{} = spec.workspace
+      assert spec.workspace.point == workspace.point
+
+      # The workspace facts ride the opts: a STRING-keyed map, plus both point
+      # spellings at the CANONICAL point.
+      assert %{"point" => point, "slug" => slug, "name" => name, "members" => members} =
+               Keyword.get(spec.opts, :workspace)
+
+      assert point == workspace.point
+      assert slug == EvoGit.VCT.Link.slug(workspace)
+      assert name == workspace.name
+      assert members != []
+      assert %{"id" => _, "role" => _, "name" => _, "path" => _, "point" => _} = hd(members)
+
+      assert Keyword.get(spec.opts, :workspace_point) == workspace.point
+      assert Keyword.get(spec.opts, :vct_point) == workspace.point
+
+      # Persistence is FORCED off even though the caller asked for it: a
+      # workspace run owns one worktree per member, so there is no single
+      # restorable run.
+      assert Keyword.get(spec.opts, :persistent_state) == false
+
+      # A workspace run's member worktrees and view dir are computed by the
+      # dispatch, never carried in from the caller.
+      for key <- [:repo_less, :foreign_repos, :member_worktrees, :workspace_view] do
+        refute Keyword.has_key?(spec.opts, key),
+               "expected #{inspect(key)} to be absent from a writable workspace spec"
+      end
+
+      assert Keyword.get(spec.opts, :task_id) == "task-vct-workspace-1"
+      assert Keyword.get(spec.opts, :session_mode) == :interactive
     end
 
-    test "a workspace point is refused whatever the caller asks for", %{tmp_dir: tmp} do
+    test "builds the READ-ONLY workspace-scoped assistant shape with repo_less: true",
+         %{tmp_dir: tmp} do
+      %{workspace: workspace, physical_dir: physical_dir} = workspace_fixture!(tmp)
+
+      opts =
+        base_opts(workspace.point,
+          repo_less: true,
+          task_id: "task-vct-workspace-repo-less",
+          persistent_state: true
+        )
+
+      assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
+
+      # Repo-less in every repo sense — no worktree and no temporal anchor — but
+      # the context tree still sits at the workspace's PHYSICAL directory, so
+      # reads land in the real member repositories through the symlinks.
+      assert spec.phylo_node == nil
+      assert spec.context_node.repo == physical_dir
+      assert Keyword.get(spec.opts, :repo_less) == true
+      assert Keyword.get(spec.opts, :repo_id) == "primary"
+      assert Keyword.get(spec.opts, :foreign_repos) == []
+
+      # The SAME workspace facts the writable shape carries.
+      assert %{"point" => point} = Keyword.get(spec.opts, :workspace)
+      assert point == workspace.point
+      assert Keyword.get(spec.opts, :workspace_point) == workspace.point
+      assert Keyword.get(spec.opts, :vct_point) == workspace.point
+
+      # A read-only assistant is NOT a workspace run: the caller's durability
+      # choice is left alone and no view/member-worktree facts are installed.
+      assert Keyword.get(spec.opts, :persistent_state) == true
+
+      for key <- [:member_worktrees, :workspace_view] do
+        refute Keyword.has_key?(spec.opts, key),
+               "expected #{inspect(key)} to be absent from a read-only workspace spec"
+      end
+    end
+
+    test "a trailing-slash point spelling canonicalizes to the same writable shape",
+         %{tmp_dir: tmp} do
+      %{workspace: workspace, physical_dir: physical_dir} = workspace_fixture!(tmp)
+
+      opts = base_opts(workspace.point <> "/", task_id: "task-vct-workspace-slash")
+      assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
+
+      assert spec.phylo_node == nil
+      assert spec.context_node.repo == physical_dir
+      assert %EvoGit.Core.Workspace{} = spec.workspace
+
+      # Every point spelling in the opts is the CANONICAL (no trailing slash)
+      # workspace point.
+      assert Keyword.get(spec.opts, :workspace_point) == workspace.point
+      assert Keyword.get(spec.opts, :vct_point) == workspace.point
+      assert %{"point" => point} = Keyword.get(spec.opts, :workspace)
+      assert point == workspace.point
+      assert Keyword.get(spec.opts, :persistent_state) == false
+    end
+
+    test "a workspace with no RESOLVED member is refused as :vct_link_unresolvable",
+         %{tmp_dir: tmp} do
+      %{workspace: workspace, member_link: member_link} = workspace_fixture!(tmp)
+
+      # A workspace cannot be CREATED empty (and removing its last member is
+      # refused), so the zero-RESOLVED-member state is reached the way it
+      # happens in production: the member's own link is forgotten, leaving the
+      # workspace row with a dangling member ref.
+      assert :ok = VCT.forget(member_link.point)
+      assert {:ok, %{members: []}} = VCT.workspace_entries(workspace.point, [])
+
+      assert SessionOpts.build(base_opts(workspace.point)) ==
+               {:error, {:invalid_session_opts, {:vct_link_unresolvable, workspace.point}}}
+    end
+
+    test "every other extra opt keeps the same writable workspace shape", %{tmp_dir: tmp} do
       %{workspace: workspace} = workspace_fixture!(tmp)
 
       for extra <- [
             [persistent_state: true],
-            [repo_less: true],
             [session_mode: "oneshot"],
             [task_id: "task-vct-workspace-2", model_id: "some-profile"]
           ] do
-        assert SessionOpts.build(base_opts(workspace.point, extra)) ==
-                 {:error, :workspace_session_unsupported},
-               "expected the refusal for #{inspect(extra)}"
+        assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(base_opts(workspace.point, extra)),
+               "expected the writable workspace shape for #{inspect(extra)}"
+
+        assert spec.phylo_node == nil
+        assert Keyword.get(spec.opts, :workspace_point) == workspace.point
+        assert Keyword.get(spec.opts, :persistent_state) == false
       end
     end
+  end
 
+  # A `:path` that is a VCT POINT is resolved ONCE at build time through
+  # `EvoGit.VCT.executable_location/1` in the CALLING process, so the isolated
+  # stack these tests boot is the one the builder resolves against.
+  describe "build/1 with a VCT point :path" do
     test "a PROJECT point builds an ordinary repo spec in the OS path it binds",
          %{tmp_dir: tmp} do
       _stack = start_stack(tmp)
@@ -353,7 +467,12 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
     {:ok, workspace} = VCT.create_workspace("team-#{unique}", [%{point: member_link.point}])
     {:ok, physical_dir} = VCT.physical_path(workspace.point)
 
-    %{stack: stack, workspace: workspace, physical_dir: physical_dir}
+    %{
+      stack: stack,
+      workspace: workspace,
+      member_link: member_link,
+      physical_dir: physical_dir
+    }
   end
 
   # The minimal build input; every case varies only `:path` and its extras.

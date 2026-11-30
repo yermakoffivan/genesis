@@ -44,6 +44,18 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
        `<data_dir>/workspace_views/<task_id>/<agent_local_id>/`, holding one
        id-named directory symlink per member.
 
+  ## The INTERACTIVE workspace phase
+
+  A third case pins the interactive sibling (`EvoGit.Runtime.WorkspaceSession`)
+  end to end, through the task executor's OWN routing: a workspace task whose
+  opts carry the STRING `session_mode: "interactive"` starts ONE live session
+  instead of a one-shot run. The scripted seam runs in that session's exchange
+  worker (same view dir, one worktree per member), the session YIELDS and parks
+  in `:awaiting_input` (`AgentScheduler.SessionOpts.idle_sessions/0`), and the
+  explicit `close_session/1` is what lets the phase's `await_close/2` return and
+  finalize into the SAME per-member report. Because the phase forces
+  `persistent_state: false`, the run leaves NO durable `agent_state.sqlite` row.
+
   ## How the member worktrees survive the run
 
   The workspace root spec has a `nil` `phylo_node` (a workspace owns no single
@@ -79,6 +91,7 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
   use ExUnit.Case, async: false
 
   alias EvoGit.Adapters.Git
+  alias EvoGit.AgentScheduler.SessionOpts
   alias EvoGit.AgentScheduler.Store, as: SchedStore
   alias EvoGit.AgentScheduler.WorktreeManager
   alias EvoGit.Runtime.Workspace, as: WorkspaceRuntime
@@ -134,6 +147,126 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
 
     test "a TWO-member workspace" do
       assert_workspace_run(2)
+    end
+  end
+
+  describe "the interactive workspace phase" do
+    test "the session yields, parks in :awaiting_input and closes into the per-member report" do
+      %{slug: slug, entry: entry, point: point, member_ids: member_ids, bases: bases} =
+        workspace_fixture!("interactive", 2)
+
+      task_id = "ws-session-#{unique()}"
+      objective = "improve every member of #{slug} interactively"
+      test_pid = self()
+
+      # The SAME seam the one-shot case installs: it runs in the exchange WORKER
+      # and writes ONE file into each member worktree, so the yield's per-member
+      # auto-commit has real work to commit.
+      Application.put_env(:evo_git, @llm_seam, fn context, _tools, _params, agent_id, _retries ->
+        observe_and_work!(test_pid, context, agent_id, task_id, entry)
+        text = "workspace session done"
+        {:implicit_completion, llm_response(context, text), text}
+      end)
+
+      # --- admission (the registry's own gate) --------------------------------
+      # The same gate as the one-shot run: `persistent_state: true` in, FORCED
+      # `false` out, because a workspace session owns one worktree per member and
+      # therefore no single restorable run.
+      assert {:ok, admitted} = RuntimeOpts.admit_task_path(path: point, persistent_state: true)
+      assert admitted[:path] == entry.path
+      assert admitted[:vct_point] == point
+      assert admitted[:workspace_point] == point
+      assert admitted[:persistent_state] == false
+
+      # --- the phase, through the executor's OWN task routing -----------------
+      # `session_mode` is a STRING at the data plane and the executor reads the
+      # RAW opts, so this routes the workspace task to
+      # `EvoGit.Runtime.WorkspaceSession` (NOT the one-shot runtime).
+      phase =
+        Task.async(fn ->
+          EvoGit.TaskRegistry.TaskExecutor.execute_task(
+            :evolve,
+            admitted ++ [session_mode: "interactive", objective: objective],
+            task_id,
+            EvoGit.TaskRegistry
+          )
+        end)
+
+      # The seam ran in the session's exchange worker: the agent's cwd was its
+      # private VIEW directory of the task and it owned exactly ONE worktree per
+      # member — the writable workspace shape, carried across exchanges.
+      assert_receive {:seam, seen}, @receive_timeout
+      assert seen.view_dir == View.path(task_id, seen.local_id)
+      assert map_size(seen.member_worktrees) == length(entry.members)
+      assert seen.prompt =~ objective
+
+      for member <- entry.members do
+        assert Map.fetch!(seen.member_worktrees, member.id) ==
+                 Path.join([member.path, ".genesis", "workers", seen.worker_name])
+      end
+
+      # --- the `:awaiting_input` park ----------------------------------------
+      # A tool-free reply YIELDS: the session commits the pending member work,
+      # parks in `:awaiting_input` and mirrors that fact onto the sched-meta row
+      # `idle_sessions/0` reads (a cheap public ETS read — no scheduler call, no
+      # fixed sleep).
+      idle = await_idle_session!(task_id)
+      assert idle.mode == :interactive
+      assert is_pid(idle.session_pid)
+      assert is_integer(idle.task_number)
+
+      agent_id = idle.agent_id
+      assert is_integer(agent_id)
+      # The SAME agent the exchange worker ran as: the park is the very session
+      # that produced the seam observation, not a re-dispatched replacement.
+      assert seen.agent_id == agent_id
+
+      # --- the close ---------------------------------------------------------
+      # An idle session ends ONLY by an explicit close (there is no idle TTL):
+      # that is what lets the phase's `await_close/2` return.
+      assert :ok = close_idle_session!(agent_id)
+
+      assert {:ok, report} = Task.await(phase, @receive_timeout)
+
+      # --- the per-member report ---------------------------------------------
+      primary_id = primary_member_id(entry)
+      assert Map.keys(report.repos) |> Enum.sort() == Enum.sort(member_ids)
+
+      for member <- entry.members do
+        member_report = Map.fetch!(report.repos, member.id)
+        base = Map.fetch!(bases, member.id)
+
+        assert member_report.base_sha == base
+        assert is_binary(member_report.commit_sha)
+        refute member_report.commit_sha == base
+        assert member_report.branch_name == seen.branch_name
+
+        # The member's commit is reachable in ITS OWN repository, on the ONE
+        # branch name every member shares, and it IS the agent's auto-commit.
+        assert {:ok, branch_sha} = Git.rev_parse(member.path, seen.branch_name)
+        assert branch_sha == member_report.commit_sha
+        assert {:ok, subject} = Git.log(member.path, ["-1", "--pretty=%s", seen.branch_name])
+        assert subject == "Agent: auto-commit fallback"
+
+        # The member's REAL working tree was never written.
+        assert_untouched_member!(member.path, base)
+      end
+
+      # The top level mirrors the PRIMARY member.
+      assert report.commit_sha == report.repos[primary_id].commit_sha
+      assert report.branch_name == seen.branch_name
+      assert report.result == "workspace session done"
+
+      # The VCT context commit names the workspace point.
+      assert %{point: ^point, commit_sha: vct_sha} = report.vct
+      assert is_binary(vct_sha)
+
+      assert report.tag == nil
+
+      # --- non-persistence ---------------------------------------------------
+      # A workspace session forces `persistent_state: false`, so this run wrote
+      # NO durable agent-state row (the honest not-found answer of the store).
+      assert EvoGit.AgentState.load(task_id, agent_id) == {:error, :not_found}
     end
   end
 
@@ -196,47 +329,8 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
   # ---------------------------------------------------------------------------
 
   defp assert_workspace_run(member_count) do
-    tmp = scratch_dir!("e2e-#{member_count}")
-    slug = "e2e-#{member_count}-#{unique()}"
-
-    members =
-      for index <- 1..member_count do
-        member = init_member!(tmp, slug, index)
-        # EVERY member must be a LINKED project point before the workspace is
-        # created: an unlinked member resolves to `:missing` and admission
-        # refuses the run.
-        Map.put(member, :link, project_link!(slug, index, member.path))
-      end
-
-    assert {:ok, workspace_link} =
-             EvoGit.VCT.create_workspace(
-               "E2E #{slug} workspace",
-               Enum.map(members, fn member -> %{point: member.link} end)
-             )
-
-    on_exit(fn -> EvoGit.VCT.forget(workspace_link.point) end)
-
-    point = workspace_link.point
-    # The canonical workspace point admission accepts (its slug derives from the
-    # workspace NAME).
-    assert EvoGit.Core.Workspace.point?(point)
-
-    # The RESOLVED workspace entry is what admission and the runtime see.
-    assert {:ok, entry} = EvoGit.VCT.workspace_entries(point, [])
-    assert length(entry.members) == member_count
-
-    member_ids = Enum.map(entry.members, & &1.id)
-    assert Enum.uniq(member_ids) == member_ids
-    assert entry.path
-    assert File.dir?(entry.path)
-
-    # The ONE auditable artifact a workspace run commits in the VCT root.
-    File.write!(Path.join(entry.path, "CONTEXT.md"), "# #{slug} workspace\n")
-
-    bases =
-      Map.new(entry.members, fn member ->
-        {member.id, rev_parse!(member.path)}
-      end)
+    %{slug: slug, entry: entry, point: point, member_ids: member_ids, bases: bases} =
+      workspace_fixture!("e2e-#{member_count}", member_count)
 
     task_id = "ws-e2e-#{unique()}"
     objective = "improve every member of #{slug}"
@@ -339,6 +433,63 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
     # (5) a normal report, not an error.
     assert is_map(report)
     assert report.tag == nil
+  end
+
+  # The fixture both workspace phases share: a real workspace point with
+  # `member_count` REAL member repositories, EVERY member linked as a project
+  # point (an unlinked member resolves to `:missing` and admission refuses the
+  # run), the workspace's own committable `CONTEXT.md`, and the per-member BASE
+  # map captured BEFORE any agent runs.
+  defp workspace_fixture!(label, member_count) do
+    tmp = scratch_dir!(label)
+    slug = "#{label}-#{unique()}"
+
+    members =
+      for index <- 1..member_count do
+        member = init_member!(tmp, slug, index)
+        # EVERY member must be a LINKED project point before the workspace is
+        # created: an unlinked member resolves to `:missing` and admission
+        # refuses the run.
+        Map.put(member, :link, project_link!(slug, index, member.path))
+      end
+
+    assert {:ok, workspace_link} =
+             EvoGit.VCT.create_workspace(
+               "E2E #{slug} workspace",
+               Enum.map(members, fn member -> %{point: member.link} end)
+             )
+
+    on_exit(fn -> EvoGit.VCT.forget(workspace_link.point) end)
+
+    point = workspace_link.point
+    # The canonical workspace point admission accepts (its slug derives from the
+    # workspace NAME).
+    assert EvoGit.Core.Workspace.point?(point)
+
+    # The RESOLVED workspace entry is what admission and the runtime see.
+    assert {:ok, entry} = EvoGit.VCT.workspace_entries(point, [])
+    assert length(entry.members) == member_count
+
+    member_ids = Enum.map(entry.members, & &1.id)
+    assert Enum.uniq(member_ids) == member_ids
+    assert entry.path
+    assert File.dir?(entry.path)
+
+    # The ONE auditable artifact a workspace run commits in the VCT root.
+    File.write!(Path.join(entry.path, "CONTEXT.md"), "# #{slug} workspace\n")
+
+    bases =
+      Map.new(entry.members, fn member ->
+        {member.id, rev_parse!(member.path)}
+      end)
+
+    %{
+      slug: slug,
+      entry: entry,
+      point: point,
+      member_ids: member_ids,
+      bases: bases
+    }
   end
 
   # ---------------------------------------------------------------------------
@@ -490,6 +641,28 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
 
   defp wait_until(fun, timeout) do
     do_wait_until(fun, System.monotonic_time(:millisecond) + timeout, timeout, 1)
+  end
+
+  # The `:awaiting_input` mirror entry of THIS task's interactive session. The
+  # park happens only after the exchange committed its member work, so it is
+  # AWAITED (bounded) instead of slept on.
+  defp await_idle_session!(task_id) do
+    wait_until(fn -> idle_session(task_id) != nil end, @receive_timeout)
+    idle_session(task_id)
+  end
+
+  defp idle_session(task_id) do
+    Enum.find(SessionOpts.idle_sessions(), &(&1.task_id == task_id))
+  end
+
+  # `close_session/1` answers `:ok` when the session ACCEPTED the close. The
+  # yield signal reaches the scheduler's mirror BEFORE the session finishes its
+  # own transition out of `:running`, so a close issued the instant the mirror
+  # appears can still land in `:running` (`{:error, {:session, {:bad_state,
+  # :running}}}`). Await admission (bounded) instead of racing it.
+  defp close_idle_session!(agent_id) do
+    wait_until(fn -> EvoGit.AgentScheduler.close_session(agent_id) == :ok end, @receive_timeout)
+    :ok
   end
 
   defp do_wait_until(fun, deadline, original_timeout, interval) do
