@@ -493,9 +493,6 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
     node_path = Keyword.get(opts, :node_path)
     starting_commit = Keyword.get(opts, :starting_commit)
 
-    # Foreign repos are passed through opts from the dashboard (per-task scoping)
-    foreign_repos = Keyword.get(opts, :foreign_repos)
-
     archive = Keyword.get(opts, :archive)
 
     # Custom agent selection: thread the agents.toml agent id through to the
@@ -541,7 +538,6 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
       runtime_opts
       |> put_if(:node_path, node_path)
       |> put_if(:starting_commit, starting_commit)
-      |> put_if(:foreign_repos, foreign_repos)
       |> put_if(:archive, archive)
       |> put_model_selection(opts)
       |> put_if(:agent, agent, fn value -> is_binary(value) and value != "" end)

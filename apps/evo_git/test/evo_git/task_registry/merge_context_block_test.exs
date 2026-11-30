@@ -13,7 +13,6 @@ defmodule EvoGit.TaskRegistry.MergeContextBlockTest do
 
   use ExUnit.Case, async: true
 
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.TaskInfo
   alias EvoGit.TaskRegistry.MergeContext
 
@@ -110,56 +109,10 @@ defmodule EvoGit.TaskRegistry.MergeContextBlockTest do
       assert block =~ "Merge target branch: unknown"
     end
 
-    test "derives foreign repos from the previous task's opts and keeps the policy hints" do
-      task =
-        build_task(
-          opts: [
-            path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "abc123"}
-            ]
-          ]
-        )
-
-      block = MergeContext.build_merge_context_block(task, "main")
-
-      assert block =~ "Writable foreign repos: orig@abc123"
-
-      for fragment <- @preexisting_hint_fragments ++ @context_md_policy_fragments do
-        assert block =~ fragment, "missing hint fragment: #{fragment}"
-      end
-    end
-
     test "returns an empty string for non-TaskInfo input" do
       assert MergeContext.build_merge_context_block(nil, "main") == ""
       assert MergeContext.build_merge_context_block("not-a-task", "main") == ""
       assert MergeContext.build_merge_context_block(%{id: "x"}, "main") == ""
-    end
-  end
-
-  describe "build_merge_context_block/3" do
-    test "includes the pre-existing and CONTEXT.md policy hints with explicit foreign repos" do
-      foreign_repos = [
-        %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "abc123"}
-      ]
-
-      block = MergeContext.build_merge_context_block(build_task(), "main", foreign_repos)
-
-      assert block =~ "--- Merge Conflict Resolution Context ---"
-      assert block =~ "Writable foreign repos: orig@abc123"
-      assert block =~ "--- End Merge Conflict Resolution Context ---"
-
-      for fragment <- @preexisting_hint_fragments ++ @context_md_policy_fragments do
-        assert block =~ fragment, "missing hint fragment: #{fragment}"
-      end
-
-      assert String.ends_with?(block, "--- End Merge Conflict Resolution Context ---")
-    end
-
-    test "returns an empty string for non-TaskInfo input" do
-      assert MergeContext.build_merge_context_block(nil, "main", []) == ""
-      assert MergeContext.build_merge_context_block("not-a-task", "main", []) == ""
     end
   end
 

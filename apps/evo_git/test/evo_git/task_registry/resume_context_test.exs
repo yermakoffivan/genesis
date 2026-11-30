@@ -21,127 +21,11 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
 
   use EvoGit.TaskRegistryCase, async: true
 
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.Workspace
   alias EvoGit.TaskRegistry.PrevTaskRepos
   alias EvoGit.TaskRegistry.ResumeContext
 
   describe "apply_resume_context/3" do
-    test "nil previous task: normalizes string-keyed caller foreign_repos into structs" do
-      resume_from = "missing_task_#{System.unique_integer([:positive])}"
-
-      {objective, runtime_opts} =
-        ResumeContext.apply_resume_context(
-          [
-            path: "/tmp/resume-context-next",
-            mode: "simple",
-            objective: "Continue the work.",
-            foreign_repos: [
-              %{"id" => "orig", "root" => "/tmp/orig", "writable" => true, "base_sha" => "b1"}
-            ],
-            resume_from: resume_from
-          ],
-          "task_1",
-          resume_from
-        )
-
-      # The caller's string-keyed map (a Codec round-trip shape) is normalized
-      # back into a %ForeignRepo{} struct with writable/base_sha intact.
-      assert [%ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "b1"}] =
-               Keyword.get(runtime_opts, :foreign_repos)
-
-      # No previous task — the objective is not prepended with a context block.
-      assert objective == "Continue the work."
-    end
-
-    test "found previous task: threads struct foreign_repos and overrides starting_commit" do
-      prev = insert_prev_task!(result: {:ok, %{result: "Done."}})
-
-      {objective, runtime_opts} =
-        ResumeContext.apply_resume_context(
-          [
-            path: "/tmp/resume-context-next",
-            mode: "simple",
-            objective: "Continue the work.",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "b1"}
-            ],
-            resume_from: prev.id
-          ],
-          "task_1",
-          prev.id
-        )
-
-      # The previous task's end commit takes priority as :starting_commit.
-      assert Keyword.get(runtime_opts, :starting_commit) == "commit222"
-
-      # Struct inputs pass through normalized (writable/base_sha intact).
-      assert [%ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "b1"}] =
-               Keyword.get(runtime_opts, :foreign_repos)
-
-      # The previous task's context block is prepended to the objective.
-      assert String.starts_with?(objective, "--- Previous Task Context ---")
-    end
-
-    test "overrides a caller repo's base_sha from the previous task's result repos map" do
-      prev =
-        insert_prev_task!(result: {:ok, %{"repos" => %{"orig" => %{"commit_sha" => "new_sha"}}}})
-
-      {_objective, runtime_opts} =
-        ResumeContext.apply_resume_context(
-          [
-            path: "/tmp/resume-context-next",
-            mode: "simple",
-            objective: "Continue the work.",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "old_sha"}
-            ],
-            resume_from: prev.id
-          ],
-          "task_1",
-          prev.id
-        )
-
-      assert [%ForeignRepo{id: "orig", writable: true, base_sha: "new_sha"}] =
-               Keyword.get(runtime_opts, :foreign_repos)
-    end
-
-    test "does not add a :foreign_repos key when the caller has none (nil previous task)" do
-      resume_from = "missing_task_#{System.unique_integer([:positive])}"
-
-      {_objective, runtime_opts} =
-        ResumeContext.apply_resume_context(
-          [
-            path: "/tmp/resume-context-next",
-            mode: "simple",
-            objective: "Continue the work.",
-            resume_from: resume_from
-          ],
-          "task_1",
-          resume_from
-        )
-
-      refute Keyword.has_key?(runtime_opts, :foreign_repos)
-    end
-
-    test "does not add a :foreign_repos key when the caller has none (previous task found)" do
-      prev = insert_prev_task!()
-
-      {_objective, runtime_opts} =
-        ResumeContext.apply_resume_context(
-          [
-            path: "/tmp/resume-context-next",
-            mode: "simple",
-            objective: "Continue the work.",
-            resume_from: prev.id
-          ],
-          "task_1",
-          prev.id
-        )
-
-      refute Keyword.has_key?(runtime_opts, :foreign_repos)
-    end
-
     test "carries the VCT location keys of a continued task into runtime_opts" do
       resume_from = "missing_task_#{System.unique_integer([:positive])}"
       point = "vct:///workspaces/foo"
@@ -271,9 +155,8 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
       assert Keyword.get(runtime_opts, :starting_commit) == "member_one_sha"
       refute Keyword.get(runtime_opts, :starting_commit) == "member_two_sha"
 
-      # No per-member seeding and no foreign repos: a plain run has neither.
+      # No per-member seeding for a plain run.
       refute Keyword.has_key?(runtime_opts, :workspace_bases)
-      refute Keyword.has_key?(runtime_opts, :foreign_repos)
 
       # The previous task's workspace facts are NOT inherited by the new run.
       refute Keyword.has_key?(runtime_opts, :workspace)
@@ -284,29 +167,22 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
       assert Keyword.get(runtime_opts, :repo_path) == "/tmp/resume-context-next"
       assert Keyword.get(runtime_opts, :persistent_state) == true
 
-      # The context block names the previous run's commits (`base..end`) and
-      # carries no Writable-foreign-repos line (the previous task has none).
+      # The context block names the previous run's commits (`base..end`).
       assert String.starts_with?(objective, "--- Previous Task Context ---")
       assert objective =~ "Previous task commits: base111..member_one_sha"
-      refute objective =~ "Writable foreign repos:"
       assert objective =~ "Continue the work."
     end
   end
 
   describe "apply_resume_context/3 — a WORKSPACE run" do
-    test "seeds :workspace_bases on runtime_opts, drops foreign_repos and omits the writable line" do
+    test "seeds :workspace_bases on runtime_opts and never sets starting_commit" do
       point = "vct:///workspaces/ws"
 
       prev =
         insert_prev_task!(
           opts: [
             path: "/tmp/resume-context-prev",
-            mode: "simple",
-            # A STALE foreign repo on the previous task must never surface for a
-            # workspace run — not in the opts, not in the context block.
-            foreign_repos: [
-              %ForeignRepo{id: "stale", root: "/tmp/stale", writable: true, base_sha: "s1"}
-            ]
+            mode: "simple"
           ],
           result:
             {:ok,
@@ -336,9 +212,7 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
       # only for a non-empty map.
       assert Keyword.get(runtime_opts, :workspace_bases) == %{"one" => "sha-one"}
 
-      # A workspace run seeds no single-repo starting commit and never carries
-      # foreign repos — neither the caller's (none here) nor the previous task's.
-      refute Keyword.has_key?(runtime_opts, :foreign_repos)
+      # A workspace run seeds no single-repo starting commit.
       refute Keyword.has_key?(runtime_opts, :starting_commit)
       refute Keyword.has_key?(runtime_opts, :resume_from)
 
@@ -346,11 +220,9 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
       assert Keyword.get(runtime_opts, :workspace) == member_workspace_map(point)
       assert Keyword.get(runtime_opts, :persistent_state) == false
 
-      # The context block was prepended and has NO Writable-foreign-repos line
-      # even though the previous task carries one.
+      # The context block was prepended to the objective.
       assert String.starts_with?(objective, "--- Previous Task Context ---")
       assert objective =~ "Continue the work."
-      refute objective =~ "Writable foreign repos:"
     end
 
     test "omits :workspace_bases when no current member has a usable commit" do
@@ -373,49 +245,6 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
         )
 
       refute Keyword.has_key?(runtime_opts, :workspace_bases)
-      refute Keyword.has_key?(runtime_opts, :foreign_repos)
-    end
-
-    test "a legacy current task keeps the caller foreign_repos seeding byte-identically" do
-      # Regression pin for the restructured builder: without a :workspace marker
-      # the SAME previous task is threaded the legacy way — normalized caller
-      # foreign repos with per-repo starting commits, and :starting_commit from
-      # the previous task's end commit.
-      prev =
-        insert_prev_task!(
-          opts: [
-            path: "/tmp/resume-context-prev",
-            mode: "simple",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "old_sha"}
-            ]
-          ],
-          result: {:ok, %{"repos" => %{"orig" => %{"commit_sha" => "new_sha"}}}}
-        )
-
-      {objective, runtime_opts} =
-        ResumeContext.apply_resume_context(
-          [
-            path: "/tmp/resume-context-next",
-            mode: "simple",
-            objective: "Continue the work.",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "old_sha"}
-            ],
-            resume_from: prev.id
-          ],
-          "task_1",
-          prev.id
-        )
-
-      assert Keyword.get(runtime_opts, :starting_commit) == "commit222"
-
-      assert [%ForeignRepo{id: "orig", writable: true, base_sha: "new_sha"}] =
-               Keyword.get(runtime_opts, :foreign_repos)
-
-      refute Keyword.has_key?(runtime_opts, :workspace_bases)
-      assert String.starts_with?(objective, "--- Previous Task Context ---")
-      assert objective =~ "Writable foreign repos: orig@old_sha"
     end
   end
 

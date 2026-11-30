@@ -179,7 +179,6 @@ defmodule EvoGit.TaskRegistry.ProviderModelSelectionOptsTest do
         objective: "repair the parser",
         agent: "reviewer",
         archive: true,
-        foreign_repos: [%{"id" => "reference", "path" => "/fixture/reference"}],
         resume_from: "previous-task",
         attachments: []
       ]

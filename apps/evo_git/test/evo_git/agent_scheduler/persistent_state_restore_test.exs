@@ -226,7 +226,6 @@ defmodule EvoGit.AgentScheduler.PersistentStateRestoreTest do
       archive: false,
       persistent_state: Keyword.get(overrides, :persistent_state, true),
       restore_agent_state: Keyword.get(overrides, :restore_agent_state, true),
-      foreign_repos: [],
       repo_notes: nil,
       max_turns: 30,
       max_depth: 5,

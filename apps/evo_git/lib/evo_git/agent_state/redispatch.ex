@@ -15,7 +15,7 @@ defmodule EvoGit.AgentState.Redispatch do
 
       agent_type, delegation_level, tools, max_turns, custom_agent_id,
       model_spec, node_path, repo_id, objective, task_number, task_local_id,
-      foreign_repos, quality_level, archive, repo_less, parent_id, depth,
+      quality_level, archive, repo_less, parent_id, depth,
       spawn_turn, spawn_index
 
   It is built by projection, never by `Map.from_struct/1`, so it can never
@@ -31,7 +31,6 @@ defmodule EvoGit.AgentState.Redispatch do
   describes the AGENT. Per key:
 
     * **spec-owned** — `objective` and `repo_id` come from the spec struct;
-      `foreign_repos` is the spec's list normalized to plain maps;
       `agent_type`/`delegation_level` come from the spec's `agent_module`
       callbacks; `max_turns` is the spec's `opts[:max_turns]` when positive.
     * **facts-first, spec fallback** — `custom_agent_id`, `model_spec`,
@@ -55,7 +54,6 @@ defmodule EvoGit.AgentState.Redispatch do
   """
 
   alias EvoGit.AgentSpec
-  alias EvoGit.Core.ForeignRepo
 
   @doc """
   Builds the normalized re-dispatch blob for one agent run.
@@ -85,7 +83,6 @@ defmodule EvoGit.AgentState.Redispatch do
       "objective" => jsonify(spec.objective),
       "task_number" => jsonify(fact(facts, :task_number)),
       "task_local_id" => jsonify(fact(facts, :task_local_id)),
-      "foreign_repos" => foreign_repo_blobs(spec.foreign_repos),
       "quality_level" =>
         jsonify(prefer(fact(facts, :quality_level), spec_opt(spec, :quality_level))),
       "archive" => jsonify(prefer(fact(facts, :archive), spec_opt(spec, :archive, false))),
@@ -103,11 +100,9 @@ defmodule EvoGit.AgentState.Redispatch do
 
   Keys are the atom forms (`:agent_type`, `:delegation_level`, `:tools`,
   `:max_turns`, `:custom_agent_id`, `:model_spec`, `:node_path`, `:repo_id`,
-  `:objective`, `:task_number`, `:task_local_id`, `:foreign_repos`,
+  `:objective`, `:task_number`, `:task_local_id`,
   `:quality_level`, `:archive`, `:repo_less`, `:parent_id`, `:depth`,
-  `:spawn_turn`, `:spawn_index`). Foreign repos are rebuilt as
-  `%EvoGit.Core.ForeignRepo{}` structs, so the consumer never has to handle the
-  persisted JSON shape itself.
+  `:spawn_turn`, `:spawn_index`).
 
   `nil` entries are dropped (so `Keyword.get/3` defaults still apply), while
   `false` is kept. Total for any input: a non-map answers `[]`, and an
@@ -127,7 +122,6 @@ defmodule EvoGit.AgentState.Redispatch do
       objective: as_string(get(map, :objective)),
       task_number: as_integer(get(map, :task_number)),
       task_local_id: as_integer(get(map, :task_local_id)),
-      foreign_repos: as_foreign_repos(get(map, :foreign_repos)),
       quality_level: as_string(get(map, :quality_level)),
       archive: as_boolean(get(map, :archive)),
       repo_less: as_boolean(get(map, :repo_less)),
@@ -194,38 +188,6 @@ defmodule EvoGit.AgentState.Redispatch do
   end
 
   defp module_call(_module, _function), do: nil
-
-  # --- Foreign repos --------------------------------------------------------
-
-  # Plain maps (never structs) so the blob is a Jason-encodable value:
-  # `%{"id" => .., "path" => .., "writable" => boolean, "base_sha" => ..}`.
-  # `description` is display-only metadata and is intentionally NOT part of the
-  # rebuildable identity.
-  defp foreign_repo_blobs(repos) when is_list(repos) do
-    repos
-    |> Enum.map(&foreign_repo_blob/1)
-    |> Enum.reject(&is_nil/1)
-  end
-
-  defp foreign_repo_blobs(_other), do: []
-
-  defp foreign_repo_blob(repo) do
-    case ForeignRepo.normalize(repo) do
-      %ForeignRepo{id: id, root: root, writable: writable, base_sha: base_sha} ->
-        %{"id" => id, "path" => root, "writable" => writable == true, "base_sha" => base_sha}
-
-      nil ->
-        nil
-    end
-  end
-
-  defp as_foreign_repos(repos) when is_list(repos) do
-    repos
-    |> Enum.map(&ForeignRepo.normalize/1)
-    |> Enum.reject(&is_nil/1)
-  end
-
-  defp as_foreign_repos(_other), do: nil
 
   # --- Tools ----------------------------------------------------------------
 

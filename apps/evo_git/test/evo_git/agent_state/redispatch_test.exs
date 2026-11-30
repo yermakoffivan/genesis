@@ -6,13 +6,12 @@ defmodule EvoGit.AgentState.RedispatchTest do
   alias EvoGit.AgentSpec
   alias EvoGit.AgentState.Redispatch
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.PhyloGraphNode
 
   # The exact key list the blob must contain — nothing more, nothing less.
   @keys ~w(
     agent_type delegation_level tools max_turns custom_agent_id model_spec
-    node_path repo_id objective task_number task_local_id foreign_repos
+    node_path repo_id objective task_number task_local_id
     quality_level archive repo_less parent_id depth spawn_turn spawn_index
   )
 
@@ -34,14 +33,6 @@ defmodule EvoGit.AgentState.RedispatchTest do
       StubAgent,
       "Implement the auth fix.",
       Keyword.merge([repo_id: "primary"], opts)
-    )
-  end
-
-  defp foreign_repo do
-    ForeignRepo.new("original", "/tmp/original-repo",
-      description: "The original monorepo",
-      writable: true,
-      base_sha: "abc123"
     )
   end
 
@@ -70,7 +61,7 @@ defmodule EvoGit.AgentState.RedispatchTest do
 
   describe "build/2 → to_spec_opts/1 round-trip" do
     test "preserves every rebuildable fact" do
-      blob = Redispatch.build(spec(foreign_repos: [foreign_repo()]), facts())
+      blob = Redispatch.build(spec(), facts())
       opts = Redispatch.to_spec_opts(blob)
 
       assert Keyword.keys(opts) |> Enum.sort() == Enum.sort(Enum.map(@keys, &String.to_atom/1))
@@ -92,12 +83,6 @@ defmodule EvoGit.AgentState.RedispatchTest do
       assert opts[:objective] == "Implement the auth fix."
       assert opts[:task_number] == 12
       assert opts[:task_local_id] == 3
-
-      assert [%ForeignRepo{} = repo] = opts[:foreign_repos]
-      assert repo.id == "original"
-      assert repo.root == "/tmp/original-repo"
-      assert repo.writable == true
-      assert repo.base_sha == "abc123"
 
       assert opts[:quality_level] == "fast"
       assert opts[:archive] == true
@@ -140,28 +125,11 @@ defmodule EvoGit.AgentState.RedispatchTest do
 
       assert spec_turns[:max_turns] == 9
     end
-
-    test "foreign repos are plain maps in the blob, structs after the inverse" do
-      blob = Redispatch.build(spec(foreign_repos: [foreign_repo()]), [])
-
-      assert blob["foreign_repos"] == [
-               %{
-                 "id" => "original",
-                 "path" => "/tmp/original-repo",
-                 "writable" => true,
-                 "base_sha" => "abc123"
-               }
-             ]
-
-      # A structurally unusable entry is dropped rather than raising.
-      assert Redispatch.build(spec(foreign_repos: [%{"id" => "broken"}]), [])["foreign_repos"] ==
-               []
-    end
   end
 
   describe "JSON cleanliness" do
     test "the blob survives Jason.encode!/1 + Jason.decode/1 byte-identically" do
-      blob = Redispatch.build(spec(foreign_repos: [foreign_repo()]), facts())
+      blob = Redispatch.build(spec(), facts())
 
       decoded = blob |> Jason.encode!() |> Jason.decode!()
 
@@ -184,9 +152,6 @@ defmodule EvoGit.AgentState.RedispatchTest do
         objective: "o",
         task_number: 1,
         task_local_id: 2,
-        foreign_repos: [
-          %{id: "original", path: "/tmp/original-repo", writable: false, base_sha: nil}
-        ],
         quality_level: "fast",
         archive: false,
         repo_less: true,
@@ -208,9 +173,6 @@ defmodule EvoGit.AgentState.RedispatchTest do
         "objective" => "o",
         "task_number" => 1,
         "task_local_id" => 2,
-        "foreign_repos" => [
-          %{"id" => "original", "path" => "/tmp/original-repo", "writable" => false}
-        ],
         "quality_level" => "fast",
         "archive" => false,
         "repo_less" => true,
@@ -277,7 +239,6 @@ defmodule EvoGit.AgentState.RedispatchTest do
           "max_turns" => 0,
           "custom_agent_id" => nil,
           "model_spec" => "not-a-map",
-          "foreign_repos" => "nope",
           "archive" => "yes"
         })
 

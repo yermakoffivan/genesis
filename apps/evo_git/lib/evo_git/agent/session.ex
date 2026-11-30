@@ -1313,7 +1313,6 @@ defmodule EvoGit.Agent.Session do
       archive: row.archive,
       persistent_state: Keyword.get(ctx, :persistent_state, true),
       restore_agent_state: Keyword.get(ctx, :restore_agent_state) == true,
-      foreign_repos: row.foreign_repos,
       repo_notes: row.repo_notes,
       max_turns: row.max_turns,
       max_depth: row.max_depth,

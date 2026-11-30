@@ -19,11 +19,9 @@ defmodule EvoGit.Runtime.SkillExtraction do
       objective = build_objective(opts)
       phylo_node = PhyloGraphNode.new(repo_path, current_sha)
       context_node = ContextNode.load("./", repo_path)
-      foreign_repos = Helpers.load_foreign_repos(repo_path, opts)
 
       spec_opts =
         [
-          foreign_repos: foreign_repos,
           archive: Keyword.get(opts, :archive, false),
           task_id: Keyword.get(opts, :task_id)
         ]
@@ -40,7 +38,7 @@ defmodule EvoGit.Runtime.SkillExtraction do
            |> AgentScheduler.run_agent() do
         {:ok, %Result{} = agent_output} ->
           Helpers.notify_finalizing(Keyword.get(opts, :task_id))
-          Helpers.merge_and_report(repo_path, agent_output, "skill", foreign_repos)
+          Helpers.merge_and_report(repo_path, agent_output, "skill")
 
         error ->
           Logger.error("SkillExtraction failed: #{inspect(error)}")

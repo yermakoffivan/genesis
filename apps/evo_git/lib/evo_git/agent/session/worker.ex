@@ -125,12 +125,6 @@ defmodule EvoGit.Agent.Session.Worker do
         # of its own. A WORKSPACE agent commits its member worktrees, one
         # repository at a time, and never the view directory.
         EvoGit.AgentScheduler.Dispatch.commit_pending_in_worktree()
-
-        # After the fallback committed, advance the agent's foreign repo's
-        # PERSISTENT worktree to the agent's final HEAD — so the worktree other
-        # agents read reflects the newest committed state (last-writer-wins).
-        # Best-effort and a no-op for primary-repo / repo-less agents.
-        EvoGit.AgentScheduler.ForeignWorktree.sync_from_agent()
       end
 
     send(session_pid, {:exchange_finished, self(), refresh(outcome)})
