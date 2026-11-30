@@ -419,7 +419,11 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   names, while an unresolvable point raises a descriptive `ArgumentError`. The
   location facts (`:vct_point`, and `:workspace` / `:workspace_point` for a
   workspace run) are carried on for an ADMITTED point, from the point itself
-  when it was just resolved and from the task opts otherwise. An ordinary task's
+  when it was just resolved and from the task opts otherwise. A CONTINUED
+  workspace task additionally carries `:workspace_bases` — its per-member
+  starting commits, a runtime-only STRING-keyed `%{member_id => commit_sha}`
+  map forwarded from the input opts only when it is a non-empty map (never
+  persisted, so it never round-trips through the task row). An ordinary task's
   runtime opts are UNCHANGED: the workspace keys are simply absent for it.
 
   The PAIR is load-bearing: EVERY caller discards element 0, but ~20 tests
@@ -450,6 +454,14 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
     # every ordinary task, whose runtime opts stay byte-identical.
     workspace = EvoGit.Core.Workspace.from_opts(point_opt(opts, :workspace))
     workspace_point = workspace_point(workspace, point_opt(opts, :workspace_point))
+
+    # The per-member starting commits of a CONTINUED workspace task
+    # (`merge_from` / `resume_from` decide them; `docs/workspace-model.md` §3):
+    # a runtime-only STRING-keyed `%{member_id => commit_sha}` map, forwarded
+    # only when non-empty. It is never persisted — nothing puts it on the task
+    # opts for the store — and is ABSENT for every ordinary run, whose runtime
+    # opts stay byte-identical.
+    workspace_bases = Keyword.get(opts, :workspace_bases)
 
     mode = Keyword.get(opts, :mode, "simple")
 
@@ -541,6 +553,9 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
       |> put_if(:workspace, workspace_to_map(workspace), fn value -> is_map(value) end)
       |> put_if(:workspace_point, workspace_point, fn value ->
         is_binary(value) and value != ""
+      end)
+      |> put_if(:workspace_bases, workspace_bases, fn value ->
+        is_map(value) and map_size(value) > 0
       end)
       |> put_if(:resume_kind, resume_kind, fn value ->
         value in [:clean_pause, :dirty_pause]

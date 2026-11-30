@@ -13,7 +13,9 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   `session_mode: "interactive"`, which drives the session phase
   `EvoGit.Runtime.WorkspaceSession` with the same spec shape, worktrees, view
   directory and per-member report. `:genesis` stays repository-scoped by running
-  in the PRIMARY member.
+  in the PRIMARY member. Both evolve branches share ONE context helper, so
+  `:merge_from` / `:resume_from` seed a continued workspace task's per-member
+  starting commits (`:workspace_bases`) exactly like an ordinary evolve task.
   """
 
   alias EvoGit.TaskRegistry.MergeContext
@@ -155,11 +157,12 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   end
 
   # A WORKSPACE RUN is NON-pausable and NON-persistent: its root agent works one
-  # level ABOVE every member repository with one worktree per member. `merge_from`
-  # and `resume_from` are deliberately NOT applied: both name ONE repository's
-  # branch/worktree history, and a workspace run has no such single run to merge
-  # from or resume. Their task-level equivalents are per-member review merges /
-  # a fresh task, which the review surface owns.
+  # level ABOVE every member repository with one worktree per member. It applies
+  # the SAME evolve-context processing as an ordinary evolve task: `merge_from` /
+  # `resume_from` seed the per-member starting commits through
+  # `:workspace_bases` (a workspace run has no single `:starting_commit`; a
+  # `resume_from` merely continues a previous task's members from the commits it
+  # produced).
   #
   # The run is ONE-SHOT by default and INTERACTIVE when the task opts say so:
   # `session_mode: "interactive"` drives the session phase
@@ -170,12 +173,12 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # repo-less `:reflect` clause: `session_mode` is a STRING at the data plane.
   defp do_execute_workspace(opts, task_id) do
     register_task_process(task_id)
-    {_input_arg, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, task_id, :evolve)
+    {objective, runtime_opts} = build_evolve_context(opts, task_id)
 
     if interactive_session?(opts) do
-      EvoGit.Runtime.WorkspaceSession.run(Keyword.get(opts, :objective, ""), runtime_opts)
+      EvoGit.Runtime.WorkspaceSession.run(objective, runtime_opts)
     else
-      EvoGit.Runtime.Workspace.run(Keyword.get(opts, :objective, ""), runtime_opts)
+      EvoGit.Runtime.Workspace.run(objective, runtime_opts)
     end
   end
 
@@ -230,44 +233,59 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
     end
   end
 
-  # The ordinary evolve path, byte-identical to the pre-workspace body. The split
-  # exists only so a workspace run can be selected BEFORE `merge_from` /
-  # `resume_from` are applied.
+  # The ordinary evolve path, byte-identical to the pre-workspace body: the
+  # context processing lives in `build_evolve_context/2`, shared with the
+  # workspace branch so both seed a continued task the same way.
   defp do_execute_evolve(opts, task_id) do
     register_task_process(task_id)
+    {objective, runtime_opts} = build_evolve_context(opts, task_id)
 
-    opts =
-      case Keyword.get(opts, :merge_from) do
-        merge_from when is_binary(merge_from) ->
-          trimmed = String.trim(merge_from)
+    EvoGit.Runtime.Evolution.run(objective, runtime_opts)
+  end
 
-          if trimmed != "" do
-            MergeContext.apply_merge_context(
-              opts,
-              task_id,
-              trimmed,
-              Keyword.get(opts, :merge_target)
-            )
-          else
-            opts
-          end
-
-        _ ->
-          opts
-      end
+  # The SHARED evolve-context processing of an `:evolve` task, ordinary or
+  # workspace: apply `:merge_from` first (trimmed; its keys stripped; the merge
+  # context block prepended to the objective), then `:resume_from` (the previous
+  # task's context and starting-commit seeding), else build the plain runtime
+  # opts. Returns `{objective, runtime_opts}` for whichever phase runs it —
+  # `Runtime.Evolution`, `Runtime.Workspace` or `Runtime.WorkspaceSession`.
+  defp build_evolve_context(opts, task_id) do
+    opts = apply_merge_from(opts, task_id)
 
     resume_from = Keyword.get(opts, :resume_from)
 
-    {objective, runtime_opts} =
-      if is_binary(resume_from) and String.trim(resume_from) != "" do
-        ResumeContext.apply_resume_context(opts, task_id, String.trim(resume_from))
-      else
-        objective = Keyword.get(opts, :objective, "")
-        {_input_arg, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, task_id, :evolve)
-        {objective, runtime_opts}
-      end
+    if is_binary(resume_from) and String.trim(resume_from) != "" do
+      ResumeContext.apply_resume_context(opts, task_id, String.trim(resume_from))
+    else
+      objective = Keyword.get(opts, :objective, "")
+      {_input_arg, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, task_id, :evolve)
+      {objective, runtime_opts}
+    end
+  end
 
-    EvoGit.Runtime.Evolution.run(objective, runtime_opts)
+  # `:merge_from` names the completed task whose merge conflict this run
+  # resolves; a blank/non-binary value leaves the opts untouched. The trimmed
+  # value is passed on without the merge keys ever leaking into the runtime
+  # opts.
+  defp apply_merge_from(opts, task_id) do
+    case Keyword.get(opts, :merge_from) do
+      merge_from when is_binary(merge_from) ->
+        trimmed = String.trim(merge_from)
+
+        if trimmed != "" do
+          MergeContext.apply_merge_context(
+            opts,
+            task_id,
+            trimmed,
+            Keyword.get(opts, :merge_target)
+          )
+        else
+          opts
+        end
+
+      _ ->
+        opts
+    end
   end
 
   # The interactive-session driver selector. `:session_mode` is a STRING at the

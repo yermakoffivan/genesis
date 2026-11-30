@@ -35,9 +35,10 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
   A WORKSPACE run instead carries `:workspace_bases` (the previous task's
   per-member starting commits, restricted to the current workspace's members)
   on the returned `runtime_opts`, seeds no `:starting_commit` and drops
-  `:foreign_repos` entirely — `build_common_runtime_opts/3` has no whitelist
-  slot for the key, so it is put on the BUILT opts afterwards. Falls back
-  gracefully if the previous task can't be found or has no useful data.
+  `:foreign_repos` entirely — the key rides `build_common_runtime_opts/3`'s
+  whitelist slot (put only when the per-member map actually resolved a commit),
+  so a plain run's opts stay byte-identical. Falls back gracefully if the
+  previous task can't be found or has no useful data.
   """
   def apply_resume_context(opts, task_id, resume_from_id) do
     # Strip :resume_from so it never leaks into the runtime opts.
@@ -66,7 +67,7 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
     {_input_arg, runtime_opts} =
       RuntimeOpts.build_common_runtime_opts(opts_with_commit, task_id, :evolve)
 
-    {objective, put_workspace_bases_runtime(runtime_opts, opts_for_build)}
+    {objective, runtime_opts}
   end
 
   # Normalize the caller-supplied :foreign_repos (entries may be string-keyed
@@ -92,23 +93,13 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
     end
   end
 
+  # The workspace branch puts the per-member bases on the INPUT opts, so
+  # `build_common_runtime_opts/3`'s `:workspace_bases` whitelist slot forwards
+  # them (and omits the key when the map is empty).
   defp put_workspace_bases(opts, prev_task, workspace) do
     case PrevTaskRepos.workspace_bases(prev_task, workspace) do
       bases when map_size(bases) == 0 -> opts
       bases -> Keyword.put(opts, :workspace_bases, bases)
-    end
-  end
-
-  # `:workspace_bases` has no whitelist slot in `build_common_runtime_opts/3`,
-  # so it is put on the BUILT runtime opts — and only when the per-member map
-  # actually resolved something, leaving a plain run's opts byte-identical.
-  defp put_workspace_bases_runtime(runtime_opts, opts_for_build) do
-    case Keyword.get(opts_for_build, :workspace_bases) do
-      bases when is_map(bases) and map_size(bases) > 0 ->
-        Keyword.put(runtime_opts, :workspace_bases, bases)
-
-      _ ->
-        runtime_opts
     end
   end
 
