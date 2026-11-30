@@ -96,7 +96,7 @@ Its failure warning is deduped PER IDENTITY through the private `:persistent_ter
 ### SQLite Store — Ecto Persistence Layer
 
 `Store` is a GenServer facade over pure `Store.Operations.*` (repo-pid-first via `RepoScope.with_repo/2`) against its own UNNAMED dynamic `EvoGit.Repo` (pool from `Boot.default_pool_size/0`) with WAL + `default_transaction_mode: :immediate` + `busy_timeout: 30_000`.
-`Store.Boot.start_dynamic/2` runs the ELEVEN `priv/repo/migrations/` migrations (`000001`–`000009`; `000011` guarded VCT link-table rebuild adding nullable `path` + `members`/`description`; `priv/repo/migrations/20260815000012_vct_links.exs` renames `vct_mounts`→`vct_links` in place, columns/indexes/semantics unchanged; `000010` retired, never reused) on a temporary single connection, THEN opens the pool.
+`Store.Boot.start_dynamic/2` runs the ELEVEN `priv/repo/migrations/` migrations (`000001`–`000009`; `000011` guarded VCT link-table rebuild adding nullable `path` + `members`/`description`; `000012` (`vct_links`) renames `vct_mounts`→`vct_links` in place, columns/indexes/semantics unchanged; `000010` retired, never reused) on a temporary single connection, THEN opens the pool.
 Every JSON column is plain UTF-8 TEXT (`Store.Codec` the single wire oracle); `PRAGMA optimize` per boot + hourly; `mix store.maintenance [--vacuum]` on demand.
 Reads fan out to 6 WAL readers and EVERY read runs on `offload/5` (25s deadline) degrading to its empty shape, so a slow read cannot kill `Store`/`TaskRegistry` (sync calls `:exit`-guarded by `StoreGuard`); writes serialize through `Store.Writer` with the disk-full choke point `Errors.disk_full_exception?/1` → `{:error, :disk_full}`. Detail: `./store/CONTEXT.md`.
 
