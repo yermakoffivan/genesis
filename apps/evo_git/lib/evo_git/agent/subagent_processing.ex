@@ -7,16 +7,6 @@ defmodule EvoGit.Agent.SubagentProcessing do
   which is ownership-aware for `CONTEXT.md` conflicts), and formatting the
   output for the LLM context.
 
-  ## A VCT VIRTUAL NODE parent COLLECTS, it never merges
-
-  A parent running at a virtual context-tree node (`%State{virtual_node: true}`,
-  see `docs/vct-links.md` §6) owns no repository. Its children INHERIT the same
-  virtual node (same PHYSICAL directory, point and member roster, with
-  `phylo_node: nil`), and their work is **COLLECTED**: `perform_merge/3`,
-  `delete_merged_branches/2` and the commit sync are skipped entirely, and the
-  LLM is told that nothing was merged — there is no branch, worktree or commit to
-  merge into, and no child branch was deleted.
-
   ## A WORKSPACE parent merges PER MEMBER, never in its view directory
 
   A parent running as a WRITABLE WORKSPACE run (`%State{workspace: facts}`) sits
@@ -177,24 +167,16 @@ defmodule EvoGit.Agent.SubagentProcessing do
 
       all_results = indexed_results ++ path_error_results ++ Enum.reverse(invalid_results)
 
-      # A VCT VIRTUAL NODE has NO repository: there is nothing to merge into it
-      # and no branch of its own to delete, so child work is COLLECTED and
-      # reported — the parent states that fact explicitly instead of claiming a
-      # merge (`docs/vct-links.md` §6.1: no worktree, no branch, no merge).
-      if Map.get(state, :virtual_node) == true do
-        {all_results, build_virtual_collected_note(results), subagent_usage}
-      else
-        maybe_merge_results(
-          state,
-          repo_path,
-          children,
-          all_results,
-          cross_repo_note,
-          cross_repo_details,
-          sync_commit_fn,
-          subagent_usage
-        )
-      end
+      maybe_merge_results(
+        state,
+        repo_path,
+        children,
+        all_results,
+        cross_repo_note,
+        cross_repo_details,
+        sync_commit_fn,
+        subagent_usage
+      )
     end
   end
 
@@ -239,28 +221,6 @@ defmodule EvoGit.Agent.SubagentProcessing do
       _absent -> false
     end
   end
-
-  # The note a VCT VIRTUAL NODE's parent gets instead of a merge report: the
-  # child work was COLLECTED, never merged — a node that owns no repository has
-  # no branch, no worktree and no HEAD to merge into, and nothing here deleted a
-  # branch. Only COMPLETED children are counted; a batch where nothing completed
-  # adds nothing (the per-call results already say what happened).
-  @doc false
-  @spec build_virtual_collected_note([term()]) :: String.t() | nil
-  def build_virtual_collected_note(results) when is_list(results) do
-    completed = Enum.count(results, &match?({:ok, %Result{}}, &1))
-
-    if completed == 0 do
-      nil
-    else
-      "\nSystem Note: #{completed} subagent(s) completed in this read-only virtual " <>
-        "context-tree node. Their work was COLLECTED, not merged: this node owns no " <>
-        "repository, so there is no branch, worktree or commit to merge and no child " <>
-        "branch was deleted. The reports above are the complete result."
-    end
-  end
-
-  def build_virtual_collected_note(_results), do: nil
 
   @doc """
   Builds AgentSpec structs from subagent tool calls.
@@ -309,12 +269,10 @@ defmodule EvoGit.Agent.SubagentProcessing do
     # callers) leaves the child to compute it.
     task_tmpdir = EvoGit.TaskTmpdir.current()
     model_opts = inherited_model_opts(state.agent_id, state)
-    # A child of a VCT VIRTUAL NODE is born on the SAME virtual node: the same
-    # PHYSICAL directory (`repo_path`, i.e. the parent's `context_node.repo` —
-    # a same-repo child loads its context node against it), the same canonical
-    # point and the same member roster, so nothing a child does can leave the
-    # node or invent a repository for it.
-    virtual_opts = virtual_child_opts(state)
+    # The VCT location facts every child inherits: the canonical point and the
+    # read-only linked-project roster. `[]` for an agent carrying neither, so an
+    # ordinary child spec stays byte-identical.
+    location_opts = location_child_opts(state)
     # A WORKSPACE parent delegates by MEMBER: its own workspace facts (already
     # restricted to the members IT may touch) are the whole scope a child can be
     # given, narrowed further by the path it is requested at. `nil` for every
@@ -364,7 +322,7 @@ defmodule EvoGit.Agent.SubagentProcessing do
                 objective,
                 Keyword.merge(
                   model_opts,
-                  virtual_opts ++
+                  location_opts ++
                     workspace_child_opts(scope) ++
                     [
                       repo_id: scope.repo_id,
@@ -394,20 +352,20 @@ defmodule EvoGit.Agent.SubagentProcessing do
     end)
   end
 
-  # The virtual-node spec opts a child inherits from a VCT VIRTUAL NODE parent,
-  # or `[]` for every ordinary agent (whose child specs stay byte-identical).
-  # `:virtual_node` is the spec opt `EvoGit.AgentSpec.new/5` promotes onto the
-  # struct field, so the scheduler's worktree/git seams skip the child too.
-  defp virtual_child_opts(%State{} = state) do
-    if Map.get(state, :virtual_node) == true do
-      [
-        virtual_node: true,
-        vct_point: Map.get(state, :vct_point),
-        linked_roots: Map.get(state, :linked_roots) || [],
-        linked_missing: Map.get(state, :linked_missing) || []
-      ]
-    else
-      []
+  # The VCT location spec opts a child inherits from its parent: the canonical
+  # point and the read-only linked-project roster. `[]` when the parent carries
+  # neither, so an ordinary agent's child specs stay byte-identical.
+  defp location_child_opts(%State{} = state) do
+    case Map.get(state, :vct_point) do
+      point when is_binary(point) and point != "" ->
+        [
+          vct_point: point,
+          linked_roots: Map.get(state, :linked_roots) || [],
+          linked_missing: Map.get(state, :linked_missing) || []
+        ]
+
+      _no_point ->
+        []
     end
   end
 
@@ -1032,23 +990,6 @@ defmodule EvoGit.Agent.SubagentProcessing do
   # a user-provided commit_id does not exist in the repository (early validation so the
   # LLM gets a clear, actionable error instead of a generic retry-exhausted crash).
   #
-  # A VCT VIRTUAL NODE parent has NO git history at all — the node owns no
-  # repository and its physical directory may live INSIDE the VCT root git
-  # repository, so a HEAD lookup there would answer the WRONG commit. Every child
-  # of a virtual parent is therefore born phylo-less (`nil`), exactly like the
-  # virtual ROOT spec (`EvoGit.AgentScheduler.Dispatch.resolve_agent_repo_root/2`).
-  defp build_subagent_phylo_node(
-         _target_repo_id,
-         _commit_id,
-         _repo_path,
-         _target_repo_root,
-         _foreign_repo_commits,
-         %State{virtual_node: true},
-         _foreign_repos,
-         _same_repo?
-       ),
-       do: {:ok, nil}
-
   defp build_subagent_phylo_node(
          _target_repo_id,
          commit_id,

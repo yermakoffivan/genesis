@@ -15,7 +15,7 @@ defmodule EvoGit.ToolRuntime do
     * `:tool_call` tracking in `EvoGit.ProcessManager` (record → terminal status,
       OS-handle kill on timeout) — `EvoGit.ToolRuntime.Tracking`;
     * installation of the per-call context (tmpdir, owner identity, role-guard
-      inputs, virtual-node marker, execution id) inside every spawned tool task
+      inputs, VCT point, execution id) inside every spawned tool task
       — because a spawned task does NOT inherit the caller's process dictionary;
     * the sanitize/truncation-feedback pipeline — `EvoGit.ToolRuntime.Output`.
 
@@ -63,12 +63,10 @@ defmodule EvoGit.ToolRuntime do
   end
 
   # `Request.new/1` is called from the AGENT process (`EvoGit.Agent.ToolDispatch`),
-  # which owns the role markers on its process dictionary. Fold the virtual-node
-  # marker in HERE so it always reaches the generated tool tasks even if the
-  # request builder has not copied it: `:virtual_node` is ON when either the
-  # request role or the calling process says so, and `:vct_point` falls back to
-  # the caller's point. A normal agent has neither, so the role stays
-  # `virtual_node: false, vct_point: nil`.
+  # which owns the role markers on its process dictionary. Fold the VCT point in
+  # HERE so it always reaches the generated tool tasks even if the request
+  # builder has not copied it: `:vct_point` falls back to the caller's point. A
+  # normal agent has none, so the role keeps `vct_point: nil`.
   #
   # The WORKSPACE-run facts are forwarded the same way and stay absent
   # (`nil`/`%{}`) for an ordinary agent: the request role wins, and a caller
@@ -78,8 +76,7 @@ defmodule EvoGit.ToolRuntime do
       request
       | role: %{
           role
-          | virtual_node: role.virtual_node == true or Process.get(:virtual_node) == true,
-            vct_point: role.vct_point || caller_vct_point(),
+          | vct_point: role.vct_point || caller_vct_point(),
             workspace: role.workspace || caller_map(:workspace),
             workspace_view: role.workspace_view || caller_path(:workspace_view),
             member_worktrees: member_worktrees(role.member_worktrees),

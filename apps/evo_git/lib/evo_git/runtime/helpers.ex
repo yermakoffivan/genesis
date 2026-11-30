@@ -875,7 +875,7 @@ defmodule EvoGit.Runtime.Helpers do
       |> maybe_put_attachments(attachments)
       |> maybe_put_resume_kind(Keyword.get(opts, :resume_kind))
       |> maybe_put_resume_facts(opts)
-      |> maybe_put_virtual_opts(opts)
+      |> maybe_put_linked_opts(opts)
       |> maybe_put_workspace_opts(opts)
       |> Kernel.++(agent_opts)
 
@@ -938,16 +938,16 @@ defmodule EvoGit.Runtime.Helpers do
     end)
   end
 
-  # Virtual-node facts (`EvoGit.Runtime.VirtualNode` is the only producer).
-  # Forwarded PRESENCE-AND-NON-NIL-based so a normal run's `spec.opts` stay
-  # byte-identical; `linked_roots`/`linked_missing` are forwarded even when
-  # empty, because an explicitly empty list is a resolved answer. A VCT point
-  # also reaches a normal project task's spec opts this way (`docs/vct-links.md`
-  # §7 teaching section).
-  @virtual_spec_keys [:virtual_node, :vct_point, :linked_roots, :linked_missing]
+  # Linked-project facts: the VCT point a task was started from
+  # (`docs/vct-links.md` §7 teaching section) and the read-only roster derived
+  # from its `foreign_repos` / workspace members. Forwarded PRESENCE-AND-NON-NIL
+  # based so a normal run's `spec.opts` stay byte-identical; `linked_roots` and
+  # `linked_missing` are forwarded even when empty, because an explicitly empty
+  # list is a resolved answer.
+  @linked_spec_keys [:vct_point, :linked_roots, :linked_missing]
 
-  defp maybe_put_virtual_opts(spec_opts, opts) do
-    Enum.reduce(@virtual_spec_keys, spec_opts, fn key, acc ->
+  defp maybe_put_linked_opts(spec_opts, opts) do
+    Enum.reduce(@linked_spec_keys, spec_opts, fn key, acc ->
       case Keyword.fetch(opts, key) do
         {:ok, nil} -> acc
         {:ok, value} -> Keyword.put(acc, key, value)
@@ -958,7 +958,7 @@ defmodule EvoGit.Runtime.Helpers do
 
   # Workspace facts (`EvoGit.Runtime.Workspace` is the only producer, and it
   # also puts them itself through this same builder). Forwarded PRESENCE-AND-
-  # NON-NIL-based, exactly like the virtual-node facts above, so an ordinary
+  # NON-NIL-based, exactly like the linked-project facts above, so an ordinary
   # run's `spec.opts` stay byte-identical while a workspace run hands the
   # scheduler and the prompt assembly its `:workspace` map
   # (`EvoGit.Core.Workspace.to_map/1`, STRING-keyed) and canonical

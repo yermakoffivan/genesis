@@ -2,37 +2,25 @@ defmodule EvoGit.Agent.ContextBuilder do
   @moduledoc """
   Dynamic context building helpers extracted from `EvoGit.Agent.__using__/1`.
 
-  Builds the context tree, virtual context tree and linked-projects sections
-  for the first user prompt, provides XML-like block wrappers for the
-  context/objective framing, and handles syncing agent state (context, usage,
-  turn, tokens) to ETS.
+  Builds the context tree, workspace and linked-projects sections for the first
+  user prompt, provides XML-like block wrappers for the context/objective
+  framing, and handles syncing agent state (context, usage, turn, tokens) to
+  ETS.
   Also provides turn-tagging and creation-time timestamp stamping utilities
   for messages in the chat context (timestamps are Unix seconds).
-
-  ## The Virtual Context Tree — teaching the location, not a second chain
-
-  Every prompt carries ONE short `# Virtual Context Tree` section
-  (`build_virtual_context_tree_section/1`) naming the `vct:///` point the agent
-  works in and that point's physical path; a VIRTUAL NODE additionally gets the
-  read-only paragraph (only `write_context`/`edit_context` may change the node's
-  own context) and its linked member projects. It is rendered from the RESOLVED
-  point (`:vct_point`, else `EvoGit.VCT.link_for_path/1` on `:repo_path`), so it
-  says where the agent is without duplicating the CONTEXT.md chain, the linked
-  projects table or the tool documentation (`docs/vct-links.md` §7).
 
   ## The Workspace — a writable multi-repo project
 
   A WORKSPACE run (the `%EvoGit.Agent.State{}` carries a non-empty
   `:workspace` map, `:workspace_view` and `:member_worktrees`) renders ONE
   `# Workspace` section
-  (`build_workspace_section/1`) in the SAME slot as the virtual-tree /
-  linked-projects pair, and it REPLACES both: the workspace display name, its
-  VCT point, its physical path, the ordered member table (`id`, role, repo path,
-  cwd-relative path), the per-member git rule, the role authority statement and
-  the delegation clause (wording lives in
+  (`build_workspace_section/1`) in the SAME slot as the linked-projects
+  section, and it REPLACES it: the workspace display name, its VCT point, its
+  physical path, the ordered member table (`id`, role, repo path, cwd-relative
+  path), the per-member git rule, the role authority statement and the
+  delegation clause (wording lives in
   `EvoGit.Agents.PromptFragments.workspace_clause/0` and
-  `workspace_spawn_clause/0`). A workspace run never carries `:virtual_node`,
-  and `:virtual_node`/`:linked_roots`/`:foreign_repos` render exactly as
+  `workspace_spawn_clause/0`). `:linked_roots`/`:foreign_repos` render exactly as
   before for every non-workspace run.
 
   ## `foreign_repos` is a LEGACY input adapter
@@ -85,11 +73,9 @@ defmodule EvoGit.Agent.ContextBuilder do
   Builds the context tree string for a given node path and repo path.
 
   Renders through `ContextNode.build_context/3`, handing it the VCT location
-  facts the prompt already knows: `virtual:` from `:virtual_node` (a workspace
-  point runs with NO worktree) and `vct_point:` from `resolve_vct_point/1` —
-  the explicit `:vct_point`, else the point CONTAINING `:repo_path`. A
-  non-virtual task with no resolvable point is byte-identical to the 2-arity
-  form (`ContextNode`'s own contract).
+  facts the prompt already knows: `vct_point:` from the explicit `:vct_point`,
+  else the point CONTAINING `:repo_path`. A task with no resolvable point is
+  byte-identical to the 2-arity form (`ContextNode`'s own contract).
 
   A WORKSPACE run also hands over `:workspace`, `:workspace_root` (the
   workspace's physical directory, `workspace["path"]`), `:member_worktrees`
@@ -104,7 +90,6 @@ defmodule EvoGit.Agent.ContextBuilder do
     case ContextNode.build_context(
            state.node_path,
            state.repo_path,
-           virtual: Map.get(state, :virtual_node) == true,
            vct_point: resolve_vct_point(state),
            workspace: workspace,
            workspace_root: workspace_root(workspace),
@@ -116,111 +101,7 @@ defmodule EvoGit.Agent.ContextBuilder do
     end
   end
 
-  # The workspace's PHYSICAL directory (where its own CONTEXT.md lives), taken
-  # from the workspace facts. `nil` for a non-workspace run.
-  defp workspace_root(%{} = workspace), do: Map.get(workspace, "path")
-  defp workspace_root(_workspace), do: nil
-
-  # --- Virtual Context Tree (prompt teaching) ---
-
-  # The one-sentence concept EVERY task gets (`docs/vct-links.md` §7): the point
-  # is a name, the bytes live at the physical path, a linked project is a
-  # symlink inside the node's directory.
-  @vct_concept "A `vct:///` point is a LOCATION NAME in the Virtual Context Tree: " <>
-                 "a point's bytes live at its physical path, and a linked project " <>
-                 "appears as a symlink inside a node's directory."
-
-  # The read-only rule and its ONE exception — rendered for a VIRTUAL NODE only.
-  @vct_read_only "This node is READ-ONLY: reading anywhere inside it (including every linked " <>
-                   "project) is fine, but every write tool is blocked, and only " <>
-                   "`write_context` / `edit_context` may change this node's own context (`CONTEXT.md`)."
-
-  @doc """
-  Builds the `# Virtual Context Tree` markdown section of the first user prompt.
-
-  Input: the same plain map `build_context_block/1` receives, reading
-  `:vct_point` (`"vct:///…"`, explicit — for a virtual node it is
-  `vct:///workspaces/<slug>`), `:repo_path` (the physical path), `:virtual_node`
-  (boolean, default `false`), `:linked_roots` (`[%EvoGit.Core.LinkedRoot{}]`, a
-  virtual node's resolved member projects) and `:linked_missing` (member point
-  strings that resolved to nothing). Pure apart from the TOTAL
-  `EvoGit.VCT.link_for_path/1` fallback.
-
-  Degradation (`docs/vct-links.md` §7): when NO point resolves — a repo-less
-  task, a dead VCT server, an unlinked repo — the whole section is omitted
-  (`""`), never rendered with empty fields. Same empty-string convention as
-  `build_authority_section/1`, so the caller's blank-filter drops it.
-  """
-  @spec build_virtual_context_tree_section(map()) :: String.t()
-  def build_virtual_context_tree_section(%{} = state) do
-    case resolve_vct_point(state) do
-      nil ->
-        ""
-
-      point ->
-        [
-          "# Virtual Context Tree",
-          @vct_concept,
-          point_line(point, Map.get(state, :repo_path)),
-          virtual_read_only_line(Map.get(state, :virtual_node)),
-          linked_members_line(Map.get(state, :linked_roots)),
-          missing_members_line(Map.get(state, :linked_missing))
-        ]
-        |> Enum.reject(&blank?/1)
-        |> Enum.join("\n\n")
-    end
-  end
-
-  defp point_line(point, repo_path) when is_binary(repo_path) do
-    "This task runs at point `#{point}`, whose physical path is `#{repo_path}`."
-  end
-
-  defp point_line(point, _repo_path), do: "This task runs at point `#{point}`."
-
-  defp virtual_read_only_line(true), do: @vct_read_only
-  defp virtual_read_only_line(_virtual), do: ""
-
-  # The member roster: each linked project as point + physical path, in the
-  # order the execution cluster supplied. Nothing to list → no paragraph.
-  defp linked_members_line(roots) when is_list(roots) do
-    case Enum.map(roots, &member_line/1) |> Enum.reject(&is_nil/1) do
-      [] -> ""
-      lines -> "Linked projects:\n" <> Enum.join(lines, "\n")
-    end
-  end
-
-  defp linked_members_line(_roots), do: ""
-
-  defp member_line(%{root: root} = linked) when is_binary(root) do
-    case Map.get(linked, :point) do
-      point when is_binary(point) ->
-        if blank?(point), do: "- `#{root}`", else: "- `#{point}` — `#{root}`"
-
-      _no_point ->
-        "- `#{root}`"
-    end
-  end
-
-  defp member_line(_linked), do: nil
-
-  # A member that resolved to nothing is REPORTED, never silently dropped.
-  defp missing_members_line(points) when is_list(points) do
-    case Enum.filter(points, &EvoGit.Util.Strings.present?/1) do
-      [] ->
-        ""
-
-      present ->
-        "Missing linked projects (their link no longer resolves): " <> points_list(present) <> "."
-    end
-  end
-
-  defp missing_members_line(_points), do: ""
-
-  defp points_list(points) do
-    points |> Enum.map(&"`#{&1}`") |> Enum.join(", ")
-  end
-
-  # The point this prompt teaches: the EXPLICIT one when given, else the link
+  # The point this prompt names: the EXPLICIT one when given, else the link
   # CONTAINING `:repo_path` (so a subdirectory agent sees its project's point).
   # `EvoGit.VCT.link_for_path/1` is TOTAL (`%Link{} | nil`), so an unlinked or
   # unreachable VCT degrades to `nil` instead of crashing the prompt.
@@ -242,6 +123,10 @@ defmodule EvoGit.Agent.ContextBuilder do
   end
 
   defp point_for_path(_repo_path), do: nil
+  # The workspace's PHYSICAL directory (where its own CONTEXT.md lives), taken
+  # from the workspace facts. `nil` for a non-workspace run.
+  defp workspace_root(%{} = workspace), do: Map.get(workspace, "path")
+  defp workspace_root(_workspace), do: nil
 
   @doc """
   Builds the ONE `# Workspace` section of the first user prompt.
@@ -259,8 +144,8 @@ defmodule EvoGit.Agent.ContextBuilder do
 
   ONE neutral table for every EXTRA root this agent may read, whatever its
   origin: `:foreign_repos` is funnelled by `EvoGit.Core.LinkedRoot.for_task/2`
-  (its legacy input adapter) and `:linked_roots` — a virtual node's resolved
-  workspace members, supplied by the execution cluster — is appended, the two
+  (its legacy input adapter) and `:linked_roots` — a task's resolved workspace
+  members / linked projects, supplied by the execution cluster — is appended, the two
   deduped by physical root path (first wins, so a project reached through both
   inputs is granted once).
 
@@ -575,9 +460,8 @@ defmodule EvoGit.Agent.ContextBuilder do
   agent's live/finished background shell jobs, rendered by
   `EvoGit.Agent.BackgroundJobNotice.section/1`; absent/`nil`/`[]` renders
   nothing, so the block stays byte-identical for an agent with no jobs), the
-  optional VCT location facts `:virtual_node`, `:vct_point`, `:linked_roots`,
-  `:linked_missing` (see `build_virtual_context_tree_section/1` and
-  `build_linked_projects_section/1`), and the optional WORKSPACE facts
+  optional VCT location facts `:vct_point`, `:linked_roots`, `:linked_missing`
+  (see `build_linked_projects_section/1`), and the optional WORKSPACE facts
   `:workspace`, `:workspace_view`, `:member_worktrees` (see
   `build_workspace_section/1`). A `%EvoGit.Agent.State{}` satisfies this.
   Purely reads the CONTEXT.md chain from disk via `build_dynamic_context/1` —
@@ -586,11 +470,10 @@ defmodule EvoGit.Agent.ContextBuilder do
   `context_block/1`.
 
   Section order is pinned (environment band LAST, so the stable sections form a
-  cacheable prefix): `context tree`, `workspace` OR
-  `virtual context tree` + `linked projects`, delegation authority,
-  repo notes, quality guidance, background jobs, then the CLOCK line. A
-  workspace run renders the ONE `# Workspace` section in the pair's slot and
-  omits both virtual-tree sections.
+  cacheable prefix): `context tree`, `workspace` OR `linked projects`, delegation
+  authority, repo notes, quality guidance, background jobs, then the CLOCK line.
+  A workspace run renders the ONE `# Workspace` section in the linked-projects
+  slot and omits the linked-projects table.
 
   Returns `""` when the joined body is blank (matching `context_block/1`'s
   convention), so the caller's blank-filter drops it.
@@ -612,7 +495,6 @@ defmodule EvoGit.Agent.ContextBuilder do
         build_dynamic_context(%{
           node_path: Map.get(state, :node_path),
           repo_path: Map.get(state, :repo_path),
-          virtual_node: Map.get(state, :virtual_node),
           vct_point: Map.get(state, :vct_point),
           workspace: workspace,
           workspace_root: workspace_root(workspace),
@@ -622,20 +504,19 @@ defmodule EvoGit.Agent.ContextBuilder do
       end
 
     # A workspace run renders ONE `# Workspace` section in the SAME slot as the
-    # virtual-tree / linked-projects pair and REPLACES both.
+    # linked-projects table and REPLACES it.
     workspace_section = build_workspace_section(state)
 
-    {virtual_section, linked_section} =
+    linked_section =
       case workspace_section do
-        "" -> {build_virtual_context_tree_section(state), build_linked_projects_section(state)}
-        _workspace -> {"", ""}
+        "" -> build_linked_projects_section(state)
+        _workspace -> ""
       end
 
     body =
       [
         context_tree,
         workspace_section,
-        virtual_section,
         build_authority_section(%{
           parent_id: parent_id,
           repo_less: repo_less,

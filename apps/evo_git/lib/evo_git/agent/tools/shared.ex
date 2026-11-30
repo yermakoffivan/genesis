@@ -468,23 +468,14 @@ defmodule EvoGit.Agent.Tools.Shared do
         {:error, message}
 
       :not_workspace ->
-        # A VIRTUAL context-tree node is READ-ONLY and owns no repository: the
-        # context-tool pair is the only writer allowed there, and even that may
-        # never leave the node's own physical directory. Checked BEFORE the
-        # ordinary node/repo scope rules (which would otherwise accept a lexical
-        # child that is really a member symlink into a linked project).
-        case virtual_node_escape_error(expanded_path) do
-          nil -> validate_node_scope(expanded_path, node_path, repo_path, formatter)
-          message -> {:error, message}
-        end
+        validate_node_scope(expanded_path, node_path, repo_path, formatter)
     end
   end
 
   def validate_file_scope(expanded_path, node_path, _repo_path, _formatter)
       when not is_binary(node_path) do
     # If no node_path assigned, allow all (backward compatibility) — EXCEPT a
-    # workspace agent (member-root scoped) and a virtual node (confined to its
-    # own physical directory).
+    # workspace agent, which is member-root scoped.
     case WorkspaceScope.check_scope(expanded_path) do
       :workspace_allowed ->
         :ok
@@ -493,10 +484,7 @@ defmodule EvoGit.Agent.Tools.Shared do
         {:error, message}
 
       :not_workspace ->
-        case virtual_node_escape_error(expanded_path) do
-          nil -> :ok
-          message -> {:error, message}
-        end
+        :ok
     end
   end
 
@@ -528,7 +516,7 @@ defmodule EvoGit.Agent.Tools.Shared do
     end
   end
 
-  # The ordinary (non-virtual) node/repo scope math, unchanged.
+  # The ordinary node/repo scope math, unchanged.
   defp validate_node_scope(expanded_path, node_path, repo_path, formatter) do
     case read_only_foreign_repo_error(expanded_path) do
       nil ->
@@ -562,30 +550,6 @@ defmodule EvoGit.Agent.Tools.Shared do
 
       message ->
         {:error, message}
-    end
-  end
-
-  # Path-level confinement for a VIRTUAL context-tree node
-  # (`Process.get(:virtual_node) == true`): the node's ONE writable area is its
-  # own physical directory (`Process.get(:repo_path)`), so a target must stay
-  # inside it. Both the LEXICAL path (`Path.expand/1`) and the RESOLVED path are
-  # compared: a member symlink inside the node points into a linked project, and
-  # only a realpath check catches that. A target that does not exist yet is
-  # resolved through its nearest existing ancestor (the deepest prefix that
-  # exists) with the remaining components appended. Returns a message when the
-  # target escapes, `nil` otherwise (normal agents and missing markers degrade
-  # to `nil`, keeping the ordinary rules byte-identical).
-  defp virtual_node_escape_error(path) do
-    with true <- Process.get(:virtual_node) == true,
-         root when is_binary(root) <- Process.get(:repo_path),
-         path when is_binary(path) <- path,
-         false <- path_inside_real_root?(path, root) do
-      "Path '#{path}' is outside this virtual node's own directory ('#{root}'). " <>
-        "A virtual context-tree node is READ-ONLY: it owns no repository, so only CONTEXT.md " <>
-        "inside '#{root}' may be changed, and writes to linked projects must go through " <>
-        "each project's own point/task."
-    else
-      _inside_or_not_applicable -> nil
     end
   end
 

@@ -23,12 +23,11 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   alias EvoGit.AgentScheduler.SpawnFacts
   alias EvoGit.AgentScheduler.State
   alias EvoGit.AgentScheduler.Store
-  alias EvoGit.AgentScheduler.WorkspaceWorktrees
   alias EvoGit.AgentScheduler.Worktrees
+  alias EvoGit.AgentScheduler.WorkspaceDispatch
   alias EvoGit.AgentSpec
   alias EvoGit.Config.Keys
   alias EvoGit.Core.ForeignRepo
-  alias EvoGit.Core.Workspace
   alias EvoGit.AgentScheduler.Subagents
 
   # --- Agent Registry ---
@@ -362,7 +361,8 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     # session starts, so cancel/cleanup and a crash-restart rebuild find them,
     # and `worktree` names the PRIMARY member's worktree (the single-repo
     # consumers' value).
-    {meta, sched_worktree} = put_workspace_facts(meta, spec, task_local_id, worktree_path)
+    {meta, sched_worktree} =
+      WorkspaceDispatch.put_facts(meta, spec, task_local_id, worktree_path)
 
     Store.put_sched_meta(agent_id, %{meta | worktree: sched_worktree})
 
@@ -409,45 +409,6 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     end
   end
 
-  # A WORKSPACE run persists its member worktrees and view directory on the
-  # `%SchedMeta{}` row, and names the PRIMARY member's worktree in `worktree`
-  # (the value every single-repo consumer reads). Every other dispatch keeps its
-  # existing path untouched.
-  defp put_workspace_facts(meta, spec, task_local_id, worktree_path) do
-    case workspace_spec(spec) do
-      %Workspace{} = workspace ->
-        member_worktrees = WorkspaceWorktrees.paths(workspace, meta, task_local_id)
-        workspace_view = workspace_view_path(meta, task_local_id)
-        primary_worktree = primary_member_worktree(workspace, member_worktrees)
-
-        meta = %{
-          meta
-          | member_worktrees: member_worktrees,
-            workspace_view: workspace_view,
-            worktree: primary_worktree || worktree_path
-        }
-
-        {meta, primary_worktree || worktree_path}
-
-      _ordinary_spec ->
-        {meta, worktree_path}
-    end
-  end
-
-  # The PRIMARY member's worktree path (the member whose role is `"primary"`,
-  # else the first), falling back to the first tracked member worktree so the
-  # value is never `nil` while any member worktree exists.
-  defp primary_member_worktree(workspace, member_worktrees) do
-    primary_id =
-      case Workspace.primary(workspace) do
-        %{id: id} -> id
-        _none -> nil
-      end
-
-    Map.get(member_worktrees, primary_id) ||
-      member_worktrees |> Map.values() |> Enum.sort() |> List.first()
-  end
-
   @doc false
   # The dispatch context — identity, spawn facts and every git fact a session
   # starts from — is assembled by `EvoGit.AgentScheduler.SpawnFacts`.
@@ -468,17 +429,16 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   # attempt); this long-standing `Dispatch.resume_plan/5` entry point is what
   # `do_try_dispatch/4` and the dispatch contract tests use.
   #
-  # A VCT VIRTUAL NODE is never pausable/persistent and has no git history, so
-  # its plan is short-circuited to the plain first-attempt shape — a resume
-  # would otherwise verify candidate shas against a directory that is not a
-  # repository at all. A WORKSPACE run is FORCED non-persistent for the same
-  # reason (its per-member facts live in the result's `repos` map, never in the
-  # single-valued durable row), so it takes the SAME plain plan.
+  # A WORKSPACE run is FORCED non-persistent (its per-member facts live in the
+  # result's `repos` map, never in the single-valued durable row) and has no
+  # single-valued git history, so its plan is short-circuited to the plain
+  # first-attempt shape; a resume would otherwise verify candidate shas against
+  # one of the member repositories. Every other spec goes to the owner.
   def resume_plan(agent_id, %AgentSpec{} = spec, meta, repo_root, retries) do
-    cond do
-      workspace_spec(spec) -> plain_resume_plan(spec, meta)
-      virtual_node_spec?(spec) -> plain_resume_plan(spec, meta)
-      true -> EvoGit.AgentScheduler.ResumePlan.plan(agent_id, spec, meta, repo_root, retries)
+    if WorkspaceDispatch.spec(spec) do
+      plain_resume_plan(spec, meta)
+    else
+      EvoGit.AgentScheduler.ResumePlan.plan(agent_id, spec, meta, repo_root, retries)
     end
   end
 
@@ -565,23 +525,18 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     # EVERY member worktree this agent tracks, one repository at a time, and
     # records the per-member commits on the process dictionary for the
     # workspace runtime; git is NEVER run in the view directory.
-    if workspace_member_worktrees() != %{} do
-      commit_pending_members(workspace_member_worktrees())
-    else
-      commit_pending_single_worktree()
+    case WorkspaceDispatch.commit_pending_members() do
+      :ok -> :ok
+      :not_workspace -> commit_pending_single_worktree()
     end
   end
 
   # The pre-existing single-worktree behaviour, byte-identical.
   defp commit_pending_single_worktree do
-    if Process.get(:repo_less) || Process.get(:virtual_node) == true do
+    if Process.get(:repo_less) do
       # Repo-less agents have no worktree — and their repo path may point at
       # the real Genesis source root, so running git add/commit here would
       # commit the whole Genesis repo. Never touch git for repo-less agents.
-      #
-      # A VCT VIRTUAL NODE has no repository of its own either: its working
-      # directory may live INSIDE the VCT root git repo, so `git add --all`
-      # here would commit the whole VCT repository. Never touch git for it.
       :ok
     else
       if wt = Process.get(:repo_path) do
@@ -589,97 +544,6 @@ defmodule EvoGit.AgentScheduler.Dispatch do
       end
 
       :ok
-    end
-  end
-
-  # Commits every member worktree of a workspace run (BEST EFFORT per member:
-  # a failure is logged and the remaining members still commit) and records
-  # `member_id => sha` plus the primary member's worktree on the process
-  # dictionary, which is what the workspace runtime rolls up into its report.
-  defp commit_pending_members(worktrees) do
-    commits =
-      Enum.reduce(worktrees, %{}, fn {member_id, worktree_path}, acc ->
-        case commit_member(worktree_path) do
-          {:ok, sha} when is_binary(sha) and sha != "" ->
-            Map.put(acc, to_string(member_id), sha)
-
-          _skipped_or_failed ->
-            acc
-        end
-      end)
-
-    Process.put(:workspace_member_commits, commits)
-    Process.put(:workspace_primary_worktree, primary_member_worktree_path(worktrees))
-
-    :ok
-  end
-
-  # The PRIMARY member's worktree: the member whose facts carry `"role"` ==
-  # `"primary"` (else the first member), falling back to the lexicographically
-  # first tracked worktree so the value is never `nil` while one exists.
-  defp primary_member_worktree_path(worktrees) do
-    (primary_member_id() && Map.get(worktrees, primary_member_id())) ||
-      worktrees |> Map.values() |> Enum.sort() |> List.first()
-  end
-
-  defp primary_member_id do
-    case Process.get(:workspace) do
-      %{"members" => members} when is_list(members) ->
-        members = Enum.filter(members, &is_map/1)
-        primary = Enum.find(members, &(Map.get(&1, "role") == "primary")) || List.first(members)
-
-        case primary do
-          %{"id" => id} when is_binary(id) -> id
-          _none -> nil
-        end
-
-      _absent ->
-        nil
-    end
-  end
-
-  defp commit_member(worktree_path) when is_binary(worktree_path) and worktree_path != "" do
-    case do_commit_member(worktree_path) do
-      {:ok, sha} ->
-        {:ok, sha}
-
-      {:error, reason} ->
-        Logger.warning(
-          "Agent: workspace auto-commit for member worktree #{worktree_path} failed " <>
-            "(best-effort, ignoring): #{inspect(reason)}"
-        )
-
-        :error
-    end
-  end
-
-  defp commit_member(_worktree_path), do: :error
-
-  # ONE member's commit: a clean worktree answers its HEAD sha without a
-  # commit, otherwise the changes are staged and committed first.
-  defp do_commit_member(worktree_path) do
-    with {:ok, changes} <- Git.status(worktree_path) do
-      if changes == "" do
-        Git.rev_parse(worktree_path)
-      else
-        with {:ok, _} <- Git.run(["add", "--all"], worktree_path),
-             {:ok, _} <- Git.commit(worktree_path, "Agent: auto-commit fallback") do
-          Logger.info(
-            "Agent: Auto-committing pending changes in member worktree #{worktree_path}"
-          )
-
-          Git.rev_parse(worktree_path)
-        end
-      end
-    end
-  end
-
-  # The member worktrees of THIS process's workspace run, or `%{}` for every
-  # other agent.
-  defp workspace_member_worktrees do
-    case Process.get(:member_worktrees) do
-      %{} = worktrees when map_size(worktrees) > 0 -> worktrees
-      _absent_or_empty -> %{}
     end
   end
 
@@ -1065,79 +929,26 @@ defmodule EvoGit.AgentScheduler.Dispatch do
 
   defp custom_id?(spec), do: custom_agent_id(spec) != nil
 
-  # --- Virtual Node Dispatch ---
-
+  # --- Worktree Path ---
   # The worktree path a dispatch records. Ordinary agents get the task-scoped
-  # directory under the repo's `.genesis/workers/`; a VCT VIRTUAL NODE has no
-  # worktree at all and its physical directory must stay FREE of `.genesis/`
-  # artifacts, so it gets a SYNTHETIC path outside that directory (stored in
-  # sched_meta only, for cancel lookup — it is never created or materialized).
-  # A WORKSPACE run's cwd is its private VIEW directory
-  # (`EvoGit.Runtime.Workspace.View`), never anything under a member repo.
+  # directory under the repo's `.genesis/workers/`; a WORKSPACE run's cwd is its
+  # private VIEW directory (`EvoGit.Runtime.Workspace.View`), never anything
+  # under a member repo.
   defp dispatch_worktree_path(agent_repo_root, meta, task_local_id, spec) do
-    cond do
-      workspace_spec(spec) ->
-        workspace_view_path(meta, task_local_id)
-
-      virtual_node_spec?(spec) ->
-        virtual_worktree_path(meta, task_local_id)
-
-      true ->
-        Path.join([
-          agent_repo_root,
-          ".genesis/workers",
-          "worker_T#{meta.task_number}_A#{task_local_id}"
-        ])
+    if WorkspaceDispatch.spec(spec) do
+      WorkspaceDispatch.view_path(meta, task_local_id)
+    else
+      Path.join([
+        agent_repo_root,
+        ".genesis/workers",
+        "worker_T#{meta.task_number}_A#{task_local_id}"
+      ])
     end
   end
 
-  # The ONE view-directory path of a workspace run:
-  # `<data_dir>/workspace_views/<task_id>/<task_local_id>`.
-  defp workspace_view_path(meta, task_local_id),
-    do: EvoGit.Runtime.Workspace.View.path(meta.task_id, task_local_id)
-
-  # `<vct_root>/.genesis/virtual/worker_T<n>_A<id>`, falling back to a system
-  # tmpdir-based path when the VCT root cannot be resolved. Deliberately NOT
-  # under `.genesis/workers/`: `Worktrees.repo_root_from_worktree/1` leaves such
-  # a path unchanged, so any cleanup that derives a repo root from it can never
-  # point git at the VCT root repository. `EvoGit.VCT.root_dir/0` is TOTAL (a
-  # process-free fallback answers the configured data dir), so an unavailable
-  # VCT instance can never crash dispatch.
-  defp virtual_worktree_path(meta, task_local_id) do
-    Path.join([
-      virtual_worktree_base(),
-      ".genesis/virtual",
-      "worker_T#{meta.task_number}_A#{task_local_id}"
-    ])
-  end
-
-  defp virtual_worktree_base do
-    case EvoGit.VCT.root_dir() do
-      root when is_binary(root) and root != "" -> root
-      _unavailable -> System.tmp_dir!()
-    end
-  end
-
-  # The two flag channels dispatch honours: the struct field set by
-  # `AgentSpec.new/5` and the `:virtual_node` spec opt (atom OR string key — a
-  # decoded persisted row is string-keyed). A child spec built with
-  # `opts[:virtual_node] == true` is therefore virtual too.
-  defp virtual_node_spec?(%AgentSpec{} = spec) do
-    spec.virtual_node == true or option_true?(spec.opts, :virtual_node)
-  end
-
-  defp virtual_node_spec?(%{opts: opts}), do: option_true?(opts, :virtual_node)
-  defp virtual_node_spec?(_spec), do: false
-
-  defp option_true?(opts, key) when is_list(opts) do
-    Keyword.get(opts, key) == true or :proplists.get_value(to_string(key), opts, nil) == true
-  end
-
-  defp option_true?(_opts, _key), do: false
-
-  # A VCT virtual node (or a workspace run) has no single-valued git history to
-  # resume: its plan is the plain first-attempt shape (no durable restore, no
-  # base resolution, therefore ZERO git calls).
+  # A WORKSPACE run has no single-valued git history to resume: its plan is the
+  # plain first-attempt shape (no durable restore, no base resolution, therefore
+  # ZERO git calls).
   defp plain_resume_plan(spec, meta) do
     %{
       spec: spec,
@@ -1166,15 +977,8 @@ defmodule EvoGit.AgentScheduler.Dispatch do
       # sits FIRST (before the `repo_id` branching) because a member-scoped child
       # keeps its parent's `repo_id` (`"primary"`) and must never fall into the
       # foreign-repo lookup.
-      workspace = workspace_spec(spec) ->
-        workspace_repo_root(workspace, spec)
-
-      virtual_node_spec?(spec) ->
-        # A VCT virtual node's repo root IS its physical directory
-        # (`context_node.repo`): a real directory that is not a repository of
-        # its own. `phylo_node` is `nil`, so the regular branch below would
-        # crash, and there is no worktree suffix to strip.
-        virtual_repo_root(spec)
+      workspace = WorkspaceDispatch.spec(spec) ->
+        WorkspaceDispatch.repo_root(workspace, spec)
 
       Keyword.get(spec.opts, :repo_less) ->
         # Repo-less agents (e.g. self-reflective/chatbot agents) run WITHOUT a
@@ -1194,37 +998,6 @@ defmodule EvoGit.AgentScheduler.Dispatch do
         resolve_agent_repo_root_regular(spec, state)
     end
   end
-
-  # A virtual node's physical directory, verbatim: no worktree-suffix strip, no
-  # phylo node required.
-  defp virtual_repo_root(%AgentSpec{context_node: context_node}) do
-    case context_node do
-      %{repo: repo} when is_binary(repo) and repo != "" -> repo
-      _other -> nil
-    end
-  end
-
-  # The `%EvoGit.Core.Workspace{}` facts of a WORKSPACE run, or `nil` for every
-  # other spec. Both channels are honoured — the struct field `AgentSpec.new/5`
-  # promotes from the `:workspace` opt, and a hand-built spec's own opt — and the
-  # value is normalized through `Workspace.from_opts/1`, which is TOTAL.
-  defp workspace_spec(%AgentSpec{} = spec) do
-    Workspace.from_opts(spec.workspace) || Workspace.from_opts(Keyword.get(spec.opts, :workspace))
-  end
-
-  defp workspace_spec(_spec), do: nil
-
-  # A workspace run's physical directory: the workspace's own materialized
-  # directory when it resolved one, else the spec's context-node repo.
-  defp workspace_repo_root(%Workspace{path: path}, _spec)
-       when is_binary(path) and path != "",
-       do: path
-
-  defp workspace_repo_root(_workspace, %AgentSpec{context_node: %{repo: repo}})
-       when is_binary(repo) and repo != "",
-       do: repo
-
-  defp workspace_repo_root(_workspace, _spec), do: nil
 
   # Regular repo-root resolution (primary worktree-suffix strip / foreign repo
   # lookup), unchanged.

@@ -92,7 +92,7 @@ defmodule EvoGit.Sandbox.Bwrap do
      because the pid namespace is unshared).
   3. `--bind-try` for each of `spec.tmp_paths` (`/tmp`, `/var/tmp`) — writable.
   4. `--bind-try` for the writable paths: `spec.write_roots` (the worktree cwd
-     by default, `[]` for a read-only working directory such as a VCT virtual
+     by default, `[]` for a read-only working directory such as a read-only
      node — then the cwd keeps only the read-only root above), the resolved
      `spec.cache_write_paths` (`[sandbox] write_paths`, see "Configurable Writable
      Paths" in `sandbox/CONTEXT.md`), `spec.nix_paths` (`/nix/store` + `/nix/var`
@@ -219,8 +219,8 @@ defmodule EvoGit.Sandbox.Bwrap do
   Runs command via bwrap, narrowing the sandbox policy with spec inputs.
 
   OPTIONAL capability (like `run_with_partial/7`), used by
-  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a VCT virtual
-  node): `opts` carries `:write_roots`, `:read_only_cwd`, `:git_metadata_dir`
+  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a read-only
+  working directory): `opts` carries `:write_roots`, `:read_only_cwd`, `:git_metadata_dir`
   (plus the caller-resolved `:tmpdir` / `:task_tmpdir`) and is forwarded to
   `args/5`, whose `Spec` then renders them. Absent keys keep the historical argv
   byte-for-byte; the disabled (non-sandbox) path ignores them exactly as `run/4`
@@ -396,7 +396,7 @@ defmodule EvoGit.Sandbox.Bwrap do
       Enum.flat_map(spec.tmp_paths, fn path -> ["--bind-try", path, path] end)
 
     # Writable binds: the spec's structural write roots (the worktree cwd by
-    # default, `[]` for a read-only working directory such as a VCT virtual
+    # default, `[]` for a read-only working directory such as a read-only
     # node, or a caller-supplied list), the resolved `[sandbox] write_paths`
     # cache dirs, nix store/var (when enabled) and every git metadata dir
     # (resolved through linked-worktree `gitdir:` pointers by the spec, so
@@ -505,7 +505,7 @@ defmodule EvoGit.Sandbox.Bwrap do
   enabled path attaches a `:posix` handle carrying bwrap's own pid, the disabled
   path a pid-less one (the child is a `System.cmd` inside an internal Task). It
   also carries the spec inputs `:write_roots`, `:read_only_cwd` and
-  `:git_metadata_dir`, forwarded verbatim to `args/5` (a VCT virtual node's
+  `:git_metadata_dir`, forwarded verbatim to `args/5` (a read-only working directory's
   read-only narrowing rides here); absent keys keep the historical argv
   byte-for-byte.
 

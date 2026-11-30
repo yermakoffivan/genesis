@@ -37,7 +37,7 @@ defmodule EvoGit.Sandbox.Spec do
       and an explicit `[]` means "no writable root at all".
     * `:read_only_cwd` — boolean, default `false`. `true` with no `:write_roots`
       makes `write_roots` `[]`, so the cwd is readable but never writable (a
-      VCT virtual node: reads anywhere, writes nowhere inside the node). It
+      READ-ONLY working directory: reads anywhere, writes nowhere inside it). It
       narrows NOTHING else — the temp dirs, the package-manager cache dirs and
       the managed per-task tmpdir stay writable, because a build cache outside
       the node is not a write through the node.
@@ -47,7 +47,7 @@ defmodule EvoGit.Sandbox.Spec do
       `:git_metadata_dirs`, so a multi-repo agent (a view directory with one
       worktree per member repo) can make EVERY member worktree's git metadata
       writable. An explicit `nil`/`[]` grants NO git metadata path, which a
-      virtual node needs: neither the node's own `.git` nor a linked member's
+      read-only policy needs: neither the directory's own `.git` nor a linked member's
       may be writable through the node. `:git_metadata_dir` (the struct field)
       stays a derived read of the FIRST dir (or `nil`).
 
@@ -107,7 +107,7 @@ defmodule EvoGit.Sandbox.Spec do
     * `write_roots` — recursive write allowances that are structural rather
       than configurable: `[cwd]` by default, a caller-supplied list
       (`:write_roots`) or `[]` for a read-only working directory
-      (`:read_only_cwd`) such as a VCT virtual node.
+      (`:read_only_cwd`) such as a read-only working directory.
     * `read_only_subpaths` — paths granted READ-ONLY access although an
       enclosing deny root would hide them (macOS: the two SSH host-verification
       files under the otherwise denied `~/.ssh`).

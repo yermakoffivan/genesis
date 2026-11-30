@@ -16,9 +16,6 @@ defmodule EvoGit.VCT.ExecutableLocation do
     binds (`workspace?: false`);
   - any failure (no row, an unparseable point, a dead VCT server, ...) answers
     exactly `{:error, :vct_link_unresolvable}`;
-  - the success map ALSO carries `virtual_node?:`, the same boolean, purely so
-    the one not-yet-migrated reader (`EvoGit.TaskControl`'s point readiness,
-    which matches on the old key) keeps working; `workspace?:` is the contract;
   - TOTAL, never raises: a term that is not a `"vct:…"` binary and not an
     `%EvoGit.VCT.Path{}` is `{:error, :vct_link_unresolvable}`.
   """
@@ -47,17 +44,7 @@ defmodule EvoGit.VCT.ExecutableLocation do
   defp resolve(point) do
     with {:ok, link} <- EvoGit.VCT.resolve(point),
          {:ok, os_path, workspace?} <- executable_path(link.point) do
-      # `virtual_node?:` stays as a COMPATIBILITY alias of `workspace?:` until
-      # the remaining reader (`EvoGit.TaskControl`'s point readiness) moves to
-      # the workspace wording; it is the same boolean, so no caller's behaviour
-      # changes. Remove it once that reader is migrated.
-      {:ok,
-       %{
-         point: link.point,
-         path: os_path,
-         workspace?: workspace?,
-         virtual_node?: workspace?
-       }}
+      {:ok, %{point: link.point, path: os_path, workspace?: workspace?}}
     else
       _unresolvable -> {:error, :vct_link_unresolvable}
     end

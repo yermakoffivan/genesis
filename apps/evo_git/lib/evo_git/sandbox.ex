@@ -23,24 +23,6 @@ defmodule EvoGit.Sandbox do
   configuration DEMANDS isolation (`[sandbox] mode = "enabled"`, or an explicit
   `[sandbox] backend`) while no backend is usable.
 
-  ## Read-only working directory (VCT virtual node)
-
-  A process marked with `Process.get(:virtual_node) == true` runs in a VCT
-  workspace node — a real directory whose entries are symlinks to linked member
-  projects — so every command it sandboxes through `run/4` /
-  `run_with_partial/5,6,7` is narrowed to a READ-ONLY policy: the spec inputs
-  `read_only_cwd: true` (⇒ `write_roots: []`, so neither the node nor a linked
-  member project is writable THROUGH it) and `git_metadata_dir: nil` (no git
-  metadata write grant) are threaded to the backend, which renders them itself.
-  They reach the backend through the OPTIONAL `run/5` (a backend that does not
-  implement it is called through `run/4`, exactly like the optional
-  `run_with_partial/7`) and are injected into the `opts` keyword of
-  `run_with_partial/7`, where they override any caller-supplied value. On
-  `EvoGit.Sandbox.None` — which cannot enforce any of it — the dispatch calls
-  `EvoGit.Sandbox.None.warn_read_only_cwd/0` (one explanatory line per BEAM).
-  An ordinary (non-virtual) process sees NO change: no extra option key, no
-  changed argument list, no extra log line.
-
   ## Writable member worktrees (VCT workspace run)
 
   A process that carries `Process.get(:workspace_members)` — the
@@ -298,14 +280,10 @@ defmodule EvoGit.Sandbox do
 
   `{output :: String.t(), exit_code :: non_neg_integer()}`
 
-  A VCT VIRTUAL NODE process (`Process.get(:virtual_node) == true`) is narrowed
-  to a read-only policy (see the moduledoc): the backend is called through its
-  OPTIONAL `run/5` with the spec inputs `read_only_cwd: true` and
-  `git_metadata_dir: nil`; a backend without it is still called through `run/4`
-  and the `EvoGit.Sandbox.None` warning is emitted by this layer. A VCT WORKSPACE
-  run (`Process.get(:workspace_members)` non-empty) gets the positive grant
-  `write_roots: [member worktree …]` + `git_metadata_dir: [member git dir …]`
-  through the same OPTIONAL `run/5`; an ordinary process keeps the 4-arity call.
+  A VCT WORKSPACE run (`Process.get(:workspace_members)` non-empty) gets the
+  positive grant `write_roots: [member worktree …]` + `git_metadata_dir: [member
+  git dir …]` through the OPTIONAL `run/5`; an ordinary process keeps the
+  4-arity call.
   """
   @spec run(String.t(), String.t(), [String.t()], String.t() | nil) ::
           {String.t(), non_neg_integer()}
@@ -350,10 +328,7 @@ defmodule EvoGit.Sandbox do
     called with the 6-arity form.
     The SPEC inputs `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
     (see `EvoGit.Sandbox.Spec`) are forwarded to the backend as well, so a
-    caller can narrow the policy itself. A VCT VIRTUAL NODE process
-    (`Process.get(:virtual_node) == true`) gets them forced to
-    `read_only_cwd: true` + `git_metadata_dir: nil` with any caller-supplied
-    `:write_roots` dropped; a VCT WORKSPACE run
+    caller can narrow the policy itself. A VCT WORKSPACE run
     (`Process.get(:workspace_members)` non-empty) gets its caller-supplied
     `:write_roots`/`:git_metadata_dir` REPLACED by the member worktree roots and
     their git metadata dirs (see the moduledoc); an ordinary process's `opts`
@@ -547,29 +522,6 @@ defmodule EvoGit.Sandbox do
     end
   end
 
-  # --- VCT virtual node (read-only working directory) -------------------------
-
-  # The structural spec narrowing for a VCT VIRTUAL NODE: the calling process
-  # marks itself with `Process.get(:virtual_node) == true` (a task running in a
-  # workspace node — a real directory whose entries are SYMLINKS to the linked
-  # member projects), so every command it sandboxes is read-only FOR THE NODE.
-  #
-  #   * `read_only_cwd: true` makes the spec's `write_roots` `[]`, which covers
-  #     the node itself AND every linked member (each member is a symlink INSIDE
-  #     the node dir, so an empty root list leaves them all read-only). Every
-  #     non-structural grant (tmp dirs, cache dirs, per-task tmpdir, nix) stays
-  #     — a build cache outside the node is not a write through the node.
-  #   * `git_metadata_dir: nil` removes the git metadata write grant, so neither
-  #     the node's own `.git` nor a linked member's is writable through it.
-  #
-  # `[]` for an ordinary process, which keeps every dispatch path byte-identical
-  # (no extra option key, no changed argument list).
-  @read_only_virtual_node_opts [read_only_cwd: true, git_metadata_dir: nil]
-
-  defp virtual_node_spec_opts do
-    if Process.get(:virtual_node) == true, do: @read_only_virtual_node_opts, else: []
-  end
-
   # --- VCT workspace run (writable member worktrees) --------------------------
   #
   # The structural spec GRANT for a VCT WORKSPACE run: the calling process
@@ -639,21 +591,13 @@ defmodule EvoGit.Sandbox do
     end
   end
 
-  # The process-scoped spec inputs and HOW they are applied to a caller's opts:
-  # `:none` (an ordinary process — every dispatch stays byte-identical),
-  # `{:narrow, opts}` (a VCT VIRTUAL NODE — read-only wins) or `{:grant, opts}`
-  # (a VCT WORKSPACE run — writable member worktrees). A virtual node is strictly
-  # narrower, so it wins if both markers were ever set.
+  # The process-scoped spec inputs: `:none` (an ordinary process — every dispatch
+  # stays byte-identical) or `{:grant, opts}` (a VCT WORKSPACE run — writable
+  # member worktrees).
   defp process_spec_opts do
-    case virtual_node_spec_opts() do
-      [] ->
-        case workspace_spec_opts() do
-          [] -> :none
-          grant -> {:grant, grant}
-        end
-
-      narrow ->
-        {:narrow, narrow}
+    case workspace_spec_opts() do
+      [] -> :none
+      grant -> {:grant, grant}
     end
   end
 
@@ -675,27 +619,13 @@ defmodule EvoGit.Sandbox do
     end
   end
 
-  # Injects the virtual-node spec inputs into a caller's `opts` keyword list.
-  # The read-only requirement WINS over the caller: `:write_roots` is REMOVED
-  # (an explicit list would otherwise override `:read_only_cwd` per the spec),
-  # and both keys are put with `Keyword.put/3` so a caller-supplied
-  # `read_only_cwd: false` / `git_metadata_dir: <path>` never widens it. Every
-  # other key (observability such as `:execution_id`) is preserved untouched.
-  defp narrow_spec_opts(opts, spec_opts) do
-    Enum.reduce(spec_opts, Keyword.delete(opts, :write_roots), fn {key, value}, acc ->
-      Keyword.put(acc, key, value)
-    end)
-  end
-
-  # Applies the process-scoped spec inputs to a caller's `opts`: the read-only
-  # NARROWING of a virtual node (`narrow_spec_opts/2`), or the positive GRANT of a
-  # workspace run, where the member worktree roots REPLACE a caller-supplied
-  # `:write_roots` (and the member git metadata dirs replace `:git_metadata_dir`).
-  # `read_only_cwd` is NOT forced for a grant — the explicit root list already
-  # leaves the workspace view dir read-only, and every other key (observability
-  # such as `:execution_id`) is preserved untouched.
-  defp merge_spec_opts(opts, :narrow, spec_opts), do: narrow_spec_opts(opts, spec_opts)
-
+  # Applies the process-scoped spec inputs to a caller's `opts`: the positive
+  # GRANT of a workspace run, where the member worktree roots REPLACE a
+  # caller-supplied `:write_roots` (and the member git metadata dirs replace
+  # `:git_metadata_dir`). `read_only_cwd` is NOT forced for a grant — the
+  # explicit root list already leaves the workspace view dir read-only, and
+  # every other key (observability such as `:execution_id`) is preserved
+  # untouched.
   defp merge_spec_opts(opts, :grant, spec_opts) do
     Enum.reduce(spec_opts, opts, fn {key, value}, acc -> Keyword.put(acc, key, value) end)
   end

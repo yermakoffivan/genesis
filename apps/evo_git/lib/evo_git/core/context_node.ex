@@ -315,14 +315,8 @@ defmodule EvoGit.Core.ContextNode do
 
   ## Options
 
-    * `:virtual` — `true` when the agent runs in a VCT **virtual node** (a
-      workspace point) rather than a worktree. The rendered location block then
-      says so, names the node's VCT point and its PHYSICAL path (the
-      `repo_path` argument), and never claims a worktree or an isolated
-      worktree per subagent. Default `false`.
-    * `:vct_point` — the `"vct:///…"` point naming `repo_path`, or `nil`. For a
-      project task it only ADDS one location line; the worktree line stays.
-      Default `nil`.
+    * `:vct_point` — the `"vct:///…"` point naming `repo_path`, or `nil`. It
+      only ADDS one location line; the worktree line stays. Default `nil`.
     * `:workspace` — the workspace facts as a plain STRING-KEYED map
       (`%{"point", "slug", "name", "description", "path",
       "members" => [%{"id", "role", "name", "path", "point"}]}`), scope-limited
@@ -339,15 +333,14 @@ defmodule EvoGit.Core.ContextNode do
     * `:view_dir` — the agent's workspace view directory (also `repo_path`),
       named in the location block. Default `nil`.
 
-  Byte identity is a hard requirement: with `virtual: false`, no
-  `:vct_point` and no `:workspace` the output (and therefore message #1 of
-  every existing prompt) is byte-identical to the 2-arity form. The point is
-  taken from the opts ONLY — this module never asks the VCT server for it.
+  Byte identity is a hard requirement: with no `:vct_point` and no `:workspace`
+  the output (and therefore message #1 of every existing prompt) is
+  byte-identical to the 2-arity form. The point is taken from the opts ONLY —
+  this module never asks the VCT server for it.
   """
   @spec build_context(String.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, :invalid_path}
   def build_context(relative_path, repo_path, opts) when is_list(opts) do
-    virtual = Keyword.get(opts, :virtual, false) == true
     vct_point = normalize_vct_point(Keyword.get(opts, :vct_point))
 
     case Keyword.get(opts, :workspace) do
@@ -355,11 +348,11 @@ defmodule EvoGit.Core.ContextNode do
         build_workspace_context(relative_path, repo_path, opts, workspace, vct_point)
 
       _non_workspace ->
-        build_repo_context(relative_path, repo_path, virtual, vct_point)
+        build_repo_context(relative_path, repo_path, vct_point)
     end
   end
 
-  defp build_repo_context(relative_path, repo_path, virtual, vct_point) do
+  defp build_repo_context(relative_path, repo_path, vct_point) do
     case hierarchy_nodes(relative_path, repo_path) do
       {:ok, nodes} ->
         context_max = context_max_bytes()
@@ -378,7 +371,7 @@ defmodule EvoGit.Core.ContextNode do
 
         stages = global_stage(context_max) ++ in_repo_stages
 
-        location_info = location_info(relative_path, repo_path, virtual, vct_point)
+        location_info = location_info(relative_path, repo_path, vct_point)
 
         {:ok, render_context_tree(stages, location_info)}
 
@@ -566,62 +559,43 @@ defmodule EvoGit.Core.ContextNode do
 
   # The location block: the ONE place the absolute path of the run appears.
   #
-  # `virtual: false` with no `:vct_point` renders the ORIGINAL four lines
-  # byte-for-byte (every existing prompt stays stable). A project task WITH a
-  # point gains exactly one line after its worktree line. A VIRTUAL node
-  # replaces the worktree claim with the VCT location: the node's point and its
-  # physical path, with the subagent line saying they SHARE that node (there is
-  # no per-agent worktree to create).
-  defp location_info(relative_path, repo_path, virtual, vct_point) do
+  # No `:vct_point` renders the ORIGINAL four lines byte-for-byte (every
+  # existing prompt stays stable). A project task WITH a
+  # point gains exactly one line after its worktree line.
+  defp location_info(relative_path, repo_path, vct_point) do
     [
-      repository_line(repo_path, virtual),
-      vct_line(repo_path, virtual, vct_point),
+      repository_line(repo_path),
+      vct_line(vct_point),
       assigned_node_line(relative_path),
-      fixed_location_line(virtual),
-      subagent_line(virtual)
+      fixed_location_line(),
+      subagent_line()
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n")
   end
 
-  defp repository_line(repo_path, false) do
+  defp repository_line(repo_path) do
     "Current Repository (worktree): '#{repo_path}'. The current working directory (cwd) is also set to the repository path."
-  end
-
-  defp repository_line(repo_path, true) do
-    "Current Repository (VCT virtual node): this task runs on a VCT virtual node — a read-only grouping of linked projects with NO worktree, branch or merge. The current working directory (cwd) is set to this node's physical path '#{repo_path}'."
   end
 
   # Only a point is a location fact; without one the block stays silent (the
   # "no empty block" rule) so an unlinked project task is byte-identical.
-  defp vct_line(_repo_path, _virtual, nil), do: nil
+  defp vct_line(nil), do: nil
 
-  defp vct_line(_repo_path, false, vct_point) do
+  defp vct_line(vct_point) do
     "VCT point: '#{vct_point}'. This task runs in that point's project repository, not inside the VCT tree."
-  end
-
-  defp vct_line(repo_path, true, vct_point) do
-    "VCT point: '#{vct_point}'. The bytes live at the physical path '#{repo_path}', which is where the linked projects appear (each one is a symlink)."
   end
 
   defp assigned_node_line(relative_path) do
     "Current Assigned Node: '#{relative_path}'. You should be focusing on the context and files under this node."
   end
 
-  defp fixed_location_line(false) do
+  defp fixed_location_line do
     "IMPORTANT: The worktree path is fixed for this agent's lifetime and the cwd is set to it. Always use relative paths when referring to files in this repository."
   end
 
-  defp fixed_location_line(true) do
-    "IMPORTANT: The physical path is fixed for this agent's lifetime and the cwd is set to it. Always use relative paths when referring to files in this node."
-  end
-
-  defp subagent_line(false) do
+  defp subagent_line do
     "IMPORTANT: Subagents you spawn each get their OWN isolated worktree with cwd automatically set correctly. Never include worktree paths or `cd` commands in subagent objectives — just tell them what to do (e.g., \"run `mix test`\")."
-  end
-
-  defp subagent_line(true) do
-    "IMPORTANT: Subagents you spawn share this SAME virtual node — its physical path is their cwd too, and nothing is checked out for them. Never include worktree paths or `cd` commands in subagent objectives — just tell them what to do (e.g., \"read './CONTEXT.md'\")."
   end
 
   # The workspace location block: the workspace is NOT a git repository, so it

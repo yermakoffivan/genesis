@@ -32,12 +32,6 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     expressible: no `%PhyloGraphNode{}`, no worktree, `repo_less: true` in the
     spec opts.
   - `:node_path` — in-repo relative path inside the context tree (default `"./"`)
-  - `:virtual_node` — `true` builds a VCT VIRTUAL-NODE spec: `:path` is the
-    node's real physical directory (a workspace directory that is NOT its own
-    git repository), the context tree is loaded from it, `phylo_node` is `nil`
-    and no git validation happens (the directory need not be a git repo).
-    `:vct_point` is forwarded as the canonical VCT point string. Both keys are
-    read in atom AND string form (a decoded persisted row is string-keyed).
   - `:task_id`, `:model_id`, `:model_spec`, `:archive`, `:attachments`,
     `:quality_level`, `:persistent_state`, `:foreign_repos`, `:repo_notes`,
     `:notify`, `:session_mode` — forwarded into the spec opts verbatim (model
@@ -73,10 +67,6 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     VCT server) is refused ONCE here as `{:error,
     {:invalid_session_opts, {:vct_link_unresolvable, point}}}` — the ONE shape,
     where `point` is the supplied `:path` binary.
-
-  An explicit `virtual_node: true` STATES the shape and is never re-resolved:
-  its `:path` is used verbatim as the physical directory (the caller may have
-  resolved the point already). Resolution happens only when the flag is absent.
 
   Every rejected input answers `{:error, {:invalid_session_opts, detail}}` (or
   `{:error, {:interactive_root_only, message}}` / `{:error,
@@ -120,8 +110,8 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
          {:ok, mode} <- fetch_session_mode(opts),
          {:ok, location} <- resolve_location(opts) do
       # `build_spec/6` PROPAGATES: every arm answers `{:ok, %AgentSpec{}}` or
-      # `{:error, reason}`, so a failing repo/virtual-node/repo-less build is an
-      # error here instead of being nested inside a success tuple.
+      # `{:error, reason}`, so a failing repo/repo-less build is an error here
+      # instead of being nested inside a success tuple.
       build_spec(agent_module, objective, node_path, mode, opts, location)
     end
   end
@@ -212,25 +202,19 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   # --- spec assembly ---
 
   # The ONE point resolution, run at BUILD time so a session never re-resolves
-  # per message. An explicit `virtual_node: true` states the shape and is never
-  # re-resolved; otherwise a `vct:` `:path` is resolved through the VCT.
+  # per message: a `vct:` `:path` is resolved through the VCT, anything else is
+  # a plain directory path.
   defp resolve_location(opts) do
-    cond do
-      virtual_node?(opts) ->
-        {:ok, {:explicit_virtual, repo_path(opts)}}
-
-      true ->
-        case Keyword.get(opts, :path) do
-          path when is_binary(path) ->
-            cond do
-              path == "" -> {:ok, {:plain, nil}}
-              String.starts_with?(path, "vct:") -> resolve_point(path)
-              true -> {:ok, {:plain, path}}
-            end
-
-          _blank ->
-            {:ok, {:plain, nil}}
+    case Keyword.get(opts, :path) do
+      path when is_binary(path) ->
+        cond do
+          path == "" -> {:ok, {:plain, nil}}
+          String.starts_with?(path, "vct:") -> resolve_point(path)
+          true -> {:ok, {:plain, path}}
         end
+
+      _blank ->
+        {:ok, {:plain, nil}}
     end
   end
 
@@ -255,22 +239,6 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   # spec), so an unwrapped error can never surface as a success.
   defp build_spec(agent_module, objective, node_path, mode, opts, location) do
     case location do
-      # An explicit flag: `:path` is already the physical directory.
-      {:explicit_virtual, path} ->
-        build_virtual_node_spec(agent_module, objective, node_path, mode, opts, path)
-
-      # A workspace point: the resolved OS path is the physical directory and
-      # the CANONICAL point rides the spec opts.
-      {:virtual, os_path, canonical} ->
-        build_virtual_node_spec(
-          agent_module,
-          objective,
-          node_path,
-          mode,
-          put_canonical_point(opts, canonical),
-          os_path
-        )
-
       # A project/reserved point: an ordinary repo session in its OS target,
       # carrying the canonical point. `:repo_less` keeps today's precedence.
       {:repo, os_path, canonical} ->
@@ -300,6 +268,12 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     end
   end
 
+  # Atom AND string key (a decoded persisted row is string-keyed); `List` works
+  # with any key term where `Keyword` insists on atoms.
+  defp delete_option(opts, key) do
+    opts |> List.keydelete(key, 0) |> List.keydelete(to_string(key), 0)
+  end
+
   # The canonical point replaces whatever spelling the caller supplied (a
   # resolved point is authoritative and always the link row's spelling).
   defp put_canonical_point(opts, canonical) do
@@ -307,54 +281,6 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     |> delete_option(:vct_point)
     |> Keyword.put(:vct_point, canonical)
   end
-
-  # The VCT VIRTUAL-NODE shape (see the moduledoc): the context tree loads from
-  # the node's physical directory, there is NO `%PhyloGraphNode{}` and no git
-  # validation whatsoever, and the flag/point are forwarded so every scheduler
-  # worktree/git seam can no-op. A virtual node owns no worktree or branch, so
-  # no run is restorable: `persistent_state` is forced `false` (a caller
-  # `true` cannot make it durable).
-  defp build_virtual_node_spec(agent_module, objective, node_path, mode, opts, path) do
-    context_node = ContextNode.load(node_path, path || "[system]")
-
-    spec_opts =
-      opts
-      |> spec_opts(mode)
-      |> delete_option(:virtual_node)
-      |> delete_option(:vct_point)
-      |> Keyword.put(:virtual_node, true)
-      |> put_vct_point(fetch_option(opts, :vct_point))
-      |> force_non_persistent()
-
-    {:ok, AgentSpec.new(context_node, nil, agent_module, objective, spec_opts)}
-  end
-
-  defp force_non_persistent(spec_opts) do
-    spec_opts
-    |> delete_option(:persistent_state)
-    |> Keyword.put(:persistent_state, false)
-  end
-
-  # --- virtual-node option reading (atom AND string keys: a decoded persisted
-  # row is string-keyed) ---
-
-  defp virtual_node?(opts) when is_list(opts), do: fetch_option(opts, :virtual_node) == true
-
-  defp fetch_option(opts, key) do
-    case Keyword.fetch(opts, key) do
-      {:ok, value} -> value
-      :error -> :proplists.get_value(to_string(key), opts, nil)
-    end
-  end
-
-  # Atom AND string key (a decoded persisted row is string-keyed); `List` works
-  # with any key term where `Keyword` insists on atoms.
-  defp delete_option(opts, key) do
-    opts |> List.keydelete(key, 0) |> List.keydelete(to_string(key), 0)
-  end
-
-  defp put_vct_point(spec_opts, nil), do: spec_opts
-  defp put_vct_point(spec_opts, point), do: Keyword.put(spec_opts, :vct_point, point)
 
   # The blank/absent `:path` keeps the `"[system]"` repo placeholder; with a
   # path the context tree loads from that directory (repo-less, still backed by
@@ -369,13 +295,6 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       |> Keyword.put(:repo_less, true)
 
     {:ok, AgentSpec.new(context_node, nil, agent_module, objective, spec_opts)}
-  end
-
-  defp repo_path(opts) do
-    case Keyword.get(opts, :path) do
-      path when is_binary(path) and path != "" -> path
-      _blank -> nil
-    end
   end
 
   defp build_repo_spec(agent_module, objective, node_path, mode, opts, path) do

@@ -155,10 +155,8 @@ defmodule EvoGit.Agent.Tools do
   (`mix test`) in their own repo via ShellTool. Their WRITE usage inside
   READ-ONLY foreign repos is now blocked by the dispatch-level foreign-repo
   role gate (`maybe_block_read_only_foreign_repo/5`), which treats
-  `run_git` as a write tool alongside the file/shell/skill writers. A virtual
-  context-tree node is likewise READ-ONLY (`maybe_block_virtual_node/5`) with
-  only the context-tool pair exempted. A WORKSPACE agent — one run over the
-  member repositories of a VCT workspace point — is the opposite case: it owns
+  `run_git` as a write tool alongside the file/shell/skill writers. A WORKSPACE
+  agent — one run over the member repositories of a VCT workspace point — owns
   one real worktree per member, so `maybe_allow_workspace/5` lets every write
   tool through and `Shared.validate_file_scope/4` confines each write to the
   member worktrees mapped to that agent.
@@ -254,9 +252,9 @@ defmodule EvoGit.Agent.Tools do
     `"Error: …"` string.
 
   The write guards (`maybe_block_repo_less/5`, the workspace ALLOWANCE
-  `maybe_allow_workspace/5`, `maybe_block_virtual_node/5`,
-  `maybe_block_read_only_foreign_repo/5`) and every other guard path return a
-  plain `String.t()` `"Error: …"` message, never a `%ToolOutput{}`.
+  `maybe_allow_workspace/5`, `maybe_block_read_only_foreign_repo/5`) and every
+  other guard path return a plain `String.t()` `"Error: …"` message, never a
+  `%ToolOutput{}`.
   """
   @spec execute(
           String.t(),
@@ -377,10 +375,10 @@ defmodule EvoGit.Agent.Tools do
   #
   # LOAD-BEARING ORDERING: normalisation MUST happen at the TOP of `execute/5`,
   # BEFORE the write guards (`maybe_block_repo_less/5`,
-  # `maybe_block_virtual_node/5`, `maybe_block_read_only_foreign_repo/5`).
+  # `maybe_allow_workspace/5`, `maybe_block_read_only_foreign_repo/5`).
   # `run_bash`/`run_powershell` are write tools, so normalising AFTER the guards
-  # would let a repo-less (or virtual-node/read-only-foreign-repo) agent bypass
-  # the write block by calling `Bash`/`sh`.
+  # would let a repo-less (or read-only-foreign-repo) agent bypass the write
+  # block by calling `Bash`/`sh`.
   # Every write classification (`write_tool?/1`, `serial_tool?/1`,
   # `default_timeout_ms/1`) normalises too, because the dispatcher hands them
   # the RAW model-facing name.
@@ -620,7 +618,7 @@ defmodule EvoGit.Agent.Tools do
   # The reserved evaluator instead enforces its own owner/lifecycle boundary.
   # The repo-less guard runs FIRST
   # (ordered before the workspace gate), then the workspace gate, then the
-  # virtual-node gate, then the foreign-repo gate, then `execute_tool`.
+  # foreign-repo gate, then `execute_tool`.
   defp maybe_block_repo_less(tool_name, args, repo_path, repo_root, node_path) do
     cond do
       # Boolean-safe on purpose (`!= true` / `not`, never bare `nil && …` inside
@@ -655,57 +653,16 @@ defmodule EvoGit.Agent.Tools do
   # The per-path limit is enforced downstream by
   # `Shared.validate_file_scope/4`, which allows a write only when the target
   # RESOLVES under one of those member worktrees. This gate is ordered AFTER the
-  # repo-less gate and BEFORE the virtual-node gate (a workspace agent never
-  # carries `:virtual_node`), and an ABSENT/empty map falls through to the
-  # virtual-node gate so every existing branch evaluates exactly as before.
+  # repo-less gate and BEFORE the foreign-repo gate, and an ABSENT/empty map
+  # falls through to the foreign-repo gate so every existing branch evaluates
+  # exactly as before.
   defp maybe_allow_workspace(tool_name, args, repo_path, repo_root, node_path) do
     case Process.get(:member_worktrees) do
       worktrees when is_map(worktrees) and map_size(worktrees) > 0 ->
         dispatch_tool_call_guarded(tool_name, args, repo_path, repo_root, node_path)
 
       _absent ->
-        maybe_block_virtual_node(tool_name, args, repo_path, repo_root, node_path)
-    end
-  end
-
-  # Defense-in-depth write gate for agents running AT a VIRTUAL context-tree
-  # node (a VCT workspace point materialized under `<data_dir>/vct`, marked via
-  # `Process.get(:virtual_node) == true` with its canonical point in
-  # `Process.get(:vct_point)`). A virtual node is executable but READ-ONLY: it
-  # owns no git repository, so every write tool is refused before dispatch.
-  # The ONE exception is the context-tool pair (`write_context`/`edit_context`),
-  # which may only touch the node's own CONTEXT.md subtree — that path-level
-  # confinement lives in `Shared.validate_file_scope/4`. The gate is ordered
-  # AFTER the repo-less gate and BEFORE the foreign-repo gate, and it names the
-  # node's point so the model learns where the write actually belongs.
-  #
-  # The tool name is normalized exactly like the sibling guards (normalization
-  # already happened at the top of `execute/5`, but a direct caller of the gate
-  # chain must not bypass it), and only the process marker is read — no
-  # signature change is needed beyond what the sibling guards take.
-  defp maybe_block_virtual_node(tool_name, args, repo_path, repo_root, node_path) do
-    normalized = ToolNames.normalize(tool_name)
-
-    cond do
-      # Boolean-safe on purpose: `Process.get(:virtual_node)` is UNSET for
-      # ordinary agents, so it must never be fed to `not/1` unguarded.
-      Process.get(:virtual_node) != true or
-        not write_tool?(normalized) or
-          normalized in ["write_context", "edit_context"] ->
         maybe_block_read_only_foreign_repo(tool_name, args, repo_path, repo_root, node_path)
-
-      true ->
-        node_label =
-          case Process.get(:vct_point) do
-            point when is_binary(point) and point != "" -> point
-            _missing -> "this virtual context-tree node"
-          end
-
-        "Error: this agent operates at #{node_label} — a virtual context-tree node, " <>
-          "which is READ-ONLY because it owns no repository. " <>
-          "The #{normalized} tool is disabled here. Writes to linked projects must go " <>
-          "through each project's own point/task; only the context tools " <>
-          "(`write_context` and `edit_context`) may change this node's own context."
     end
   end
 

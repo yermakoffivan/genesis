@@ -1118,11 +1118,7 @@ defmodule EvoGit.Agent.ToolDispatch do
   # One VCT virtual-node role marker: the OWNED state wins (a turn-loop caller),
   # else this process's dictionary (a direct caller — `execute_batch/2` folds it
   # in as well, so both channels agree).
-  defp virtual_role_marker(%State{} = state, :virtual_node),
-    do: Map.get(state, :virtual_node) == true
-
   defp virtual_role_marker(%State{} = state, :vct_point), do: Map.get(state, :vct_point)
-  defp virtual_role_marker(_state, :virtual_node), do: Process.get(:virtual_node) == true
   defp virtual_role_marker(_state, :vct_point), do: Process.get(:vct_point)
 
   # The WORKSPACE-run role facts. All are ABSENT for an ordinary agent (the
@@ -1276,7 +1272,6 @@ defmodule EvoGit.Agent.ToolDispatch do
           repo_less: Process.get(:repo_less) == true,
           foreign_repos: Process.get(:foreign_repos, []),
           repo_id: Process.get(:evogit_repo_id),
-          virtual_node: virtual_role_marker(role_state, :virtual_node),
           vct_point: virtual_role_marker(role_state, :vct_point),
           workspace: workspace_role_map(role_state),
           workspace_view: workspace_role_path(role_state, :workspace_view),

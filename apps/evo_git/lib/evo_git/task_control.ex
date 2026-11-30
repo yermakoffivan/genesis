@@ -578,19 +578,19 @@ defmodule EvoGit.TaskControl do
   end
 
   # What a link point WOULD execute as: its canonical spelling plus the OS path
-  # it binds (a workspace point is a read-only VIRTUAL NODE, everything else an
+  # it binds (a workspace point groups member repositories, everything else is an
   # ordinary repository location), with the ordinary readiness of that target.
   # An unresolvable point is honestly not ready, with the reason code admission
   # would answer (`:vct_link_unresolvable`).
   defp point_readiness(point) do
     case EvoGit.VCT.executable_location(point) do
-      {:ok, %{point: canonical, path: os_path, virtual_node?: virtual_node?}} ->
+      {:ok, %{point: canonical, path: os_path, workspace?: workspace?}} ->
         readiness =
-          if virtual_node?, do: virtual_node_readiness(os_path), else: path_readiness(os_path)
+          if workspace?, do: workspace_readiness(os_path), else: path_readiness(os_path)
 
         readiness
         |> Map.put(:path, point)
-        |> Map.put(:vct, %{point: canonical, path: os_path, virtual_node: virtual_node?})
+        |> Map.put(:vct, %{point: canonical, path: os_path, workspace: workspace?})
 
       {:error, :vct_link_unresolvable} ->
         %{
@@ -605,10 +605,10 @@ defmodule EvoGit.TaskControl do
     end
   end
 
-  # A workspace point is a read-only VIRTUAL NODE: it owns no repository, so
-  # there is no HEAD to require and nothing the runtime would initialize —
-  # readiness is exactly "the virtual node's directory exists".
-  defp virtual_node_readiness(os_path) do
+  # A workspace point groups member repositories: it owns no repository of its
+  # own, so there is no HEAD to require and nothing the runtime would
+  # initialize — readiness is exactly "the workspace directory exists".
+  defp workspace_readiness(os_path) do
     exists = File.dir?(os_path)
 
     %{
@@ -616,7 +616,7 @@ defmodule EvoGit.TaskControl do
       exists: exists,
       ready: exists,
       git_action: nil,
-      reason: if(exists, do: nil, else: "Virtual node directory does not exist: #{os_path}")
+      reason: if(exists, do: nil, else: "Workspace directory does not exist: #{os_path}")
     }
   end
 

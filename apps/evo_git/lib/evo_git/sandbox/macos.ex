@@ -119,8 +119,8 @@ defmodule EvoGit.Sandbox.MacOS do
   Runs command via sandbox-exec, narrowing the profile with spec inputs.
 
   OPTIONAL capability (like `run_with_partial/7`), used by
-  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a VCT virtual
-  node): `opts` carries `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
+  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a read-only
+  working directory): `opts` carries `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
   (plus `generate_profile/3`'s own `:host_tmpdir` / `:tmpdir` / `:task_tmpdir` /
   `:alias_fun` seams) and is forwarded to the profile build. Absent keys keep the
   profile byte-for-byte; the disabled (non-sandbox) path ignores them exactly as
@@ -265,7 +265,7 @@ defmodule EvoGit.Sandbox.MacOS do
     # the deny-read rules below (SBPL deny precedence: denies win over
     # allows).
     #
-    # A READ-ONLY working directory (a VCT virtual node) is NOT one of the
+    # A READ-ONLY working directory (a read-only working directory) is NOT one of the
     # spec's write roots, so its cwd joins THIS group and gets no read+write
     # pair below: nothing may be created or written inside the node, while
     # reads stay allowed. The root-wide rule already covers it — the explicit
@@ -640,7 +640,7 @@ defmodule EvoGit.Sandbox.MacOS do
   record and `:record_exit_status` (default true) suppresses the terminal-fact
   recording for a command that will be re-run (the unverified-rule retry uses
   internally). It also carries the profile's spec inputs (`:write_roots`,
-  `:read_only_cwd`, `:git_metadata_dir` — a VCT virtual node's read-only
+  `:read_only_cwd`, `:git_metadata_dir` — a read-only working directory's read-only
   narrowing rides here — plus `:host_tmpdir` / `:tmpdir` / `:task_tmpdir`),
   forwarded to `generate_profile/3`; absent keys keep the profile
   byte-for-byte. Both paths spawn the child through a directly owned port (the

@@ -411,23 +411,17 @@ defmodule EvoGit.ToolRuntime.Executor do
     Process.put(:genesis_repo_root, request.repo_root)
 
     # The ROLE-GUARD inputs `EvoGit.Agent.Tools.execute/5` consults
-    # (`maybe_block_repo_less/5`, `maybe_block_virtual_node/5`,
-    # `maybe_block_read_only_foreign_repo/5`). Re-installed here because a
-    # spawned task has an EMPTY process dictionary — without them a repo-less,
-    # virtual-node or read-only-foreign-repo agent would silently bypass its
-    # write guards inside the task.
+    # (`maybe_block_repo_less/5`, `maybe_block_read_only_foreign_repo/5`).
+    # Re-installed here because a spawned task has an EMPTY process dictionary —
+    # without them a repo-less or read-only-foreign-repo agent would silently
+    # bypass its write guards inside the task.
     Process.put(:repo_less, request.role.repo_less)
     Process.put(:foreign_repos, request.role.foreign_repos)
     Process.put(:evogit_repo_id, request.role.repo_id)
 
-    # A VIRTUAL context-tree node is READ-ONLY: install the marker (and the
-    # canonical point for the refusal message) only when the role says so, so a
+    # The canonical VCT point is installed only when the role carries one, so a
     # normal tool task's process dictionary stays byte-identical. The spawned
     # task starts with an empty dictionary, so there is nothing to delete.
-    if request.role.virtual_node == true do
-      Process.put(:virtual_node, true)
-    end
-
     if is_binary(request.role.vct_point) do
       Process.put(:vct_point, request.role.vct_point)
     end

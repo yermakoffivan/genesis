@@ -25,8 +25,8 @@ defmodule EvoGit.ToolRuntime.Request do
     * `:delegation_level` — the receiving role's delegation level.
     * `:agent_module` — the receiving role module.
     * `:role` — the ROLE-GUARD inputs `EvoGit.Agent.Tools.execute/5` consults
-      (`:repo_less`, `:foreign_repos`, `:repo_id`, `:virtual_node`,
-      `:vct_point`) plus the WORKSPACE-run facts (`:workspace`,
+      (`:repo_less`, `:foreign_repos`, `:repo_id`, `:vct_point`) plus the
+      WORKSPACE-run facts (`:workspace`,
       `:workspace_view`, `:member_worktrees`, `:workspace_context_root`,
       `:workspace_primary_worktree`, `:workspace_point`). Absent workspace
       facts are `nil`/`%{}`, so an ordinary agent's tool tasks are unchanged.
@@ -52,7 +52,6 @@ defmodule EvoGit.ToolRuntime.Request do
           repo_less: boolean(),
           foreign_repos: list(),
           repo_id: String.t() | nil,
-          virtual_node: boolean(),
           vct_point: String.t() | nil,
           workspace: map() | nil,
           workspace_view: String.t() | nil,
@@ -84,7 +83,7 @@ defmodule EvoGit.ToolRuntime.Request do
   Absent keys fall back to their defaults: `:max_timeout` to
   `EvoGit.Agent.DelegationHints.max_tool_timeout/0`, `:delegation_level` to
   `:high` (the `EvoGit.Agent` behaviour default) and `:role` to
-  `%{repo_less: false, foreign_repos: [], repo_id: nil, virtual_node: false, vct_point: nil}`
+  `%{repo_less: false, foreign_repos: [], repo_id: nil, vct_point: nil}`
   plus the absent workspace facts (`workspace: nil`, `workspace_view: nil`,
   `member_worktrees: %{}`, `workspace_context_root: nil`,
   `workspace_primary_worktree: nil`, `workspace_point: nil`).
@@ -114,7 +113,6 @@ defmodule EvoGit.ToolRuntime.Request do
       repo_less: Map.get(role, :repo_less) == true,
       foreign_repos: Map.get(role, :foreign_repos) || [],
       repo_id: Map.get(role, :repo_id),
-      virtual_node: Map.get(role, :virtual_node) == true,
       vct_point: normalize_path(Map.get(role, :vct_point)),
       workspace: normalize_workspace(Map.get(role, :workspace)),
       workspace_view: normalize_path(Map.get(role, :workspace_view)),
@@ -132,7 +130,6 @@ defmodule EvoGit.ToolRuntime.Request do
       repo_less: false,
       foreign_repos: [],
       repo_id: nil,
-      virtual_node: false,
       vct_point: nil,
       workspace: nil,
       workspace_view: nil,
