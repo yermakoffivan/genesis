@@ -142,15 +142,17 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
 
     test "carries the VCT location keys of a continued task into runtime_opts" do
       resume_from = "missing_task_#{System.unique_integer([:positive])}"
+      point = "vct:///workspaces/foo"
 
       {_objective, runtime_opts} =
         ResumeContext.apply_resume_context(
           [
-            path: "/physical/vct-node",
+            path: "/physical/workspace-view",
             mode: "simple",
             objective: "Continue the work.",
-            vct_point: "vct:///workspaces/foo",
-            virtual_node: true,
+            vct_point: point,
+            workspace_point: point,
+            workspace: workspace_map(point),
             resume_from: resume_from
           ],
           "task_1",
@@ -158,12 +160,15 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
         )
 
       # `:resume_from` is stripped; the location admission recorded survives, so
-      # a continued virtual node stays a read-only virtual node (and stays
-      # non-persistent, which is what `admit_persistent_state/1` forced).
+      # a continued workspace point stays a workspace run — its facts ride into
+      # the runtime opts and it stays non-persistent, which is what
+      # `admit_persistent_state/1` forced.
       refute Keyword.has_key?(runtime_opts, :resume_from)
-      assert Keyword.get(runtime_opts, :repo_path) == "/physical/vct-node"
-      assert Keyword.get(runtime_opts, :vct_point) == "vct:///workspaces/foo"
-      assert Keyword.get(runtime_opts, :virtual_node) == true
+      assert Keyword.get(runtime_opts, :repo_path) == "/physical/workspace-view"
+      assert Keyword.get(runtime_opts, :vct_point) == point
+      assert Keyword.get(runtime_opts, :workspace_point) == point
+      assert Keyword.get(runtime_opts, :workspace) == workspace_map(point)
+      assert Keyword.get(runtime_opts, :persistent_state) == false
     end
 
     test "carries the DECODED (string-keyed) spelling of the location keys too" do
@@ -172,22 +177,60 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
       {_objective, runtime_opts} =
         ResumeContext.apply_resume_context(
           [
-            {:path, "/physical/vct-node"},
+            {:path, "/physical/workspace-view"},
             {:mode, "simple"},
             {:objective, "Continue the work."},
-            {"vct_point", "vct:///projects/foo"},
+            {"vct_point", "vct:///projects/foo/../../workspaces/bar"},
+            {"workspace_point", "vct:///workspaces/bar"},
+            {"workspace", workspace_map("vct:///workspaces/bar")},
             {:resume_from, prev.id}
           ],
           "task_1",
           prev.id
         )
 
-      assert Keyword.get(runtime_opts, :vct_point) == "vct:///projects/foo"
+      assert Keyword.get(runtime_opts, :workspace_point) == "vct:///workspaces/bar"
+      assert Keyword.get(runtime_opts, :workspace) == workspace_map("vct:///workspaces/bar")
       refute Keyword.has_key?(runtime_opts, :virtual_node)
+    end
+
+    test "a plain repository resume carries NO workspace facts" do
+      resume_from = "missing_task_#{System.unique_integer([:positive])}"
+
+      {_objective, runtime_opts} =
+        ResumeContext.apply_resume_context(
+          [path: "/tmp/repo", mode: "simple", objective: "Continue.", resume_from: resume_from],
+          "task_1",
+          resume_from
+        )
+
+      refute Keyword.has_key?(runtime_opts, :workspace)
+      refute Keyword.has_key?(runtime_opts, :workspace_point)
+      refute Keyword.has_key?(runtime_opts, :vct_point)
+      assert Keyword.get(runtime_opts, :persistent_state) == true
     end
   end
 
   # --- fixtures ---
+
+  # One canonical STRING-keyed workspace map (`EvoGit.Core.Workspace.to_map/1`).
+  defp workspace_map(point) do
+    EvoGit.Core.Workspace.to_map(%EvoGit.Core.Workspace{
+      point: point,
+      slug: point |> String.split("/", trim: true) |> List.last(),
+      name: "WS",
+      path: "/physical/workspace-view",
+      members: [
+        %EvoGit.Core.Workspace.Member{
+          id: "alpha",
+          role: "primary",
+          name: "alpha",
+          path: "/repos/alpha",
+          point: "vct:///projects/alpha"
+        }
+      ]
+    })
+  end
 
   defp build_task(overrides) do
     unique = System.unique_integer([:positive])

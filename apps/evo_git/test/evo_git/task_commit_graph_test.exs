@@ -232,12 +232,13 @@ defmodule EvoGit.TaskCommitGraphTest do
                {:ok, %{commits: [], refs: %{}, truncated: false}}
     end
 
-    # A virtual node (a `vct:///workspaces/<name>` task) has NO worktree and NO
+    # A WORKSPACE run (a `vct:///workspaces/<slug>` task) reports its commits
+    # per member, never as one worktree/branch pair on the task row.
     # branch, and its persisted result carries `commit_sha: nil`,
     # `branch_name: nil`, `"repos" => %{}` plus a `"vct"` map. Nothing in that
     # row may be treated as a repo branch source, and the task's physical dir
     # (which lives INSIDE the VCT root repo) must never be handed to git.
-    test "a virtual-node-shaped result yields an empty graph and never touches git" do
+    test "a workspace-shaped result yields an empty graph and never touches git" do
       unique = System.unique_integer([:positive])
       physical = Path.join(System.tmp_dir!(), "evogit_vnode_physical_#{unique}")
       File.mkdir_p!(physical)
@@ -250,7 +251,7 @@ defmodule EvoGit.TaskCommitGraphTest do
         type: :evolve,
         status: :completed,
         project_path: physical,
-        opts: [path: physical, virtual_node: true],
+        opts: [path: physical, workspace_point: "vct:///workspaces/demo"],
         commit_sha: nil,
         branch_name: nil,
         base_sha: nil,

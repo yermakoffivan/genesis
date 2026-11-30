@@ -85,6 +85,25 @@ defmodule EvoGit.TaskRegistry.PauseTest do
 
   defp reload(task_id), do: EvoGit.Store.get_task(store(), task_id)
 
+  # One canonical STRING-keyed workspace map (`EvoGit.Core.Workspace.to_map/1`).
+  defp workspace_map(point) do
+    EvoGit.Core.Workspace.to_map(%EvoGit.Core.Workspace{
+      point: point,
+      slug: point |> String.split("/", trim: true) |> List.last(),
+      name: "WS",
+      path: "/physical/workspace-view",
+      members: [
+        %EvoGit.Core.Workspace.Member{
+          id: "alpha",
+          role: "primary",
+          name: "alpha",
+          path: "/repos/alpha",
+          point: "vct:///projects/alpha"
+        }
+      ]
+    })
+  end
+
   # Writes one durable run for the task through the app-booted default
   # agent-state server (the one the REGISTRY resolves), flushes, and schedules
   # its removal. `parent_id` is left absent, so the row IS a ROOT run — the
@@ -325,32 +344,39 @@ defmodule EvoGit.TaskRegistry.PauseTest do
       refute ControlPlane.task_pausing?(task_id)
     end
 
-    test "a VIRTUAL NODE task is refused too (:not_pausable) — no worktree to freeze" do
-      # A task running on a workspace point owns no worktree and no branch, so a
-      # pause has nothing to snapshot or restore: the SAME verdict an interactive
-      # session gets. Both input spellings are covered — admission writes the atom
-      # key, and `:virtual_node` is in `Store.Codec`'s atomized set, so a DECODED
-      # row carries the atom key too.
+    test "a WORKSPACE RUN task is refused too (:not_pausable) — one worktree per member" do
+      # A task running on a workspace point owns one worktree PER member and no
+      # single restorable run, so a pause has nothing to snapshot or restore:
+      # the SAME verdict an interactive session gets. Both input spellings are
+      # covered — admission writes the atom key, and `:workspace` is in
+      # `Store.Codec`'s atomized set, so a DECODED row carries the atom key too.
       unique = System.unique_integer([:positive])
-      atom_id = "pause_virtual_node_#{unique}"
-      decoded_id = "pause_virtual_node_decoded_#{unique}"
+      point = "vct:///workspaces/foo"
+      atom_id = "pause_workspace_run_#{unique}"
+      decoded_id = "pause_workspace_run_decoded_#{unique}"
 
       seed_task!(atom_id, :running,
-        opts: [path: "/physical/node", vct_point: "vct:///workspaces/foo", virtual_node: true]
+        opts: [
+          path: "/physical/workspace-view",
+          vct_point: point,
+          workspace_point: point,
+          workspace: workspace_map(point)
+        ]
       )
 
       seed_task!(decoded_id, :running,
         opts: [
-          {:path, "/physical/node"},
-          {"vct_point", "vct:///workspaces/foo"},
-          {"virtual_node", true}
+          {:path, "/physical/workspace-view"},
+          {"vct_point", point},
+          {"workspace_point", point},
+          {"workspace", workspace_map(point)}
         ]
       )
 
       subscribe_tasks!()
 
-      assert {:virtual_node, true} in reload(atom_id).opts
-      assert {:virtual_node, true} in reload(decoded_id).opts
+      assert {:workspace, _} = List.keyfind(reload(atom_id).opts, :workspace, 0)
+      assert {:workspace, _} = List.keyfind(reload(decoded_id).opts, :workspace, 0)
 
       assert {:error, :not_pausable} = TaskRegistry.pause_task(atom_id)
       assert {:error, :not_pausable} = TaskRegistry.pause_task(decoded_id)
@@ -363,36 +389,40 @@ defmodule EvoGit.TaskRegistry.PauseTest do
       refute ControlPlane.task_pausing?(decoded_id)
     end
 
-    test "a task that is BOTH a virtual node AND an interactive session is refused on every arity" do
+    test "a task that is BOTH a workspace run AND an interactive session is refused on every arity" do
       # A task running on a workspace point AND driven as an interactive session
       # hits BOTH refusals at once (`Pause.interactive?/1` OR
-      # `Pause.virtual_node?/1`). The row is seeded with both markers and a
+      # `Pause.workspace_run?/1`). The row is seeded with both markers and a
       # durable ROOT run, so `dirty_pausable?/2` reaches its in-memory clause
       # instead of short-circuiting on the root gate — otherwise the refusals
       # below could not distinguish the markers from a missing root row.
       unique = System.unique_integer([:positive])
-      both_id = "pause_virtual_interactive_#{unique}"
-      twin_id = "pause_virtual_interactive_twin_#{unique}"
+      point = "vct:///workspaces/foo"
+      both_id = "pause_workspace_interactive_#{unique}"
+      twin_id = "pause_workspace_interactive_twin_#{unique}"
 
       seed_task!(both_id, :running,
         opts: [
-          path: "/physical/node",
-          vct_point: "vct:///workspaces/foo",
-          virtual_node: true,
+          path: "/physical/workspace-view",
+          vct_point: point,
+          workspace_point: point,
+          workspace: workspace_map(point),
           session_mode: "interactive"
         ]
       )
 
-      seed_task!(twin_id, :running, opts: [path: "/physical/node"])
+      seed_task!(twin_id, :running, opts: [path: "/physical/workspace-view"])
       seed_durable_run!(both_id)
       seed_durable_run!(twin_id)
 
-      # The row really does carry all three markers after the round-trip
-      # (`:virtual_node`/`:vct_point` are atomized on decode, `:session_mode` is
-      # STRING-keyed), so the refusals below cannot pass vacuously.
+      # The row really does carry every marker after the round-trip
+      # (`:workspace`/`:workspace_point`/`:vct_point` are atomized on decode,
+      # `:session_mode` is STRING-keyed), so the refusals below cannot pass
+      # vacuously.
       row = reload(both_id)
-      assert {:virtual_node, true} in row.opts
-      assert {:vct_point, "vct:///workspaces/foo"} in row.opts
+      assert {:workspace, _map} = List.keyfind(row.opts, :workspace, 0)
+      assert {:workspace_point, ^point} = List.keyfind(row.opts, :workspace_point, 0)
+      assert {:vct_point, ^point} = List.keyfind(row.opts, :vct_point, 0)
       assert {"session_mode", "interactive"} in row.opts
 
       # BOTH tasks hold a durable ROOT row, so the markers alone decide.
@@ -1253,29 +1283,34 @@ defmodule EvoGit.TaskRegistry.PauseTest do
     end
   end
 
-  ## A virtual node is never dirty-pausable either
+  ## A workspace run is never dirty-pausable either
 
-  describe "dirty_pausable?/1 — a virtual node is never resumable" do
-    test "a ROOT row makes the layout-equivalent twin dirty, never the virtual node (both arities)" do
+  describe "dirty_pausable?/1 — a workspace run is never resumable" do
+    test "a ROOT row makes the layout-equivalent twin dirty, never the workspace run (both arities)" do
       unique = System.unique_integer([:positive])
-      node_id = "restart_dirty_virtual_node_#{unique}"
-      twin_id = "restart_dirty_virtual_twin_#{unique}"
+      point = "vct:///workspaces/foo"
+      node_id = "restart_dirty_workspace_run_#{unique}"
+      twin_id = "restart_dirty_workspace_twin_#{unique}"
 
       seed_task!(node_id, :running,
-        opts: [path: "/physical/node", vct_point: "vct:///workspaces/foo", virtual_node: true]
+        opts: [
+          path: "/physical/workspace-view",
+          vct_point: point,
+          workspace_point: point,
+          workspace: workspace_map(point)
+        ]
       )
 
-      seed_task!(twin_id, :running, opts: [path: "/physical/node"])
+      seed_task!(twin_id, :running, opts: [path: "/physical/workspace-view"])
       seed_durable_run!(node_id)
       seed_durable_run!(twin_id)
 
-      # BOTH hold a durable ROOT row, so the virtual-node marker alone decides —
-      # and the row really does carry the marker after the round-trip
-      # (`:virtual_node` is in `Store.Codec`'s atomized set, so it decodes to the
-      # atom key).
+      # BOTH hold a durable ROOT row, so the workspace marker alone decides — and
+      # the row really does carry the facts after the round-trip (`:workspace` is
+      # in `Store.Codec`'s atomized set, so it decodes to the atom key).
       assert {:ok, _root} = AgentState.load(node_id, 1)
       assert {:ok, _root} = AgentState.load(twin_id, 1)
-      assert {:virtual_node, true} in reload(node_id).opts
+      assert {:workspace, _map} = List.keyfind(reload(node_id).opts, :workspace, 0)
 
       refute Pause.dirty_pausable?(reload(node_id))
       assert Pause.dirty_pausable?(reload(twin_id))

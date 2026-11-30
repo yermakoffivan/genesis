@@ -427,12 +427,12 @@ defmodule EvoGit.Store.Operations.SummariesTest do
       physical = "/workspaces/projects/virtual-x"
       point = "vct:///workspaces/x"
 
-      # A VIRTUAL-NODE row: the resolved OS path is the `project_path` column,
+      # A WORKSPACE row: the resolved OS path is the `project_path` column,
       # the point it was started on lives in the JSON `opts` (`$.vct_point`).
       insert_task!(pid,
         id: "vctp_node",
         project_path: physical,
-        opts: [path: physical, objective: "virtual node", vct_point: point, virtual_node: true],
+        opts: [path: physical, objective: "workspace", vct_point: point, workspace_point: point],
         updated_at: "2024-01-01T00:00:00.000Z"
       )
 
@@ -444,11 +444,11 @@ defmodule EvoGit.Store.Operations.SummariesTest do
         updated_at: "2024-02-01T00:00:00.000Z"
       )
 
-      # 3. The POINT spelling finds exactly the virtual-node row.
+      # 3. The POINT spelling finds exactly the workspace row.
       assert ids(Summaries.select_tasks_summary_by_path(pid, point, [], nil)) == ["vctp_node"]
 
       # The ordinary exact-path predicate is unchanged: the resolved physical
-      # directory still finds the virtual-node row…
+      # directory still finds the workspace row…
       assert ids(Summaries.select_tasks_summary_by_path(pid, physical, [], nil)) == ["vctp_node"]
 
       # …and the ordinary row's own directory finds exactly it.

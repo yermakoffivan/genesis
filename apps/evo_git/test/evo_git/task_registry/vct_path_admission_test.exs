@@ -5,9 +5,10 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
 
   A task still runs in an OS path: admission REWRITES a `vct:///…` `:path` into
   the OS path the point names and records where it came from. A WORKSPACE point
-  is a read-only VIRTUAL NODE — the task runs in its physical directory under
-  the VCT root (`virtual_node: true`); a project or reserved link point runs in
-  the absolute OS path it binds. A point that names nothing is refused.
+  is a WORKSPACE RUN — a WRITABLE multi-repository run whose root agent works
+  ONE level above every member repository (`:workspace` / `:workspace_point`),
+  never restorable; a project or reserved link point runs in the absolute OS
+  path it binds. A point that names nothing is refused.
 
   This module pins the four layers:
     * `EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1` — the non-raising
@@ -17,7 +18,7 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
       `:vct_link_unresolvable`);
     * `EvoGit.TaskRegistry.RuntimeOpts.build_common_runtime_opts/3` — the
       raising twin for direct callers: it resolves a raw `vct:` path and carries
-      `:vct_point` / `:virtual_node` into the runtime opts;
+      `:vct_point` (plus the workspace facts) into the runtime opts;
     * the two registry call sites, `start_task/2` and `resume_task/1`, which
       refuse an unresolvable point before anything is enqueued or persisted;
     * re-admission: an already-ADMITTED point (an OS `:path`) passes through
@@ -100,8 +101,8 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
     end
   end
 
-  describe "RuntimeOpts.admit_task_path/1 — a WORKSPACE point is a virtual node" do
-    test "rewrites :path to the physical directory and marks :virtual_node", %{
+  describe "RuntimeOpts.admit_task_path/1 — a WORKSPACE point is a workspace run" do
+    test "rewrites :path to the physical directory and marks the workspace facts", %{
       data_dir: data_dir
     } do
       assert {:ok, workspace} = create_workspace!(data_dir)
@@ -110,16 +111,26 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
       assert {:ok, physical} = EvoGit.VCT.physical_path(@workspace)
       assert File.dir?(physical)
 
-      opts = [path: @workspace, mode: "simple", objective: "read across the projects"]
+      opts = [path: @workspace, mode: "simple", objective: "work across the projects"]
 
       assert {:ok, admitted} = RuntimeOpts.admit_task_path(opts)
 
       assert admitted[:path] == physical
       assert admitted[:vct_point] == @workspace
-      assert admitted[:virtual_node] == true
+      assert admitted[:workspace_point] == @workspace
+      # The STRING-keyed workspace facts ride the opts for the runtime: every
+      # resolved member in stored order, the first one primary.
+      assert %{"point" => @workspace, "members" => [member | _]} = admitted[:workspace]
+      assert member["role"] == "primary"
+      assert member["path"] == Path.join(data_dir, "member-scratch")
+      # A workspace run owns one worktree PER member and no single restorable
+      # run, so admission FORCES the opt off whatever the caller asked for.
+      assert admitted[:persistent_state] == false
+      assert {:ok, forced} = RuntimeOpts.admit_task_path(opts ++ [persistent_state: true])
+      assert forced[:persistent_state] == false
       # Unrelated opts survive the rewrite.
       assert admitted[:mode] == "simple"
-      assert admitted[:objective] == "read across the projects"
+      assert admitted[:objective] == "work across the projects"
     end
 
     test "a workspace point with NO row is unresolvable, not an executable name" do
@@ -129,6 +140,26 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
         assert RuntimeOpts.admit_task_path(path: point) == {:error, :vct_link_unresolvable},
                "expected :vct_link_unresolvable for #{inspect(point)}"
       end
+    end
+
+    test "a workspace with NO resolved member is refused — nowhere to execute" do
+      # A member ref that matches no project link resolves to `:missing`, so the
+      # workspace has zero executable members even though a row exists.
+      assert {:ok, _workspace} =
+               EvoGit.VCT.create_workspace(@workspace_slug, [
+                 %{"point" => "vct:///projects/ghost"}
+               ])
+
+      assert RuntimeOpts.admit_task_path(path: @workspace) ==
+               {:error, :vct_link_unresolvable}
+    end
+
+    test "an ordinary workspace POINT opts into the workspace run even when asked" do
+      # Re-admission of the OS-path form must not RE-derive workspace facts: the
+      # gate only resolves points, so a plain repo path stays a plain repo path.
+      opts = [path: "/tmp/ordinary-repo", workspace_point: @workspace]
+
+      assert {:ok, ^opts} = RuntimeOpts.admit_task_path(opts)
     end
   end
 
@@ -146,8 +177,10 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
 
       assert admitted[:path] == target
       assert admitted[:vct_point] == link.point
-      # A project task is an ORDINARY repository task: no virtual-node marker.
-      refute Keyword.has_key?(admitted, :virtual_node)
+      # A project task is an ORDINARY repository task: no workspace facts.
+      refute Keyword.has_key?(admitted, :workspace)
+      refute Keyword.has_key?(admitted, :workspace_point)
+      refute Keyword.has_key?(admitted, :persistent_state)
     end
 
     test "a RESERVED system link resolves the same way", %{data_dir: data_dir} do
@@ -161,7 +194,8 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
 
       assert admitted[:path] == target
       assert admitted[:vct_point] == @reserved
-      refute Keyword.has_key?(admitted, :virtual_node)
+      refute Keyword.has_key?(admitted, :workspace)
+      refute Keyword.has_key?(admitted, :workspace_point)
     end
 
     test "a project point with NO row is unresolvable" do
@@ -187,9 +221,25 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
       # opts: `:path` is already the OS path, so the gate must not touch it and
       # must not strip the keys admission wrote.
       opts = [
-        path: "/tmp/some-vct-node",
+        path: "/tmp/some-workspace-view",
         vct_point: @workspace,
-        virtual_node: true,
+        workspace_point: @workspace,
+        workspace: %{
+          "point" => @workspace,
+          "slug" => @workspace_slug,
+          "name" => "foo",
+          "description" => nil,
+          "path" => "/tmp/some-workspace-view",
+          "members" => [
+            %{
+              "id" => "member-scratch",
+              "role" => "primary",
+              "name" => "member-scratch",
+              "path" => "/tmp/member-scratch",
+              "point" => @project
+            }
+          ]
+        },
         persistent_state: false,
         mode: "simple"
       ]
@@ -199,7 +249,7 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
   end
 
   describe "RuntimeOpts.build_common_runtime_opts/3 — carrying the location" do
-    test "persists :vct_point and :virtual_node for an admitted workspace node", %{
+    test "persists the workspace facts for an admitted workspace run", %{
       data_dir: data_dir
     } do
       assert {:ok, _workspace} = create_workspace!(data_dir)
@@ -212,7 +262,9 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
 
       assert runtime_opts[:repo_path] == physical
       assert runtime_opts[:vct_point] == @workspace
-      assert runtime_opts[:virtual_node] == true
+      assert runtime_opts[:workspace_point] == @workspace
+      assert runtime_opts[:workspace] == admitted[:workspace]
+      assert Keyword.fetch!(runtime_opts, :persistent_state) == false
       assert runtime_opts[:task_id] == "task_1"
     end
 
@@ -228,22 +280,31 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
 
       assert runtime_opts[:repo_path] == target
       assert runtime_opts[:vct_point] == link.point
-      refute Keyword.has_key?(runtime_opts, :virtual_node)
+      refute Keyword.has_key?(runtime_opts, :workspace)
+      refute Keyword.has_key?(runtime_opts, :workspace_point)
+      assert Keyword.fetch!(runtime_opts, :persistent_state) == true
     end
 
-    test "a DECODED (string-keyed) row still threads both keys" do
-      # `:vct_point` / `:virtual_node` are atomized in `EvoGit.Store.Codec`, so a
-      # decoded row arrives atom-keyed; the reader still accepts the STRING
-      # spelling defensively. Losing either shape would silently turn a read-only
-      # virtual node into an ordinary writable task.
-      opts = [{:path, "/tmp/some-vct-node"}, {"vct_point", @workspace}, {"virtual_node", true}]
+    test "a DECODED (string-keyed) row still threads the location keys" do
+      # `:vct_point` / `:workspace` / `:workspace_point` are atomized in
+      # `EvoGit.Store.Codec`, so a decoded row arrives atom-keyed; the reader
+      # still accepts the STRING spelling defensively. Losing either shape would
+      # silently turn a workspace run into an ordinary single-repo task.
+      opts = [
+        {:path, "/tmp/some-workspace-view"},
+        {"vct_point", @workspace},
+        {"workspace_point", @workspace},
+        {"workspace", workspace_map(@workspace)}
+      ]
 
       assert {nil, runtime_opts} =
                RuntimeOpts.build_common_runtime_opts(opts, "task_1", :evolve)
 
-      assert runtime_opts[:repo_path] == "/tmp/some-vct-node"
+      assert runtime_opts[:repo_path] == "/tmp/some-workspace-view"
       assert runtime_opts[:vct_point] == @workspace
-      assert runtime_opts[:virtual_node] == true
+      assert runtime_opts[:workspace_point] == @workspace
+      assert runtime_opts[:workspace] == workspace_map(@workspace)
+      assert Keyword.fetch!(runtime_opts, :persistent_state) == false
     end
 
     test "an ordinary path carries neither key" do
@@ -252,7 +313,9 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
 
       assert runtime_opts[:repo_path] == "/tmp/test"
       refute Keyword.has_key?(runtime_opts, :vct_point)
-      refute Keyword.has_key?(runtime_opts, :virtual_node)
+      refute Keyword.has_key?(runtime_opts, :workspace)
+      refute Keyword.has_key?(runtime_opts, :workspace_point)
+      assert Keyword.fetch!(runtime_opts, :persistent_state) == true
     end
 
     test "a RAW workspace point is resolved for a direct caller that bypassed admission", %{
@@ -266,7 +329,10 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
 
       assert runtime_opts[:repo_path] == physical
       assert runtime_opts[:vct_point] == @workspace
-      assert runtime_opts[:virtual_node] == true
+      # A raw point resolution yields the location only: the workspace FACTS
+      # come from admission, which a bypassing caller never ran.
+      refute Keyword.has_key?(runtime_opts, :workspace)
+      refute Keyword.has_key?(runtime_opts, :workspace_point)
     end
 
     test "a raw unresolvable point raises, naming the point" do
@@ -332,14 +398,36 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
   ## Helpers
 
   # A workspace requires at least ONE member ref (`{:error, :no_members}`
-  # otherwise). A member need not resolve to a linked project — an unlinked
-  # ABSOLUTE path is valid and simply materializes no symlink — so one scratch
-  # directory inside this test's own data dir is enough.
+  # otherwise) and a member only RESOLVES when its repository is registered as a
+  # project link — an unlinked path is `:missing` and is dropped from the
+  # resolved member list, so the directory is linked FIRST.
   defp create_workspace!(data_dir) do
     member_dir = Path.join(data_dir, "member-scratch")
     File.mkdir_p!(member_dir)
+    assert {:ok, link} = EvoGit.VCT.link(member_dir)
 
-    EvoGit.VCT.create_workspace(@workspace_slug, [%{"path" => member_dir}])
+    EvoGit.VCT.create_workspace(@workspace_slug, [
+      %{"path" => member_dir, "point" => link.point}
+    ])
+  end
+
+  # One canonical STRING-keyed workspace map (`EvoGit.Core.Workspace.to_map/1`).
+  defp workspace_map(point) do
+    EvoGit.Core.Workspace.to_map(%EvoGit.Core.Workspace{
+      point: point,
+      slug: @workspace_slug,
+      name: "foo",
+      path: "/tmp/some-workspace-view",
+      members: [
+        %EvoGit.Core.Workspace.Member{
+          id: "member-scratch",
+          role: "primary",
+          name: "member-scratch",
+          path: "/tmp/member-scratch",
+          point: @project
+        }
+      ]
+    })
   end
 
   # Seeds one `:paused` row (a `:clean` pause: no `finished_at`, no lease) with

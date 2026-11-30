@@ -12,11 +12,11 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
   through `EvoGit.VCT.executable_location/1` in the CALLING process — so the
   isolated stack a test boots through `EvoGit.VCTTest.Helpers.start_stack/1`
   (the `:evogit_vct_server` process-dictionary seam) is what the builder sees.
-  A WORKSPACE point builds the read-only VIRTUAL-NODE spec from its physical
-  directory (canonical `:vct_point`, `persistent_state` forced `false`), a
-  PROJECT point builds an ordinary repo session in the OS path it binds, and an
-  unresolvable point is refused ONCE and TOTALly with the SUPPLIED spelling.
-  An explicit `virtual_node: true` states the shape and is never re-resolved.
+  A WORKSPACE point is a WORKSPACE RUN (one writable worktree per member), which
+  an interactive session cannot express yet, so it is refused ONCE with
+  `{:error, :workspace_session_unsupported}`; a PROJECT point builds an ordinary
+  repo session in the OS path it binds, and an unresolvable point is refused
+  ONCE and TOTALly with the SUPPLIED spelling.
 
   ## What is pinned here
 
@@ -166,54 +166,54 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
     end
   end
 
-  describe "build/1 for a VCT virtual node" do
-    test "builds a phylo-less spec for a NON-git directory and forwards the flag/point",
+  describe "build/1 no longer has a read-only shape" do
+    test "a bare (non-point) directory path builds an ORDINARY repo session",
          %{tmp_dir: tmp_dir} do
-      # Deliberately NOT a git repository: a virtual node's physical directory
-      # never is, so the builder must not validate it as one.
-      physical_dir = Path.join(tmp_dir, "workspace-physical")
-      File.mkdir_p!(physical_dir)
+      # The retired `virtual_node` marker used to short-circuit git validation
+      # and build a phylo-less spec. There is no such shape any more: an
+      # ordinary directory is validated like every other repo path.
+      repo = Path.join(tmp_dir, "repo")
+      File.mkdir_p!(repo)
+      {:ok, head_sha} = init_repo(repo)
 
       opts = [
         agent_module: StubAgent,
-        objective: "virtual node objective",
-        path: physical_dir,
-        virtual_node: true,
-        vct_point: "vct:///workspaces/demo",
-        task_id: "task-virtual-1"
+        objective: "ordinary objective",
+        path: repo,
+        task_id: "task-ordinary-1"
       ]
 
       assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
 
-      assert spec.virtual_node == true
-      assert spec.phylo_node == nil
-      assert spec.context_node.repo == physical_dir
-      assert Keyword.get(spec.opts, :virtual_node) == true
-      assert Keyword.get(spec.opts, :vct_point) == "vct:///workspaces/demo"
-      assert Keyword.get(spec.opts, :task_id) == "task-virtual-1"
-      refute Keyword.get(spec.opts, :repo_less)
+      assert %PhyloGraphNode{repo: ^repo, base_commit: ^head_sha} = spec.phylo_node
+      assert spec.context_node.repo == repo
+      assert Keyword.get(spec.opts, :task_id) == "task-ordinary-1"
+      refute Keyword.has_key?(spec.opts, :workspace)
+      refute Keyword.has_key?(spec.opts, :workspace_point)
     end
 
-    test "reads the virtual-node flag from STRING keys (a decoded persisted row)",
+    test "a STRING-keyed :vct_point (a decoded persisted row) is forwarded verbatim",
          %{tmp_dir: tmp_dir} do
-      physical_dir = Path.join(tmp_dir, "workspace-physical")
-      File.mkdir_p!(physical_dir)
+      repo = Path.join(tmp_dir, "repo")
+      File.mkdir_p!(repo)
+      {:ok, _head_sha} = init_repo(repo)
 
       opts = [
-        {"virtual_node", true},
-        {"vct_point", "vct:///workspaces/demo"},
+        {"vct_point", "vct:///projects/demo"},
         agent_module: StubAgent,
-        objective: "virtual node objective",
-        path: physical_dir
+        objective: "ordinary objective",
+        path: repo
       ]
 
       assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
 
-      assert spec.virtual_node == true
-      assert spec.phylo_node == nil
-      assert spec.context_node.repo == physical_dir
-      assert Keyword.get(spec.opts, :virtual_node) == true
-      assert Keyword.get(spec.opts, :vct_point) == "vct:///workspaces/demo"
+      # A plain `:path` is an ordinary repo session: the point is forwarded as
+      # the prompt teaching fact, never turned into a workspace shape.
+      assert %PhyloGraphNode{repo: ^repo} = spec.phylo_node
+      # A STRING key is not an atom, so it stays the raw proplist entry the
+      # decoded row carried.
+      assert List.keyfind(spec.opts, "vct_point", 0) == {"vct_point", "vct:///projects/demo"}
+      refute Keyword.has_key?(spec.opts, :workspace)
     end
   end
 
@@ -221,14 +221,17 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
   # `EvoGit.VCT.executable_location/1` in the CALLING process, so the isolated
   # stack these tests boot is the one the builder resolves against.
   describe "build/1 with a VCT point :path" do
-    test "a WORKSPACE point builds the virtual-node spec from its physical directory",
+    test "a WORKSPACE point is refused as :workspace_session_unsupported",
          %{tmp_dir: tmp} do
       %{stack: stack, workspace: workspace, physical_dir: physical_dir} =
         workspace_fixture!(tmp)
 
-      # The physical directory is the isolated stack's own materialized tree —
-      # never the host's real `<data_dir>/vct`.
+      # The workspace resolved (its physical directory exists inside this
+      # stack's own materialized tree), so the refusal is about the SHAPE an
+      # interactive session cannot express — one writable worktree per member —
+      # never about a missing location.
       assert String.starts_with?(physical_dir, stack.data_dir)
+      assert File.dir?(physical_dir)
 
       opts =
         base_opts(workspace.point,
@@ -236,66 +239,25 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
           task_id: "task-vct-workspace-1"
         )
 
-      assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
-
-      # A workspace owns no repository of its own: no temporal anchor, and the
-      # virtual-node flag reaches BOTH the struct and the forwarded opts.
-      assert spec.phylo_node == nil
-      assert spec.virtual_node == true
-      assert Keyword.get(spec.opts, :virtual_node) == true
-
-      # The CANONICAL point (from the link row) rides the spec opts, and the
-      # context tree loads from the workspace's physical directory.
-      assert Keyword.get(spec.opts, :vct_point) == workspace.point
-      assert spec.context_node.repo == physical_dir
-
-      # Nothing about a virtual node is restorable, so durability is forced off
-      # even when the caller never asked for it.
-      assert Keyword.get(spec.opts, :persistent_state) == false
-
-      # A virtual node is NOT the repo-less Assistant shape.
-      refute Keyword.has_key?(spec.opts, :repo_less)
-
-      # Forwarded keys still arrive; `:session_mode` is normalized, not verbatim.
-      assert Keyword.get(spec.opts, :session_mode) == :interactive
-      assert Keyword.get(spec.opts, :task_id) == "task-vct-workspace-1"
-
-      # The consumed `:path` never leaks.
-      refute Keyword.has_key?(spec.opts, :path)
+      # The reason is its OWN shape (NOT wrapped in `:invalid_session_opts`), so
+      # the dashboard can phrase it as "not supported yet" rather than "bad
+      # input", and it is answered ONCE at build time.
+      assert SessionOpts.build(opts) == {:error, :workspace_session_unsupported}
     end
 
-    test "a caller :persistent_state: true cannot make a workspace point durable",
-         %{tmp_dir: tmp} do
+    test "a workspace point is refused whatever the caller asks for", %{tmp_dir: tmp} do
       %{workspace: workspace} = workspace_fixture!(tmp)
 
-      opts = base_opts(workspace.point, persistent_state: true)
-      assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
-
-      assert spec.virtual_node == true
-      assert Keyword.get(spec.opts, :persistent_state) == false
-    end
-
-    test "a workspace point wins over :repo_less: true (still the virtual-node spec)",
-         %{tmp_dir: tmp} do
-      %{workspace: workspace, physical_dir: physical_dir} = workspace_fixture!(tmp)
-
-      opts = base_opts(workspace.point, repo_less: true)
-      assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
-
-      # The POINT wins: the shape is the virtual-node one (no git validation,
-      # no temporal anchor, canonical point, non-durable) — never the repo-less
-      # Assistant spec.
-      assert spec.phylo_node == nil
-      assert spec.virtual_node == true
-      assert Keyword.get(spec.opts, :virtual_node) == true
-      assert Keyword.get(spec.opts, :vct_point) == workspace.point
-      assert Keyword.get(spec.opts, :persistent_state) == false
-      assert spec.context_node.repo == physical_dir
-
-      # Observation, deliberately NOT pinned either way: `build_virtual_node_spec/6`
-      # currently forwards the caller's `:repo_less` key verbatim. The documented
-      # contract does not require dropping it, and the dispatch / process-context
-      # seams key off the `:virtual_node` channel first, so it stays inert here.
+      for extra <- [
+            [persistent_state: true],
+            [repo_less: true],
+            [session_mode: "oneshot"],
+            [task_id: "task-vct-workspace-2", model_id: "some-profile"]
+          ] do
+        assert SessionOpts.build(base_opts(workspace.point, extra)) ==
+                 {:error, :workspace_session_unsupported},
+               "expected the refusal for #{inspect(extra)}"
+      end
     end
 
     test "a PROJECT point builds an ordinary repo spec in the OS path it binds",
@@ -311,15 +273,15 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
 
       # A project link executes in the OS path it binds — an ordinary temporal
-      # anchor, never a virtual node.
+      # anchor, never a workspace run.
       assert %PhyloGraphNode{repo: ^repo, base_commit: ^head_sha} = spec.phylo_node
-      assert spec.virtual_node == false
       assert spec.context_node.repo == repo
 
       # The canonical point is forwarded so the prompt teaching section can name
-      # it; the virtual-node flag is NOT invented.
+      # it; the workspace facts are NOT invented.
       assert Keyword.get(spec.opts, :vct_point) == link.point
-      refute Keyword.has_key?(spec.opts, :virtual_node)
+      refute Keyword.has_key?(spec.opts, :workspace)
+      refute Keyword.has_key?(spec.opts, :workspace_point)
       assert Keyword.get(spec.opts, :task_id) == "task-vct-project-1"
     end
 
@@ -368,26 +330,16 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       assert result == {:error, {:invalid_session_opts, {:vct_link_unresolvable, dead}}}
     end
 
-    test "an explicit virtual_node: true is never re-resolved (no VCT lookup at all)",
-         %{tmp_dir: tmp} do
-      # The VCT server is DEAD here: a resolution attempt would degrade to
-      # `{:error, {:vct_link_unresolvable, …}}`, so a spec proves none happened.
-      Process.put(:evogit_vct_server, :evogit_vct_absent_session_opts)
+    test "a retired virtual_node: true opt no longer skips repo validation", %{tmp_dir: _tmp} do
+      # The marker used to build a phylo-less spec over a NON-git directory. It
+      # is gone: every non-`vct:` path is an ordinary repo path, so a directory
+      # that is not a git repository is refused exactly like before the feature.
+      plain_dir = non_git_dir!("explicit-physical")
 
-      # Deliberately NOT a git repository: a virtual node's physical directory
-      # never is, and no git validation may run.
-      physical_dir = dir!(Path.join(tmp, "explicit-physical"))
+      opts = base_opts(plain_dir, virtual_node: true, vct_point: "vct:///workspaces/demo")
 
-      opts =
-        base_opts(physical_dir, virtual_node: true, vct_point: "vct:///workspaces/demo")
-
-      assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
-
-      assert spec.virtual_node == true
-      assert spec.phylo_node == nil
-      assert spec.context_node.repo == physical_dir
-      assert Keyword.get(spec.opts, :virtual_node) == true
-      assert Keyword.get(spec.opts, :vct_point) == "vct:///workspaces/demo"
+      assert {:error, {:invalid_session_opts, {:not_a_git_repo, ^plain_dir, _reason}}} =
+               SessionOpts.build(opts)
     end
   end
 

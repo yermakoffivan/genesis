@@ -378,36 +378,54 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
       end
     end
 
-    test "a VIRTUAL NODE forces persistent_state false — it can never claim restorability" do
-      # A virtual node (a task on a workspace point) owns no worktree and no
-      # branch, so there is nothing to restore; admission records that honestly
-      # whatever the caller asked for.
+    test "a WORKSPACE run forces persistent_state false — it can never claim restorability" do
+      # A workspace run (a task on a workspace point) owns one worktree PER
+      # member and no single restorable run, so there is nothing to restore;
+      # admission records that honestly whatever the caller asked for.
+      workspace = workspace_map("vct:///workspaces/foo")
+
       for opts <- [
-            [path: "/physical/node", vct_point: "vct:///workspaces/foo", virtual_node: true],
+            [path: "/physical/ws", vct_point: "vct:///workspaces/foo", workspace: workspace],
             [
-              path: "/physical/node",
+              path: "/physical/ws",
               vct_point: "vct:///workspaces/foo",
-              virtual_node: true,
+              workspace: workspace,
+              workspace_point: "vct:///workspaces/foo",
               persistent_state: true
             ],
-            # The defensive STRING spelling of the location keys (`:virtual_node`
-            # is atomized in `EvoGit.Store.Codec`; both shapes are accepted).
+            # The defensive STRING spelling of the location keys (`:workspace` /
+            # `:workspace_point` are atomized in `EvoGit.Store.Codec`; both
+            # shapes are accepted).
             [
-              {:path, "/physical/node"},
+              {:path, "/physical/ws"},
               {"vct_point", "vct:///workspaces/foo"},
-              {"virtual_node", true}
+              {"workspace", workspace},
+              {"workspace_point", "vct:///workspaces/foo"}
             ]
           ] do
         assert {:ok, result} = RuntimeOpts.admit_persistent_state(opts)
         assert Keyword.fetch!(result, :persistent_state) == false
 
-        # A virtual node's forced false beats an invalid value too: the honest
+        # A workspace run's forced false beats an invalid value too: the honest
         # answer is "not restorable", never a validation error.
         assert {:ok, result} =
                  RuntimeOpts.admit_persistent_state(opts ++ [persistent_state: "yes"])
 
         assert Keyword.fetch!(result, :persistent_state) == false
       end
+    end
+
+    test "a bare :workspace_point (no workspace facts) does NOT force false" do
+      # Only the workspace MAP marks a run; a stray point opt alone must not
+      # silently turn an ordinary repo task non-persistent.
+      assert {:ok, result} =
+               RuntimeOpts.admit_persistent_state(
+                 path: "/tmp/repo",
+                 workspace_point: "vct:///workspaces/foo",
+                 persistent_state: true
+               )
+
+      assert Keyword.fetch!(result, :persistent_state) == true
     end
   end
 
@@ -527,20 +545,22 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
   end
 
   describe "build_common_runtime_opts/3 — VCT location keys" do
-    test "threads :vct_point / :virtual_node from an admitted node (both spellings)" do
+    test "threads the workspace facts from an admitted run (both spellings)" do
       atom_keyed = [
-        path: "/physical/node",
+        path: "/physical/ws",
         vct_point: "vct:///workspaces/foo",
-        virtual_node: true
+        workspace: workspace_map("vct:///workspaces/foo"),
+        workspace_point: "vct:///workspaces/foo"
       ]
 
-      # `:vct_point` / `:virtual_node` are atomized in `EvoGit.Store.Codec`; the
-      # decoded row really arrives atom-keyed, and the STRING shape is accepted
-      # defensively.
+      # `:vct_point` / `:workspace` / `:workspace_point` are atomized in
+      # `EvoGit.Store.Codec`; the decoded row really arrives atom-keyed, and the
+      # STRING shape is accepted defensively.
       decoded = [
-        {:path, "/physical/node"},
+        {:path, "/physical/ws"},
         {"vct_point", "vct:///workspaces/bar"},
-        {"virtual_node", true}
+        {"workspace", workspace_map("vct:///workspaces/bar")},
+        {"workspace_point", "vct:///workspaces/bar"}
       ]
 
       for {opts, point} <- [
@@ -549,13 +569,29 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
           ] do
         {nil, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, "task-vct-1", :evolve)
 
-        assert runtime_opts[:repo_path] == "/physical/node"
+        assert runtime_opts[:repo_path] == "/physical/ws"
         assert runtime_opts[:vct_point] == point
-        assert runtime_opts[:virtual_node] == true
+        assert runtime_opts[:workspace_point] == point
+        assert runtime_opts[:workspace] == workspace_map(point)
+        # A workspace run is never restorable, so the builder forces the opt.
+        assert Keyword.fetch!(runtime_opts, :persistent_state) == false
       end
     end
 
-    test "a project link carries :vct_point and NO :virtual_node" do
+    test "a workspace map alone (no explicit point opt) still yields its own point" do
+      {nil, runtime_opts} =
+        RuntimeOpts.build_common_runtime_opts(
+          [path: "/physical/ws", workspace: workspace_map("vct:///workspaces/solo")],
+          "task-vct-1a",
+          :evolve
+        )
+
+      assert runtime_opts[:workspace_point] == "vct:///workspaces/solo"
+      assert runtime_opts[:workspace]["point"] == "vct:///workspaces/solo"
+      assert Keyword.fetch!(runtime_opts, :persistent_state) == false
+    end
+
+    test "a project link carries :vct_point and NO workspace keys" do
       {nil, runtime_opts} =
         RuntimeOpts.build_common_runtime_opts(
           [path: "/tmp/repo", vct_point: "vct:///projects/foo"],
@@ -564,7 +600,9 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
         )
 
       assert runtime_opts[:vct_point] == "vct:///projects/foo"
-      refute Keyword.has_key?(runtime_opts, :virtual_node)
+      refute Keyword.has_key?(runtime_opts, :workspace)
+      refute Keyword.has_key?(runtime_opts, :workspace_point)
+      assert Keyword.fetch!(runtime_opts, :persistent_state) == true
     end
 
     test "a plain run carries neither key" do
@@ -572,7 +610,8 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
         RuntimeOpts.build_common_runtime_opts([path: "/tmp/repo"], "task-vct-3", :evolve)
 
       refute Keyword.has_key?(runtime_opts, :vct_point)
-      refute Keyword.has_key?(runtime_opts, :virtual_node)
+      refute Keyword.has_key?(runtime_opts, :workspace)
+      refute Keyword.has_key?(runtime_opts, :workspace_point)
     end
   end
 
@@ -652,5 +691,24 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
     test "propagates ArgumentError for invalid evolve modes" do
       assert_raise ArgumentError, fn -> RuntimeOpts.mode_atom(:evolve, "fast") end
     end
+  end
+
+  # The canonical STRING-keyed workspace map admission puts on the task opts.
+  defp workspace_map(point) do
+    EvoGit.Core.Workspace.to_map(%EvoGit.Core.Workspace{
+      point: point,
+      slug: point |> String.split("/", trim: true) |> List.last(),
+      name: "WS",
+      path: "/physical/ws",
+      members: [
+        %EvoGit.Core.Workspace.Member{
+          id: "alpha",
+          role: "primary",
+          name: "alpha",
+          path: "/repos/alpha",
+          point: "vct:///projects/alpha"
+        }
+      ]
+    })
   end
 end
