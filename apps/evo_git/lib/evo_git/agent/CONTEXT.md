@@ -34,7 +34,7 @@ Agent TYPE implementations live in `../agents/`; per-tool contracts `tools/CONTE
 | `Exchange.Grace` / `.Pending` / `.Warnings` / `.Seams` | grace (`enter_grace/2,3`, `maybe_enter_cancel_grace/1,2`, `recovery_warning_message/2`, `maybe_recovery_auto_commit/1`; budget 3) · the per-turn inbound channels (`drain_and_inject_user_messages/1,2`, `inject_background_job_notices/1,2`) · the PURE `check_limit_warnings/1` over `ConflictState` · the four default-inert seams. |
 | `Session` | ONE `gen_statem`: `inspect/2`/`history/2`, `start_input/3`, `input/2`, `close/2` (idle only), `cancel/2` (`:graceful`/`:force`), `{:watch, pid}`/`{:unwatch, pid}`/`{:snapshot}`/`:watching?`/`:identity` — `session/CONTEXT.md`. |
 | `Turn` / `Runner` | `Turn.run/3` wraps `do_turn/6`; `effective_tools/1` builds the per-turn list. `Runner` is `refresh_commit_sha/1` + `@doc false` delegates. |
-| `Result` | `result`, `commit_sha` (enforced), optional `tag`, `branch`, `base_commit`, `repo_id`, `foreign_repo_commits`; a `:yield` builds none. |
+| `Result` | `result`, `commit_sha` (enforced), optional `tag`, `branch`, `base_commit`, `repo_id`, `foreign_repo_commits`; a `:yield` builds none, and `Completion.complete/4` never fills `foreign_repo_commits` (the agent_scheduler commit roll-up injects it afterwards). |
 
 ### Helper Modules
 - **`ContextCompression`** — `compress_if_needed/2` is `%State{}` → `%State{}` at every turn top, window-relative over the CONFIGURED `context_window` (default 200_000, NEVER catalog metadata) with the `[:llm, :compression_threshold_tokens]` override; stage 1 prunes old tool text/media model-free and is adopted only at/under `Threshold.pruning_target/2`; stage 2 keeps `[system, first_user]` BYTE-IDENTICAL plus a bounded verbatim tail and ONE UNTAGGED checkpoint `:user` message — `compression/CONTEXT.md`.
@@ -59,6 +59,13 @@ Two fire-once per-child-dir hints (`DelegationHints`; counters in `State.delegat
 A parent hands work to a child ONLY via the spawn call's `objective` STRING plus the child's checkout; `build_subagent_specs/3` forwards `args["objective"]` VERBATIM to `AgentSpec.new/5`.
 The `path` arg is a DIRECTORY node — RELATIVE for same-repo targets, ABSOLUTE only for foreign repos; a file path is redirected to its parent dir; an unknown absolute path is rejected with a self-correcting hint.
 A child's dir is its fresh worktree at `spec.phylo_node.current_commit` (= cwd), so objectives must not carry worktree paths or `cd`, and parent changes are visible only if COMMITTED before the spawn; inherited opts: `repo_id`, `foreign_repos`, `repo_notes`, `archive`, `model_id`, `task_tmpdir`.
+
+### Prompt Assembly (`EvoGit.Agent.ContextBuilder`)
+`build_context_block/1` renders exactly ONE `# Context Tree` chain — the `node_path` ancestor chain under `repo_path`, re-read from disk on every build — so an execution root whose `repo_path` is a directory CONTAINING several git repos sees only that directory's own `./CONTEXT.md`; member repos' chains are never rendered implicitly.
+Pinned section order: context tree → `# Virtual Context Tree` → delegation authority → `# Linked Projects` → repo notes → quality guidance → background jobs → clock line last.
+`# Linked Projects` (`build_linked_projects_section/1`) is the ONE extra-root rendering: `EvoGit.Core.LinkedRoot.for_task/2` over `:foreign_repos` plus `:linked_roots`, deduped by physical root; a workspace member contributes `root` = its OS target, `point` = its canonical `vct:///` point and `id` = its workspace symlink name, and is read-only by construction.
+`build_authority_section/1` is the prompt's ONLY ROOT/NESTED role statement and it is gated on a non-primary `foreign_repos` entry, so it renders `""` for repo-less and single-repo tasks (nothing else in the prompt states the agent's role).
+`ContextNode.build_context/3` is git-independent (`File.dir?/1` + `File.read/1`), so a non-git workspace directory renders fine; `ContextNode.is_ignored?/1` is the only git-dependent read there and sees the enclosing VCT root repository's `.gitignore`.
 
 ## Exchange Engine, State & Test Seams
 `Exchange.run/2` is the public entry: ONE exchange = N turns; a `{:yield}` is terminal for ONE exchange, never for the agent (only `:interactive` produces one — `ToolDispatch.process_llm_response/7` commits the pending work and returns it instead of finalizing), so a `:oneshot` run is exactly ONE exchange; `:finish` and `:yield` are checkpointed identically, once, before the outcome is returned.
