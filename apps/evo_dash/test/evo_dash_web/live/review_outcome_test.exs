@@ -1,9 +1,13 @@
 # Pure unit pins for EvoDashWeb.ReviewLive.Outcome — the ONE total decision
 # surface that tells the review page how much of its machinery a terminal
 # outcome may use. No fixtures, no repo, no store: every function is total
-# (it accepts any term), so this module is `async: true` with nothing to
-# isolate. The PAGE-level consequences (banner, withheld actions, per-repo
-# wording) are pinned in review_live_test.exs's outcome module.
+# (it accepts any term), so the first module below is `async: true` with
+# nothing to isolate. The PAGE-level consequences (banner, withheld actions,
+# per-repo wording) are pinned in review_live_test.exs's outcome module, and
+# this file additionally pins the VCT VIRTUAL-NODE consequence of a FAILED
+# task (the second module, which mounts the real page).
+Code.require_file("review_test_helper.exs", __DIR__)
+
 defmodule EvoDashWeb.ReviewLive.OutcomeTest do
   use ExUnit.Case, async: true
 
@@ -101,6 +105,70 @@ defmodule EvoDashWeb.ReviewLive.OutcomeTest do
       refute Outcome.show_stats?(%{files_count: :zero, commits_count: []}, :cancelled)
       assert Outcome.show_stats?(%{files_count: 1.9, commits_count: 0}, :failed)
       refute Outcome.show_stats?(%{files_count: 0.4, commits_count: 0}, :failed)
+    end
+  end
+end
+
+# Page-level pin on the SAME file: a FAILED VCT VIRTUAL-NODE task keeps its
+# terminal-outcome banner and offers none of the merge machinery. Mounts the
+# real `/review` page; the `Outcome` classification itself is unit-pinned above.
+defmodule EvoDashWeb.ReviewLiveVirtualNodeOutcomeTest do
+  use EvoDashWeb.ConnCase, async: true
+
+  import Phoenix.LiveViewTest
+  import EvoDashWeb.ReviewLiveTest.Helpers
+
+  setup do
+    # This module reads the run-wide production Store/registry (it seeds one
+    # row and mounts the page); fail loudly if a prior suite leaked an
+    # isolated instance.
+    EvoDash.Test.IsolatedTaskStore.assert_production!()
+    :ok
+  end
+
+  test "a failed virtual-node task keeps its outcome banner and offers no merge controls", %{
+    conn: conn
+  } do
+    task_id =
+      seed_virtual_node_task!(
+        status: :failed,
+        error: %{
+          kind: :error,
+          source: :result_handler,
+          message: "boom: provider exploded"
+        },
+        result: nil
+      )
+
+    {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
+    html = flush_review_load(view)
+
+    assert assigns(view)[:outcome] == :failed
+    assert assigns(view)[:is_virtual_node] == true
+
+    # The terminal-outcome banner is the page's statement for a failed run.
+    assert html =~ ~s(id="review-task-outcome")
+    assert html =~ ~s(data-outcome="failed")
+    assert html =~ "This task failed"
+    assert html =~ "boom: provider exploded"
+
+    # The honest virtual-node statement STILL renders (in place of repo cards).
+    assert has_element?(view, "#review-virtual-node")
+    assert html =~ "This task ran on a VCT virtual node — nothing to merge."
+
+    # No repo cards, no batch merge, no per-repo merge form.
+    refute has_element?(view, "#review-repo-cards")
+    refute has_element?(view, "#merge-all-repositories")
+    refute has_element?(view, "#merge-form-primary")
+    refute html =~ "Merge into"
+
+    # No PR / Extract-Skills / auto-resolve / reject control either.
+    refute html =~ "Create GitHub PR"
+    refute html =~ "Extract Skills"
+    refute html =~ "Auto-resolve conflict"
+
+    for event <- ~w(merge merge_all reject auto_resolve create_pr) do
+      refute html =~ ~s(phx-click="#{event}"), "found a #{event} control on a failed virtual node"
     end
   end
 end

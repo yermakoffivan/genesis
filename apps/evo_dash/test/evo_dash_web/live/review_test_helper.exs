@@ -343,6 +343,59 @@ defmodule EvoDashWeb.ReviewLiveTest.Helpers do
     task_id
   end
 
+  # VCT VIRTUAL-NODE fixture: a task started on a workspace point
+  # (`vct:///workspaces/<slug>`) executes in the VCT tree and owns NO git
+  # repository — no branch, no worktree, no commit, `repos: %{}`. Its opts carry
+  # `virtual_node: true` + `vct_point` (and NO `:path`), and its result's `vct`
+  # entry records the VCT ROOT commit. `overrides` may set any `%TaskInfo{}`
+  # field (a `:failed` task passes status/error/result), plus the presentation
+  # values `:point` / `:root_sha` (kept OUT of the struct). Returns the task id.
+  @virtual_node_point "vct:///workspaces/review-demo"
+  @virtual_node_root_sha "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+
+  def virtual_node_point, do: @virtual_node_point
+  def virtual_node_root_sha, do: @virtual_node_root_sha
+
+  def seed_virtual_node_task!(overrides \\ %{}) do
+    overrides = Map.new(overrides)
+    point = Map.get(overrides, :point, @virtual_node_point)
+    root_sha = Map.get(overrides, :root_sha, @virtual_node_root_sha)
+    task_id = "review_test_virtual_#{System.unique_integer([:positive])}"
+
+    task =
+      struct(
+        %TaskInfo{
+          id: task_id,
+          type: :evolve,
+          status: :completed,
+          # NO `:path`: a virtual node owns no git repository.
+          opts: [virtual_node: true, vct_point: point, objective: "Test objective"],
+          ref: nil,
+          started_at: DateTime.utc_now(),
+          finished_at: DateTime.utc_now(),
+          logs: [],
+          review_status: nil,
+          result:
+            {:ok,
+             %{
+               "vct" => %{"point" => point, "commit_sha" => root_sha},
+               "commit_sha" => nil,
+               "branch_name" => nil,
+               "result" => "Agent summary",
+               "pr_url" => nil,
+               "pr_title" => nil,
+               "repos" => %{}
+             }}
+        },
+        Map.drop(overrides, [:point, :root_sha])
+      )
+
+    on_exit(fn -> delete_seeded_task!(task_id) end)
+    EvoGit.Store.put_task(EvoGit.Store, task)
+
+    task_id
+  end
+
   # Seeds a completed task whose result references a branch that does NOT
   # exist in any real repository (repo_path points nowhere) — the same
   # orphaned-branch scenario as the ignore-test fixture, but self-contained
