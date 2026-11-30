@@ -530,15 +530,25 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   """
   @spec commit_pending_in_worktree() :: :ok
   def commit_pending_in_worktree do
-    # A WORKSPACE run has no git repository of its own: its cwd is a VIEW
-    # directory of member symlinks, so a `git add --all` there would fail (or,
-    # worse, touch a member through a symlink). The fallback therefore commits
-    # EVERY member worktree this agent tracks, one repository at a time, and
-    # records the per-member commits on the process dictionary for the
-    # workspace runtime; git is NEVER run in the view directory.
-    case WorkspaceDispatch.commit_pending_members() do
-      :ok -> :ok
-      :not_workspace -> commit_pending_single_worktree()
+    # A repo-less agent never commits ANYTHING: the plain `/assistant` has no
+    # worktree at all, and the READ-ONLY project-scoped Assistant owns no member
+    # worktree either — its member repositories are inspection-only and its own
+    # tree is a directory of member symlinks. Hoisting the check ahead of the
+    # workspace funnel means a wrongly provisioned repo-less session can never
+    # commit a member repository (the writable workspace run is never repo-less
+    # and keeps the per-member funnel unchanged).
+    if Process.get(:repo_less) == true do
+      :ok
+    else
+      # A WRITABLE WORKSPACE run has no git repository of its own: its cwd is a
+      # VIEW directory of member symlinks, so the funnel commits EVERY member
+      # worktree this agent tracks, one repository at a time; git is NEVER run in
+      # the view directory. Every other agent keeps its single-worktree
+      # behaviour byte-identically.
+      case WorkspaceDispatch.commit_pending_members() do
+        :ok -> :ok
+        :not_workspace -> commit_pending_single_worktree()
+      end
     end
   end
 
