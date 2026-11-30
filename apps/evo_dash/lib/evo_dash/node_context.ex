@@ -1328,6 +1328,26 @@ defmodule EvoDash.NodeContext do
   end
 
   @doc """
+  Resolves a VCT point to its physical path on `node` — `vct:///…` is a location
+  name, the bytes live at `EvoGit.VCT.physical_path/1`'s answer.
+
+  This is a VCT SERVER call (a GenServer call through `EvoGit.VCT.Call`), so
+  callers must run it OFF the LiveView process (`EvoDash.SafeCall.run/1`).
+  A nil `node` means this BEAM node.
+  """
+  @spec physical_path(node() | nil, String.t()) :: {:ok, String.t()} | {:error, term()}
+  def physical_path(_node, point) when not is_binary(point), do: {:error, :invalid_point}
+
+  def physical_path(node, point) do
+    case EvoGit.RemoteNode.call_remote(node || node(), EvoGit.VCT, :physical_path, [point]) do
+      {:ok, {:ok, path}} -> {:ok, path}
+      {:ok, {:error, reason}} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+      _other -> {:error, :unexpected_result}
+    end
+  end
+
+  @doc """
   Reads the project configuration (genesis.toml) from the given path on the given node.
 
   Delegates to `EvoGit.RemoteNode.read_project_config/2`. Returns the parsed
