@@ -15,11 +15,11 @@ Most stateful AgentsLive page integration tests live in `../agents_live_test.exs
 - `stream_watch_test.exs` → async transport, atomic snapshot barrier and worker-command boundary contracts.
 - `task_navigation_test.exs` → mounted task filtering on one project through the real `#agents-task-filter` form (`task=<id>` or empty for All agents), task/objective labels, workbench identity, pending/missing tasks, and exact URLs across local and fake-target switches.
   The page renders no in-canvas title or standalone task-scope strip; one labelled `#agents-task-select` stays outside the keyed scrolling body in both tree and commit-history views, and task selection preserves that view.
-  The selected option comes from the current choices or, if absent, uses the scoped objective when available and the task id alone otherwise.
-  The rendered search form and Previous/Next buttons pin the 25-row page offsets, disabled boundaries, objective-query reset to offset zero and unchanged task scope and roster until an option is selected.
-  Held search results prove that an in-flight superseded query cannot populate the newer query's chooser.
-  A pending node replaces the panel with the connection gate and clears the chooser's prior-node choices; the fake connected target advertises the test VM to exercise node-preserving form changes without SSH or distribution.
-  The arity-two `:agents_task_choices_runner` fixture is process-scoped and pins a choices-only failure and DOM retry; a held retry proves stale sequence and foreign target receipts cannot replace it or reload the roster.
+  The chooser contains only `:running` rows even when a fixture returns mixed lifecycle states, shows a whitespace-normalized bounded objective preview plus the task id, and rejects values outside the running choices.
+  Pending, completed and missing task URLs keep one disabled current-only selected option, with the scoped objective when available and the task id alone otherwise.
+  Held lifecycle refreshes prove that a departure or deletion evicts the running choice immediately and an in-flight stale snapshot cannot resurrect it; the follow-up offers the newly running task without changing the selected task or roster.
+  A pending node replaces the panel with the connection gate, clears the chooser's prior-node choices and rejects the held local request's receipt; the fake connected target advertises the test VM to exercise All agents preserving both the node and commit-history view without SSH or distribution.
+  The arity-two `:agents_task_choices_runner` fixture is process-scoped and receives `[status: :running]`; a held DOM retry proves stale-sequence and foreign-target receipts cannot replace it and retry leaves both roster load and refresh generations unchanged.
 - `../agents_stream_integration_test.exs`, `../agents_stream_render_test.exs` and `../agents_stream_watch_lifecycle_test.exs` → mounted/render/actual-worker coverage (siblings — read-only, escalate writes to parent).
 
 ## API Surface
