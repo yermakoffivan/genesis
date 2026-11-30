@@ -132,7 +132,7 @@ defmodule EvoGit.TaskCommitGraph do
     }
   end
 
-  @spec resolve(String.t()) :: %{
+  @spec resolve(TaskInfo.t() | String.t() | nil) :: %{
           base_sha: String.t() | nil,
           tips: [String.t()],
           project_path: String.t() | nil
@@ -235,10 +235,14 @@ defmodule EvoGit.TaskCommitGraph do
     end
   end
 
-  @spec for_task(String.t(), String.t(), [String.t() | nil], keyword()) :: {:ok, map()}
+  @spec for_task(TaskInfo.t() | String.t(), String.t(), [String.t() | nil], keyword()) ::
+          {:ok, map()}
   @doc """
   Builds the task-scoped commit graph for `repo_path` (the orchestrator used by
   the RPC pass-through).
+
+  `task_id` is a binary id or an already-loaded `%EvoGit.TaskInfo{}` (a caller
+  that holds the row skips the registry read).
 
   Steps:
 
