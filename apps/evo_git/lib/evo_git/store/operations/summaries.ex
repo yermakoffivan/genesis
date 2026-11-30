@@ -80,6 +80,7 @@ defmodule EvoGit.Store.Operations.Summaries do
   alias EvoGit.Repo
   alias EvoGit.Store.Codec
   alias EvoGit.Store.Operations.Decoding
+  alias EvoGit.Store.Operations.Filters
   alias EvoGit.Store.RepoScope
   alias EvoGit.Store.Schemas.TaskRowRaw
 
@@ -134,7 +135,9 @@ defmodule EvoGit.Store.Operations.Summaries do
 
   @doc """
   Same as `select_tasks_summary/4` but restricted to rows whose
-  `project_path` equals `project_path` (exact TEXT equality), then optionally
+  `project_path` equals `project_path` (exact TEXT equality, plus the persisted
+  VCT point for a `vct:` point — the ONE predicate in
+  `EvoGit.Store.Operations.Filters.where_project_path/2`), then optionally
   filtered by `statuses` and `since` as in `select_tasks_summary/4`.
   """
   @spec select_tasks_summary_by_path(pid(), String.t(), [atom()], String.t() | nil, keyword()) ::
@@ -143,7 +146,7 @@ defmodule EvoGit.Store.Operations.Summaries do
       when is_pid(repo_pid) do
     RepoScope.with_repo(repo_pid, fn ->
       summary_query()
-      |> where([t], t.project_path == ^project_path)
+      |> Filters.where_project_path(project_path)
       |> where_statuses(statuses)
       |> where_since(since)
       |> maybe_limit(opts)

@@ -16,7 +16,10 @@ defmodule EvoGit.Store.Operations.Filters do
 
     * `:status` (default `"all"`) — exact TEXT equality on the stored status
       string (dashboard filters pass the string spelling; `"all"` = no clause).
-    * `:project_path` (default `"all"`) — exact TEXT equality.
+    * `:project_path` (default `"all"`) — exact TEXT equality on the
+      maintained `project_path` column; a `vct:` LINK POINT additionally
+      matches the point persisted in the JSON `opts` column (see
+      `where_project_path/2`).
     * `:review_status` (default `"all"`) — `"pending"` is the COMPOSITE
       `status = 'completed' AND review_status IS NULL AND branch_name IS NOT
       NULL` (completed tasks with no review whose row carries a branch →
@@ -129,7 +132,51 @@ defmodule EvoGit.Store.Operations.Filters do
   defp where_status_filter(query, status), do: where(query, [t], t.status == ^status)
 
   defp where_path_filter(query, "all"), do: query
-  defp where_path_filter(query, path), do: where(query, [t], t.project_path == ^path)
+  defp where_path_filter(query, path), do: where_project_path(query, path)
+
+  @doc """
+  The ONE project-path predicate: exact TEXT equality on the maintained
+  `tasks.project_path` column, PLUS — for a VCT POINT filter only — the point
+  persisted in the JSON `opts` column.
+
+  A task started on a `vct:///…` link point stores the RESOLVED OS path in
+  `project_path` (admission rewrites `:path`) while the point itself lives in
+  `opts` as `$.vct_point`, so an exact-equality-only filter would match nothing
+  for the very spelling the caller used. The extra predicate is gated on the
+  `vct:` scheme prefix, so an ordinary path compiles to the SAME single
+  equality predicate as before (no SQL, semantics or index-plan change).
+
+  Every project-path filter routes through here (`where_filters/2` for the
+  legacy page + lightweight page and both of their `COUNT(*)` bases, and
+  `EvoGit.Store.Operations.Summaries.select_tasks_summary_by_path/5`), so no
+  read can diverge on which rows a point names.
+  """
+  @spec where_project_path(Ecto.Query.t(), String.t() | nil) :: Ecto.Query.t()
+  def where_project_path(query, path) when is_binary(path) do
+    if String.starts_with?(path, "vct:") do
+      # `json_valid` first: `json_extract` raises on malformed JSON, and a
+      # legacy row may carry a NULL/non-object `opts` cell.
+      where(
+        query,
+        [t],
+        t.project_path == ^path or
+          fragment(
+            "json_valid(?) AND json_extract(?, '$.vct_point') = ?",
+            t.opts,
+            t.opts,
+            ^path
+          )
+      )
+    else
+      where(query, [t], t.project_path == ^path)
+    end
+  end
+
+  # A non-binary filter (a caller's explicit `nil`) keeps the historical
+  # never-matching equality instead of raising — the filter vocabulary is
+  # `"all"` or a path STRING, and a total read is part of this module's
+  # contract.
+  def where_project_path(query, path), do: where(query, [t], t.project_path == ^path)
 
   defp where_review_status_filter(query, "all"), do: query
 
