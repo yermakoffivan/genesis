@@ -81,9 +81,17 @@ defmodule EvoGit.VCT.LinkTest do
       assert link.description == "Two repos, one feature"
       assert link.last_opened_at == ~U[2026-02-03 00:00:00Z]
 
+      # Creation mints the id from the member repository's directory name (the
+      # ref's own path basename, else the point's last segment) and the role by
+      # position.
       assert link.members == [
-               %{"point" => "vct:///projects/foo", "path" => nil},
-               %{"point" => nil, "path" => "/src/bar"}
+               %{
+                 "id" => "foo",
+                 "role" => "primary",
+                 "point" => "vct:///projects/foo",
+                 "path" => nil
+               },
+               %{"id" => "bar", "role" => "member", "point" => nil, "path" => "/src/bar"}
              ]
     end
 
@@ -147,10 +155,41 @@ defmodule EvoGit.VCT.LinkTest do
              ]) ==
                {:ok,
                 [
-                  %{"point" => "vct:///projects/foo", "path" => nil},
-                  %{"point" => nil, "path" => "/src/bar"},
-                  %{"point" => "vct:///projects/baz", "path" => "/src/qux"}
+                  %{
+                    "id" => "foo",
+                    "role" => "primary",
+                    "point" => "vct:///projects/foo",
+                    "path" => nil
+                  },
+                  %{"id" => "bar", "role" => "member", "point" => nil, "path" => "/src/bar"},
+                  %{
+                    "id" => "qux",
+                    "role" => "member",
+                    "point" => "vct:///projects/baz",
+                    "path" => "/src/qux"
+                  }
                 ]}
+    end
+
+    test "mints a sanitized, collision-suffixed id per member in stored order" do
+      assert {:ok, members} =
+               Link.normalize_members([
+                 %{point: "vct:///projects/deep/alpha"},
+                 %{path: "/work/beta/"},
+                 %{path: "/other/alpha"},
+                 %{path: "/work/alpha"},
+                 %{path: "/work/alpha"}
+               ])
+
+      assert Enum.map(members, & &1["id"]) == ["alpha", "beta", "alpha-2", "alpha-3", "alpha-4"]
+
+      assert Enum.map(members, & &1["role"]) == [
+               "primary",
+               "member",
+               "member",
+               "member",
+               "member"
+             ]
     end
 
     test "accepts atom-keyed members" do
@@ -167,7 +206,12 @@ defmodule EvoGit.VCT.LinkTest do
                  %{point: "vct:////projects//foo/", path: "  /src/bar///  "}
                ])
 
-      assert member == %{"point" => "vct:///projects/foo", "path" => "/src/bar"}
+      assert member == %{
+               "id" => "bar",
+               "role" => "primary",
+               "point" => "vct:///projects/foo",
+               "path" => "/src/bar"
+             }
     end
 
     test "preserves order and does not collapse duplicates" do
@@ -178,10 +222,12 @@ defmodule EvoGit.VCT.LinkTest do
                  %{path: "/a"}
                ])
 
+      # Duplicates are kept (order is significant) but their ids are deduped
+      # inside this one workspace, so each member stays addressable.
       assert members == [
-               %{"point" => nil, "path" => "/z"},
-               %{"point" => nil, "path" => "/z"},
-               %{"point" => nil, "path" => "/a"}
+               %{"id" => "z", "role" => "primary", "point" => nil, "path" => "/z"},
+               %{"id" => "z-2", "role" => "member", "point" => nil, "path" => "/z"},
+               %{"id" => "a", "role" => "member", "point" => nil, "path" => "/a"}
              ]
     end
 
@@ -290,9 +336,11 @@ defmodule EvoGit.VCT.LinkTest do
       assert link.kind == "workspace"
       assert link.description == "Feature workspace"
 
+      # Loading is LENIENT: a stored member keeps its own id/role verbatim, so
+      # this legacy row decodes with both still nil (resolution derives them).
       assert link.members == [
-               %{"point" => "vct:///projects/foo", "path" => nil},
-               %{"point" => nil, "path" => "/src/bar"}
+               %{"id" => nil, "role" => nil, "point" => "vct:///projects/foo", "path" => nil},
+               %{"id" => nil, "role" => nil, "point" => nil, "path" => "/src/bar"}
              ]
 
       assert %DateTime{} = link.last_opened_at
@@ -323,7 +371,35 @@ defmodule EvoGit.VCT.LinkTest do
                  members: [%{point: "vct:///projects/foo"}]
                })
 
-      assert link.members == [%{"point" => "vct:///projects/foo", "path" => nil}]
+      assert link.members == [
+               %{"id" => nil, "role" => nil, "point" => "vct:///projects/foo", "path" => nil}
+             ]
+    end
+
+    test "keeps a stored id/role VERBATIM and round-trips all four keys" do
+      assert {:ok, link} =
+               Link.from_map(%{
+                 "point" => @workspace_point,
+                 "kind" => "workspace",
+                 "members" => [
+                   %{"id" => "frontend", "role" => "primary", "point" => "vct:///projects/foo"},
+                   %{"id" => "odd id", "role" => "member", "path" => "/src/bar"}
+                 ]
+               })
+
+      # Not re-sanitized and not re-minted: a persisted id is stable.
+      assert link.members == [
+               %{
+                 "id" => "frontend",
+                 "role" => "primary",
+                 "point" => "vct:///projects/foo",
+                 "path" => nil
+               },
+               %{"id" => "odd id", "role" => "member", "point" => nil, "path" => "/src/bar"}
+             ]
+
+      assert Link.to_map(link)["members"] == link.members
+      assert {:ok, ^link} = Link.from_map(Link.to_map(link))
     end
 
     test "still decodes an old-style git map without members/description" do
@@ -370,7 +446,14 @@ defmodule EvoGit.VCT.LinkTest do
       }
 
       assert {:ok, %Link{members: [nested_member]} = link} = Link.from_map(nested)
-      assert nested_member == %{"point" => "vct:///workspaces/other", "path" => nil}
+
+      assert nested_member == %{
+               "id" => nil,
+               "role" => nil,
+               "point" => "vct:///workspaces/other",
+               "path" => nil
+             }
+
       assert Link.to_map(link)["members"] == [nested_member]
       assert {:ok, ^link} = Link.from_map(Link.to_map(link))
 
@@ -383,11 +466,11 @@ defmodule EvoGit.VCT.LinkTest do
       assert {:ok, %Link{members: members} = link} = Link.from_map(unusable)
 
       # Values are kept verbatim, not parsed or absolutized; a non-string value
-      # is `nil` (a member is always re-encodable as a string-or-nil pair).
+      # is `nil` (a member always carries all four string-or-nil keys).
       assert members == [
-               %{"point" => nil, "path" => "relative"},
-               %{"point" => "not-a-vct-url", "path" => nil},
-               %{"point" => nil, "path" => nil}
+               %{"id" => nil, "role" => nil, "point" => nil, "path" => "relative"},
+               %{"id" => nil, "role" => nil, "point" => "not-a-vct-url", "path" => nil},
+               %{"id" => nil, "role" => nil, "point" => nil, "path" => nil}
              ]
 
       assert {:ok, ^link} = Link.from_map(Link.to_map(link))
@@ -421,8 +504,8 @@ defmodule EvoGit.VCT.LinkTest do
                })
 
       assert members == [
-               %{"point" => nil, "path" => "/z/last"},
-               %{"point" => "vct:///projects/m", "path" => nil}
+               %{"id" => nil, "role" => nil, "point" => nil, "path" => "/z/last"},
+               %{"id" => nil, "role" => nil, "point" => "vct:///projects/m", "path" => nil}
              ]
     end
 

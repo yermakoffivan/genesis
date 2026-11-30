@@ -51,8 +51,10 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
 
       assert first == second
       assert first =~ "Workspace: vct:///workspaces/foobar"
-      assert first =~ "name: foobar"
-      assert first =~ "description: Web apps"
+      assert first =~ "  slug: foobar"
+      assert first =~ "  name: foobar"
+      assert first =~ "  description: Web apps"
+      assert first =~ "  point: vct:///workspaces/foobar"
 
       # The header also prints the workspace's materialized path inside the VCT
       # root, which `create` has really put on disk as a directory.
@@ -60,19 +62,28 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
       assert first =~ "  physical path: #{physical}"
       assert File.dir?(physical)
 
-      # Stored order survives the re-run, in the printed block AND in the row.
+      # ONE block, one line per member in stored order: the member's stable id,
+      # its role, its resolved OS path and point. A ref that resolves to nothing
+      # keeps its own MISSING line (with its id) instead of being dropped.
       assert first =~
-               ~r/members \(stored order\):\n    - #{Regex.escape(app_a.point)}\n    - #{Regex.escape(app_b)}\n/
+               "    id: app-a | role: primary | path: #{app_a.path} | " <>
+                 "point: #{app_a.point}\n    MISSING: #{app_b} (id: app-b)"
 
-      assert [%Link{} = workspace] = workspaces_in!(data_dir)
-      assert workspace.point == "vct:///workspaces/foobar"
+      # Exactly ONE workspace row for the slug — the re-run is an idempotent
+      # upsert. (The boot backfill additionally owns one single-member workspace
+      # per PROJECT link, here `vct:///workspaces/app-a`.)
+      assert [%Link{} = workspace] =
+               Enum.filter(workspaces_in!(data_dir), &(&1.point == "vct:///workspaces/foobar"))
+
       assert workspace.name == "foobar"
       assert workspace.description == "Web apps"
       assert workspace.path == nil
 
+      # The 4-key stored refs: the id derives from the member repository's
+      # DIRECTORY name (the point's last segment / the path's basename).
       assert workspace.members == [
-               %{"point" => app_a.point, "path" => nil},
-               %{"point" => nil, "path" => app_b}
+               %{"id" => "app-a", "role" => "primary", "point" => app_a.point, "path" => nil},
+               %{"id" => "app-b", "role" => "member", "point" => nil, "path" => app_b}
              ]
     end
 
@@ -98,12 +109,19 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
 
       output = run(["list", "--data-dir", data_dir])
 
-      assert output =~ "Workspaces: 1"
+      # TWO workspaces: `foobar` plus the single-member workspace the boot
+      # backfill creates for the PROJECT link `app-a` (a project IS a workspace
+      # under the workspace model).
+      assert output =~ "Workspaces: 2"
       assert output =~ "Workspace: vct:///workspaces/foobar"
+      assert output =~ "Workspace: vct:///workspaces/app-a"
       assert output =~ "  name: foobar"
       assert output =~ "  physical path: #{Path.join([data_dir, "vct", "workspaces", "foobar"])}"
-      assert output =~ "    - #{app_a.point}"
-      assert output =~ "    MISSING: vct:///projects/ghost"
+
+      assert output =~
+               "    id: app-a | role: primary | path: #{app_a.path} | point: #{app_a.point}"
+
+      assert output =~ "    MISSING: vct:///projects/ghost (id: ghost)"
     end
 
     test "reports an empty table", %{tmp_dir: tmp} do
@@ -121,10 +139,16 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
       output = run(["show", "foobar", "--data-dir", data_dir])
 
       assert output =~ "Workspace: vct:///workspaces/foobar"
+      assert output =~ "  slug: foobar"
       assert output =~ "  physical path: #{Path.join([data_dir, "vct", "workspaces", "foobar"])}"
-      assert output =~ "    - #{app_a.point}"
-      refute output =~ "    - #{app_a.path}"
-      assert output =~ "    MISSING: vct:///projects/ghost"
+
+      # The stored PATH ref resolved to its project link, so it prints as one
+      # resolved member line (with the link's point) — never as MISSING.
+      assert output =~
+               "    id: app-a | role: primary | path: #{app_a.path} | point: #{app_a.point}"
+
+      refute output =~ "MISSING: #{app_a.path}"
+      assert output =~ "    MISSING: vct:///projects/ghost (id: ghost)"
     end
 
     test "raises for a link that is not a workspace and for an unknown name", %{tmp_dir: tmp} do
