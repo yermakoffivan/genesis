@@ -24,13 +24,19 @@ defmodule EvoGit.Runtime.Workspace do
   prompt assembly read: `:workspace` (the canonical STRING-keyed map), the
   canonical `:workspace_point` and the `:vct_point`.
 
-  ## The report
+  ## The report and its bases
 
   `complete/3` delegates to `EvoGit.Runtime.Helpers.workspace_report/4`, which
   produces `repos: %{member_id => %{commit_sha, branch_name, base_sha}}` for
   EVERY member plus the top-level `commit_sha`/`branch_name`, mirrored from the
   PRIMARY member, and `vct: %{point, commit_sha}` — the latter a best-effort
   VCT-root context commit (`EvoGit.Runtime.Workspace.ContextCommit`).
+
+  The per-member `base_sha` map comes from `member_bases/2`: each member's
+  seeded starting commit from a previous workspace task (`opts[:workspace_bases]`,
+  a continued/merge task) when one is present, else that member repository's
+  current HEAD. `:workspace_bases` is a runtime-only locator key, consumed here
+  and never forwarded into the agent spec.
   """
 
   alias EvoGit.Adapters.Git
@@ -59,9 +65,11 @@ defmodule EvoGit.Runtime.Workspace do
   by `EvoGit.TaskRegistry.RuntimeOpts` — and `opts[:workspace]` carries the
   workspace facts (a `%EvoGit.Core.Workspace{}` or its STRING-keyed map).
 
-  Before dispatch the per-member `base_sha` map is captured from each member
-  repository's HEAD; after a successful run `complete/3` composes the report.
-  `{:error, _}` and `{:paused, _}` are propagated unchanged.
+  Before dispatch the per-member `base_sha` map is captured by `member_bases/2`:
+  each member's starting commit seeded from `opts[:workspace_bases]` when a
+  continued/merge task put one there, else that member repository's HEAD. After
+  a successful run `complete/3` composes the report. `{:error, _}` and
+  `{:paused, _}` are propagated unchanged.
   """
   def run(objective, opts) when is_binary(objective) and is_list(opts) do
     # Fetch up front: a workspace run without its physical directory is a spec
@@ -92,7 +100,8 @@ defmodule EvoGit.Runtime.Workspace do
   agent selected by `opts[:agent]`), a context node whose `repo` is the
   workspace's physical directory, and the workspace facts in `opts`
   (`:workspace`, `:workspace_point`, `:vct_point`). The runtime-only locator
-  keys (`:repo_path`, `:node_path`, the raw workspace opt) are consumed here.
+  keys (`:repo_path`, `:node_path`, `:workspace_bases`, the raw workspace opt)
+  are consumed here and never reach the spec.
   """
   def build_spec(objective, opts \\ []) when is_binary(objective) and is_list(opts) do
     repo_path = Keyword.fetch!(opts, :repo_path)
@@ -114,6 +123,8 @@ defmodule EvoGit.Runtime.Workspace do
         "workspace_point",
         :vct_point,
         "vct_point",
+        :workspace_bases,
+        "workspace_bases",
         :foreign_repos,
         :linked_roots,
         :linked_missing
@@ -163,7 +174,7 @@ defmodule EvoGit.Runtime.Workspace do
         fun.(objective, opts)
 
       _ ->
-        bases = member_bases(workspace)
+        bases = member_bases(workspace, Keyword.get(opts, :workspace_bases))
         spec = build_spec(objective, opts)
 
         case AgentScheduler.run_agent(spec) do
@@ -180,14 +191,35 @@ defmodule EvoGit.Runtime.Workspace do
     end
   end
 
-  # The per-member BASE of this run: each member repository's current HEAD, or
-  # nil when it cannot be read. Captured BEFORE dispatch so `workspace_report/4`
-  # can tell a changed member from an untouched one.
-  defp member_bases(%Workspace{members: members}) do
+  @doc """
+  The per-member BASE map of this run: `%{member_id => commit_sha | nil}`.
+
+  `seeded` is the runtime-only `:workspace_bases` map a continued/merge task
+  carries — the starting commit a previous workspace task reported for that
+  member. A seeded value is used when `seeded` is a map and the value for that
+  member `id` is a non-empty binary; otherwise the member falls back to its
+  repository's current HEAD (`nil` when the path is nil/blank or the HEAD cannot
+  be read).
+
+  Captured BEFORE dispatch so `workspace_report/4` can tell a changed member
+  from an untouched one.
+  """
+  @spec member_bases(Workspace.t(), map() | nil) ::
+          %{optional(String.t()) => String.t() | nil}
+  def member_bases(%Workspace{members: members}, seeded \\ nil) do
     Enum.reduce(members, %{}, fn member, acc ->
-      Map.put(acc, member.id, member_head(member))
+      Map.put(acc, member.id, member_base(member, seeded))
     end)
   end
+
+  defp member_base(member, seeded) when is_map(seeded) do
+    case Map.get(seeded, member.id) do
+      sha when is_binary(sha) and sha != "" -> sha
+      _unseeded -> member_head(member)
+    end
+  end
+
+  defp member_base(member, _seeded), do: member_head(member)
 
   defp member_head(%Workspace.Member{path: path}) when is_binary(path) and path != "" do
     case Git.rev_parse(path) do

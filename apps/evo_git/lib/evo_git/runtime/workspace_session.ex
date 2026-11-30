@@ -37,8 +37,11 @@ defmodule EvoGit.Runtime.WorkspaceSession do
   `EvoGit.Agent.Session.Setup` provisions that agent's ONE worktree per required
   member inside the member's own repository (on ONE shared branch) plus the
   private per-agent view directory the agent runs in
-  (`EvoGit.Runtime.Workspace.View`). The only filesystem read this module
-  performs is the per-member base HEAD captured before dispatch.
+  (`EvoGit.Runtime.Workspace.View`). This module creates no worktree and reads
+  no repository itself: the per-member base map comes from the ONE shared
+  `EvoGit.Runtime.Workspace.member_bases/2` — seeded from
+  `opts[:workspace_bases]` (the previous workspace task's per-member commits)
+  when present, else each member repository's HEAD.
 
   ## The report
 
@@ -61,7 +64,6 @@ defmodule EvoGit.Runtime.WorkspaceSession do
   phase adds no pause/resume handling.
   """
 
-  alias EvoGit.Adapters.Git
   alias EvoGit.Agent.Result
   alias EvoGit.AgentScheduler
   alias EvoGit.AgentScheduler.SessionOpts
@@ -108,6 +110,8 @@ defmodule EvoGit.Runtime.WorkspaceSession do
   fallback), `:node_path` (default `"./"`), model selection (`:model_spec` /
   `:model_id` / `:model_id_locked`), `:agent` and the other session opts the
   scheduler and `EvoGit.AgentScheduler.SessionOpts.build/1` accept.
+  `:workspace_bases` (the previous workspace task's per-member starting
+  commits) is consumed here for the base map and never forwarded to the spec.
 
   An explicit `session_mode: "oneshot"` is rejected (`ArgumentError`): that mode
   belongs to the one-shot `EvoGit.Runtime.Workspace` phase.
@@ -126,7 +130,12 @@ defmodule EvoGit.Runtime.WorkspaceSession do
           "(#{Workspace.describe(workspace)}, point: #{point}, task: #{inspect(task_id)})"
       )
 
-      bases = member_bases(workspace)
+      bases =
+        EvoGit.Runtime.Workspace.member_bases(
+          workspace,
+          Keyword.get(opts, :workspace_bases)
+        )
+
       dispatch(objective, opts, point, bases, task_id)
     else
       nil ->
@@ -176,7 +185,9 @@ defmodule EvoGit.Runtime.WorkspaceSession do
   # then the ONE session builder's opts: the caller's opts (they already carry
   # the workspace facts the scheduler and prompt assembly read) with this
   # phase's own identity forced on top. `:repo_less` is deleted because a
-  # workspace session is the exact opposite: a writable multi-repository run.
+  # workspace session is the exact opposite: a writable multi-repository run,
+  # and `:workspace_bases` is a runtime-only locator key consumed here, so it
+  # never reaches the spec.
   defp session_opts(objective, opts, point) do
     {agent_module, agent_opts} = Helpers.resolve_root_agent(opts, EvoGit.Agents.Manager)
 
@@ -187,6 +198,8 @@ defmodule EvoGit.Runtime.WorkspaceSession do
     |> Keyword.put(:objective, objective)
     |> Keyword.put(:session_mode, "interactive")
     |> Keyword.delete(:repo_less)
+    |> List.keydelete(:workspace_bases, 0)
+    |> List.keydelete("workspace_bases", 0)
   end
 
   # The canonical point is authoritative from admission; this phase never
@@ -197,25 +210,6 @@ defmodule EvoGit.Runtime.WorkspaceSession do
       _absent -> {:error, :workspace_missing}
     end
   end
-
-  # The per-member BASE of this run: each member repository's current HEAD, or
-  # nil when it cannot be read. Captured BEFORE dispatch so the report can tell
-  # a changed member from an untouched one — same semantics as the one-shot
-  # `EvoGit.Runtime.Workspace` run.
-  defp member_bases(%Workspace{members: members}) do
-    Enum.reduce(members, %{}, fn member, acc ->
-      Map.put(acc, member.id, member_head(member))
-    end)
-  end
-
-  defp member_head(%Workspace.Member{path: path}) when is_binary(path) and path != "" do
-    case Git.rev_parse(path) do
-      {:ok, sha} when is_binary(sha) and sha != "" -> sha
-      _unavailable -> nil
-    end
-  end
-
-  defp member_head(_member), do: nil
 
   # --- guard + finalize -----------------------------------------------------
 
