@@ -253,6 +253,7 @@ The project-settings editor implements the multi-repo read-write UI on `%EvoGit.
 - **Click-outside**: `phx-click-away="close_project_palette"` is on `.project-palette-overlay`; the backdrop's `phx-click="close_project_palette"` stays as belt-and-braces.
 - **Overlay paint**: `.project-palette-backdrop` (fixed, z-60) and `.project-palette-overlay` (fixed, z-70, `translateX(-50%)`) live under `#project-omnibox`, so NO ancestor (`#dashboard-root`, `main#main-content`, `#main-scroll`, `#app-layout`) — `#project-omnibox` itself included — may gain `transform`/`filter`/`backdrop-filter`/`perspective`/`will-change`/`contain: paint`: any of those re-bases the fixed pair onto that box and clips it there, which is why the exit ends at `opacity-0` rather than a `motion-exit-*` transform class.
 - **Latent focus bug (open, benign)**: `FocusInput` re-focuses on `updated()` only when the element HAS class `focus-on-update` (inverted intent) and no markup adds it.
+- **Forget-button accessible name bug (open, benign)**: the palette row's Forget button renders `aria-label={gettext("Forget %{name}", name: project.name)}` (`project_components.ex:281`) with the RAW `name` field instead of the `display_name/1` fallback, so a mount carrying no `name` announces "Forget " while its row shows the point/path.
 - **Regression guard**: `project_components_test.exs` pins the search input's `phx-keydown`, the overlay's `phx-click-away` (+ backdrop's `phx-click`), and trigger rendering.
 
 ### Sidebar must stay `overflow-visible` — SSH node-selector dropdown clipping
