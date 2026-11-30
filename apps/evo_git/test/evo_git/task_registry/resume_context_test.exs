@@ -331,8 +331,9 @@ defmodule EvoGit.TaskRegistry.ResumeContextTest do
           prev.id
         )
 
-      # The per-member bases ride the BUILT runtime opts (the key has no
-      # whitelist slot in build_common_runtime_opts/3).
+      # The per-member bases ride the BUILT runtime opts through
+      # build_common_runtime_opts/3's :workspace_bases whitelist slot, forwarded
+      # only for a non-empty map.
       assert Keyword.get(runtime_opts, :workspace_bases) == %{"one" => "sha-one"}
 
       # A workspace run seeds no single-repo starting commit and never carries
