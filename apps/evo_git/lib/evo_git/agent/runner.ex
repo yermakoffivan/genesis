@@ -76,11 +76,15 @@ defmodule EvoGit.Agent.Runner do
   # directory. A repo-less agent, a VCT VIRTUAL NODE, a blank/unset
   # `:repo_path`, a non-git directory or a git error is `:error`, so a caller
   # can leave its own value untouched instead of failing.
+  #
+  # A WORKSPACE agent reads the PRIMARY member's worktree
+  # (`Process.get(:workspace_primary_worktree)`), never its `:repo_path` — that
+  # is the synthetic VIEW directory, which is not a git repository.
   def current_commit_sha do
     if no_git_agent?() do
       :error
     else
-      case Process.get(:repo_path) do
+      case git_path() do
         path when is_binary(path) and path != "" ->
           case Git.rev_parse(path) do
             {:ok, sha} when is_binary(sha) and sha != "" -> {:ok, sha}
@@ -90,6 +94,16 @@ defmodule EvoGit.Agent.Runner do
         _ ->
           :error
       end
+    end
+  end
+
+  # The path whose HEAD IS this agent's commit: the primary member's worktree
+  # for a workspace run (when the scheduler installed it), else the ordinary
+  # `:repo_path` (the agent's worktree).
+  defp git_path do
+    case Process.get(:workspace_primary_worktree) do
+      path when is_binary(path) and path != "" -> path
+      _absent -> Process.get(:repo_path)
     end
   end
 

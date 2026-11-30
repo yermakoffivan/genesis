@@ -202,6 +202,209 @@ defmodule EvoGit.Runtime.Helpers do
     end
   end
 
+  @doc """
+  Composes the REPORT of a WORKSPACE run (`docs/workspace-model.md` §3): a
+  writable multi-repository run whose per-member facts no single-repo report can
+  express.
+
+  Returns `{:ok, report}` with
+
+    * `repos: %{member_id => %{commit_sha, branch_name, base_sha}}` for EVERY
+      member of the workspace. A member whose committed sha
+      (`agent_output.member_commits[member_id]`) differs from its `base_sha` is
+      CHANGED: ONE branch named with the SHARED branch name is created in that
+      member's repository at that sha (`Git.create_branch/3`), and the entry
+      carries it (`branch_name: nil` when the branch cannot be established). An
+      unchanged (or unreadable) member reports `commit_sha: base_sha` and no
+      branch;
+    * top-level `commit_sha`/`branch_name` MIRRORING the PRIMARY member's entry,
+      plus `result`, `tag`, `usage` and `agent_count` from the `%Result{}`;
+    * `vct: %{point: point, commit_sha: short_sha | nil}` — the abbreviated
+      sha of the best-effort VCT-root context commit
+      (`EvoGit.Runtime.Workspace.ContextCommit`), or `nil`.
+
+  The SHARED branch name is `agent_output.branch` when it is a binary (the
+  scheduler's task-scoped `evogit-agent-T<n>-A<m>`); otherwise it falls back to
+  `"evogit-agent-" <> <8 hex>` derived deterministically from `opts[:task_id]`,
+  so a retried report names the SAME branch (or `"workspace"` when no task id is
+  available).
+
+  TOTAL: a `nil` workspace (no facts) answers an empty `repos` map and a `vct`
+  entry with a `nil` point, never a raise.
+  """
+  @spec workspace_report(map(), EvoGit.Core.Workspace.t() | map() | nil, map(), keyword()) ::
+          {:ok, map()}
+  def workspace_report(agent_output, workspace, bases, opts \\ [])
+      when is_map(agent_output) and is_list(opts) do
+    workspace = EvoGit.Core.Workspace.from_opts(workspace)
+    bases = normalize_workspace_bases(bases)
+    branch_name = shared_branch_name(agent_output, opts)
+
+    repos =
+      build_workspace_member_repos(
+        workspace,
+        bases,
+        workspace_member_commits(agent_output),
+        branch_name
+      )
+
+    primary = workspace_primary_entry(workspace, repos)
+
+    {:ok,
+     %{
+       result: Map.get(agent_output, :result),
+       commit_sha: Map.get(primary, :commit_sha),
+       branch_name: Map.get(primary, :branch_name),
+       tag: Map.get(agent_output, :tag),
+       repos: repos,
+       vct: workspace_vct_report(workspace, opts)
+     }
+     |> maybe_put_usage(Map.get(agent_output, :usage))
+     |> maybe_put_agent_count(Map.get(agent_output, :agent_count))}
+  end
+
+  defp normalize_workspace_bases(bases) when is_map(bases), do: bases
+  defp normalize_workspace_bases(_bases), do: %{}
+
+  # The agent's OWN per-member commits (`%Result{}.member_commits`, collected in
+  # the agent process at completion) — read defensively, the field may be
+  # absent.
+  defp workspace_member_commits(agent_output) do
+    case Map.get(agent_output, :member_commits) do
+      commits when is_map(commits) -> commits
+      _absent -> %{}
+    end
+  end
+
+  defp build_workspace_member_repos(
+         %EvoGit.Core.Workspace{} = workspace,
+         bases,
+         commits,
+         branch_name
+       ) do
+    Enum.reduce(workspace.members, %{}, fn member, acc ->
+      entry =
+        workspace_member_entry(
+          member,
+          Map.get(bases, member.id),
+          Map.get(commits, member.id),
+          branch_name
+        )
+
+      Map.put(acc, member.id, entry)
+    end)
+  end
+
+  defp build_workspace_member_repos(_workspace, _bases, _commits, _branch_name), do: %{}
+
+  defp workspace_member_entry(member, base_sha, committed_sha, branch_name) do
+    if is_binary(committed_sha) and committed_sha != base_sha do
+      %{
+        commit_sha: committed_sha,
+        branch_name: create_workspace_member_branch(member, branch_name, committed_sha),
+        base_sha: base_sha
+      }
+    else
+      %{commit_sha: base_sha, branch_name: nil, base_sha: base_sha}
+    end
+  end
+
+  # One branch, the SAME name as every other member's, created inside the
+  # member's own repository at its committed sha.
+  defp create_workspace_member_branch(
+         %EvoGit.Core.Workspace.Member{path: path} = member,
+         branch_name,
+         sha
+       )
+       when is_binary(path) and path != "" and is_binary(branch_name) and branch_name != "" do
+    Logger.info(
+      "Workspace: Creating branch '#{branch_name}' in member '#{member.id}' at '#{path}'"
+    )
+
+    case Git.create_branch(path, branch_name, sha) do
+      {:ok, _output} ->
+        Logger.info(
+          "Workspace: Created branch '#{branch_name}' in member '#{member.id}' at #{short_sha(sha)}"
+        )
+
+        branch_name
+
+      error ->
+        Logger.error(
+          "Workspace: Failed to create branch '#{branch_name}' in member '#{member.id}' " <>
+            "at '#{path}': #{inspect(error)}"
+        )
+
+        existing_workspace_member_branch(path, branch_name, sha)
+    end
+  end
+
+  defp create_workspace_member_branch(_member, _branch_name, _sha), do: nil
+
+  # `Git.create_branch/3` is a plain `git branch <name> <sha>`, which fails when
+  # the branch already exists — and in a workspace run the shared branch name IS
+  # the branch every member's worktree was created on, so "already exists" is
+  # the normal answer. The name is still the honest report when the branch
+  # points at exactly the committed sha; every other failure stays `nil`.
+  defp existing_workspace_member_branch(path, branch_name, sha) do
+    case Git.rev_parse(path, branch_name) do
+      {:ok, existing} when is_binary(existing) and existing == sha -> branch_name
+      _unresolvable -> nil
+    end
+  end
+
+  defp workspace_primary_entry(%EvoGit.Core.Workspace{} = workspace, repos) do
+    case EvoGit.Core.Workspace.primary(workspace) do
+      %EvoGit.Core.Workspace.Member{id: id} -> Map.get(repos, id, %{})
+      _no_primary -> %{}
+    end
+  end
+
+  defp workspace_primary_entry(_workspace, _repos), do: %{}
+
+  defp workspace_vct_report(%EvoGit.Core.Workspace{} = workspace, opts) do
+    %{
+      point: workspace.point,
+      commit_sha:
+        EvoGit.Runtime.Workspace.ContextCommit.commit(workspace.point, workspace.path, opts)
+    }
+  end
+
+  defp workspace_vct_report(_workspace, _opts), do: %{point: nil, commit_sha: nil}
+
+  # The scheduler's task-scoped branch when the result carries one; otherwise a
+  # deterministic fallback (see `workspace_report/4`).
+  defp shared_branch_name(agent_output, opts) do
+    case Map.get(agent_output, :branch) do
+      branch when is_binary(branch) and branch != "" -> branch
+      _absent -> fallback_workspace_branch_name(Keyword.get(opts, :task_id))
+    end
+  end
+
+  defp fallback_workspace_branch_name(task_id) do
+    seed = if is_binary(task_id) and task_id != "", do: task_id, else: "workspace"
+
+    suffix =
+      seed
+      |> then(&:crypto.hash(:sha256, &1))
+      |> Base.encode16(case: :lower)
+      |> binary_part(0, 8)
+
+    "evogit-agent-" <> suffix
+  end
+
+  defp short_sha(sha) when is_binary(sha), do: binary_part(sha, 0, min(7, byte_size(sha)))
+
+  # `usage`/`agent_count` are optional on a `%Result{}` (`nil` for backward
+  # compat), and the report omits them rather than publishing a `nil`.
+  defp maybe_put_usage(map, nil), do: map
+  defp maybe_put_usage(map, usage), do: Map.put(map, :usage, usage)
+
+  defp maybe_put_agent_count(map, count) when is_integer(count),
+    do: Map.put(map, :agent_count, count)
+
+  defp maybe_put_agent_count(map, _count), do: map
+
   def notify_finalizing(nil), do: :ok
 
   def notify_finalizing(task_id) when is_binary(task_id) do
@@ -623,7 +826,9 @@ defmodule EvoGit.Runtime.Helpers do
   (`:pause_commit`, `:resume_agent_id`, `:resume_current_commit`,
   `:resume_branch`, `:resume_anchor_ref`) — each presence-based, `nil` included,
   so the scheduler can restore the persisted identity and worktree base without
-  a durable read of its own.
+  a durable read of its own. The WORKSPACE facts (`:workspace`,
+  `:workspace_point`) are forwarded the same presence-based way, so an ordinary
+  run's `spec.opts` stay byte-identical.
   """
   @spec build_root_agent_spec(
           EvoGit.Core.ContextNode.t(),
@@ -671,6 +876,7 @@ defmodule EvoGit.Runtime.Helpers do
       |> maybe_put_resume_kind(Keyword.get(opts, :resume_kind))
       |> maybe_put_resume_facts(opts)
       |> maybe_put_virtual_opts(opts)
+      |> maybe_put_workspace_opts(opts)
       |> Kernel.++(agent_opts)
 
     # Priority: explicit/locked task > script > default_model_spec > legacy
@@ -742,6 +948,25 @@ defmodule EvoGit.Runtime.Helpers do
 
   defp maybe_put_virtual_opts(spec_opts, opts) do
     Enum.reduce(@virtual_spec_keys, spec_opts, fn key, acc ->
+      case Keyword.fetch(opts, key) do
+        {:ok, nil} -> acc
+        {:ok, value} -> Keyword.put(acc, key, value)
+        :error -> acc
+      end
+    end)
+  end
+
+  # Workspace facts (`EvoGit.Runtime.Workspace` is the only producer, and it
+  # also puts them itself through this same builder). Forwarded PRESENCE-AND-
+  # NON-NIL-based, exactly like the virtual-node facts above, so an ordinary
+  # run's `spec.opts` stay byte-identical while a workspace run hands the
+  # scheduler and the prompt assembly its `:workspace` map
+  # (`EvoGit.Core.Workspace.to_map/1`, STRING-keyed) and canonical
+  # `:workspace_point`.
+  @workspace_spec_keys [:workspace, :workspace_point]
+
+  defp maybe_put_workspace_opts(spec_opts, opts) do
+    Enum.reduce(@workspace_spec_keys, spec_opts, fn key, acc ->
       case Keyword.fetch(opts, key) do
         {:ok, nil} -> acc
         {:ok, value} -> Keyword.put(acc, key, value)
