@@ -399,6 +399,81 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   end
 
   @doc """
+  Destroys ONE tracked worktree: rm_rf its directory, prune the repository's
+  worktree registry, then delete the agent branch.
+
+  This is the ONE teardown used for a reclaimed agent worktree, whether the
+  agent tracks one worktree (an ordinary run) or one PER workspace member (a
+  workspace run). `WorktreeManager`'s `destroy_worktree/3` wraps it with the
+  background-job reap; a caller that owns no background jobs (workspace member
+  cleanup) calls this directly.
+
+  Ordering is deliberate: `Git.prune_worktrees/1` runs ONLY after the directory
+  is actually gone. A directory that survives `rm_rf` WITH its `.git` file +
+  registration is a SAFE registered worktree; pruning it away would turn it
+  into a PLAIN unregistered directory — the foreign-repo main-HEAD leak
+  precondition. So an `rm_rf` failure logs at ERROR level and skips BOTH the
+  prune and the branch delete.
+
+  `repo_root` may be `nil` (a caller that only knows the worktree path): it is
+  then derived from the path's `.genesis/workers/` shape. A `nil`/blank
+  `branch_name` skips the branch delete. TOTAL — transient failures (Windows
+  file locking, anti-virus scans) are retried via `WorktreeRetry`, nothing
+  raises, and the answer is always `:ok`.
+  """
+  @spec destroy(String.t() | nil, String.t() | nil, String.t() | nil) :: :ok
+  def destroy(_repo_root, worktree_path, _branch_name) when not is_binary(worktree_path),
+    do: :ok
+
+  def destroy(repo_root, worktree_path, branch_name) do
+    root = destroy_repo_root(repo_root, worktree_path)
+
+    case WorktreeRetry.rm_rf_retry(worktree_path) do
+      {:ok, _} ->
+        # Directory is gone — safe to prune stale registrations and delete the
+        # branch.
+        if is_binary(root) do
+          WorktreeRetry.retry_on_transient(fn -> Git.prune_worktrees(root) end)
+        end
+
+        delete_branch_quietly(root, branch_name)
+
+      {:error, reason, path} ->
+        Logger.error(
+          "AgentScheduler: Failed to remove worktree #{worktree_path}: " <>
+            "#{inspect(reason)} at #{path} — not pruning (dir still present; " <>
+            "keeping dir+registration consistent)"
+        )
+    end
+
+    :ok
+  end
+
+  # The repo the destroy acts in: the caller's own root when it has one, else the
+  # one its worktree PATH encodes (the literal `/.genesis/workers/` shape).
+  defp destroy_repo_root(root, worktree_path) do
+    case root do
+      binary when is_binary(binary) and binary != "" -> binary
+      _absent -> repo_root_from_worktree(worktree_path)
+    end
+  end
+
+  defp delete_branch_quietly(root, branch_name)
+       when is_binary(root) and is_binary(branch_name) and branch_name != "" do
+    case WorktreeRetry.retry_on_transient(fn -> delete_branch_tolerant(root, branch_name) end) do
+      :ok ->
+        :ok
+
+      {:error, output} ->
+        Logger.warning(
+          "AgentScheduler: Failed to delete branch #{branch_name}: #{inspect(output)}"
+        )
+    end
+  end
+
+  defp delete_branch_quietly(_root, _branch_name), do: :ok
+
+  @doc """
   Deletes a git branch, treating "branch not found" as a silent no-op.
 
   Destroy operations (leftover cleanup, worktree teardown) have "the branch is

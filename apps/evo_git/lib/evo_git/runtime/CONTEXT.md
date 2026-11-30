@@ -7,7 +7,7 @@ There is NO centralized `EvoGit.Runtime.Prompts` module — prompt text lives in
 
 ## Routing Table
 None — leaf directory.
-Modules: `../runtime.ex` (`EvoGit.Runtime`), `helpers.ex`, `genesis.ex`, `evolution.ex`, `pull_request.ex`, `worktree_init_script.ex`, `skill_extraction.ex`, `self_reflective.ex`, `assistant.ex`, `virtual_node.ex`.
+Modules: `../runtime.ex` (`EvoGit.Runtime`), `helpers.ex`, `genesis.ex`, `evolution.ex`, `pull_request.ex`, `worktree_init_script.ex`, `skill_extraction.ex`, `self_reflective.ex`, `assistant.ex`, `virtual_node.ex`, `workspace/view.ex`.
 
 ## API Surface
 
@@ -24,6 +24,7 @@ Modules: `../runtime.ex` (`EvoGit.Runtime`), `helpers.ex`, `genesis.ex`, `evolut
 | `EvoGit.Runtime.SkillExtraction` | `skill_extraction.ex` | `run/1` | Distills a completed PR's changes into Genesis skills (`.agents/skills/`): takes a PR-context keyword list (title, objective, summary, commit history, base_sha, commit_sha, user_note), builds the objective, spawns a `SkillExtractor` agent. |
 | `EvoGit.Runtime.SelfReflective` | `self_reflective.ex` | `run/1`, `run/2`, `source_root/0`, `build_spec/2` | Repo-less one-shot operator runtime (no repo, no worktree, no git ops, no merge); `source_root/0` IS `EvoGit.SelfReflectiveSource.reference_path/0`, with no launch-directory fallback. Rules below. |
 | `EvoGit.Runtime.Assistant` | `assistant.ex` | `run/1`, `run/2` | Interactive repo-less phase: reuses `SelfReflective.build_spec/2` verbatim plus `session_mode: :interactive`, `AgentScheduler.start_session/1`, awaits the close for the session's lifetime, then reports ONCE. Only entered on an explicit `session_mode: "interactive"`; `"oneshot"` raises `ArgumentError`. Rules below. |
+| `EvoGit.Runtime.Workspace.View` | `workspace/view.ex` | `path/3` (`<data_dir>/workspace_views/<task_id>/<agent_local_id>`, `:data_dir` test seam → `:data_dir` app env → `Platform.data_dir/0`), `create/3`, `remove/1` | The private per-agent WORKSPACE VIEW directory of a workspace run (`docs/workspace-model.md` §3): NOT a git repository, it holds one DIRECTORY SYMLINK per required member named by the member `id` (→ that agent's worktree in that member's repository) plus the workspace's own `CONTEXT.md` (symlink to `<workspace path>/CONTEXT.md`, copied when a symlink fails; a workspace without one creates nothing). `create/3` answers `{:ok, view_dir}` or `{:error, {:view_mkdir_failed, reason}}` / `{:error, {:view_symlink_failed, member_id, reason}}`; a stale entry is removed WITHOUT following it (`File.rm/1` for a symlink), and `remove/1` + the best-effort parts are TOTAL. It never writes inside a member repository or the VCT tree. |
 | `EvoGit.Runtime.VirtualNode` | `virtual_node.ex` | `run/1`, `run/2`, `build_spec/2`, `complete/4`, `commit_context/3` | VCT WORKSPACE-point execution: a real working directory (the workspace physical path), `nil` phylo node, `EvoGit.Agents.Manager` root, NO worktree/branch/merge/PR; result carries `repos: %{}` + `vct: %{point, commit_sha}`, the sha a best-effort VCT-root context commit. Rules below. |
 
 There is NO `%EvoGit.Runtime.Spec{}` (or similarly named) struct here: each phase builds an `%EvoGit.AgentSpec{}` directly, and the only runtime-level container is the plain report map from `Helpers.report_map/5`.
