@@ -102,6 +102,8 @@ defmodule EvoGit.VCT.Link do
   @workspace_kind "workspace"
 
   @atom_keys %{
+    "id" => :id,
+    "role" => :role,
     "point" => :point,
     "path" => :path,
     "name" => :name,
@@ -577,10 +579,18 @@ defmodule EvoGit.VCT.Link do
     end
   end
 
+  # TOTAL: a key with no atom spelling in `@atom_keys` reads as `nil` instead of
+  # raising, so a stored row carrying an unknown column never breaks a load.
   defp fetch(map, key) when is_binary(key) do
     case Map.fetch(map, key) do
-      {:ok, value} -> value
-      :error -> Map.get(map, Map.fetch!(@atom_keys, key))
+      {:ok, value} ->
+        value
+
+      :error ->
+        case Map.fetch(@atom_keys, key) do
+          {:ok, atom} -> Map.get(map, atom)
+          :error -> nil
+        end
     end
   end
 
@@ -616,10 +626,18 @@ defmodule EvoGit.VCT.Link do
     }
   end
 
+  # TOTAL, like `fetch/2`: an absent key in either spelling is `nil`, never a
+  # raise — a legacy member ref carries only `"point"`/`"path"`.
   defp fetch_member(ref, key) when is_map(ref) do
     case Map.fetch(ref, key) do
-      {:ok, value} -> value
-      :error -> Map.get(ref, Map.fetch!(@atom_keys, key))
+      {:ok, value} ->
+        value
+
+      :error ->
+        case Map.fetch(@atom_keys, key) do
+          {:ok, atom} -> Map.get(ref, atom)
+          :error -> nil
+        end
     end
   end
 
