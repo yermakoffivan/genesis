@@ -5,7 +5,7 @@ defmodule EvoDashWeb.ProjectComponents do
   `project_omnibox/1` renders a **Command Palette** (like VS Code Cmd+K,
   Spotlight, Raycast): a clickable trigger showing the active project that
   opens a centered modal overlay with a search-filtered list of the VCT
-  project registry (`%EvoGit.VCT.Mount{}` entries), an "Open by Path" action,
+  project registry (`%EvoGit.VCT.Link{}` entries), an "Open by Path" action,
   and a "Create New Project" action.
   Keyboard-first: search auto-focuses, arrow keys navigate, Enter activates,
   Escape closes.
@@ -24,7 +24,7 @@ defmodule EvoDashWeb.ProjectComponents do
   # ---------------------------------------------------------------------------
 
   @doc """
-  Filters `projects` by a search query, matching against the mount's display
+  Filters `projects` by a search query, matching against the link's display
   `name`, its OS `path` AND its VCT `point` (case-insensitive substring
   match). The VCT point is optional (`nil` for an unmapped entry).
   Returns the full list when the query is empty.
@@ -50,7 +50,7 @@ defmodule EvoDashWeb.ProjectComponents do
     end
   end
 
-  # The user-visible project identity: the mount's friendly display name,
+  # The user-visible project identity: the link's friendly display name,
   # falling back to the VCT point and then the OS path when name is nil/blank.
   defp display_name(project) do
     name = Map.get(project, :name)
@@ -83,7 +83,7 @@ defmodule EvoDashWeb.ProjectComponents do
   attr(:tauri_detected, :boolean, default: false)
   attr(:platform, :string, default: "linux")
   attr(:remote, :boolean, default: false)
-  # VCT WORKSPACE view maps (`%{workspace: mount, resolved: [mount], missing:
+  # VCT WORKSPACE view maps (`%{workspace: link, resolved: [link], missing:
   # [ref], nested: [ref]}`), the currently expanded workspace points, and the
   # ordered member refs already chosen in the New Workspace form.
   attr(:workspaces, :list, default: [])
@@ -679,7 +679,7 @@ defmodule EvoDashWeb.ProjectComponents do
           </div>
         <% end %>
 
-        <%!-- Member picker — one clickable row per project mount on this node. --%>
+        <%!-- Member picker — one clickable row per project link on this node. --%>
         <div class="max-h-48 overflow-y-auto rounded-lg border border-base-200">
           <%= if @projects == [] do %>
             <p class="text-xs text-base-content/60 px-2 py-3 text-center">
@@ -734,8 +734,8 @@ defmodule EvoDashWeb.ProjectComponents do
   #
   # A workspace entry reaching the palette is the view map built by
   # `EvoDashWeb.ProjectsLive.AsyncLoad.load_workspaces/3`
-  # (`%{workspace: mount, resolved: [mount], missing: [ref], nested: [ref]}`),
-  # but a bare `%EvoGit.VCT.Mount{}` (or a partially-built map) renders too.
+  # (`%{workspace: link, resolved: [link], missing: [ref], nested: [ref]}`),
+  # but a bare `%EvoGit.VCT.Link{}` (or a partially-built map) renders too.
   # Every field is treated as possibly nil.
   # ---------------------------------------------------------------------------
 
@@ -775,12 +775,12 @@ defmodule EvoDashWeb.ProjectComponents do
 
   defp workspace_member_row(_member), do: %{ref_key: nil, name: nil}
 
-  defp workspace_mount(%{workspace: %{} = mount}), do: mount
-  defp workspace_mount(%{} = entry), do: entry
-  defp workspace_mount(_entry), do: %{}
+  defp workspace_link(%{workspace: %{} = link}), do: link
+  defp workspace_link(%{} = entry), do: entry
+  defp workspace_link(_entry), do: %{}
 
   defp workspace_point(entry) do
-    case Map.get(workspace_mount(entry), :point) do
+    case Map.get(workspace_link(entry), :point) do
       point when is_binary(point) -> point
       _ -> nil
     end
@@ -788,8 +788,8 @@ defmodule EvoDashWeb.ProjectComponents do
 
   # Primary line: display name → point → point slug.
   defp workspace_name(entry) do
-    mount = workspace_mount(entry)
-    name = Map.get(mount, :name)
+    link = workspace_link(entry)
+    name = Map.get(link, :name)
 
     cond do
       is_binary(name) and String.trim(name) != "" -> name
@@ -799,7 +799,7 @@ defmodule EvoDashWeb.ProjectComponents do
   end
 
   defp workspace_description(entry) do
-    case Map.get(workspace_mount(entry), :description) do
+    case Map.get(workspace_link(entry), :description) do
       description when is_binary(description) ->
         if String.trim(description) == "", do: nil, else: description
 

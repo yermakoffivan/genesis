@@ -824,7 +824,7 @@ defmodule EvoDashWeb.WorkbenchComponent do
     ensure_project_option(options, project)
   end
 
-  defp project_option(%EvoGit.VCT.Mount{path: path, name: name}) when is_binary(path) do
+  defp project_option(%EvoGit.VCT.Link{path: path, name: name}) when is_binary(path) do
     [%{path: path, name: option_name(name, path)}]
   end
 
@@ -888,7 +888,7 @@ defmodule EvoDashWeb.WorkbenchComponent do
 
   defp recency_key({_host, _project, _at}), do: {1, 0}
 
-  defp project_entry(%EvoGit.VCT.Mount{path: path, name: name, last_opened_at: at})
+  defp project_entry(%EvoGit.VCT.Link{path: path, name: name, last_opened_at: at})
        when is_binary(path) do
     %{project: %{path: path, name: option_name(name, path)}, last_opened_at: at}
   end
