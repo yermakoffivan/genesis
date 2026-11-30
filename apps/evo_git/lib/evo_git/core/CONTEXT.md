@@ -16,15 +16,16 @@ Of this directory's three structs, only `ForeignRepo` is persisted (as JSON nest
 
 Struct: `path`, `repo`, `vct_path` (`nil` by default), `repo_id` (defaults to `"primary"`).
 
-`path` is ALWAYS the in-repo relative `"./…"` string and is never derived from `vct_path`; `vct_path` is the node's canonical Virtual Context Tree URL (`vct:///projects/foo/src/auth`, see `EvoGit.VCT.Path`) when the node's repository root is mounted in the VCT, else `nil`.
+`path` is ALWAYS the in-repo relative `"./…"` string and is never derived from `vct_path`; `vct_path` is the node's canonical Virtual Context Tree URL (`vct:///projects/foo/src/auth`, see `EvoGit.VCT.Path`) when the node's repository root has a VCT LINK, else `nil`.
 
-`vct_path` is INTERNAL METADATA, not a path: it is never rendered as a CONTEXT.md file path, never used to expand a file, and the VCT read behind it is TOTAL (a missing VCT server, an unmounted repo or a relative/invalid node path all yield `nil`).
+`vct_path` is INTERNAL METADATA, not a path: it is never rendered as a CONTEXT.md file path, never used to expand a file, and the VCT read behind it is TOTAL (a missing VCT server, a repo with no VCT link or a relative/invalid node path all yield `nil`).
+A VCT point is a namespace address, never a prompt path: its physical path (`<data_dir>/vct/<segments>`, `EvoGit.VCT.root_dir/0`) may be a symlink to the OS path or a workspace directory, and `vct_path` stays metadata regardless.
 
 | Function | Description |
 |---|---|
 | `is_ignored?/1` | Checks if the node's path (or any parent) is gitignored |
 | `normalize_relpath/1` | Normalizes a relative path to canonical `"./foo/bar"`; raises on absolute paths; `""`/`"."` → `"./"`; only trims/normalizes separators + prepends `"./"` (it does NOT collapse interior `..`/`.` segments; UNCHANGED by the VCT). ⚠️ `EvoGit.Agent.Tools.Shared.normalize_relpath/1` is a DIFFERENT function with the same name and returns `{:error, msg}` for absolute paths instead of raising |
-| `load/2,3` | Creates ONE ContextNode from a filesystem path (`repo_id` for multi-repo); sets `vct_path` via the single-node read `EvoGit.VCT.vct_path_for(repo_path, normalized_path)` — `nil` when unmounted/no server |
+| `load/2,3` | Creates ONE ContextNode from a filesystem path (`repo_id` for multi-repo); sets `vct_path` via the single-node read `EvoGit.VCT.vct_path_for(repo_path, normalized_path)` — `nil` when the repo has no VCT link or the server is down |
 | `hierarchy_nodes/2,3` | Full chain of ContextNodes from repo root to given path (`{:ok, nodes} \| {:error, :invalid_path}`); the chain is built syntactically and its `vct_path`s come from ONE batched `EvoGit.VCT.vct_paths_for/2` read for the WHOLE chain (never one VCT call per level), one node per path with `vct_path` alone degrading to `nil` |
 | `build_context/2` | Assembles full AI-ready context string by traversing hierarchy (directories only; scoped per `EvoGit.Core.ContextScope`, then YAML frontmatter stripped via `EvoGit.Skills.strip_front_matter/1` + per-stage truncation) |
 
