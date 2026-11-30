@@ -18,7 +18,7 @@ Select Project / Workspace
 - **Assistant is an interaction entry point, not a parallel task system.** A conversation is a long-lived interactive session; when it prepares background work it shows a confirm card that references the SAME task id.
 - **The Task is the execution and audit subject.** It survives closing the conversation, switching project, or closing a tab.
 - **Review is where a delivered result is decided** (merge / reject per repo), and it is the destination for terminal workbench tasks, not for Assistant conversations.
-- **Workspace is grouping only.** A workspace is a set of projects with no OS path; it never executes. Execution resolves to a changeable member, and the UI says which one.
+- **The workspace overview executes through a member, not the node.** A workspace is a set of projects with no OS path of its own; the workspace point itself runs only as a read-only virtual node through the task API, so the dashboard resolves execution to a changeable member and the UI says which one.
 
 ## Project entry points
 
@@ -27,7 +27,7 @@ The project overview shows the scope (name, path, VCT point, node and HEAD, plus
 - **Assistant** keeps chat simple: a message field and its own attachment, model and Send/Stop controls. Confirming background work is distinct from sending a message.
 - **New task** is an explicit compose step (`wb_task=1`); compose/resume links and restored manual drafts still land there. **Task Options** is a labelled inline section below the editor, with flat toggle rows and aligned fields rather than separate option cards. **Advanced options** is a disclosure where applicable. The separate **Project Settings** form is an inline disclosure, collapsed by default; application-level **Settings** opens in the workbench settings window.
 - **The editor and toolbar are shared, not the page state.** `ComposerComponents.composer/1` marks the variant and `composer_surface/1` supplies the resting surface, editor and toolbar slots. Each page owns its form events, attachments, launch controls, scope and draft state. The Assistant keeps its own transcript scrolling; New Task keeps its adaptive editor and a distinct canvas tone beneath the composer.
-- **Composer actions are flat at rest.** Mode and model capsule triggers have no resting border; hover, open and keyboard-focus states remain visible, and the capsule still owns its popover. Project-scoped drafts use `{node, token}` (the VCT point, or the absolute path for an unmounted project); the token identifies a draft, not the repo path used for execution.
+- **Composer actions are flat at rest.** Mode and model capsule triggers have no resting border; hover, open and keyboard-focus states remain visible, and the capsule still owns its popover. Project-scoped drafts use `{node, token}` (the VCT point, or the absolute path for an unlinked project); the token identifies a draft, not the repo path used for execution.
 
 ## Area responsibilities (one primary job each)
 

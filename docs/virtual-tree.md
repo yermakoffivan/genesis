@@ -14,7 +14,7 @@ The VCT provides six things and nothing more:
 
 1. A canonical, parseable **namespace** for repositories (`vct:///projects/<name>`) — `EvoGit.VCT.Path`.
 2. A machine-local **link registry** (SQLite `vct_links` in the task store) binding those points to absolute OS paths — `EvoGit.VCT`, `EvoGit.VCT.Link`, `EvoGit.VCT.Links`, `EvoGit.VCT.Table`.
-3. A **materialized root** at `<data_dir>/vct/` — always a git repository, never a code repository — where every point has a physical path (`vct-links.md` §3–§5).
+3. A **materialized root** at `<data_dir>/vct/` — always a git repository (`EvoGit.VCT.Root`), never a code repository — where every point has a physical path, synced by `EvoGit.VCT.Materialize` (`vct-links.md` §3–§5).
 4. A **spatial-dimension annotation** (`%EvoGit.Core.ContextNode{}.vct_path`) and an optional **global context level** rendered ahead of the in-repo context chain.
 5. One **reserved system link** at `vct:///genesis-source`, giving Genesis's own source checkout a VCT identity (§8).
 6. One **grouping layer** over project links — workspaces at `vct:///workspaces/<slug>` with an ordered member list, materialized as a real directory, and executable as a read-only **virtual node** (§9, `vct-links.md` §6).
@@ -23,12 +23,13 @@ Everything else that the word "virtual tree" might suggest is out of scope.
 
 ## 2. Invariants (verify before touching any of these)
 
+- A `vct:///` point is RESOLVED at task admission (`RuntimeOpts.admit_task_path/1`): a project or reserved link point becomes that project's absolute OS path and runs an ordinary task there, a workspace point becomes a read-only **virtual node**, and only a point that names nothing is refused (`{:error, :vct_link_unresolvable}`, §9.3).
 - An **ordinary** task runs in one concrete repo worktree; `opts[:path]` is still the primary repo and the worktree/branch layout is untouched.
-  Only a virtual-node task (a workspace point) has no worktree, no branch and no merge (`vct-links.md` §6).
-- **Foreign repositories still work and are legacy**: `%EvoGit.Core.ForeignRepo{}` keeps read-only vs writable (`writable`), absolute OS paths (`root`) and `base_sha`, and is passed through task opts exactly as before (`vct-links.md` §8).
+  Only a virtual-node task has no worktree, no branch and no merge (`vct-links.md` §6).
+- **Foreign repositories still work and are legacy**: `%EvoGit.Core.ForeignRepo{}` keeps read-only vs writable (`writable`), absolute OS paths (`root`) and `base_sha`, and is passed through task opts exactly as before; downstream it becomes the same `%EvoGit.Core.LinkedRoot{}` list a workspace's members produce (`vct-links.md` §8).
 - **In-repo references stay relative**: a node is still `"./src/auth"`, byte-identical to before; no `vct:///` URL is ever written where a node path is expected.
 - **The project list stays project-only**: the reserved system link `vct:///genesis-source` never appears in `projects/1` / `search/2`, so the dashboard project palette, project auto-activation and the `ListProjects` agent command are unchanged.
-- The `# Foreign Repositories` prompt block is still emitted as before.
+- The prompt block listing extra roots is `# Linked Projects` (`EvoGit.Core.LinkedRoot`), rendered from either input; the `foreign_repos` task option and its configuration key are unchanged.
 - **The link table is authoritative metadata**: materialization is a derived, best-effort mirror of it, and no reader trusts the tree for membership, kind or target.
 - The global context stage still uses the fixed label `global/CONTEXT.md`; no `vct:///` URL and no OS path is rendered as a CONTEXT.md file path in a prompt.
 - Legacy SQLite `projects` rows are moved into the link table by migration `…000007_vct_mounts` (whose file name is frozen history), which then drops `projects`; a fresh database never creates it.
@@ -145,7 +146,7 @@ Its output is: the **global level first** (when the VCT global context is non-em
 - Every stage whose `CONTEXT.md` is absent or blank **after front-matter stripping** is skipped, so no empty fenced code block is ever rendered.
 - If nothing renders (no global context and no non-blank in-repo stage), only the location block is emitted — `build_context/2` still returns `{:ok, location_info}`.
 - A virtual-node task reads its in-tree chain from the workspace's real directory, whose `CONTEXT.md` is tracked by the VCT repository; its linked projects contribute their own contexts only when the agent reads them.
-- The rest of the `<context>` block is unchanged: authority paragraph, foreign-repositories table, repo notes, quality guidance, background-job snapshot and clock are all injected by `EvoGit.Agent.ContextBuilder` as before, plus the short VCT teaching section (`vct-links.md` §7).
+- The rest of the `<context>` block is unchanged: authority paragraph, `# Linked Projects` table, repo notes, quality guidance, background-job snapshot and clock are all injected by `EvoGit.Agent.ContextBuilder` as before, plus the short VCT teaching section (`vct-links.md` §7).
 - The message-#1 byte-identity / refresh contract is unchanged: dynamic context is assembled into the first user message, compression refreshes append a runtime-context message rather than rewriting `[system, first_user]`.
 
 The VCT therefore changes **what can appear at the top of the tree** and **what location a task may run in**, not how context is assembled or refreshed.
@@ -227,7 +228,7 @@ A member is a reference to a project, stored as a string-keyed map `%{"point" =>
 Resolution is point-first: the `point` is looked up as a link, and only when it does not resolve is the exact normalized OS `path` looked up.
 A member whose link no longer exists is skipped and **reported** — `EvoGit.VCT.workspace_members/1` returns it under `:missing` — and is never silently dropped and never auto-created; it also gets no symlink.
 Membership is metadata, not a filesystem probe, so naming an unlinked path is legal.
-The resolved members are exactly the read-only roots a virtual-node task receives, through the same internal representation `foreign_repos` funnels into (`vct-links.md` §8).
+The resolved members are exactly the read-only roots a virtual-node task receives, through the same `%EvoGit.Core.LinkedRoot{}` representation `foreign_repos` funnels into (`vct-links.md` §8).
 
 ### 9.2 Nesting — exactly one level
 
@@ -238,8 +239,9 @@ Nesting is therefore exactly one level deep, and cyclic workspaces are structura
 ### 9.3 The virtual node — executable, read-only, no worktree
 
 A task may start on a workspace point: it runs with the workspace's physical path as its working directory, with no worktree, no branch and no merge, and every write tool is blocked at both the dispatch layer and the sandbox layer while the context tools stay available.
-`EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1`, called from `start_task`, admits a workspace point as a virtual node and a point that resolves to a real project as an ordinary task in that project's repository; any other `vct:` point keeps the `{:error, :vct_point_not_executable}` refusal.
-The full model — the two enforcement layers, why both, the context exception, the commit of context changes and what the task result records — is `vct-links.md` §6.
+`EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1`, called from `start_task`, admits a workspace point as a virtual node and a point that resolves to a real project as an ordinary task in that project's repository; a point that names nothing (no row, an unparseable `vct:` binary, a dead VCT server) is refused with `{:error, :vct_link_unresolvable}`.
+A virtual-node task is NOT pausable and is non-persistent (`persistent_state` forced `false`), and its subagents inherit the node.
+The full model — the two enforcement layers, why both, the context exception, the completion-time VCT commit and what the task result records — is `vct-links.md` §6.
 
 ### 9.4 Storage — additive
 
@@ -278,6 +280,11 @@ The supervised GenServer owns I/O (the store-backed table, materialization, broa
 | `resolve/1` | point or exact OS path → `{:ok, link}` \| `{:error, :not_found}` |
 | `link_for_path/1` | link containing an OS path (longest path-boundary prefix), or `nil` |
 | `vct_path_for/2` | canonical URL for a relative path inside the link containing `repo_root`, or `nil` |
+| `vct_paths_for/2` | one canonical URL per input path in a SINGLE call, in input order; `nil` for an unlinked repo or an escaping path, and never a shortened list |
+| `root_dir/0` | `<data_dir>/vct` of the running instance — the root of the materialized tree and its git repository |
+| `physical_path/1` | the point's path inside the VCT root, computed purely so it never requires the path to exist; `{:error, :invalid_point \| :vct_unavailable}` |
+| `link_target/1` | the OS path a project or reserved link binds to; `{:error, :not_a_link}` for a workspace point, `:not_found` for an absent row |
+| `reconcile/0` | the ONE idempotent whole-tree sync with the link table; best effort and `:ok` even on a host that cannot create symlinks |
 | `max_projects/0` | the cap: 100 by default, app env `:vct_max_projects` (a non-positive or non-integer value falls back to the default) |
 | `global_context_path/0` | `<data_dir>/vct/CONTEXT.md` (computed default even with no server) |
 | `global_context/0` | file contents, `""` when absent or unreadable |
@@ -285,10 +292,14 @@ The supervised GenServer owns I/O (the store-backed table, materialization, broa
 | `create_workspace(name, members, opts \\ [])` | idempotent create-or-update at the point derived from the name, with an ordered member list and `:description`; `{:error, {:member_is_workspace, point}}` for a nested workspace, `{:error, {:invalid_member, ref}}` / `{:error, :invalid_members}` for a bad list |
 | `workspaces(opts \\ [])` | **workspace** points newest-first; `:limit` as in `projects/1`; uncapped |
 | `workspace_members(point_or_name)` | `{:ok, %{workspace:, members:, missing:, nested:}}` for a workspace point or bare name; `{:error, :not_found \| :not_a_workspace \| :invalid_point}` |
+| `workspace_entries/1` | EVERY workspace with its members already resolved, in ONE call (never loop `workspace_members/1` per workspace); a dead server degrades to `[]` |
+| `workspace_entries/2` | ONE workspace with FLAT member entries (`:point`, `:name`, `:path`), stored order, `:missing`/`:nested` unexpanded |
 | `workspaces_for(project)` | the workspaces whose members cover a project point, bare project name or absolute OS path, newest first (`[]` when none) |
 | `workspace_point?(term)` | total, process-free predicate for `vct:///workspaces/…`; the virtual-node gate |
 
 `EvoGit.VCT.Table` keeps the pure rules, including `project_links/1` for the visible project list.
+
+Task admission sits outside this surface: `EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1` rewrites a `vct:///` point into the OS path the task runs in — a workspace point into its physical directory plus `:vct_point` and `:virtual_node: true`, a project or reserved link point into its link target plus `:vct_point` — and refuses an unresolvable point with `{:error, :vct_link_unresolvable}` (§9.3).
 
 Materialization is an internal seam rather than part of this API surface: a point's physical path is `<data_dir>/vct/` joined with the point's segments, and it is reconciled best-effort on every link mutation and at boot (`vct-links.md` §3–§5). No caller depends on the tree existing; every reader goes through the table.
 
@@ -310,14 +321,14 @@ Tests start isolated instances with a unique name, data dir and store (an isolat
 - Tests are `async: true` and touch only pure modules or isolated instances:
   - `vct/path_test.exs` — parsing, normalization, rejection of non-local authorities / dot / control segments, and the parse/format round-trip, including that no accepted point can escape the VCT root when joined.
   - `vct/link_test.exs` and `vct/table_workspace_test.exs` — the pure member/link rules: member normalization and validation, `{:member_is_workspace, point}`, one-level nesting, `:missing`/`:nested` resolution, `project_links/1` and the workspace namespace predicates.
-  - `task_registry/vct_path_admission_test.exs` — `admit_task_path/1`: a workspace point admitted as a virtual node, a point resolving to a project admitted as an ordinary task, `:vct_point_not_executable` for any other `vct:` point, and ordinary paths admitted unchanged.
+  - `task_registry/vct_path_admission_test.exs` — `admit_task_path/1`: a workspace point admitted as a virtual node, a point resolving to a project admitted as an ordinary task in that project's repository, `:vct_link_unresolvable` for an absent row, an unparseable `"vct:garbage"` or a sub-path, and ordinary paths admitted unchanged.
   - `store/vct_workspace_mounts_migration_test.exs` — the guarded rebuild: legacy rows preserved, new columns NULL, the current shape asserted, and the no-op re-run.
   - `store/vct_links_migration_test.exs` — the legacy→link-table move + drop + cap, the fresh-database path with no `projects` table, and the rename migration applied twice against both shapes.
   - `vct_test.exs` — link idempotency and dedup, portability re-pointing, resolution, newest-first ordering, search, the cap/oldest-eviction rule, reserved system links (boot seeding, point-addressed no-op / re-point / move, exclusion from `projects/1` and `search/2`, exemption from the cap, `{:error, :reserved_point}` on forget), broadcasts, global-context git initialization, degradation with an unavailable store or dead server, and durability across a server restart.
   - Materialization behaviour: idempotent create, a re-point replacing a stale symlink, a real file at a physical path never deleted, a member removed from a workspace losing its symlink, and degraded mode on a host without symlinks leaving the table authoritative.
-  - Virtual-node behaviour: every write tool refused with the read-only error, the context tools allowed and committed to the VCT root, and a sandbox spec that grants no writable root inside the node.
+  - Virtual-node behaviour: every write tool refused with the read-only error, the context tools allowed with the completion-time commit staging the node's own directory, and a sandbox spec that grants no writable root inside the node.
   - `store/operations/vct_links_test.exs` — newest-first ordering, string-keyed entries with a loaded `DateTime`, the atomic replace-all write (including a rolled-back failure) and disk-full mapping.
-- **Equivalence expectation**: with an empty global context and an unlinked repo, every rendered context chain, node `path`, `repo_id`, foreign-repositories block, worktree path and prompt is byte-identical to before the VCT, apart from the added VCT teaching section (`vct-links.md` §7).
+- **Equivalence expectation**: with an empty global context and an unlinked repo, every rendered context chain, node `path`, `repo_id`, linked-projects block, worktree path and prompt is byte-identical to before the VCT, apart from the added VCT teaching section (`vct-links.md` §7).
 
 ## 12. Planned next steps
 
@@ -327,7 +338,8 @@ The following are design intent, **not implemented**:
 - **Global-context UI.** There is no dashboard editor for `<data_dir>/vct/CONTEXT.md` or for a workspace node's `CONTEXT.md` yet; they are written through the API and the context tools only.
 - **Capability links as future links of git repos** — skills, memory and MCP servers expressed as ordinary git repos linked at a point, so no new backend is needed per kind. `vct:///genesis-source` (§8) is the **first system link** and the proof of the reserved-point mechanism, but it is the only one built.
 - **Nested / submodule links.** The link model has no `parent`/`path_in_parent` yet; submodules remain indistinguishable from an unrelated repo at an absolute path.
-- **Retiring `foreign_repos`.** The convergence is done and the removal checklist is written (`vct-links.md` §8), but the feature, its configuration key and its prompt block are still live.
+- **Retiring `foreign_repos`.** The convergence is done and the removal checklist is written (`vct-links.md` §8), but the feature, its configuration key and its input shape are still live as the legacy input adapter behind `EvoGit.Core.LinkedRoot.from_foreign_repos/1`.
+- **A user-facing entry for a virtual node.** No dashboard surface, MCP tool or Assistant flow starts a task on a workspace point yet: they all require an absolute project path, so a virtual node is reachable through the task API (`EvoGit.TaskRegistry.start_task/2` and its `RemoteAPI` mirror) only.
 - **Materialization hardening.** Materialization is now real, so the concerns the earlier design used to defer are live risks rather than hypotheticals: a link target that changes (or disappears) under a running virtual node is not detected mid-run, a symlink is only as safe as the process that creates it, and degraded contexts have no operator-facing surface (open questions in `vct-links.md` §11).
 
 Open questions:

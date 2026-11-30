@@ -134,7 +134,10 @@ The link table is the single source of truth; the filesystem is a derived, best-
 - A task started on a workspace point runs with the workspace's physical path as its working directory.
 - There is **no worktree, no branch and no merge**: nothing is cloned, nothing is checked out, there is no completion merge and no worktree to reclaim. The agent works inside the VCT tree, whose linked projects appear in front of it as symlinks.
 - A point that resolves to a real project is executable in the ordinary way — it simply runs in that project's repository through the unchanged worktree/branch/merge path. The VCT supplies the location name and nothing else.
-- A point that neither is a workspace nor resolves to a project keeps the existing refusal.
+- A point that names nothing — no link row, an unparseable `vct:` binary, a dead VCT server — is refused with `{:error, :vct_link_unresolvable}`; there is nowhere to run.
+- The workspace node is reconciled (best effort) before its directory is handed to the task, so a first run sees its member symlinks.
+- A virtual-node task is NOT pausable (`{:error, :not_pausable}`) and is non-persistent (`persistent_state` forced `false`): there is no worktree to snapshot and no agent state to thaw.
+- Its subagents inherit the node: the virtual-node read-only marker is on for every role the task dispatches, not only the root agent.
 
 ### 6.2 The read-only rule
 
@@ -152,14 +155,15 @@ The link table is the single source of truth; the filesystem is a derived, best-
 ### 6.3 The one exception — the context tools
 
 - `write_context` and `edit_context` stay available in a virtual node, so the agent can evolve the node's own context.
-- They only ever write the node's own `CONTEXT.md` (and a `CONTEXT.md` in a real subdirectory of the node); they remain subtree-confined exactly as in `context-scopes.md`, and a virtual node's subtree is its physical path, so one node can never write another node's context.
-- Each successful context write is committed to the VCT root repository, best-effort: an add plus commit at the node's physical path, never a failure of the tool call. A failed commit is logged and leaves the file written.
-- The commit is recorded on the task result, so a context change is auditable after the task ends.
+- They only ever write the node's own `CONTEXT.md` (and a `CONTEXT.md` in a real subdirectory of the node); they remain subtree-confined exactly as in `context-scopes.md`, and a virtual node's subtree is its physical path, so one node can never write another node's context — `EvoGit.Agent.Tools.Shared.validate_file_scope/4` also stops a context write escaping the node directory through a member symlink.
+- A context write itself commits nothing; materializing it into git history is the completion-time commit below.
+- On completion `EvoGit.Runtime.VirtualNode` stages ONLY the node's own physical path in the VCT root repository and commits it (`vct: update context for <point>`) from Elixir, never through the agent's sandbox (the agent cannot write `.git`). An empty commit (the agent only read) records a `nil` SHA, and any git failure is logged without failing the task.
+- The commit SHA is recorded on the task result, so a context change is auditable after the task ends.
 
 ### 6.4 The task result
 
-- A virtual-node task produces no code diff: its auditable artefact is the VCT commit, so the result records the node it ran on, the node's physical path and the context commit that captured a change.
-- Cancellation has nothing to roll back — there is no worktree and no branch, and context commits already made stay in the VCT repository.
+- A virtual-node task produces no code diff: its auditable artefact is the VCT commit, so the result carries `vct: %{"point" => point, "commit_sha" => short_sha | nil}`, a `nil` top-level `commit_sha`/`branch_name`/`tag` and `repos: %{}` — no review surface may treat the node as a repository.
+- Cancellation has nothing to roll back — there is no worktree and no branch, and a VCT commit already made stays in the VCT repository.
 
 ## 7. The prompt-teaching contract
 
@@ -180,7 +184,7 @@ Every agent prompt gains one short, fixed-shape VCT section, appended by the sam
 
 ## 8. Foreign repositories — converging, not yet removed
 
-`foreign_repos` works and stays. It is documented as legacy from here on, and nothing in this step removes it.
+`foreign_repos` works and stays. It is the LEGACY INPUT ADAPTER: it contributes roots to the same representation a workspace's members produce, and nothing removes it, its configuration key or its task option.
 
 Both inputs express the same thing — extra read-only roots handed to one agent — so maintaining two pipelines would double every future change.
 They therefore funnel through ONE internal representation: an ordered list of read-only roots, each with a name, an absolute OS path and a validity fact, rendered by one prompt block and granted by one sandbox rule set.
@@ -194,9 +198,10 @@ They therefore funnel through ONE internal representation: an ordered list of re
 | sandbox | the same read grants |
 | dispatch | the same read-only enforcement |
 
-- `%EvoGit.Core.ForeignRepo{}` is constructed at the boundary from either input, so downstream code sees one shape.
+- `%EvoGit.Core.LinkedRoot{}` is the ONE downstream shape: `from_foreign_repos/1` adapts `%EvoGit.Core.ForeignRepo{}` structs or maps, `from_workspace_members/1` adapts resolved members, and `for_task/2` is the single entry point — it concatenates both lists, dedupes by normalized absolute path (foreign repos first) and returns the points that resolved to nothing.
 - A workspace member contributes a root when it resolves; a `:missing` member contributes nothing and is reported to the agent, never silently dropped.
 - A member root is read-only by construction; a `foreign_repos` root keeps its `writable` flag, which is the one semantic difference the representation carries.
+- Every VCT read behind the funnel (`link_for_path/1`, `link_target/1`, `physical_path/1`) is total, so an unreachable VCT degrades to `nil` instead of raising.
 
 **What stays dual deliberately:**
 
@@ -205,15 +210,15 @@ They therefore funnel through ONE internal representation: an ordered list of re
 | task-option shape | `foreign_repos` is a documented API and configuration surface; changing it is a breaking change with no user value yet |
 | storage | a workspace's members live in `vct_links.members`; a foreign repo is per-task input and is never persisted as a link |
 | UI | the task form and the Projects surface are different surfaces with different lifecycles |
-| prompt block | the `# Foreign Repositories` block keeps rendering until removal |
+| prompt block | not dual: ONE `# Linked Projects` table renders both inputs; only the input shape stays separate |
 | writability | a member is always read-only; a foreign repo may be writable |
 
 **What a future removal step must touch** (a checklist, not this step):
 
 1. The configuration schema and its validation for the `foreign_repos` key, plus the user-facing docs for it.
 2. Task opts, `RuntimeOpts` and task-creation admission.
-3. `%EvoGit.Core.ForeignRepo{}` and every consumer of it.
-4. `EvoGit.Agent.ContextBuilder`'s foreign-repositories block and its tests.
+3. `%EvoGit.Core.ForeignRepo{}` and every consumer of it, including `EvoGit.Core.LinkedRoot.from_foreign_repos/1`.
+4. `EvoGit.Agent.ContextBuilder`'s `# Linked Projects` block and its tests.
 5. `EvoGit.Sandbox.Spec` read grants, and any per-backend renderer that special-cases a foreign root.
 6. Agent tools and commands that list foreign roots.
 7. The dashboard task form, task detail and any review surface that shows them.
@@ -252,15 +257,25 @@ The link vocabulary is carried through the core symbols, not only through prose.
 
 | Area | Status | Justification |
 |---|---|---|
-| vocabulary and rename map (§2, §9) | Implemented | the core symbols and the `vct_links` table carry the link vocabulary |
-| physical-path rule (§3) | Implemented | a point's physical path is the VCT root joined with its own segments |
-| root repository (§4) | Implemented | `<data_dir>/vct/` is a git repository from boot and tracks contexts only |
-| materialization contract (§5) | Implemented | link mutations and the boot reconcile materialize points best-effort |
-| virtual nodes and the read-only model (§6) | Implemented | a workspace point runs in its physical directory and every write tool is refused, at dispatch and in the sandbox |
-| prompt teaching (§7) | Implemented | every prompt renders the short VCT section, with the read-only paragraph only for a virtual node |
-| foreign-repo convergence (§8) | Implemented, dual input | both inputs funnel through one read-only-root representation while `foreign_repos` keeps working |
-| removal of `foreign_repos` (§8 checklist) | Planned | deliberately a later step; nothing here deletes a foreign repo, a key or a prompt block |
-| remote `vct://<host>/…` links, global-context UI, capability links, nested links | Planned | unchanged from `virtual-tree.md` §12 |
+| vocabulary and rename map (§2, §9) | Implemented | `link/2`, `ensure_link/3`, `link_for_path/1`, `physical_path/1`, `link_target/1`, `reconcile/0`, `root_dir/0`, `%EvoGit.VCT.Link{}`, `EvoGit.VCT.Links`, `Table.project_links/1`/`workspace_links/1`, the `vct_links` table (migration 12), RPC `link_project` and the `:linked` status key carry the link vocabulary |
+| physical-path rule (§3) | Implemented | a point's physical path is the VCT root joined with its own segments, and `physical_path/1` is the accessor |
+| root repository (§4) | Implemented | `EvoGit.VCT.Root` creates `<data_dir>/vct/` as a git repository from boot with the context-only `.gitignore`, so it tracks contexts and never a link target |
+| materialization contract (§5) | Implemented | a project or reserved point materializes as a symlink, a workspace point as a real directory of member symlinks; boot and `reconcile/0` materialize the whole table best-effort and the table stays truth |
+| virtual nodes and the read-only model (§6) | Implemented | a workspace point resolves to its physical directory plus `:virtual_node: true` and runs with no worktree, branch or merge; every write tool is refused at dispatch (`maybe_block_virtual_node/5`) and the sandbox spec grants no writable root (`:read_only_cwd`, `:write_roots` emptied, `:git_metadata_dir` nil) |
+| prompt teaching (§7) | Implemented | `EvoGit.Agent.ContextBuilder` renders ONE `# Virtual Context Tree` section per prompt, with the read-only paragraph plus the linked members only for a virtual node |
+| linked-root funnel (§8) | Implemented | `EvoGit.Core.LinkedRoot` (`from_foreign_repos/1`, `from_workspace_members/1`, `for_task/2`) turns both inputs into one ordered root list feeding one `# Linked Projects` table and one sandbox grant |
+| `foreign_repos` retention (§8) | Implemented, legacy input | the key, the task option and the struct still work and still reach the same funnel |
+| removal of `foreign_repos` (§8 checklist) | Planned | deliberately a later step; nothing here deletes a foreign repo or its configuration key |
+| remote `vct://<host>/…` links, global-context UI, capability links, nested links, a dashboard entry for a virtual node | Planned | unchanged from `virtual-tree.md` §12 |
+
+**Known gaps in the implemented set** (deliberate, recorded so nobody re-derives them):
+
+- **No per-context-write commit.** A context write inside a virtual node is just a file write; the ONE commit happens at completion, staging the node's own directory. A task that dies before completion can leave a written `CONTEXT.md` uncommitted in the VCT root.
+- **`EvoGit.Sandbox.Background` is unchanged.** A background/detached start inside a virtual node is refused by tool dispatch (the `shell` tool is a write tool there), not by a detached-job spec rule.
+- **Windows enforces nothing at the OS layer.** `EvoGit.Sandbox.None` cannot render a read-only cwd (it logs one explanatory line per BEAM), so there a virtual node is tool-enforced only; Linux emits the cwd read-only, bwrap drops the read-write bind and macOS emits no read-write rule.
+- **`EvoGit.Review.default_merge_target/1` is not nil-guarded.** A virtual node's result carries `repos: %{}`, so no review surface resolves a merge target for it today; a direct call on the node would simply find no branch.
+- **`foreign_repos` is still present** as the legacy input adapter (§8).
+- **No live-LLM end-to-end test.** The contract is pinned against the dispatcher, the sandbox spec and the completion commit with test seams (`:virtual_node_run_fun`), not against a real model run.
 
 - Verify against the code when this table and `EvoGit.VCT` disagree: the record states the contract, the modules state what compiled.
 - The degraded (metadata-only) mode is implemented as degradation, not as a feature: no surface promises a materialized tree on a host that cannot create symlinks.
