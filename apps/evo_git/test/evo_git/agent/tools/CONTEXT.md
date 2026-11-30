@@ -84,6 +84,8 @@ Each created project is forgotten explicitly on exit, reserved system links are 
 These dispatch cases pin the `%{"command" => <legacy command string>}` argument and unconditional `Error: use elixir_eval exact-code approval path` refusal, even with a forged repo-less flag.
 The direct legacy handler tests remain distinct compatibility coverage and do not prove authorization of the new evaluator facades.
 The repo-less guard cases pin blocked `write_file` / `edit_file` / `skill_add`, JSON-string write arguments, a permitted file read, and restoration of writes after deleting `:repo_less`.
+The virtual-node cases in `tools_test.exs` set `:virtual_node` + `:vct_point` and pin that every write tool is refused with a message naming the point (read-only / context-tool wording), a read tool is allowed, and `write_context`/`edit_context` still write inside a temp node dir.
+`shared_test.exs` pins the virtual-node path confinement in `validate_file_scope/4`: an absolute out-of-dir target and a target escaping through a symlinked member are refused, while `<node>/src/CONTEXT.md` is allowed.
 The suite has no `RunCommand` schema tests, direct `CommandShell` calls, restricted-evaluation allowlist tests, sudo/approval interactions, evaluator context/binding isolation, evaluator cancellation/timeout cleanup, or audit assertions.
 Control-handler cancellation coverage is only a pending task becoming `:cancelled`; the force-kill case asserts the seeded running task becomes `:failed`, but does not assert the wrapper pid has died.
 `StartTask` coverage enqueues a real reflect task with global scheduler profiles temporarily emptied and waits for an id-pinned terminal PubSub event inside that profile override before restoring profiles.

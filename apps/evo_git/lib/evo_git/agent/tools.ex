@@ -155,7 +155,9 @@ defmodule EvoGit.Agent.Tools do
   (`mix test`) in their own repo via ShellTool. Their WRITE usage inside
   READ-ONLY foreign repos is now blocked by the dispatch-level foreign-repo
   role gate (`maybe_block_read_only_foreign_repo/5`), which treats
-  `run_git` as a write tool alongside the file/shell/skill writers.
+  `run_git` as a write tool alongside the file/shell/skill writers. A virtual
+  context-tree node is likewise READ-ONLY (`maybe_block_virtual_node/5`) with
+  only the context-tool pair exempted.
   """
   def read_only_schemas do
     schemas =
@@ -247,9 +249,10 @@ defmodule EvoGit.Agent.Tools do
   - `{:error, reason}` — the dispatch/tool failed; the caller surfaces it as an
     `"Error: …"` string.
 
-  The two write guards (`maybe_block_repo_less/5`,
-  `maybe_block_read_only_foreign_repo/5`) and every other guard path return a
-  plain `String.t()` `"Error: …"` message, never a `%ToolOutput{}`.
+  The three write guards (`maybe_block_repo_less/5`,
+  `maybe_block_virtual_node/5`, `maybe_block_read_only_foreign_repo/5`) and
+  every other guard path return a plain `String.t()` `"Error: …"` message,
+  never a `%ToolOutput{}`.
   """
   @spec execute(
           String.t(),
@@ -369,10 +372,11 @@ defmodule EvoGit.Agent.Tools do
   # skills rely on that passthrough).
   #
   # LOAD-BEARING ORDERING: normalisation MUST happen at the TOP of `execute/5`,
-  # BEFORE the two write guards (`maybe_block_repo_less/5`,
-  # `maybe_block_read_only_foreign_repo/5`). `run_bash`/`run_powershell` are
-  # write tools, so normalising AFTER the guards would let a repo-less (or
-  # read-only-foreign-repo) agent bypass the write block by calling `Bash`/`sh`.
+  # BEFORE the write guards (`maybe_block_repo_less/5`,
+  # `maybe_block_virtual_node/5`, `maybe_block_read_only_foreign_repo/5`).
+  # `run_bash`/`run_powershell` are write tools, so normalising AFTER the guards
+  # would let a repo-less (or virtual-node/read-only-foreign-repo) agent bypass
+  # the write block by calling `Bash`/`sh`.
   # Every write classification (`write_tool?/1`, `serial_tool?/1`,
   # `default_timeout_ms/1`) normalises too, because the dispatcher hands them
   # the RAW model-facing name.
@@ -611,14 +615,14 @@ defmodule EvoGit.Agent.Tools do
   # even though it is not a tool name); ordinary tools route through here.
   # The reserved evaluator instead enforces its own owner/lifecycle boundary.
   # The repo-less guard runs FIRST
-  # (ordered before the foreign-repo gate), then the foreign-repo gate, then
-  # `execute_tool`.
+  # (ordered before the virtual-node gate), then the virtual-node gate, then the
+  # foreign-repo gate, then `execute_tool`.
   defp maybe_block_repo_less(tool_name, args, repo_path, repo_root, node_path) do
     cond do
       # Boolean-safe on purpose (`!= true` / `not`, never bare `nil && …` inside
       # `not/1`): `Process.get(:repo_less)` is simply UNSET for ordinary agents.
       Process.get(:repo_less) != true or not write_call?(tool_name, args) ->
-        maybe_block_read_only_foreign_repo(tool_name, args, repo_path, repo_root, node_path)
+        maybe_block_virtual_node(tool_name, args, repo_path, repo_root, node_path)
 
       # The NARROW case is tested FIRST, deliberately: the shell tool is itself
       # in `@write_tools`, so a purely name-based arm placed before it would
@@ -636,6 +640,47 @@ defmodule EvoGit.Agent.Tools do
         # `write_call?/2` held and the call is not a background start, so the
         # name-based write set is what matched (plus custom write tools).
         "Error: this agent has read-only access to the system — the #{tool_name} tool is disabled."
+    end
+  end
+
+  # Defense-in-depth write gate for agents running AT a VIRTUAL context-tree
+  # node (a VCT workspace point materialized under `<data_dir>/vct`, marked via
+  # `Process.get(:virtual_node) == true` with its canonical point in
+  # `Process.get(:vct_point)`). A virtual node is executable but READ-ONLY: it
+  # owns no git repository, so every write tool is refused before dispatch.
+  # The ONE exception is the context-tool pair (`write_context`/`edit_context`),
+  # which may only touch the node's own CONTEXT.md subtree — that path-level
+  # confinement lives in `Shared.validate_file_scope/4`. The gate is ordered
+  # AFTER the repo-less gate and BEFORE the foreign-repo gate, and it names the
+  # node's point so the model learns where the write actually belongs.
+  #
+  # The tool name is normalized exactly like the sibling guards (normalization
+  # already happened at the top of `execute/5`, but a direct caller of the gate
+  # chain must not bypass it), and only the process marker is read — no
+  # signature change is needed beyond what the sibling guards take.
+  defp maybe_block_virtual_node(tool_name, args, repo_path, repo_root, node_path) do
+    normalized = ToolNames.normalize(tool_name)
+
+    cond do
+      # Boolean-safe on purpose: `Process.get(:virtual_node)` is UNSET for
+      # ordinary agents, so it must never be fed to `not/1` unguarded.
+      Process.get(:virtual_node) != true or
+        not write_tool?(normalized) or
+          normalized in ["write_context", "edit_context"] ->
+        maybe_block_read_only_foreign_repo(tool_name, args, repo_path, repo_root, node_path)
+
+      true ->
+        node_label =
+          case Process.get(:vct_point) do
+            point when is_binary(point) and point != "" -> point
+            _missing -> "this virtual context-tree node"
+          end
+
+        "Error: this agent operates at #{node_label} — a virtual context-tree node, " <>
+          "which is READ-ONLY because it owns no repository. " <>
+          "The #{normalized} tool is disabled here. Writes to linked projects must go " <>
+          "through each project's own point/task; only the context tools " <>
+          "(`write_context` and `edit_context`) may change this node's own context."
     end
   end
 

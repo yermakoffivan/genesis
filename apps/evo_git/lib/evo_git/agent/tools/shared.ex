@@ -452,6 +452,29 @@ defmodule EvoGit.Agent.Tools.Shared do
 
   def validate_file_scope(expanded_path, node_path, repo_path, formatter)
       when is_binary(node_path) do
+    # A VIRTUAL context-tree node is READ-ONLY and owns no repository: the
+    # context-tool pair is the only writer allowed there, and even that may
+    # never leave the node's own physical directory. Checked BEFORE the
+    # ordinary node/repo scope rules (which would otherwise accept a lexical
+    # child that is really a member symlink into a linked project).
+    case virtual_node_escape_error(expanded_path) do
+      nil -> validate_node_scope(expanded_path, node_path, repo_path, formatter)
+      message -> {:error, message}
+    end
+  end
+
+  def validate_file_scope(expanded_path, node_path, _repo_path, _formatter)
+      when not is_binary(node_path) do
+    # If no node_path assigned, allow all (backward compatibility) — EXCEPT a
+    # virtual node, which is still confined to its own physical directory.
+    case virtual_node_escape_error(expanded_path) do
+      nil -> :ok
+      message -> {:error, message}
+    end
+  end
+
+  # The ordinary (non-virtual) node/repo scope math, unchanged.
+  defp validate_node_scope(expanded_path, node_path, repo_path, formatter) do
     case read_only_foreign_repo_error(expanded_path) do
       nil ->
         # Get the relative path from repo_path.
@@ -487,10 +510,82 @@ defmodule EvoGit.Agent.Tools.Shared do
     end
   end
 
-  def validate_file_scope(_expanded_path, node_path, _repo_path, _formatter)
-      when not is_binary(node_path) do
-    # If no node_path assigned, allow all (backward compatibility)
-    :ok
+  # Path-level confinement for a VIRTUAL context-tree node
+  # (`Process.get(:virtual_node) == true`): the node's ONE writable area is its
+  # own physical directory (`Process.get(:repo_path)`), so a target must stay
+  # inside it. Both the LEXICAL path (`Path.expand/1`) and the RESOLVED path are
+  # compared: a member symlink inside the node points into a linked project, and
+  # only a realpath check catches that. A target that does not exist yet is
+  # resolved through its nearest existing ancestor (the deepest prefix that
+  # exists) with the remaining components appended. Returns a message when the
+  # target escapes, `nil` otherwise (normal agents and missing markers degrade
+  # to `nil`, keeping the ordinary rules byte-identical).
+  defp virtual_node_escape_error(path) do
+    with true <- Process.get(:virtual_node) == true,
+         root when is_binary(root) <- Process.get(:repo_path),
+         path when is_binary(path) <- path,
+         false <- path_inside_real_root?(path, root) do
+      "Path '#{path}' is outside this virtual node's own directory ('#{root}'). " <>
+        "A virtual context-tree node is READ-ONLY: it owns no repository, so only CONTEXT.md " <>
+        "inside '#{root}' may be changed, and writes to linked projects must go through " <>
+        "each project's own point/task."
+    else
+      _inside_or_not_applicable -> nil
+    end
+  end
+
+  defp path_inside_real_root?(path, root) do
+    expanded = Path.expand(path)
+    expanded_root = Path.expand(root)
+
+    EvoGit.Platform.path_under?(resolve_real_path(expanded), resolve_real_path(expanded_root))
+  end
+
+  # Resolves symlinks on every path component, stopping at the deepest EXISTING
+  # ancestor and re-appending the not-yet-existing tail, so a write target can be
+  # validated before creation. Elixir has no `File.realpath/1`, and
+  # `:file.read_link_all/1` resolves exactly ONE hop (without rejecting a target
+  # that is not a valid filename), so the walk is explicit here. The depth cap
+  # keeps a symlink cycle finite (the path then simply stays lexically expanded).
+  defp resolve_real_path(expanded_path), do: do_resolve_real_path(expanded_path, 0)
+
+  defp do_resolve_real_path(path, depth) when depth > 40, do: path
+
+  defp do_resolve_real_path(path, depth) do
+    case read_link(path) do
+      {:ok, target} ->
+        do_resolve_real_path(resolve_link_target(path, target), depth + 1)
+
+      :error ->
+        parent = Path.dirname(path)
+
+        if parent == path do
+          path
+        else
+          Path.join(do_resolve_real_path(parent, depth + 1), Path.basename(path))
+        end
+    end
+  end
+
+  defp resolve_link_target(path, target) do
+    case Path.type(target) do
+      :absolute -> Path.expand(target)
+      _relative -> Path.expand(target, Path.dirname(path))
+    end
+  end
+
+  # `:file.read_link_all/1` returns the RAW link target (never a resolved path)
+  # and answers a charlist even for a binary path; any non-link — a real
+  # dir/file, a missing or unreadable path — is `{:error, reason}`. Total: a
+  # malformed path makes the driver raise `badarg`, which becomes "not a link".
+  defp read_link(path) do
+    case :file.read_link_all(path) do
+      {:ok, target} when is_binary(target) -> {:ok, target}
+      {:ok, target} when is_list(target) -> {:ok, List.to_string(target)}
+      _other -> :error
+    end
+  rescue
+    _error -> :error
   end
 
   # Returns an error message string when `path` resolves to a READ-ONLY foreign

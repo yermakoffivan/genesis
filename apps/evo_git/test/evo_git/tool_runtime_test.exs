@@ -423,10 +423,61 @@ defmodule EvoGit.ToolRuntimeTest do
     assert output =~ "foreign_ids="
     refute output =~ "foreign_ids=lib"
     assert output =~ "repo_id=nil"
+    # A normal request installs NEITHER virtual-node marker, so its tool task's
+    # process dictionary stays byte-identical.
+    assert output =~ "virtual_node=nil"
+    assert output =~ "vct_point=nil"
     assert output =~ "agent_id=#{agent_id}"
     assert output =~ ~s(task_id="#{task_id}")
     assert output =~ "agent_pid=#{inspect(self())}"
     assert output =~ ~s(taskdir=nil)
+  end
+
+  test "installs the virtual-node role markers inside the tool task", %{
+    agent_id: agent_id,
+    task_id: task_id
+  } do
+    install_fake_tools(%{"read_file" => echo_context_tool()})
+
+    point = "vct:///workspaces/demo"
+
+    request =
+      request(agent_id, task_id, role: %{virtual_node: true, vct_point: point})
+
+    assert [{0, _, "read_file", output}] =
+             ToolRuntime.execute_batch(
+               indexed([tool_call("read_file", %{"file_path" => "./a.txt"})]),
+               request
+             )
+
+    assert output =~ "virtual_node=true"
+    assert output =~ ~s(vct_point="#{point}")
+  end
+
+  test "folds the CALLER's virtual-node marker into the role when the request omits it", %{
+    agent_id: agent_id,
+    task_id: task_id
+  } do
+    install_fake_tools(%{"read_file" => echo_context_tool()})
+
+    point = "vct:///workspaces/caller-fallback"
+    Process.put(:virtual_node, true)
+    Process.put(:vct_point, point)
+
+    on_exit(fn ->
+      Process.delete(:virtual_node)
+      Process.delete(:vct_point)
+    end)
+
+    # A request whose role carries NO virtual-node keys at all.
+    assert [{0, _, "read_file", output}] =
+             ToolRuntime.execute_batch(
+               indexed([tool_call("read_file", %{"file_path" => "./a.txt"})]),
+               request(agent_id, task_id)
+             )
+
+    assert output =~ "virtual_node=true"
+    assert output =~ ~s(vct_point="#{point}")
   end
 
   # ---------------------------------------------------------------------------
@@ -655,6 +706,8 @@ defmodule EvoGit.ToolRuntimeTest do
         "agent_pid=#{inspect(Process.get(:evogit_agent_pid))}",
         "repo_path=#{inspect(Process.get(:repo_path))}",
         "repo_root=#{inspect(Process.get(:genesis_repo_root))}",
+        "virtual_node=#{inspect(Process.get(:virtual_node))}",
+        "vct_point=#{inspect(Process.get(:vct_point))}",
         "taskdir=#{inspect(TaskTmpdir.current())}"
       ]
       |> Enum.join(";")
