@@ -2,11 +2,15 @@ defmodule EvoGit.TaskControl.Tools do
   @moduledoc "Shared task tool catalog and transport-independent TaskControl dispatch."
   alias EvoGit.TaskControl
 
-  @path %{type: "string", description: "Absolute project directory on the Genesis host."}
+  @path %{
+    type: "string",
+    description:
+      "Absolute project directory on the Genesis host, or a vct:/// link point (a workspace point runs as a read-only virtual node)."
+  }
   @id %{type: "string", description: "Task ID returned by Genesis."}
   @tools [
     {"genesis_check", :check,
-     "Check Genesis version, model readiness, configuration file paths on the Genesis host and optional project path. Does not test provider connectivity or apply file edits.",
+     "Check Genesis version, model readiness, configuration file paths on the Genesis host and optional project path or link point. Does not test provider connectivity or apply file edits.",
      %{path: @path}, [], true},
     {"genesis_reload_config", :reload_config,
      "Reload Genesis configuration through the existing scheduler API, then return configuration readiness. Takes no secrets or file contents. Does not restart existing agents or test provider connectivity; node distribution changes require a service restart.",
@@ -48,7 +52,7 @@ defmodule EvoGit.TaskControl.Tools do
        include_objective: %{type: "boolean", default: false}
      }, ["task_id"], true},
     {"genesis_list_tasks", :list,
-     "Find recent tasks, optionally filtered by absolute project path. Use after reconnecting instead of submitting duplicate work.",
+     "Find recent tasks, optionally filtered by absolute project path or vct:/// link point. Use after reconnecting instead of submitting duplicate work.",
      %{
        path: @path,
        limit: %{type: "integer", minimum: 1, maximum: 50, default: 20},
@@ -107,6 +111,15 @@ defmodule EvoGit.TaskControl.Tools do
   def mutation_names, do: for({name, _, _, _, _, false} <- @tools, do: name)
   def mutation?(name), do: name in mutation_names()
 
+  # ONE spelling of "this binary is a VCT link point": the canonical `vct:`
+  # scheme prefix, the same prefix rule the registry's
+  # `RuntimeOpts.admit_task_path/1` uses. Prefix-based on purpose, not
+  # parse-based: an unparseable `"vct:garbage"` still reaches that resolver
+  # (which refuses it) instead of being read as an OS path.
+  @doc false
+  @spec vct_point?(term()) :: boolean()
+  def vct_point?(path), do: is_binary(path) and String.starts_with?(path, "vct:")
+
   def call(name, args) when is_binary(name) and is_map(args) do
     case Enum.find(@tools, &(elem(&1, 0) == name)) do
       nil -> {:invalid, "Unknown tool: #{name}"}
@@ -141,7 +154,7 @@ defmodule EvoGit.TaskControl.Tools do
 
       normalized =
         if Map.has_key?(normalized, "path"),
-          do: Map.update!(normalized, "path", &Path.expand/1),
+          do: Map.update!(normalized, "path", &normalize_path/1),
           else: normalized
 
       normalized =
@@ -164,14 +177,24 @@ defmodule EvoGit.TaskControl.Tools do
          else: {:ok, normalized}
     else
       _ ->
-        {:error, "Invalid tool arguments; use the declared schema and an absolute project path."}
+        {:error,
+         "Invalid tool arguments; use the declared schema and an absolute project path or a vct:/// link point."}
     end
   end
 
   def prepare(_, _), do: {:error, "Tool arguments must be an object."}
 
+  # A VCT link point is a location NAME, not an OS path, so `Path.expand/1`
+  # would mangle it into a cwd-relative path: it passes through
+  # byte-identically and the registry resolves it at admission. Every ordinary
+  # path keeps expanding here.
+  defp normalize_path(path),
+    do: if(vct_point?(path), do: path, else: Path.expand(path))
+
   defp absolute_path(%{"path" => path}) do
-    if is_binary(path) and Path.type(path) == :absolute, do: :ok, else: :error
+    if is_binary(path) and (vct_point?(path) or Path.type(path) == :absolute),
+      do: :ok,
+      else: :error
   end
 
   defp absolute_path(_), do: :ok
