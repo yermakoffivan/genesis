@@ -540,6 +540,93 @@ defmodule EvoGit.Sandbox.LinuxTest do
     end
   end
 
+  describe "args/5 — read-only working directory (VCT virtual node)" do
+    setup do
+      redirect_xdg_config_home()
+      :ok
+    end
+
+    test "write_roots: [] emits NO ReadWritePaths entry for the cwd" do
+      cwd = System.tmp_dir!()
+      args = Linux.args(cwd, "/usr/bin/env", [], nil, write_roots: [])
+
+      refute "ReadWritePaths=-#{cwd}" in args,
+             "expected no writable cwd entry, got: #{inspect(args)}"
+
+      # The cwd is still the working directory (systemd's ProtectSystem=strict
+      # makes it readable and non-writable, which is exactly the posture).
+      assert "WorkingDirectory=#{cwd}" in args
+    end
+
+    test "read_only_cwd: true behaves like write_roots: []" do
+      cwd = System.tmp_dir!()
+      args = Linux.args(cwd, "/usr/bin/env", [], nil, read_only_cwd: true)
+
+      refute "ReadWritePaths=-#{cwd}" in args
+    end
+
+    test "a read-only cwd keeps tmp, cache and per-task write grants" do
+      # The managed per-task dir is installed on THIS process, exactly as the
+      # runtime installs it — it is an ADDITIONAL grant, never the cwd.
+      path =
+        Path.join(
+          System.tmp_dir!(),
+          "evogit_linux_ro_task_#{System.unique_integer([:positive])}"
+        )
+
+      TaskTmpdir.put_current(path)
+
+      args = Linux.args(System.tmp_dir!(), "/usr/bin/env", [], nil, read_only_cwd: true)
+
+      assert "ReadWritePaths=-/tmp" in args
+      assert "ReadWritePaths=-/var/tmp" in args
+      assert "ReadWritePaths=-#{path}" in args
+
+      for dir <- @default_cache_dirs do
+        assert cache_write_arg(dir) in args,
+               "expected the cache grant #{cache_write_arg(dir)} to survive a read-only cwd"
+      end
+    end
+
+    test "an explicit write_roots list replaces the cwd grant" do
+      cwd = System.tmp_dir!()
+      args = Linux.args(cwd, "/usr/bin/env", [], nil, write_roots: ["/spec/writable"])
+
+      assert "ReadWritePaths=-/spec/writable" in args
+      refute "ReadWritePaths=-#{cwd}" in args
+    end
+
+    test "git_metadata_dir: nil emits NO writable git metadata path" do
+      cwd = System.tmp_dir!()
+      repo = Path.join(cwd, "evogit_linux_ro_repo_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(repo, ".git"))
+      on_exit(fn -> File.rm_rf!(repo) end)
+
+      # Without the override this call site pins `<repo_root>/.git`.
+      assert "ReadWritePaths=-#{Path.join(repo, ".git")}" in Linux.args(
+               repo,
+               "/usr/bin/env",
+               [],
+               repo
+             )
+
+      # A virtual node: no writable cwd AND no writable git metadata, so
+      # nothing under the node — its own .git included — is writable.
+      args =
+        Linux.args(repo, "/usr/bin/env", [], repo, read_only_cwd: true, git_metadata_dir: nil)
+
+      writable =
+        args
+        |> Enum.map(&String.replace_prefix(&1, "ReadWritePaths=-", ""))
+        |> Enum.filter(&String.starts_with?(&1, "/"))
+
+      refute Enum.any?(writable, &(&1 == repo or String.starts_with?(&1, repo <> "/"))),
+             "expected no writable path inside the node, got: #{inspect(writable)}"
+
+      assert "ReadWritePaths=-/tmp" in args
+    end
+  end
+
   describe "inject_unit/2" do
     test "inserts --unit= immediately after --user" do
       args = ["--user", "--slice=evogit", "--wait", "--pipe"]

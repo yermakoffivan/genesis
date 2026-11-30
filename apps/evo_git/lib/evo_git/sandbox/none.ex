@@ -25,11 +25,23 @@ defmodule EvoGit.Sandbox.None do
   commands keep the user's own filesystem permissions, and the always-writable
   system tmp dirs stay fully accessible — the exported managed dir is an
   ADDITIONAL env override, never a replacement.
+
+  A READ-ONLY working directory (a VCT virtual node) therefore cannot be
+  enforced here at all: the tool layer is the only barrier, so a caller that
+  resolves this backend for one calls `warn_read_only_cwd/0` and gets exactly
+  one explanatory line instead of a silent downgrade.
   """
 
   @behaviour EvoGit.Sandbox.Behaviour
 
+  require Logger
+
   alias EvoGit.{Nix, Sandbox.Helpers}
+
+  # One-time (per BEAM) latch for the "read-only working directory is
+  # tool-enforced only here" notice — the same `:persistent_term` shape as
+  # `EvoGit.Sandbox.warn_if_unisolated/0`.
+  @read_only_notice_key {__MODULE__, :read_only_cwd_notice_emitted}
 
   @doc "Always returns false — no sandbox available."
   @spec enabled?() :: false
@@ -38,6 +50,52 @@ defmodule EvoGit.Sandbox.None do
   @doc "No initialization needed."
   @spec ensure_initialized() :: :ok
   def ensure_initialized, do: :ok
+
+  @doc """
+  The one-line notice for a READ-ONLY working directory on this backend.
+
+  A read-only working directory (a VCT virtual node: reads anywhere, writes
+  nowhere inside the node) is enforced by the TOOL layer here, never by the OS
+  — this backend applies no filesystem isolation at all, so the sandbox cannot
+  honour a `write_roots: []` spec. The rendering callers
+  (`EvoGit.Sandbox.{Linux,Bwrap,MacOS}`) enforce it natively; a caller that
+  resolves THIS backend for a read-only cwd calls `warn_read_only_cwd/0` so the
+  degradation is stated once instead of being silently assumed.
+  """
+  @spec read_only_reason() :: String.t()
+  def read_only_reason do
+    "Sandbox: a read-only working directory (virtual node) is tool-enforced only on " <>
+      "#{EvoGit.Platform.os()}: this platform has no OS-level sandbox, so nothing " <>
+      "below the tool layer prevents a write inside the node"
+  end
+
+  @doc """
+  Logs `read_only_reason/0` exactly ONCE per BEAM (latched in
+  `:persistent_term`, mirroring `EvoGit.Sandbox.warn_if_unisolated/0`).
+
+  Total: a diagnostic must never break the command it describes — always `:ok`.
+  """
+  @spec warn_read_only_cwd() :: :ok
+  def warn_read_only_cwd do
+    if :persistent_term.get(@read_only_notice_key, false) do
+      :ok
+    else
+      :persistent_term.put(@read_only_notice_key, true)
+      Logger.warning(read_only_reason())
+      :ok
+    end
+  end
+
+  @doc false
+  # Clears the once-only notice latch; tests only (a latched notice must not
+  # leak across test cases).
+  @spec reset_read_only_warning() :: :ok
+  def reset_read_only_warning do
+    case :persistent_term.get(@read_only_notice_key, nil) do
+      nil -> :ok
+      _ -> :persistent_term.erase(@read_only_notice_key)
+    end
+  end
 
   @doc "Runs command directly, optionally inside the cached nix dev env when active."
   @spec run(String.t(), String.t(), [String.t()], String.t() | nil) ::

@@ -217,10 +217,18 @@ defmodule EvoGit.Sandbox.MacOS do
     # renders them as SBPL. `:host_tmpdir`, `:tmpdir` and `:task_tmpdir` are
     # forwarded ONLY when present, so an absent option keeps the spec's own
     # `$TMPDIR` read / live task-tmpdir resolution; the renderer never touches
-    # the environment or the config.
+    # the environment or the config. The spec inputs `:write_roots`,
+    # `:read_only_cwd` and `:git_metadata_dir` ride the same keyword list.
     spec_opts =
       [cwd: cwd, repo_root: repo_root] ++
-        Keyword.take(opts, [:host_tmpdir, :tmpdir, :task_tmpdir])
+        Keyword.take(opts, [
+          :host_tmpdir,
+          :tmpdir,
+          :task_tmpdir,
+          :write_roots,
+          :read_only_cwd,
+          :git_metadata_dir
+        ])
 
     spec = Spec.build(:macos, spec_opts)
 
@@ -239,15 +247,31 @@ defmodule EvoGit.Sandbox.MacOS do
     # Silicon Homebrew git). Protection for sensitive locations comes from
     # the deny-read rules below (SBPL deny precedence: denies win over
     # allows).
+    #
+    # A READ-ONLY working directory (a VCT virtual node) is NOT one of the
+    # spec's write roots, so its cwd joins THIS group and gets no read+write
+    # pair below: nothing may be created or written inside the node, while
+    # reads stay allowed. The root-wide rule already covers it — the explicit
+    # one keeps the grant visible and survives a future narrowing of
+    # `read_roots`. Appended here (once per spelling) so a spec whose write
+    # roots include the cwd renders byte-identically to before.
+    read_roots =
+      if spec.cwd in spec.write_roots do
+        spec.read_roots
+      else
+        spec.read_roots ++ spellings(spec.cwd, spellings_fun)
+      end
+
     read_root_rules =
-      Enum.map_join(spec.read_roots, "\n    ", fn path ->
+      Enum.map_join(read_roots, "\n    ", fn path ->
         ~s{(allow file-read* (subpath "#{path}"))}
       end)
 
-    # Repo access: the worktree (cwd) and every other structural write root,
-    # emitted as a read+write PAIR per SPELLING (the logical path first, its
-    # resolved alias immediately after) — Seatbelt matches resolved vnodes, so
-    # a single-spelling rule can silently miss.
+    # Repo access: every structural write root of the spec — the worktree (cwd)
+    # in the ordinary case, `[]` for a read-only working directory, or a
+    # caller-supplied list — emitted as a read+write PAIR per SPELLING (the
+    # logical path first, its resolved alias immediately after) — Seatbelt
+    # matches resolved vnodes, so a single-spelling rule can silently miss.
     write_root_rules =
       spec.write_roots
       |> Enum.flat_map(&spellings(&1, spellings_fun))

@@ -207,6 +207,85 @@ defmodule EvoGit.Sandbox.SpecTest do
     end
   end
 
+  describe "build/2 — structural write policy (:write_roots / :read_only_cwd)" do
+    test "the historical default is exactly [cwd]", ctx do
+      for backend <- [:macos, :linux, :bwrap] do
+        assert build(backend, ctx).write_roots == [ctx.tmp_dir]
+      end
+    end
+
+    test "read_only_cwd: true with no :write_roots leaves NOTHING writable at the cwd", ctx do
+      for backend <- [:macos, :linux, :bwrap] do
+        spec = build(backend, ctx, read_only_cwd: true)
+
+        assert spec.write_roots == []
+        assert spec.cwd == ctx.tmp_dir
+      end
+    end
+
+    test "read_only_cwd: false matches the default", ctx do
+      assert build(:linux, ctx, read_only_cwd: false).write_roots == [ctx.tmp_dir]
+    end
+
+    test "an explicit :write_roots list wins, even over read_only_cwd: true", ctx do
+      assert build(:bwrap, ctx, write_roots: ["/spec/writable"]).write_roots == ["/spec/writable"]
+
+      assert build(:linux, ctx, write_roots: ["/spec/a", "/spec/b"], read_only_cwd: true).write_roots ==
+               ["/spec/a", "/spec/b"]
+    end
+
+    test "an explicit :write_roots [] is the read-only posture without the flag", ctx do
+      assert build(:macos, ctx, write_roots: []).write_roots == []
+    end
+
+    test "a non-list :write_roots never raises and falls back to the default", ctx do
+      assert build(:linux, ctx, write_roots: "/not-a-list").write_roots == [ctx.tmp_dir]
+
+      assert build(:linux, ctx, write_roots: nil, read_only_cwd: true).write_roots == []
+    end
+
+    test "a read-only cwd keeps every non-structural write grant", ctx do
+      spec = build(:linux, ctx, read_only_cwd: true, task_tmpdir: "/spec/task")
+
+      # Temp, cache, nix and the managed per-task dir are NOT the node: a build
+      # cache outside the node is not a write through the node.
+      assert spec.tmp_paths == ["/spec/tmp"]
+      assert spec.cache_write_paths == Enum.map(@canonical_cache_dirs, &Path.join(@home, &1))
+      assert spec.task_tmpdir == "/spec/task"
+
+      assert build(:linux, ctx, read_only_cwd: true, nix_enabled?: true).nix_paths ==
+               ["/nix/store", "/nix/var"]
+    end
+  end
+
+  describe "build/2 — :git_metadata_dir override" do
+    test "a supplied path wins over the derived metadata dir", ctx do
+      {_main, worktree} = linked_worktree!(ctx.tmp_dir)
+
+      assert build(:linux, ctx, cwd: worktree, git_metadata_dir: "/spec/pinned/gitdir").git_metadata_dir ==
+               "/spec/pinned/gitdir"
+    end
+
+    test "an explicit nil grants NO git metadata write path", ctx do
+      {main, worktree} = linked_worktree!(ctx.tmp_dir)
+
+      # Without the override the pointer resolves to the common git dir.
+      assert build(:bwrap, ctx, cwd: worktree).git_metadata_dir == Path.join(main, ".git")
+
+      assert build(:bwrap, ctx, cwd: worktree, git_metadata_dir: nil).git_metadata_dir == nil
+    end
+
+    test "the real-API override wins over the historical :git_metadata pin", ctx do
+      spec =
+        build(:linux, ctx,
+          git_metadata: "/spec/historical/pin",
+          git_metadata_dir: "/spec/real/override"
+        )
+
+      assert spec.git_metadata_dir == "/spec/real/override"
+    end
+  end
+
   describe "canonical lists" do
     test "credential_paths/0 is the canonical 12, in canonical order" do
       assert Spec.credential_paths() == @canonical_credentials

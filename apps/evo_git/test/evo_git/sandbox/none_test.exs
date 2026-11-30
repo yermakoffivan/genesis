@@ -1,5 +1,8 @@
 defmodule EvoGit.Sandbox.NoneTest do
-  use ExUnit.Case, async: true
+  # `async: false` because the read-only notice tests mutate BEAM-global state
+  # (the `{EvoGit.Sandbox.None, :read_only_cwd_notice_emitted}` once-only
+  # `:persistent_term` latch) and capture its log output.
+  use ExUnit.Case, async: false
 
   alias EvoGit.Sandbox.None
   alias EvoGit.TaskTmpdir
@@ -197,6 +200,45 @@ defmodule EvoGit.Sandbox.NoneTest do
 
         assert output == dir
       end
+    end
+  end
+
+  describe "read-only working directory notice" do
+    import ExUnit.CaptureLog
+
+    setup do
+      None.reset_read_only_warning()
+      on_exit(fn -> None.reset_read_only_warning() end)
+      :ok
+    end
+
+    test "read_only_reason/0 names the platform and the tool-only enforcement" do
+      reason = None.read_only_reason()
+
+      assert reason =~ "read-only working directory"
+      assert reason =~ "tool-enforced only on #{EvoGit.Platform.os()}"
+      assert reason =~ "no OS-level sandbox"
+    end
+
+    test "warn_read_only_cwd/0 logs exactly ONE line per BEAM" do
+      log =
+        capture_log(fn ->
+          assert None.warn_read_only_cwd() == :ok
+          assert None.warn_read_only_cwd() == :ok
+          assert None.warn_read_only_cwd() == :ok
+        end)
+
+      assert log =~ "read-only working directory"
+      assert length(Regex.scan(~r/read-only working directory/, log)) == 1
+    end
+
+    test "after a reset it logs again (the reset seam itself works)" do
+      capture_log(fn -> None.warn_read_only_cwd() end)
+      None.reset_read_only_warning()
+
+      log = capture_log(fn -> None.warn_read_only_cwd() end)
+
+      assert log =~ "read-only working directory"
     end
   end
 
