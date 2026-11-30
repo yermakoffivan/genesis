@@ -1404,62 +1404,83 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
   end
 
-  describe "VCT virtual-node parents (collect, never merge)" do
+  describe "workspace parents (delegation by MEMBER, collect, never merge)" do
     alias EvoGit.Agent.State
-    alias EvoGit.Agent.Usage
+    @workspace_point "vct:///workspaces/demo"
 
-    @virtual_point "vct:///workspaces/demo"
+    test "children inherit ONLY the member worktrees their node path reaches", %{tmp_dir: tmp_dir} do
+      alpha = Path.join(tmp_dir, "alpha")
+      beta = Path.join(tmp_dir, "beta")
+      view = Path.join(tmp_dir, "view")
+      Enum.each([alpha, beta, view], &File.mkdir_p!/1)
+      Process.put(:repo_path, view)
+      on_exit(fn -> Process.delete(:repo_path) end)
+      state = workspace_state(view, %{"alpha" => alpha, "beta" => beta})
 
-    @virtual_linked_roots [
-      %EvoGit.Core.LinkedRoot{
-        id: "primary",
-        root: "/tmp/primary",
-        point: "vct:///projects/primary",
-        writable: false,
-        kind: :project
-      }
-    ]
+      # `"./"` reaches EVERY member: the child is born at the VIEW directory
+      # (the only directory holding one entry per member).
+      all = spec_for(state, "./")
+      assert %AgentSpec{} = all
+      assert member_ids(all.opts[:workspace]) == ["alpha", "beta"]
+      assert all.opts[:workspace] == state.workspace
+      assert all.context_node.repo == view
+      assert all.repo_id == "primary"
+      # The read-only linked-project roster still rides along.
+      assert Keyword.fetch!(all.opts, :vct_point) == @workspace_point
 
-    @virtual_linked_missing ["vct:///projects/gone"]
+      # `"./<member-id>/src"` reaches exactly THAT member: the child is born in
+      # that member's own worktree, and its workspace facts are narrowed to it.
+      one = spec_for(state, "./alpha/src")
+      assert member_ids(one.opts[:workspace]) == ["alpha"]
+      assert [%{"id" => "alpha", "role" => "primary"}] = one.opts[:workspace]["members"]
+      assert one.context_node.repo == alpha
+      assert one.context_node.path == "./src"
+      assert one.repo_id == "primary"
+      # The narrowed workspace keeps the workspace identity, only its roster
+      # shrinks.
+      assert one.opts[:workspace]["point"] == @workspace_point
 
-    test "children inherit the virtual node (physical dir, point, roster, no phylo node)",
-         %{tmp_dir: tmp_dir} do
-      physical = Path.join(tmp_dir, "virtual_physical")
-      File.mkdir_p!(physical)
-      Process.put(:repo_path, physical)
-
-      state = %{virtual_state("virtual_specs") | repo_path: physical}
-
-      call =
-        ReqLLM.ToolCall.new(
-          "call_1",
-          "subagent_investigator",
-          ~s({"path":"./src","objective":"inspect src"})
-        )
-
-      assert [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
-
-      assert %AgentSpec{virtual_node: true, phylo_node: nil} = spec
-      # The child works in the SAME physical directory as the parent's context
-      # node — never a worktree and never the VCT root.
-      assert spec.context_node.repo == physical
-      assert spec.context_node.repo == state.repo_path
-      assert spec.repo_id == "primary"
-
-      assert Keyword.fetch!(spec.opts, :virtual_node) == true
-      assert Keyword.fetch!(spec.opts, :vct_point) == @virtual_point
-      assert Keyword.fetch!(spec.opts, :linked_roots) == @virtual_linked_roots
-      assert Keyword.fetch!(spec.opts, :linked_missing) == @virtual_linked_missing
+      second = spec_for(state, "./beta/lib")
+      assert member_ids(second.opts[:workspace]) == ["beta"]
+      assert second.context_node.repo == beta
+      # A member without a worktree in this run is refused with a message, not
+      # silently spawned somewhere else.
+      missing = workspace_state(view, %{"alpha" => alpha})
+      assert {:error, {_call, 0, message}} = build_specs([{call("./alpha/src"), 0}], missing)
+      assert message =~ "Workspace member 'alpha'"
+      assert message =~ "has no worktree in this agent's run"
     end
 
-    test "the result path COLLECTS: no merge, no branch deletion, no commit sync",
-         %{tmp_dir: tmp_dir, merge_fixtures: fixtures} do
+    test "an ABSOLUTE request outside the workspace is refused with the member table", %{
+      tmp_dir: tmp_dir
+    } do
+      alpha = Path.join(tmp_dir, "alpha")
+      view = Path.join(tmp_dir, "view")
+      Enum.each([alpha, view], &File.mkdir_p!/1)
+      Process.put(:repo_path, view)
+      on_exit(fn -> Process.delete(:repo_path) end)
+      state = workspace_state(view, %{"alpha" => alpha})
+
+      assert {:error, {_call, 0, message}} =
+               build_specs([{call(Path.join(tmp_dir, "elsewhere/src")), 0}], state)
+
+      assert message =~ "is not inside this workspace"
+      assert message =~ "alpha (primary): #{alpha}"
+      assert message =~ "Use a WORKSPACE-RELATIVE path instead"
+    end
+
+    test "the result path COLLECTS: no merge, no branch deletion, no commit sync", %{
+      tmp_dir: tmp_dir,
+      merge_fixtures: fixtures
+    } do
       %{dir: dir, children: children} =
-        merge_repo!(fixtures, :clean, Path.join(tmp_dir, "virtual_no_merge"))
+        merge_repo!(fixtures, :clean, Path.join(tmp_dir, "workspace_no_merge"))
 
-      Process.put(:repo_path, dir)
-      Process.put(:virtual_node, true)
-
+      alpha = Path.join(tmp_dir, "alpha")
+      beta = Path.join(tmp_dir, "beta")
+      view = Path.join(tmp_dir, "view")
+      Enum.each([alpha, beta, view], &File.mkdir_p!/1)
+      Process.put(:repo_path, view)
       parent_head = rev_parse!(dir)
       test_pid = self()
 
@@ -1474,22 +1495,16 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       end
 
       calls = [
-        {ReqLLM.ToolCall.new(
-           "call_1",
-           "subagent_investigator",
-           ~s({"path":"./src","objective":"collect src"})
-         ), 0},
-        {ReqLLM.ToolCall.new(
-           "call_2",
-           "subagent_investigator",
-           ~s({"path":"./doc","objective":"collect doc"})
-         ), 1}
+        {call("./src", "collect src", "call_1"), 0},
+        {call("./doc", "collect doc", "call_2"), 1}
       ]
+
+      state = workspace_state(view, %{"alpha" => alpha, "beta" => beta})
 
       assert {indexed_results, note, usage} =
                SubagentProcessing.process_subagent_calls(
                  calls,
-                 virtual_state("virtual_results"),
+                 state,
                  sync_commit_fn: fn _state -> send(test_pid, :sync_called) end,
                  spawn_sub_agents_fun: spawn_fun
                )
@@ -1497,21 +1512,21 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       assert_received {:spawned, 2}
       assert length(indexed_results) == 2
       assert %Usage{} = usage
-
-      # The LLM is told the work was collected, never merged.
-      assert note =~ "COLLECTED, not merged"
-      assert note =~ "2 subagent(s) completed"
-      refute note =~ "Successfully auto-merged"
-
-      # No merge commit and no branch cleanup happened: both child branches and
-      # the parent HEAD are exactly as the fixture left them.
+      # A workspace parent merges PER MEMBER, never here: no merge note, no
+      # commit sync, and the children's branches are untouched.
+      assert note == nil
       refute_received :sync_called
       assert Git.branch_exists?(dir, "evogit-agent-T1-A0")
       assert Git.branch_exists?(dir, "evogit-agent-T1-A1")
       assert rev_parse!(dir) == parent_head
+      # Neither member worktree was created or committed by the merge step.
+      refute File.exists?(Path.join(alpha, ".git"))
+      refute File.exists?(Path.join(beta, ".git"))
     end
 
-    defp virtual_state(label) do
+    # A WORKSPACE parent state: its own (already restricted) member facts, the
+    # members' worktrees and its private view directory.
+    defp workspace_state(view, member_worktrees) do
       %State{
         agent_id: 9_950_000 + :erlang.unique_integer([:positive]),
         agent_module: EvoGit.Agent.SubagentProcessingTest.DummyAgentModule,
@@ -1520,12 +1535,66 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         context: ReqLLM.Context.new(),
         repo_id: "primary",
         foreign_repos: [],
-        virtual_node: true,
-        vct_point: @virtual_point,
-        linked_roots: @virtual_linked_roots,
-        linked_missing: @virtual_linked_missing
+        vct_point: @workspace_point,
+        workspace: workspace_facts(view, member_worktrees),
+        workspace_view: view,
+        member_worktrees: member_worktrees
       }
-      |> Map.put(:task_id, "virtual_#{label}")
+    end
+
+    defp workspace_facts(view, member_worktrees) do
+      members =
+        member_worktrees
+        |> Map.keys()
+        |> Enum.sort()
+        |> Enum.with_index()
+        |> Enum.map(fn {id, index} ->
+          %{
+            "id" => id,
+            "role" => if(index == 0, do: "primary", else: "member"),
+            "name" => id,
+            "path" => Map.fetch!(member_worktrees, id),
+            "point" => "vct:///projects/#{id}"
+          }
+        end)
+
+      %{
+        "point" => @workspace_point,
+        "slug" => "demo",
+        "name" => "demo",
+        "description" => nil,
+        "path" => view,
+        "members" => members
+      }
+    end
+
+    defp member_ids(workspace) do
+      workspace
+      |> Map.get("members")
+      |> Enum.map(&Map.get(&1, "id"))
+    end
+
+    defp call(path, objective \\ "inspect", id \\ "call_1") do
+      ReqLLM.ToolCall.new(
+        id,
+        "subagent_investigator",
+        ~s({"path":#{Jason.encode!(path)},"objective":#{Jason.encode!(objective)}})
+      )
+    end
+
+    defp spec_for(state, path) do
+      assert {:ok, [spec]} = build_specs([{call(path), 0}], state)
+      spec
+    end
+
+    # `build_subagent_specs/3` answers ONE entry per call, in order: an
+    # `%AgentSpec{}` or `{:error, {call, index, message}}` (the shape the collect
+    # path turns into LLM feedback).
+    defp build_specs(indexed_calls, state) do
+      case SubagentProcessing.build_subagent_specs(indexed_calls, state, %{}) do
+        [{:error, _} = error] -> error
+        specs when is_list(specs) -> {:ok, specs}
+      end
     end
   end
 

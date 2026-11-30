@@ -423,9 +423,11 @@ defmodule EvoGit.ToolRuntimeTest do
     assert output =~ "foreign_ids="
     refute output =~ "foreign_ids=lib"
     assert output =~ "repo_id=nil"
-    # A normal request installs NEITHER virtual-node marker, so its tool task's
+    # A normal request installs NO workspace fact at all, so its tool task's
     # process dictionary stays byte-identical.
-    assert output =~ "virtual_node=nil"
+    assert output =~ "workspace_members="
+    assert output =~ "workspace_point=nil"
+    assert output =~ "member_worktrees="
     assert output =~ "vct_point=nil"
     assert output =~ "agent_id=#{agent_id}"
     assert output =~ ~s(task_id="#{task_id}")
@@ -433,16 +435,25 @@ defmodule EvoGit.ToolRuntimeTest do
     assert output =~ ~s(taskdir=nil)
   end
 
-  test "installs the virtual-node role markers inside the tool task", %{
+  test "installs the workspace scope facts inside the tool task", %{
     agent_id: agent_id,
     task_id: task_id
   } do
     install_fake_tools(%{"read_file" => echo_context_tool()})
 
     point = "vct:///workspaces/demo"
+    workspace = workspace_map(point, ["alpha", "beta"])
 
     request =
-      request(agent_id, task_id, role: %{virtual_node: true, vct_point: point})
+      request(agent_id, task_id,
+        role: %{
+          vct_point: point,
+          workspace_point: point,
+          workspace: workspace,
+          workspace_view: "/nonexistent/vct/workspaces/demo",
+          member_worktrees: %{"alpha" => "/nonexistent/workers/alpha"}
+        }
+      )
 
     assert [{0, _, "read_file", output}] =
              ToolRuntime.execute_batch(
@@ -450,33 +461,38 @@ defmodule EvoGit.ToolRuntimeTest do
                request
              )
 
-    assert output =~ "virtual_node=true"
+    assert output =~ "workspace_members=alpha,beta"
+    assert output =~ ~s(workspace_point="#{point}")
+    assert output =~ "member_worktrees=alpha"
     assert output =~ ~s(vct_point="#{point}")
   end
 
-  test "folds the CALLER's virtual-node marker into the role when the request omits it", %{
+  test "folds the CALLER's workspace facts into the role when the request omits them", %{
     agent_id: agent_id,
     task_id: task_id
   } do
     install_fake_tools(%{"read_file" => echo_context_tool()})
 
     point = "vct:///workspaces/caller-fallback"
-    Process.put(:virtual_node, true)
+    Process.put(:workspace, workspace_map(point, ["gamma"]))
+    Process.put(:workspace_point, point)
     Process.put(:vct_point, point)
 
     on_exit(fn ->
-      Process.delete(:virtual_node)
+      Process.delete(:workspace)
+      Process.delete(:workspace_point)
       Process.delete(:vct_point)
     end)
 
-    # A request whose role carries NO virtual-node keys at all.
+    # A request whose role carries NO workspace keys at all.
     assert [{0, _, "read_file", output}] =
              ToolRuntime.execute_batch(
                indexed([tool_call("read_file", %{"file_path" => "./a.txt"})]),
                request(agent_id, task_id)
              )
 
-    assert output =~ "virtual_node=true"
+    assert output =~ "workspace_members=gamma"
+    assert output =~ ~s(workspace_point="#{point}")
     assert output =~ ~s(vct_point="#{point}")
   end
 
@@ -706,12 +722,62 @@ defmodule EvoGit.ToolRuntimeTest do
         "agent_pid=#{inspect(Process.get(:evogit_agent_pid))}",
         "repo_path=#{inspect(Process.get(:repo_path))}",
         "repo_root=#{inspect(Process.get(:genesis_repo_root))}",
-        "virtual_node=#{inspect(Process.get(:virtual_node))}",
+        "workspace_members=#{workspace_member_ids()}",
+        "workspace_point=#{inspect(Process.get(:workspace_point))}",
+        "member_worktrees=#{member_worktree_ids()}",
         "vct_point=#{inspect(Process.get(:vct_point))}",
         "taskdir=#{inspect(TaskTmpdir.current())}"
       ]
       |> Enum.join(";")
     end
+  end
+
+  # The ordered member ids of the workspace facts installed in THIS tool task.
+  defp workspace_member_ids do
+    case Process.get(:workspace) do
+      %{"members" => members} when is_list(members) ->
+        members |> Enum.map(&(&1["id"] || &1[:id])) |> Enum.join(",")
+
+      _absent ->
+        ""
+    end
+  end
+
+  # The sorted member ids that own a worktree in THIS tool task.
+  defp member_worktree_ids do
+    case Process.get(:member_worktrees) do
+      %{} = worktrees when map_size(worktrees) > 0 ->
+        worktrees |> Map.keys() |> Enum.map(&to_string/1) |> Enum.sort() |> Enum.join(",")
+
+      _absent ->
+        ""
+    end
+  end
+
+  # The string-keyed workspace facts a live agent carries (the shape the
+  # scheduler installs on the process dictionary).
+  defp workspace_map(point, member_ids) do
+    members =
+      member_ids
+      |> Enum.with_index()
+      |> Enum.map(fn {id, index} ->
+        %{
+          "id" => id,
+          "role" => if(index == 0, do: "primary", else: "member"),
+          "name" => id,
+          "path" => "/nonexistent/members/#{id}",
+          "point" => "vct:///projects/#{id}"
+        }
+      end)
+
+    %{
+      "point" => point,
+      "slug" => point |> String.split("/", trim: true) |> List.last(),
+      "name" => "demo",
+      "description" => nil,
+      "path" => "/nonexistent/vct/workspaces/demo",
+      "members" => members
+    }
   end
 
   # Drains the `{:tool_event, name}` messages the fake tools sent, in the order

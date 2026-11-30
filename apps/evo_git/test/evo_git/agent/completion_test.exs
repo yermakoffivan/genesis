@@ -266,48 +266,171 @@ defmodule EvoGit.Agent.CompletionTest do
     end
   end
 
-  describe "Builder.finalize/2 for a VCT virtual node" do
-    setup do
+  describe "Builder.finalize/2 for a WORKSPACE agent" do
+    setup %{repos: repos} do
       ensure_task_tables!()
-
-      # A temp directory that is NOT a git repository: a `rev-parse`/commit
-      # attempt would raise (or need a repo), so a successful finalize is itself
-      # the proof that neither ran.
-      physical = non_git_dir!("virtual_finalize")
+      # The agent's cwd is its private VIEW directory — a plain directory of
+      # member symlinks, never a git repository.
+      view = non_git_dir!("workspace_view")
+      alpha_repo = copy_repo!(repos, :one)
+      beta_repo = copy_repo!(repos, :one)
+      branch = "evogit-agent-T1-A1"
+      alpha = member_worktree!(alpha_repo, branch, "alpha")
+      beta = member_worktree!(beta_repo, branch, "beta")
       agent_id = unique_agent_id()
       register_agent!(agent_id, "1", 1, 1)
+      Process.put(:repo_path, view)
+      Process.put(:workspace, workspace_map(["alpha", "beta"]))
+      Process.put(:member_worktrees, %{"alpha" => alpha, "beta" => beta})
 
-      Process.put(:repo_path, physical)
-      Process.put(:virtual_node, true)
-      Process.put(:vct_point, "vct:///workspaces/demo")
-
-      %{physical: physical, agent_id: agent_id}
+      %{
+        view: view,
+        branch: branch,
+        alpha: alpha,
+        beta: beta,
+        alpha_repo: alpha_repo,
+        beta_repo: beta_repo,
+        agent_id: agent_id
+      }
     end
 
-    test "finalizes with commit_sha nil and never touches git", %{
-      physical: physical,
+    test "commits each changed member on the shared branch and reports member_commits", %{
+      view: view,
+      branch: branch,
+      alpha: alpha,
+      beta: beta,
+      alpha_repo: alpha_repo,
+      beta_repo: beta_repo,
       agent_id: agent_id
     } do
+      beta_head = git!(beta, ["rev-parse", "HEAD"])
+      # Only ALPHA has work; BETA stays clean.
+      File.write!(Path.join(alpha, "work.txt"), "work\n")
+
       state = %State{
         agent_id: agent_id,
         agent_module: EvoGit.Agents.Investigator,
         depth: 0,
         node_path: "./",
         context: ReqLLM.Context.new([]),
-        objective: "inspect the virtual context-tree node",
-        virtual_node: true,
-        vct_point: "vct:///workspaces/demo"
+        objective: "change the alpha member"
+      }
+
+      assert {:ok, %Result{} = result} = Builder.finalize(state, "member report")
+      alpha_head = git!(alpha, ["rev-parse", "HEAD"])
+      refute alpha_head == beta_head
+
+      assert result.result == "member report"
+      # The per-member commits the scheduler's commit step installed.
+      assert result.member_commits == %{"alpha" => alpha_head, "beta" => beta_head}
+      # The reported commit is the PRIMARY member's (alpha), never the view root.
+      assert result.commit_sha == alpha_head
+      assert result.branch == branch
+      # ONE branch name across every member: both repositories carry the SAME
+      # branch, each pointing at its own member's commit.
+      assert git!(alpha_repo, ["rev-parse", "refs/heads/#{branch}"]) == alpha_head
+      assert git!(beta_repo, ["rev-parse", "refs/heads/#{branch}"]) == beta_head
+      # The view directory was never turned into a repository.
+      refute File.exists?(Path.join(view, ".git"))
+      assert File.ls!(view) == []
+    end
+
+    test "a clean run finalizes with every member at its own HEAD and no view-root commit", %{
+      view: view,
+      alpha: alpha,
+      beta: beta,
+      agent_id: agent_id
+    } do
+      alpha_head = git!(alpha, ["rev-parse", "HEAD"])
+      beta_head = git!(beta, ["rev-parse", "HEAD"])
+
+      state = %State{
+        agent_id: agent_id,
+        agent_module: EvoGit.Agents.Investigator,
+        depth: 0,
+        node_path: "./",
+        context: ReqLLM.Context.new([]),
+        objective: "inspect the workspace"
       }
 
       assert {:ok, %Result{} = result} = Builder.finalize(state, "collected report")
+      assert result.member_commits == %{"alpha" => alpha_head, "beta" => beta_head}
+      assert result.commit_sha == alpha_head
+      refute File.exists?(Path.join(view, ".git"))
+    end
 
-      assert result.result == "collected report"
-      # A virtual node owns NO repository: the completion carries no commit.
-      assert result.commit_sha == nil
-      assert result.branch == "evogit-agent-T1-A1"
+    test "workspace_report/4 reports every member and nils the unchanged one", %{
+      branch: branch,
+      alpha: alpha,
+      beta: beta,
+      alpha_repo: alpha_repo,
+      beta_repo: beta_repo,
+      agent_id: agent_id
+    } do
+      alpha_base = git!(alpha, ["rev-parse", "HEAD"])
+      beta_base = git!(beta, ["rev-parse", "HEAD"])
+      File.write!(Path.join(alpha, "work.txt"), "work\n")
 
-      # Neither a `.git` directory was created nor did anything raise.
-      refute File.exists?(Path.join(physical, ".git"))
+      state = %State{
+        agent_id: agent_id,
+        agent_module: EvoGit.Agents.Investigator,
+        depth: 0,
+        node_path: "./",
+        context: ReqLLM.Context.new([]),
+        objective: "change the alpha member"
+      }
+
+      assert {:ok, result} = Builder.finalize(state, "member report")
+      alpha_head = git!(alpha, ["rev-parse", "HEAD"])
+
+      assert {:ok, report} =
+               EvoGit.Runtime.Helpers.workspace_report(
+                 result,
+                 workspace_struct([{"alpha", alpha_repo}, {"beta", beta_repo}]),
+                 %{"alpha" => alpha_base, "beta" => beta_base},
+                 branch_name: branch
+               )
+
+      # EVERY member appears; the primary mirror is alpha's.
+      assert Map.keys(report.repos) |> Enum.sort() == ["alpha", "beta"]
+
+      assert report.repos["alpha"] == %{
+               commit_sha: alpha_head,
+               branch_name: branch,
+               base_sha: alpha_base
+             }
+
+      # An UNCHANGED member keeps an entry with a nil branch and its base sha.
+      assert report.repos["beta"] == %{
+               commit_sha: beta_base,
+               branch_name: nil,
+               base_sha: beta_base
+             }
+
+      assert report.commit_sha == alpha_head
+      assert report.branch_name == branch
+      # The shared branch really exists in both member repositories.
+      assert git!(alpha_repo, ["rev-parse", "refs/heads/#{branch}"]) == alpha_head
+      assert git!(beta_repo, ["branch", "--list", branch]) =~ branch
+    end
+
+    test "a plain run answers :not_workspace and carries no member commits", %{
+      repos: repos,
+      agent_id: agent_id
+    } do
+      Process.delete(:member_worktrees)
+      Process.delete(:workspace)
+      assert EvoGit.AgentScheduler.WorkspaceDispatch.commit_pending_members() == :not_workspace
+      Process.put(:member_worktrees, %{})
+      assert EvoGit.AgentScheduler.WorkspaceDispatch.commit_pending_members() == :not_workspace
+      # A single-repo completion keeps `member_commits` empty.
+      plain = copy_repo!(repos, :one)
+      Process.put(:repo_path, plain)
+      Process.put(:member_worktrees, %{"ghost" => plain})
+      Process.delete(:member_worktrees)
+      head = git!(plain, ["rev-parse", "HEAD"])
+      result = Completion.complete(agent_id, "plain done", head, base_commit: head)
+      assert result.member_commits == %{}
     end
   end
 
@@ -831,6 +954,77 @@ defmodule EvoGit.Agent.CompletionTest do
     File.cp_r!(Map.fetch!(repos, kind), dest)
     on_exit(fn -> File.rm_rf!(dest) end)
     dest
+  end
+
+  # One member WORKTREE of a real member repository, checked out on the task's
+  # SHARED branch — the shape `AgentScheduler.WorkspaceWorktrees` produces.
+  defp member_worktree!(repo, branch, label) do
+    path =
+      Path.join(
+        System.tmp_dir!(),
+        "completion_member_#{label}_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
+
+    git!(repo, ["worktree", "add", "-b", branch, path, "HEAD"])
+    on_exit(fn -> File.rm_rf!(path) end)
+    path
+  end
+
+  # The string-keyed workspace facts a live agent carries.
+  defp workspace_map(member_ids) do
+    %{
+      "point" => "vct:///workspaces/demo",
+      "slug" => "demo",
+      "name" => "demo",
+      "description" => nil,
+      "path" => "/nonexistent/vct/workspaces/demo",
+      "members" => members_list(member_ids)
+    }
+  end
+
+  # The same facts as a `%EvoGit.Core.Workspace{}` (what `workspace_report/4`
+  # takes), with each member's REAL repository path.
+  defp workspace_struct(members) do
+    EvoGit.Core.Workspace.from_opts(%{
+      point: "vct:///workspaces/demo",
+      name: "demo",
+      path: "/nonexistent/vct/workspaces/demo",
+      members:
+        members
+        |> Enum.with_index()
+        |> Enum.map(fn {{id, path}, index} ->
+          %{
+            id: id,
+            role: if(index == 0, do: "primary", else: "member"),
+            name: id,
+            path: path,
+            point: "vct:///projects/#{id}"
+          }
+        end)
+    })
+  end
+
+  defp members_list(member_ids) do
+    member_ids
+    |> Enum.with_index()
+    |> Enum.map(fn {id, index} ->
+      %{
+        "id" => id,
+        "role" => if(index == 0, do: "primary", else: "member"),
+        "name" => id,
+        "path" => "/nonexistent/members/#{id}",
+        "point" => "vct:///projects/#{id}"
+      }
+    end)
+  end
+
+  # One `git` argv in `repo`, asserting success and answering the trimmed stdout.
+  defp git!(repo, args) do
+    {out, code} =
+      System.cmd("git", args, cd: repo, stderr_to_stdout: true, env: [{"LC_ALL", "C"}])
+
+    assert code == 0, "git #{Enum.join(args, " ")} exited #{code}:\n#{out}"
+    String.trim(out)
   end
 
   # A fresh, empty temp directory that is deliberately NOT a git repository —

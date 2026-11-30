@@ -360,14 +360,12 @@ defmodule EvoGit.SelfReflectiveToolsTest do
     assert prompt =~ "Several matches or no match mean you ask"
 
     assert prompt =~ "owns no repository, only an ordered member list"
-    assert prompt =~ "but it IS executable as a READ-ONLY VIRTUAL NODE"
-    assert prompt =~ "marks the task `:virtual_node`"
-    assert prompt =~ "is not pausable"
-    assert prompt =~ "a task runs against exactly one repository path"
-
-    assert prompt =~
-             "This whole surface is read-only for you: links, workspaces and membership take no writes here"
-
+    # A workspace run is executable through `RuntimeOpts.admit_task_path/1`, and
+    # the persona must name the concrete project the request is about instead of
+    # guessing a member.
+    assert prompt =~ "`members` are the resolved project links in stored order"
+    assert prompt =~ "never expanded, because workspaces are one level deep"
+    assert prompt =~ "Report missing members instead of filling them in"
     recipes = recipe_section(prompt)
     assert recipes =~ ~s|EvoGit.VCT.workspace_members("vct:///workspaces/foobar")|
     assert recipes =~ ~s|EvoGit.VCT.workspaces_for("/home/me/api")|

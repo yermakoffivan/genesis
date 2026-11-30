@@ -797,6 +797,31 @@ defmodule EvoGit.Agent.ToolDispatchTest do
   # :tool_dispatch_test_tools` — `EvoGit.Agent.Tools.execute/5` consults it after
   # the write guards) for the duration of ONE test and restores the previous
   # value afterwards, so no test leaks it.
+  # The string-keyed workspace facts a live agent carries.
+  defp workspace_map(point, member_ids) do
+    members =
+      member_ids
+      |> Enum.with_index()
+      |> Enum.map(fn {id, index} ->
+        %{
+          "id" => id,
+          "role" => if(index == 0, do: "primary", else: "member"),
+          "name" => id,
+          "path" => "/nonexistent/members/#{id}",
+          "point" => "vct:///projects/#{id}"
+        }
+      end)
+
+    %{
+      "point" => point,
+      "slug" => point |> String.split("/", trim: true) |> List.last(),
+      "name" => "demo",
+      "description" => nil,
+      "path" => "/nonexistent/vct/workspaces/demo",
+      "members" => members
+    }
+  end
+
   defp install_fake_tools(tools) when is_map(tools) do
     previous = Application.get_env(:evo_git, :tool_dispatch_test_tools)
     Application.put_env(:evo_git, :tool_dispatch_test_tools, tools)
@@ -985,45 +1010,69 @@ defmodule EvoGit.Agent.ToolDispatchTest do
   end
 
   # ---------------------------------------------------------------------------
-  # batch_execute_tools/6 — the VCT virtual-node role marker
+  # batch_execute_tools/6 — the WORKSPACE run role facts
   # ---------------------------------------------------------------------------
-  describe "batch_execute_tools/6 for a virtual node" do
-    test "carries the owned state's virtual node role into every tool task" do
-      repo_root =
+  describe "batch_execute_tools/6 for a workspace agent" do
+    test "carries the owned state's workspace facts into every tool task" do
+      support =
         Path.join(
           System.tmp_dir!(),
-          "tool_dispatch_virtual_role_#{:erlang.unique_integer([:positive])}"
+          "tool_dispatch_workspace_role_#{:erlang.unique_integer([:positive])}"
         )
 
-      File.mkdir_p!(repo_root)
-      on_exit(fn -> File.rm_rf!(repo_root) end)
+      File.mkdir_p!(support)
+      on_exit(fn -> File.rm_rf!(support) end)
+
+      member_worktree = Path.join(support, "alpha-worktree")
+      File.mkdir_p!(member_worktree)
+      view_dir = Path.join(support, "view")
+      File.mkdir_p!(view_dir)
 
       test_pid = self()
 
       install_fake_tools(%{
-        "probe_virtual_role" => fn _args, _repo_path, _repo_root, _node_path ->
-          send(test_pid, {:role_marker, Process.get(:virtual_node), Process.get(:vct_point)})
+        "probe_workspace_role" => fn _args, _repo_path, _repo_root, _node_path ->
+          members =
+            case Process.get(:workspace) do
+              %{"members" => list} when is_list(list) ->
+                list |> Enum.map(&(&1["id"] || &1[:id])) |> Enum.join(",")
+
+              _absent ->
+                ""
+            end
+
+          send(
+            test_pid,
+            {:role_facts, members, Process.get(:workspace_point), Process.get(:workspace_view),
+             Process.get(:workspace_primary_worktree)}
+          )
+
           "ok"
         end
       })
 
       agent_id = 9_995_000 + :erlang.unique_integer([:positive])
+      workspace = workspace_map("vct:///workspaces/demo", ["alpha", "beta"])
 
       :ok =
         EvoGit.AgentScheduler.Store.put_agent_state(agent_id, %EvoGit.AgentScheduler.AgentState{
-          context_node: %EvoGit.Core.ContextNode{path: "./", repo: repo_root},
+          context_node: %EvoGit.Core.ContextNode{path: "./", repo: support},
           llm_model: "test:model",
           max_retries: 1,
           max_depth: 1
         })
 
       Process.put(:evogit_agent_id, agent_id)
-      Process.put(:repo_path, repo_root)
-      Process.put(:genesis_repo_root, repo_root)
-      # Deliberately NO `:virtual_node`/`:vct_point` on this process dictionary:
-      # the OWNED `%State{}` passed as `role_state` is the only carrier.
-      Process.delete(:virtual_node)
-      Process.delete(:vct_point)
+      Process.put(:repo_path, view_dir)
+      Process.put(:genesis_repo_root, support)
+      # Deliberately NOTHING workspace-related on this process dictionary: the
+      # OWNED `%State{}` passed as `role_state` is the only carrier (a spawned
+      # tool task inherits no process dictionary at all).
+      Process.delete(:workspace)
+      Process.delete(:workspace_view)
+      Process.delete(:workspace_point)
+      Process.delete(:member_worktrees)
+      Process.delete(:workspace_primary_worktree)
 
       state = %State{
         agent_id: agent_id,
@@ -1031,58 +1080,68 @@ defmodule EvoGit.Agent.ToolDispatchTest do
         depth: 0,
         node_path: "./",
         context: ReqLLM.Context.new(),
-        virtual_node: true,
-        vct_point: "vct:///workspaces/demo"
+        workspace: workspace,
+        workspace_view: view_dir,
+        member_worktrees: %{"alpha" => member_worktree, "beta" => "/nonexistent/beta-worktree"}
       }
 
-      calls = [{ReqLLM.ToolCall.new("call_1", "probe_virtual_role", "{}"), 0}]
+      calls = [{ReqLLM.ToolCall.new("call_1", "probe_workspace_role", "{}"), 0}]
 
       try do
-        assert [{0, _id, "probe_virtual_role", "ok"}] =
-                 ToolDispatch.batch_execute_tools(calls, 1_800_000, repo_root, :low, nil, state)
+        assert [{0, _id, "probe_workspace_role", "ok"}] =
+                 ToolDispatch.batch_execute_tools(calls, 1_800_000, support, :low, nil, state)
 
-        # The read-only marker reached the spawned tool task, proving the
-        # request role carried it (a spawned task inherits no process dict).
-        assert_received {:role_marker, true, "vct:///workspaces/demo"}
+        # Every workspace fact reached the spawned tool task, proving the
+        # request role carried them.
+        assert_received {:role_facts, "alpha,beta", "vct:///workspaces/demo", ^view_dir,
+                         ^member_worktree}
       after
         EvoGit.AgentScheduler.Store.delete_agent_state(agent_id)
         Process.delete(:evogit_agent_id)
         Process.delete(:repo_path)
         Process.delete(:genesis_repo_root)
-        Process.delete(:virtual_node)
-        Process.delete(:vct_point)
+        Process.delete(:workspace)
+        Process.delete(:workspace_view)
+        Process.delete(:workspace_point)
+        Process.delete(:member_worktrees)
+        Process.delete(:workspace_primary_worktree)
       end
     end
   end
 
   # ---------------------------------------------------------------------------
-  # sync_current_commit_after_tools/1 virtual-node short-circuit
+  # sync_current_commit_after_tools/1 workspace short-circuit
   # ---------------------------------------------------------------------------
-  describe "sync_current_commit_after_tools/1 for a virtual node" do
-    test "is a no-op on a dirty real repository (never records or commits)" do
-      repo =
+  describe "sync_current_commit_after_tools/1 for a workspace agent" do
+    test "never commits at the view root and records the primary member's HEAD" do
+      support =
         Path.join(
           System.tmp_dir!(),
-          "tool_dispatch_virtual_sync_#{:erlang.unique_integer([:positive])}"
+          "tool_dispatch_workspace_sync_#{:erlang.unique_integer([:positive])}"
         )
 
-      File.mkdir_p!(repo)
-      {:ok, _} = EvoGit.Adapters.Git.init(repo)
-      File.write!(Path.join(repo, "tracked.txt"), "tracked\n")
-      {:ok, _} = EvoGit.Adapters.Git.add(repo, "tracked.txt")
-      {:ok, _} = EvoGit.Adapters.Git.commit(repo, "Initial commit")
-      {:ok, head} = EvoGit.Adapters.Git.rev_parse(repo)
+      member = Path.join(support, "alpha")
+      view_dir = Path.join(support, "view")
+      File.mkdir_p!(member)
+      File.mkdir_p!(view_dir)
 
-      # Uncommitted work: an ordinary agent's sync would record this repo's HEAD
-      # (and the auto-commit seam would create a commit); a virtual node must
-      # touch neither.
-      File.write!(Path.join(repo, "dirty.txt"), "dirty\n")
+      {:ok, _} = EvoGit.Adapters.Git.init(member)
+      File.write!(Path.join(member, "tracked.txt"), "tracked\n")
+      {:ok, _} = EvoGit.Adapters.Git.add(member, "tracked.txt")
+      {:ok, _} = EvoGit.Adapters.Git.commit(member, "Initial commit")
+      {:ok, head} = EvoGit.Adapters.Git.rev_parse(member)
+      # Uncommitted member work: a sync must NOT commit it (the member commit
+      # step owns that), only record the current HEAD.
+      File.write!(Path.join(member, "dirty.txt"), "dirty\n")
 
       Process.delete(:repo_less)
       Process.delete(:evogit_current_commit)
-      Process.put(:repo_path, repo)
-      Process.put(:virtual_node, true)
-      Process.put(:vct_point, "vct:///workspaces/demo")
+      # The VIEW directory is NOT a git repository — the sync must never run a
+      # `rev-parse` there (that would raise, or worse answer a parent repo).
+      Process.put(:repo_path, view_dir)
+      Process.put(:workspace, workspace_map("vct:///workspaces/demo", ["alpha"]))
+      Process.put(:member_worktrees, %{"alpha" => member})
+      Process.put(:workspace_primary_worktree, member)
 
       state = %State{
         agent_id: :erlang.unique_integer([:positive]),
@@ -1090,25 +1149,29 @@ defmodule EvoGit.Agent.ToolDispatchTest do
         depth: 0,
         node_path: "./",
         context: ReqLLM.Context.new(),
-        virtual_node: true,
-        vct_point: "vct:///workspaces/demo"
+        workspace: workspace_map("vct:///workspaces/demo", ["alpha"]),
+        workspace_view: view_dir,
+        member_worktrees: %{"alpha" => member}
       }
 
       try do
         assert ToolDispatch.sync_current_commit_after_tools(state) == :ok
-
-        # No per-process commit was recorded and no commit was created.
-        refute Process.get(:evogit_current_commit)
-        assert {:ok, ^head} = EvoGit.Adapters.Git.rev_parse(repo)
-        assert {:ok, status} = EvoGit.Adapters.Git.run(["status", "--porcelain"], repo)
+        # The recorded commit is the PRIMARY MEMBER's HEAD, never a view-root
+        # value; no commit was created in the member.
+        assert Process.get(:evogit_current_commit) == head
+        assert {:ok, ^head} = EvoGit.Adapters.Git.rev_parse(member)
+        assert {:ok, status} = EvoGit.Adapters.Git.run(["status", "--porcelain"], member)
         assert status =~ "dirty.txt"
+        # Nothing was created at the view root.
+        refute File.exists?(Path.join(view_dir, ".git"))
       after
         Process.delete(:evogit_current_commit)
         Process.delete(:repo_path)
-        Process.delete(:virtual_node)
-        Process.delete(:vct_point)
+        Process.delete(:workspace)
+        Process.delete(:member_worktrees)
+        Process.delete(:workspace_primary_worktree)
         Process.delete(:repo_less)
-        File.rm_rf!(repo)
+        File.rm_rf!(support)
       end
     end
   end

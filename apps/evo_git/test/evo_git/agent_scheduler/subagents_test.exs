@@ -72,6 +72,55 @@ defmodule EvoGit.AgentScheduler.SubagentsTest do
     }
   end
 
+  # A parent agent state running a WORKSPACE whose facts hold `member_ids`.
+  defp workspace_parent(member_ids, opts \\ []) do
+    parent_state(
+      path: Keyword.get(opts, :path, "./"),
+      repo: Keyword.get(opts, :repo, "/ws"),
+      repo_id: Keyword.get(opts, :repo_id, "primary")
+    )
+    |> Map.put(:workspace, workspace_facts(member_ids))
+  end
+
+  # The string-keyed workspace facts a live agent carries.
+  defp workspace_facts(member_ids) do
+    %{
+      "point" => "vct:///workspaces/demo",
+      "slug" => "demo",
+      "name" => "demo",
+      "description" => nil,
+      "path" => "/ws",
+      "members" =>
+        member_ids
+        |> Enum.with_index()
+        |> Enum.map(fn {id, index} ->
+          %{
+            "id" => id,
+            "role" => if(index == 0, do: "primary", else: "member"),
+            "name" => id,
+            "path" => "/ws/#{id}",
+            "point" => "vct:///projects/#{id}"
+          }
+        end)
+    }
+  end
+
+  # A WORKSPACE child spec: its workspace facts ride the `:workspace` opt (the
+  # channel `SubagentProcessing` builds them on).
+  defp workspace_spec(workspace, opts \\ []) do
+    repo = Keyword.get(opts, :repo, "/ws")
+    path = Keyword.get(opts, :path, "./")
+
+    %AgentSpec{
+      context_node: %ContextNode{path: path, repo: repo},
+      phylo_node: %PhyloGraphNode{repo: repo, base_commit: "abc123", current_commit: "abc123"},
+      agent_module: DummyReadWriteAgent,
+      objective: "workspace child objective",
+      repo_id: "primary",
+      opts: [workspace: workspace]
+    }
+  end
+
   defp spec(path: path, repo: repo, repo_id: repo_id, agent_module: agent_module) do
     spec(
       path: path,
@@ -384,6 +433,132 @@ defmodule EvoGit.AgentScheduler.SubagentsTest do
   end
 
   # --- Same-repo delegation ---
+
+  # --- Workspace member delegation ---
+  describe "validate_workspace_member_scope/2 — workspace member delegation" do
+    test "accepts a child scoped to ONE member the parent holds" do
+      parent = workspace_parent(["alpha", "beta"])
+      spec = workspace_spec(workspace_facts(["alpha"]), path: "./alpha/src", repo: "/ws/alpha")
+
+      assert Subagents.validate_workspace_member_scope(parent, spec) == :ok
+    end
+
+    test "accepts a child scoped to EVERY member the parent holds" do
+      parent = workspace_parent(["alpha", "beta"])
+      spec = workspace_spec(workspace_facts(["alpha", "beta"]))
+
+      assert Subagents.validate_workspace_member_scope(parent, spec) == :ok
+      # A child narrowing to the primary member alone is equally in scope.
+      narrower = workspace_spec(workspace_facts(["beta"]))
+      assert Subagents.validate_workspace_member_scope(parent, narrower) == :ok
+    end
+
+    test "refuses a child naming a member outside the parent's scope" do
+      parent = workspace_parent(["alpha", "beta"])
+      spec = workspace_spec(workspace_facts(["alpha", "gamma"]), path: "./gamma/src")
+
+      assert {:error, {:workspace_member_out_of_scope, msg}} =
+               Subagents.validate_workspace_member_scope(parent, spec)
+
+      assert msg =~ "may only be scoped to the members its parent already holds"
+      assert msg =~ "it names member(s) 'gamma'"
+      assert msg =~ "Your workspace holds: 'alpha', 'beta'."
+      assert msg =~ "report the needed change back to the user or parent agent"
+    end
+
+    test "refuses a child whose workspace names no member at all" do
+      parent = workspace_parent(["alpha"])
+      spec = workspace_spec(%{"point" => "vct:///workspaces/demo", "members" => []})
+
+      assert {:error, {:workspace_member_out_of_scope, msg}} =
+               Subagents.validate_workspace_member_scope(parent, spec)
+
+      assert msg =~ "its workspace names no member at all"
+      assert msg =~ "Your workspace holds: 'alpha'."
+    end
+
+    test "refuses any member when the parent is not running in a workspace" do
+      parent = parent_state(path: "./", repo: "/home/user/primary", repo_id: "primary")
+      spec = workspace_spec(workspace_facts(["alpha"]))
+
+      assert {:error, {:workspace_member_out_of_scope, msg}} =
+               Subagents.validate_workspace_member_scope(parent, spec)
+
+      assert msg =~ "You are not running in a workspace."
+    end
+
+    test "refuses an out-of-scope workspace child through spawn_validated_subagents/5", %{
+      tmp_dir: tmp_dir
+    } do
+      member_repo = fixture_repo(Path.join(tmp_dir, "workspace_members"))
+      ensure_ets_table(:evogit_sched_meta)
+      ensure_ets_table(:evogit_agent_summary)
+      parent_meta = %{base_sched_meta(9000, %{}) | depth: 0}
+      :ets.insert(:evogit_sched_meta, {9000, parent_meta})
+
+      :ets.insert(
+        :evogit_agent_summary,
+        {9000,
+         workspace_parent(["alpha"],
+           context_node: %ContextNode{path: "./", repo: member_repo}
+         )}
+      )
+
+      on_exit(fn ->
+        for id <- [9000, 9100] do
+          :ets.delete(:evogit_sched_meta, id)
+          :ets.delete(:evogit_agent_summary, id)
+        end
+      end)
+
+      # The child names `gamma`, which its parent's workspace does not hold: the
+      # batch is refused BEFORE any session is dispatched (no worktree create,
+      # no LLM call — the module's refusing net never even fires).
+      spec = workspace_spec(workspace_facts(["gamma"]), path: "./gamma/src", repo: member_repo)
+      state = %State{next_agent_id: 9100}
+      ref = make_ref()
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:noreply, _} =
+                   Subagents.spawn_validated_subagents(
+                     9000,
+                     parent_meta,
+                     [spec],
+                     {self(), ref},
+                     state
+                   )
+        end)
+
+      assert log =~ "workspace_member_out_of_scope"
+      assert_receive {^ref, [{:error, {:workspace_member_out_of_scope, msg}}]}
+      assert msg =~ "it names member(s) 'gamma'"
+      assert msg =~ "Your workspace holds: 'alpha'."
+      # Nothing was registered for the refused child.
+      assert :ets.lookup(:evogit_agent_summary, 9100) == []
+    end
+
+    test "a workspace child bypasses every foreign-repo rule (member scope wins)" do
+      # The child's repo id differs from the parent's AND it is a `:read_write`
+      # module — the two conditions that would refuse an ordinary cross-repo
+      # spawn — yet an in-scope workspace child is accepted.
+      parent =
+        workspace_parent(["alpha", "beta"],
+          context_node: %ContextNode{path: "./", repo: "/ws"},
+          repo_id: "primary"
+        )
+
+      spec = workspace_spec(workspace_facts(["beta"]), path: "./beta/src", repo: "/ws/beta")
+
+      assert Subagents.validate_spatial_contract_for_spec(1, parent, spec, 1) == :ok
+
+      out_of_scope =
+        workspace_spec(workspace_facts(["gamma"]), path: "./gamma/src", repo: "/ws/gamma")
+
+      assert {:error, {:workspace_member_out_of_scope, _msg}} =
+               Subagents.validate_spatial_contract_for_spec(1, parent, out_of_scope, 1)
+    end
+  end
 
   describe "validate_spatial_contract_for_spec/3 — same-repo delegation" do
     test "allows read-write child at descendant path" do

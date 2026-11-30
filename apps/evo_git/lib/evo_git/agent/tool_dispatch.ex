@@ -153,23 +153,63 @@ defmodule EvoGit.Agent.ToolDispatch do
   # (`:evogit_current_commit`), which `continue_after_tools/7` moves onto the
   # owned `%State{}` at the turn checkpoint — no ETS write happens here.
   def sync_current_commit_after_tools(%State{}) do
-    # Repo-less agents have no worktree and no commit — skip git entirely. A VCT
-    # VIRTUAL NODE has no repository of its own either: its physical directory
-    # may live INSIDE the VCT root git repository, so a `rev-parse` here would
-    # record the VCT ROOT's HEAD as this agent's commit. Skip git for both.
-    if Process.get(:repo_less) == true or Process.get(:virtual_node) == true do
-      :ok
-    else
-      repo_path = Process.get(:repo_path) || raise "repo_path not in process dictionary"
+    cond do
+      # Repo-less agents have no worktree and no commit — skip git entirely. A
+      # VCT point has no repository of its own either: its physical directory
+      # may live INSIDE the VCT root git repository, so a `rev-parse` here would
+      # record the VCT ROOT's HEAD as this agent's commit. Skip git for both.
+      Process.get(:repo_less) == true or Process.get(:virtual_node) == true ->
+        :ok
 
-      case Git.rev_parse(repo_path) do
-        {:ok, current_sha} ->
-          Process.put(:evogit_current_commit, current_sha)
-          :ok
+      workspace_agent?() ->
+        # A WORKSPACE agent's `:repo_path` is its VIEW directory, which is NOT a
+        # git repository: a `rev-parse` there would raise (or, worse, answer a
+        # repository that merely CONTAINS the view dir). Its commit is the
+        # PRIMARY member's worktree HEAD, and a run whose member worktree cannot
+        # be read leaves the checkpoint untouched instead of failing a turn.
+        sync_workspace_commit()
 
-        {:error, reason} ->
-          raise_rev_parse_error(reason)
-      end
+      true ->
+        repo_path = Process.get(:repo_path) || raise "repo_path not in process dictionary"
+        record_worktree_head(repo_path)
+    end
+  end
+
+  # One HEAD read recorded as the per-process checkpoint value; the ORDINARY
+  # path keeps its descriptive raise (a vanished worktree must be reported).
+  defp record_worktree_head(repo_path) do
+    case Git.rev_parse(repo_path) do
+      {:ok, current_sha} ->
+        Process.put(:evogit_current_commit, current_sha)
+        :ok
+
+      {:error, reason} ->
+        raise_rev_parse_error(reason)
+    end
+  end
+
+  # A workspace agent is identified by the member facts the scheduler installed,
+  # never by the view directory (which is not a repository).
+  defp workspace_agent? do
+    is_binary(Process.get(:workspace_primary_worktree)) or is_map(Process.get(:workspace))
+  end
+
+  # Best-effort: a workspace run's commit is the per-member commit step's job,
+  # so an unreadable member worktree records nothing rather than failing a turn.
+  defp sync_workspace_commit do
+    case Process.get(:workspace_primary_worktree) do
+      path when is_binary(path) and path != "" ->
+        case Git.rev_parse(path) do
+          {:ok, current_sha} when is_binary(current_sha) and current_sha != "" ->
+            Process.put(:evogit_current_commit, current_sha)
+            :ok
+
+          _unreadable ->
+            :ok
+        end
+
+      _absent ->
+        :ok
     end
   end
 
