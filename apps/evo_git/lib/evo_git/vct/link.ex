@@ -3,9 +3,9 @@ defmodule EvoGit.VCT.Link do
   A link entry of the Virtual Context Tree (VCT).
 
   A link binds a canonical VCT point (`vct:///projects/foo`) to an absolute OS
-  path on the local host. Links are pure metadata: creating one never touches
-  the filesystem, never creates a symlink/junction/bind mount, and never changes
-  the on-disk layout.
+  path on the local host. A link is still metadata and its OS path need not
+  exist, but `EvoGit.VCT` materializes it under the VCT root as a symlink
+  (project/reserved) or a real directory of member symlinks (workspace).
 
   `kind` is a plain string so later iterations can add link kinds. Two kinds
   exist today:
