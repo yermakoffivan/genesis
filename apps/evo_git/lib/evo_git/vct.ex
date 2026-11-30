@@ -151,16 +151,18 @@ defmodule EvoGit.VCT do
 
   The validation/state reasons (`:invalid_point`, `:invalid_path`,
   `:relative_path`, `:invalid_name`, `:invalid_members`, `:invalid_content`,
-  `:not_found`, `:not_a_workspace`, `:reserved_point`, `:nested`,
-  `:cap_reached`), the persistence reason `:store_unavailable` and the
-  TRANSPORT reason `:vct_unavailable` — the last one meaning only "no VCT
-  server answered", never "no such row".
+  `:not_found`, `:not_a_workspace`, `:not_a_link`, `:invalid_link`,
+  `:reserved_point`, `:nested`, `:cap_reached`), the persistence reason
+  `:store_unavailable` and the TRANSPORT reason `:vct_unavailable` — the last
+  one meaning only "no VCT server answered", never "no such row".
   """
   @type error_reason ::
           :not_found
           | :vct_unavailable
           | :invalid_point
           | :not_a_workspace
+          | :not_a_link
+          | :invalid_link
           | :nested
           | :cap_reached
           | :store_unavailable
