@@ -735,7 +735,8 @@ defmodule EvoGit.Agent.Session do
       current_worker?(data, pid) and reason in [:normal, :shutdown] ->
         # The worker ended WITHOUT reporting an outcome: nothing to finalize, so this run simply
         # ends. (An abnormal exit below is what the scheduler's crash/retry path must see.)
-        {:stop, :normal, data |> reset_activity() |> flush_deltas()}
+        {data, actions} = settle_pending_close(data)
+        stop_worker_down(:normal, data |> reset_activity() |> flush_deltas(), actions)
 
       current_worker?(data, pid) ->
         # BELT AND BRACES (pause precedence): an exchange ABORTED by the scheduler's pause slot
@@ -744,9 +745,11 @@ defmodule EvoGit.Agent.Session do
         # it must never surface as `:failed`/`:cancelled`. The flag wins over the exit reason; the
         # session's own last checkpointed state is the pause base.
         if pause_requested?(data) do
-          {:next_state, :finalizing, start_pause_finalizer(%{data | worker: nil})}
+          {data, actions} = settle_pending_close(%{data | worker: nil})
+          {:next_state, :finalizing, start_pause_finalizer(data), actions}
         else
-          {:stop, reason, data |> reset_activity() |> flush_deltas()}
+          {data, actions} = settle_pending_close(data)
+          stop_worker_down(reason, data |> reset_activity() |> flush_deltas(), actions)
         end
 
       true ->
@@ -2137,6 +2140,14 @@ defmodule EvoGit.Agent.Session do
   defp settle_pending_close(data) do
     {%{data | pending_close: nil}, [{:reply, data.pending_close, {:error, :finished}}]}
   end
+
+  # The exchange worker died WITHOUT delivering an outcome, so the run ends right here — but a
+  # `:close` parked on that exchange must still be ANSWERED (an unanswered caller would wait out
+  # its own timeout, i.e. the message would be lost). Replies first, then stops.
+  defp stop_worker_down(reason, data, []), do: {:stop, reason, data}
+
+  defp stop_worker_down(reason, data, actions),
+    do: {:stop_and_reply, reason, actions, data}
 
   defp current_start?(%{start_task: %Task{pid: pid}}, pid) when is_pid(pid), do: true
   defp current_start?(_data, _pid), do: false
