@@ -332,22 +332,22 @@ defmodule EvoGit.Agent.Tools.ReflectToolsTest do
   end
 
   describe "ListProjects" do
-    test "lists the mounted projects with point, name, path and last opened time" do
-      # Mounts live in the Virtual Context Tree, which stamps `last_opened_at`
-      # itself — read the mount back and assert the tool renders exactly that
+    test "lists the linked projects with point, name, path and last opened time" do
+      # Links live in the Virtual Context Tree, which stamps `last_opened_at`
+      # itself — read the link back and assert the tool renders exactly that
       # timestamp.
-      assert {:ok, mount} = EvoGit.VCT.mount("/proj/a", name: "Project A")
-      assert %DateTime{} = mount.last_opened_at
+      assert {:ok, link} = EvoGit.VCT.link("/proj/a", name: "Project A")
+      assert %DateTime{} = link.last_opened_at
 
-      # list_projects/0 reads LIVE from the VCT, so a direct mount is visible.
+      # list_projects/0 reads LIVE from the VCT, so a direct link is visible.
       output = ListProjects.execute(%{}, nil, nil)
 
       assert output ==
                "- vct:///projects/a | name: Project A | path: /proj/a | " <>
-                 "last opened: #{DateTime.to_iso8601(mount.last_opened_at)}"
+                 "last opened: #{DateTime.to_iso8601(link.last_opened_at)}"
     end
 
-    test "returns No projects found for an empty mount table" do
+    test "returns No projects found for an empty link table" do
       # The isolated TaskRegistryCase VCT is fresh per test (a new sqlite file
       # is created in setup), so no cleanup of happy-path seeds is needed —
       # same idiom as the ListTasks empty-registry test.
