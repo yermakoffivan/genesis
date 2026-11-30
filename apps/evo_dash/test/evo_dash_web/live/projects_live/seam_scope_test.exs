@@ -178,7 +178,7 @@ defmodule EvoDashWeb.ProjectsLive.SeamScopeTest do
     {:ok, conn: Plug.Test.init_test_session(conn, %{})}
   end
 
-  # A real repository, MOUNTED in this test's private registry, so the page
+  # A real repository, LINKED in this test's private registry, so the page
   # selects it as the active project and the overview read actually spawns.
   # Its own template (one empty commit) rather than the Projects suite's shared
   # `:persistent_term` slot, which belongs to whichever module installed last.
@@ -188,8 +188,8 @@ defmodule EvoDashWeb.ProjectsLive.SeamScopeTest do
     on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(path) end)
     git!(path)
 
-    {:ok, mount} = EvoGit.VCT.ensure_mount("vct:///projects/seam-scope", path, name: "seam-scope")
-    assert mount.path == path
+    {:ok, link} = EvoGit.VCT.ensure_link("vct:///projects/seam-scope", path, name: "seam-scope")
+    assert link.path == path
 
     {:ok, project_path: path}
   end

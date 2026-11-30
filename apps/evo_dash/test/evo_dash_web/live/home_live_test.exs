@@ -4401,7 +4401,7 @@ defmodule EvoDashWeb.HomeLiveTest do
       Path.join(System.tmp_dir!(), "assistant-workbench-#{System.unique_integer([:positive])}")
 
     File.mkdir_p!(root)
-    {:ok, _mount} = EvoDash.NodeContext.mount_project(node(), root, nil)
+    {:ok, _link} = EvoDash.NodeContext.link_project(node(), root, nil)
 
     on_exit(fn ->
       EvoDash.SafeCall.run(fn -> EvoDash.NodeContext.forget_project(node(), root) end)
@@ -4592,8 +4592,8 @@ defmodule EvoDashWeb.HomeLiveTest do
     test "recent projects are shown first and a browsed folder selects into the same chat", %{
       conn: conn
     } do
-      older = mount_test_project!("older")
-      recent = mount_test_project!("recent")
+      older = link_test_project!("older")
+      recent = link_test_project!("recent")
       path = Path.join(recent.path, "folder to browse")
       File.mkdir_p!(path)
       on_exit(fn -> EvoDash.NodeContext.forget_project(node(), path) end)
@@ -4654,8 +4654,8 @@ defmodule EvoDashWeb.HomeLiveTest do
     test "the picker lists workspaces and expanding one reveals members and missing refs", %{
       conn: conn
     } do
-      alpha = mount_test_project!("alpha")
-      beta = mount_test_project!("beta")
+      alpha = link_test_project!("alpha")
+      beta = link_test_project!("beta")
       gone = "vct:///projects/gone-#{System.unique_integer([:positive])}"
 
       workspace =
@@ -4698,8 +4698,8 @@ defmodule EvoDashWeb.HomeLiveTest do
          %{
            conn: conn
          } do
-      alpha = mount_test_project!("first")
-      beta = mount_test_project!("second")
+      alpha = link_test_project!("first")
+      beta = link_test_project!("second")
       gone = "vct:///projects/gone-#{System.unique_integer([:positive])}"
 
       workspace =
@@ -4772,7 +4772,7 @@ defmodule EvoDashWeb.HomeLiveTest do
     end
 
     test "clicking a workspace member selects that project with its own point", %{conn: conn} do
-      alpha = mount_test_project!("member")
+      alpha = link_test_project!("member")
       workspace = create_test_workspace!([member_ref(alpha)])
 
       {:ok, view, _} = live(conn, "/assistant")
@@ -4795,7 +4795,7 @@ defmodule EvoDashWeb.HomeLiveTest do
     test "a draft saved under the project point is restored from a path-spelled link", %{
       conn: conn
     } do
-      alpha = mount_test_project!("spelling")
+      alpha = link_test_project!("spelling")
       draft = "123456789012345678901234"
 
       EvoDash.ChatHistory.put_draft({:workbench, {nil, node(), alpha.point, draft}}, %{
@@ -4812,8 +4812,8 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert assigns(view).chat_id == 987_701
     end
 
-    test "a legacy path-keyed workbench draft is adopted once the mount resolves", %{conn: conn} do
-      alpha = mount_test_project!("legacy")
+    test "a legacy path-keyed workbench draft is adopted once the link resolves", %{conn: conn} do
+      alpha = link_test_project!("legacy")
       draft = "123456789012345678901234"
       legacy_key = {nil, node(), alpha.path, draft}
 
@@ -4845,7 +4845,7 @@ defmodule EvoDashWeb.HomeLiveTest do
     test "a legacy persisted selection without a point still restores on its own node", %{
       conn: conn
     } do
-      alpha = mount_test_project!("restored")
+      alpha = link_test_project!("restored")
       id = 987_703
 
       EvoDash.ChatHistory.put_state(id, %{
@@ -4865,7 +4865,7 @@ defmodule EvoDashWeb.HomeLiveTest do
     end
 
     test "a selection or draft persisted for another node never restores here", %{conn: conn} do
-      alpha = mount_test_project!("isolated")
+      alpha = link_test_project!("isolated")
       id = 987_704
 
       EvoDash.ChatHistory.put_state(id, %{
@@ -5205,10 +5205,10 @@ defmodule EvoDashWeb.HomeLiveTest do
   end
 
   # ── VCT workspace fixtures ───────────────────────────────────────────
-  # A real project mount on the LOCAL node with a per-test unique directory.
-  # The mount table is run-wide and store-backed, so the point is forgotten in
+  # A real project link on the LOCAL node with a per-test unique directory.
+  # The link table is run-wide and store-backed, so the point is forgotten in
   # teardown (while the test's isolated Store is still alive).
-  defp mount_test_project!(basename) do
+  defp link_test_project!(basename) do
     path =
       Path.join(
         System.tmp_dir!(),
@@ -5217,17 +5217,17 @@ defmodule EvoDashWeb.HomeLiveTest do
 
     File.mkdir_p!(path)
 
-    case EvoDash.NodeContext.mount_project(node(), path, nil) do
-      {:ok, mount} ->
+    case EvoDash.NodeContext.link_project(node(), path, nil) do
+      {:ok, link} ->
         on_exit(fn ->
-          EvoDash.SafeCall.run(fn -> EvoDash.NodeContext.forget_project(node(), mount.point) end)
+          EvoDash.SafeCall.run(fn -> EvoDash.NodeContext.forget_project(node(), link.point) end)
           EvoDash.Test.FsCleanup.rm_rf!(path)
         end)
 
-        mount
+        link
 
       other ->
-        flunk("could not mount #{path}: #{inspect(other)}")
+        flunk("could not link #{path}: #{inspect(other)}")
     end
   end
 
@@ -5244,7 +5244,7 @@ defmodule EvoDashWeb.HomeLiveTest do
     end
   end
 
-  defp member_ref(mount), do: %{"point" => mount.point, "path" => mount.path}
+  defp member_ref(link), do: %{"point" => link.point, "path" => link.path}
 
   # The NORMALIZED selection shape `ChatState.restore/1` produces for a
   # path-keyed project (no VCT point): what the core receives as

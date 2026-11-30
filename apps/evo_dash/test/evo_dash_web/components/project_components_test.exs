@@ -5,7 +5,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
   alias EvoDashWeb.ProjectComponents
   alias EvoGit.Core.ForeignRepo
-  alias EvoGit.VCT.Mount
+  alias EvoGit.VCT.Link
 
   # Component-level tests for the command-palette project selector
   # (`project_omnibox/1`): the client-side wiring that makes keyboard
@@ -600,8 +600,8 @@ defmodule EvoDashWeb.ProjectComponentsTest do
   describe "filter_projects/2" do
     test "matches the name, the OS path and the VCT point case-insensitively" do
       projects = [
-        %Mount{point: "vct:///projects/Alpha-One", path: "/home/user/alpha", name: "alpha"},
-        %Mount{point: "vct:///projects/bravo", path: "/home/user/bravo", name: "bravo"}
+        %Link{point: "vct:///projects/Alpha-One", path: "/home/user/alpha", name: "alpha"},
+        %Link{point: "vct:///projects/bravo", path: "/home/user/bravo", name: "bravo"}
       ]
 
       assert [%{name: "alpha"}] = ProjectComponents.filter_projects(projects, "alpha")
@@ -618,8 +618,8 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
     test "blank, whitespace-only and nil queries return the full list unchanged" do
       projects = [
-        %Mount{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"},
-        %Mount{point: nil, path: "/home/user/bravo", name: "bravo"}
+        %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"},
+        %Link{point: nil, path: "/home/user/bravo", name: "bravo"}
       ]
 
       assert ProjectComponents.filter_projects(projects, "") == projects
@@ -630,13 +630,13 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
     test "a non-binary query is stringified before matching" do
       projects = [
-        %Mount{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
+        %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
       ]
 
       assert ProjectComponents.filter_projects(projects, 42) == []
 
       numbered = [
-        %Mount{point: "vct:///projects/build-42", path: "/home/user/build-42", name: "build"}
+        %Link{point: "vct:///projects/build-42", path: "/home/user/build-42", name: "build"}
       ]
 
       assert [%{name: "build"}] = ProjectComponents.filter_projects(numbered, 42)
@@ -645,7 +645,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
     test "entries with a nil point or an absent :point key still match by name and path" do
       projects = [
-        %Mount{point: nil, path: "/home/user/legacy", name: "legacy"},
+        %Link{point: nil, path: "/home/user/legacy", name: "legacy"},
         %{name: "plain", path: "/home/user/plain"}
       ]
 
@@ -662,7 +662,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
     test "a query matching nothing returns an empty list" do
       projects = [
-        %Mount{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
+        %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
       ]
 
       assert ProjectComponents.filter_projects(projects, "missing") == []
@@ -794,7 +794,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
           palette_open: true,
           palette_mode: :menu,
           projects: [
-            %Mount{point: "vct:///projects/legacy", path: "/home/user/legacy", name: nil},
+            %Link{point: "vct:///projects/legacy", path: "/home/user/legacy", name: nil},
             %{path: "/home/user/plain", name: " "}
           ]
         )
@@ -863,11 +863,11 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
   # A VCT mount as the palette receives it (one entry of the project registry).
   defp alpha_mount do
-    %Mount{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
+    %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
   end
 
   defp bravo_mount do
-    %Mount{point: "vct:///projects/bravo", path: "/home/user/bravo", name: "bravo"}
+    %Link{point: "vct:///projects/bravo", path: "/home/user/bravo", name: "bravo"}
   end
 
   # The two text lines of one palette row: the primary line (the mount's

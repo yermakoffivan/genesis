@@ -1,5 +1,5 @@
 defmodule EvoDashWeb.ProjectsWorkbenchGitTest do
-  # Source Control requires a real VCT mount, which the async ProjectsLive
+  # Source Control requires a real VCT link, which the async ProjectsLive
   # suite can clear from the shared registry while these reads are in flight.
   use EvoDashWeb.ConnCase, async: false
 
@@ -36,8 +36,8 @@ defmodule EvoDashWeb.ProjectsWorkbenchGitTest do
     assert {:ok, sha} = Git.run(~w(rev-parse HEAD), project)
     File.write!(notes, "edited source note\n")
 
-    assert {:ok, mount} = VCT.mount(project)
-    on_exit(fn -> assert :ok = VCT.forget(mount.point) end)
+    assert {:ok, link} = VCT.link(project)
+    on_exit(fn -> assert :ok = VCT.forget(link.point) end)
 
     {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: project}}")
     assert has_element?(view, "#workbench-project-overview[data-overview-kind=project]")

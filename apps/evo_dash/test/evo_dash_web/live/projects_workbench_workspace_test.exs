@@ -1,6 +1,6 @@
 defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
   # The async ProjectsLive suite clears the shared VCT registry. This test
-  # needs its actual registered mounts to survive the LiveView's async read.
+  # needs its actual registered links to survive the LiveView's async read.
   use EvoDashWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
@@ -84,9 +84,9 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
   defp member!(root, name) do
     path = Path.join(root, name)
     File.mkdir!(path)
-    assert {:ok, mount} = VCT.mount(path, name: name)
-    on_exit(fn -> VCT.forget(mount.point) end)
-    mount
+    assert {:ok, link} = VCT.link(path, name: name)
+    on_exit(fn -> VCT.forget(link.point) end)
+    link
   end
 
   defp assert_member_scope(view, workspace, member) do
