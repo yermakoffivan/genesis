@@ -75,6 +75,51 @@ defmodule EvoGit.VCT.Materialize do
 
   def forget_link(_link_or_point, _root_dir), do: :ok
 
+  @doc false
+  @spec delete_workspace(term(), String.t()) :: :ok
+  def delete_workspace(point, root_dir) when is_binary(root_dir) do
+    # Only a workspace's OWN physical directory `<root>/workspaces/<slug>` is a
+    # deletion target; anything else (a nested point, a project link) is left
+    # alone.
+    case resolve_point(root_dir, point) do
+      {:ok, physical, ["workspaces", _slug]} -> remove_workspace_with_context(physical)
+      _other -> :ok
+    end
+  end
+
+  def delete_workspace(_point, _root_dir), do: :ok
+
+  # Removes the workspace directory's direct child SYMLINKS, a regular
+  # `CONTEXT.md` file (never a directory) and then the empty directory itself,
+  # all best effort.
+  defp remove_workspace_with_context(physical) do
+    case File.lstat(physical) do
+      {:ok, %File.Stat{type: :directory}} ->
+        remove_child_symlinks(physical)
+        remove_workspace_context(physical)
+        drop_empty_dir(physical)
+        :ok
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp remove_workspace_context(dir) do
+    path = Path.join(dir, "CONTEXT.md")
+
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular}} ->
+        case File.rm(path) do
+          :ok -> :ok
+          {:error, reason} -> warn("cannot remove #{path}: #{inspect(reason)}")
+        end
+
+      _other ->
+        :ok
+    end
+  end
+
   ## Materialization
 
   defp do_materialize(%Link{point: point} = link, root_dir, links) do

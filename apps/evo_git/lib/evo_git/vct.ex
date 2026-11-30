@@ -8,101 +8,52 @@ defmodule EvoGit.VCT do
   while the VCT root `<data_dir>/vct` is a REAL git repository (see
   `EvoGit.VCT.Root`) in which every link is MATERIALIZED (see
   `EvoGit.VCT.Materialize`): a project or reserved link as a SYMLINK to its OS
-  path, and a workspace as a REAL DIRECTORY of member symlinks. That
-  materialized tree is a DERIVED best-effort mirror — a link's OS path is still
-  never required to exist, a filesystem failure never fails a mutation or boot,
-  and a host without symlink support degrades to metadata-only.
+  path, and a workspace as a REAL DIRECTORY of member symlinks. That tree is a
+  DERIVED best-effort mirror — a link's OS path is never required to exist and a
+  filesystem failure never fails a mutation or boot.
 
-  This GenServer owns:
+  This GenServer owns the link table (rules in `EvoGit.VCT.Table`, persisted in
+  the SQLite task store's `vct_links` table) and the GLOBAL context file
+  (`<data_dir>/vct/CONTEXT.md`) with its local git history. Its helpers live
+  beside it as INTERNAL modules: `EvoGit.VCT.Call` (transport + broadcast),
+  `EvoGit.VCT.Links` (loading, validation, listing, resolution, removal and the
+  persist-plus-broadcast funnel), `EvoGit.VCT.Workspaces` (workspace reads),
+  `EvoGit.VCT.WorkspaceAdmin` (workspace mutations),
+  `EvoGit.VCT.WorkspaceEntry` (the ONE member pass and the flat entry),
+  `EvoGit.VCT.ExecutableLocation` (point → executable location),
+  `EvoGit.VCT.GlobalContext`, `EvoGit.VCT.Root` and `EvoGit.VCT.Materialize`.
 
-    * the link table (rules in `EvoGit.VCT.Table`), persisted in the SQLite
-      task store's `vct_links` table (`EvoGit.Store.list_vct_links/1` /
-      `EvoGit.Store.save_vct_links/2`). The in-memory list is a READ CACHE of
-      that table; every mutation writes the WHOLE table back before the state
-      changes;
-    * the GLOBAL context file (`<data_dir>/vct/CONTEXT.md`) and its local git
-      history, so a global context edit is a committed, auditable change; a
-      NON-BLANK file that already exists at boot is synced then, too.
-
-  ## Project links, workspace links and reserved (system) links
+  ## Project, workspace and reserved (system) links
 
   A point under `vct:///projects/<name>` is a PROJECT link: it is what
-  `projects/1` and `search/2` list, what the dashboard palette and the task
-  flows see, and what the cap evicts. Every other point — `vct:///`,
-  `vct:///projects` and any other top-level namespace such as
-  `vct:///genesis-source` — is a RESERVED (system) link (see
-  `EvoGit.VCT.Table.reserved?/1`).
+  `projects/1` and `search/2` list, what the cap evicts, and what a workspace
+  member names.
 
-  A point under `vct:///workspaces/<name>` is a WORKSPACE link: a pure
-  GROUPING point with no OS path (`create_workspace/3`, `workspaces/1`,
-  `workspace_members/1`, `workspaces_for/1`). A workspace is neither a project
-  nor a reserved link: the cap never evicts it, `link_for_path/1` /
-  `vct_path_for/2` never answer with one, it is listed only by `workspaces/1`
-  (or an explicit `:include_workspaces`), `forget/1` removes it, and workspaces
-  never nest (a workspace point is refused as a member).
+  A point under `vct:///workspaces/<slug>` is a WORKSPACE link: the project
+  unit — one IMMUTABLE `slug` (= the point's last segment), one editable display
+  `name`, an optional `description` and an ORDERED member list of at least one
+  git repository (`create_workspace/…`, `rename_workspace/2`,
+  `add_workspace_member/…`, `workspace_entries/1,2`, `workspace_for_path/1`). A
+  workspace is neither a project nor a reserved link: the cap never evicts it
+  and workspaces never nest.
 
-  Reserved links are real links for resolution: `resolve/1`,
-  `link_for_path/1`, `vct_path_for/2` and `put_global_context/1` see them
-  exactly like project links. They differ in three ways: they are invisible to
-  `projects/1`/`search/2`, `forget/1` refuses them with
-  `{:error, :reserved_point}`, and the capacity cap never evicts them.
-
-  System links are declared by the HOST (e.g. a runtime-provided source
-  checkout) and ensured at boot through the `:system_links` init option, and
-  can be ensured at runtime with `ensure_link/3`.
-
-  ## Capacity
-
-  `max_projects/0` (100 by default, overridable through the app env
-  `:vct_max_projects`) caps the PROJECT links only. Registering a path beyond
-  the cap EVICTS the oldest project links, so the table never grows unbounded
-  while staying newest-first; reserved links are always retained and do not
-  count against the cap.
+  Every other point (`vct:///`, `vct:///projects`, any other top-level
+  namespace) is a RESERVED (system) link: invisible to `projects/1`/`search/2`,
+  never evicted, and `forget/1` refuses it.
 
   ## Client reads are TOTAL
 
-  `EvoGit.Core.ContextNode` and other callers may ask the VCT for data from any
-  process, including during boot or after a crash, so every read resolves a
-  missing/dead server to its documented value instead of raising: a LIST or
-  SCALAR read answers its empty shape (`[]`, `nil`, `""`), while a read whose
-  return type is an error union (`resolve/1`, `workspace_members/1`,
-  `workspace_entries/2`, `physical_path/1`, `link_target/1`) answers
-  `{:error, :vct_unavailable}`, exactly like a
-  mutation. A transport failure is therefore never disguised as data: a
-  `{:error, :not_found}` from this module means ONE thing — the point, path or
-  workspace genuinely has no row. A store that is down or unavailable never
-  crashes the init or a caller: the link list loads as `[]` and a mutation
-  returns an error.
+  Every read resolves a missing/dead server to its documented value instead of
+  raising: a LIST or SCALAR read answers its empty shape, while an error-union
+  read answers `{:error, :vct_unavailable}`. A `{:error, :not_found}` therefore
+  means ONE thing — the row genuinely does not exist.
 
-  ## Instance seam
+  ## Instance seam and broadcasts
 
   `server/0` is read at CALL time from the `:evogit_vct_server` process
-  dictionary key (set by `init/1` for self-calls, exactly like
-  `EvoGit.TaskRegistry.server/0`), falling back to the registered singleton
-  `__MODULE__`. Tests start isolated instances with a unique `:name`,
-  `:data_dir` and `:store`.
-
-  ## Broadcasts
-
-  Every successful link mutation publishes `{:vct_updated, node()}` on
-  `"vct"` — exactly one broadcast per mutation — through the PubSub instance
-  named by the `:pubsub` init option (default `EvoGit.PubSub`). Tests inject an
-  ISOLATED instance, so a concurrently running case can never deliver its own
-  `{:vct_updated, node}` into a `refute_receive` window.
-
-  ## Internals
-
-  This module stays the ONE module a consumer needs: it owns the state, the
-  public API and the `handle_call/3` clauses.
-  Its helpers live beside it as INTERNAL modules: `EvoGit.VCT.Call` (transport
-  and the one best-effort broadcast), `EvoGit.VCT.Links` (link-table loading,
-  validation, listing, resolution, removal and the persist-plus-broadcast
-  funnel), `EvoGit.VCT.Workspaces` (workspace resolution and entry builders),
-  `EvoGit.VCT.GlobalContext` (the global context file and its commit),
-  `EvoGit.VCT.Root` (the root git repository and its `.gitignore`) and
-  `EvoGit.VCT.Materialize` (the materialized tree below the root).
-  The pure list rules stay in `EvoGit.VCT.Table` and the link value object in
-  `EvoGit.VCT.Link`.
+  dictionary key, falling back to the registered singleton `__MODULE__`. Every
+  successful link mutation publishes exactly ONE `{:vct_updated, node()}` on
+  `"vct"` through the `:pubsub` instance (default `EvoGit.PubSub`).
   """
 
   use GenServer
@@ -110,6 +61,7 @@ defmodule EvoGit.VCT do
   require Logger
 
   alias EvoGit.VCT.Call
+  alias EvoGit.VCT.ExecutableLocation
   alias EvoGit.VCT.GlobalContext
   alias EvoGit.VCT.Link
   alias EvoGit.VCT.Links
@@ -117,6 +69,7 @@ defmodule EvoGit.VCT do
   alias EvoGit.VCT.Path, as: VctPath
   alias EvoGit.VCT.Root
   alias EvoGit.VCT.Table
+  alias EvoGit.VCT.WorkspaceAdmin
   alias EvoGit.VCT.Workspaces
 
   @server_key :evogit_vct_server
@@ -172,6 +125,12 @@ defmodule EvoGit.VCT do
           | :invalid_name
           | :invalid_members
           | :invalid_content
+          | :no_members
+          | :invalid_slug
+          | :member_exists
+          | :member_not_found
+          | :last_member
+          | :invalid_member_order
           | {:invalid_name, term()}
           | {:member_is_workspace, point()}
           | {:invalid_member, member_ref()}
@@ -194,34 +153,53 @@ defmodule EvoGit.VCT do
         }
 
   @typedoc """
-  A workspace member ref exactly as STORED: a STRING-KEYED map carrying
-  `"point"` and `"path"` (both keys present after normalization, at least one
-  non-nil). Order is significant and a member's target need not exist.
+  A workspace member ref exactly as STORED: a STRING-KEYED map carrying ALL FOUR
+  keys `"id"`, `"role"`, `"point"` and `"path"` (at least one of the latter two
+  non-nil). `"id"` is stable for the life of the membership; `"role"` is
+  `"primary"` (the first member) or `"member"`. Order is significant and a
+  member's target need not exist.
   """
-  @type member_ref :: Link.member()
+  @type member_ref :: Link.member_ref()
 
   @typedoc """
   ONE resolved workspace member, flattened for consumers that only display or
   address it.
 
-    * `:point` — the resolved link's canonical point (`nil` when the ref
-      resolved by OS path to no link, which a resolved member cannot be);
+    * `:id` — the member's stable id;
+    * `:role` — `"primary"` or `"member"`;
     * `:name` — the resolved link's display name;
-    * `:path` — the resolved link's absolute OS path, or `nil`.
+    * `:path` — the resolved link's absolute OS path, or `nil`;
+    * `:point` — the resolved link's canonical point.
   """
-  @type member_entry :: %{point: point() | nil, name: String.t(), path: String.t() | nil}
+  @type member_entry :: %{
+          id: String.t(),
+          role: String.t(),
+          name: String.t(),
+          path: String.t() | nil,
+          point: point() | nil
+        }
 
   @typedoc """
-  ONE workspace resolved against the CURRENT link table, with every member
-  flattened into a `t:member_entry/0` — the `workspace_entries/1,2` shape.
+  ONE workspace with every member flattened into a `t:member_entry/0` — the
+  `workspace_entries/1,2` shape.
 
-    * `:workspace` — the workspace link itself;
+    * `:slug` — the immutable point last segment;
+    * `:name` — the editable display name;
+    * `:description` — free-form text or `nil`;
+    * `:point` — the workspace's canonical point;
+    * `:path` — its materialized directory (`<vct_dir>/workspaces/<slug>`), or
+      `nil` when the point cannot be resolved;
     * `:members` — the resolved members, in STORED member order;
-    * `:missing` — the STORED refs that resolve to nothing (unexpanded);
-    * `:nested` — the STORED refs naming another workspace (never expanded).
+    * `:missing` — the normalized STORED refs that resolve to nothing;
+    * `:nested` — the normalized STORED refs naming another workspace (never
+      expanded).
   """
   @type workspace_entry :: %{
-          workspace: t(),
+          slug: String.t(),
+          name: String.t(),
+          description: String.t() | nil,
+          point: point(),
+          path: String.t() | nil,
           members: [member_entry()],
           missing: [member_ref()],
           nested: [member_ref()]
@@ -354,49 +332,7 @@ defmodule EvoGit.VCT do
   @spec executable_location(term()) ::
           {:ok, %{point: VctPath.point(), path: String.t(), virtual_node?: boolean()}}
           | {:error, :vct_link_unresolvable}
-  def executable_location(point) do
-    if point?(point) do
-      resolve_executable_location(point)
-    else
-      {:error, :vct_link_unresolvable}
-    end
-  end
-
-  # The ONE spelling of "this term names a VCT point": the canonical `vct:`
-  # scheme prefix, or the parsed value object (which carries no prefix).
-  # Deliberately prefix-based, not parse-based, so an unparseable
-  # `"vct:garbage"` is still routed through the resolver (and refused) rather
-  # than treated as an OS path.
-  defp point?(point) when is_binary(point), do: String.starts_with?(point, "vct:")
-  defp point?(%VctPath{}), do: true
-  defp point?(_point), do: false
-
-  # The point must RESOLVE (a row exists, whose `point` is canonical) and
-  # resolve to a location a process can run in. Both halves answer the SAME
-  # refusal, because a point that cannot name an executable location is one
-  # fact from the caller's point of view.
-  defp resolve_executable_location(point) do
-    with {:ok, link} <- resolve(point),
-         {:ok, os_path, virtual_node?} <- executable_path(link.point) do
-      {:ok, %{point: link.point, path: os_path, virtual_node?: virtual_node?}}
-    else
-      _unresolvable -> {:error, :vct_link_unresolvable}
-    end
-  end
-
-  # The OS location a resolved point executes in, plus whether it is a VIRTUAL
-  # NODE. A workspace point is executable but owns no repository, so it runs in
-  # its PHYSICAL path (the tree is reconciled first — best effort, total); every
-  # other link point executes in the OS path it binds.
-  defp executable_path(point) do
-    if workspace_point?(point) do
-      _ = reconcile()
-
-      with {:ok, dir} <- physical_path(point), do: {:ok, dir, true}
-    else
-      with {:ok, target} <- link_target(point), do: {:ok, target, false}
-    end
-  end
+  def executable_location(point), do: ExecutableLocation.locate(point)
 
   @doc """
   Synchronizes the whole materialized tree with the link table.
@@ -478,40 +414,159 @@ defmodule EvoGit.VCT do
     do: Call.call(server(), {:ensure_link, point, path, opts}, {:error, :vct_unavailable})
 
   @doc """
-  Creates or REPLACES a WORKSPACE link named `name` over `members`.
+  Creates or REPLACES a WORKSPACE link (`vct:///workspaces/<slug>`) over
+  `members`.
 
-  A workspace is a GROUPING point (`vct:///workspaces/<slug>`): it has no OS
-  path and nothing is required to exist, while its physical path is materialized
-  best effort as a real directory of member symlinks inside the VCT root
-  (`physical_path/1`). `name`
-  must be a non-blank binary (`{:error, :invalid_name}` otherwise); its point is
-  derived from the SLUGIFIED name
-  (`EvoGit.VCT.Table.point_segment/1`, so spaces and separators are folded into
-  the point while the supplied name stays the display name).
+  `name` must be a non-blank binary (`{:error, :invalid_name}`) and its
+  SLUGIFIED form (`EvoGit.VCT.Table.point_segment/1`) becomes the immutable
+  slug unless `opts[:slug]` pins one (`{:error, :invalid_slug}` when that is not
+  a single valid segment). `members` is an ORDERED list of member refs (maps
+  carrying `"point"` and/or `"path"`, see `EvoGit.VCT.Link.member/1`); a
+  non-list or empty value is `{:error, :no_members}`. `description` (or
+  `opts[:description]`) is free-form, blank normalized to `nil`.
 
-  `members` is an ORDERED list of member refs — maps (atom- or string-keyed)
-  carrying `"point"` and/or `"path"`; see `EvoGit.VCT.Link.member/1`.
-
-  ## Options
-
-    * `:description` — free-form text (normalized; blank becomes `nil`)
-
-  This is an IDEMPOTENT UPSERT by point, the seed/dashboard path: creating the
-  same name again REPLACES the name, members and description and refreshes
-  `last_opened_at` instead of adding a second row, and every call persists the
-  table once and broadcasts exactly ONE `{:vct_updated, node()}` on `"vct"`.
-
-  Workspaces are UNCAPPED (`max_projects/0` never evicts them). Validation
-  errors are propagated verbatim: `{:error, {:member_is_workspace, point}}` (a
-  workspace point is never a member — workspaces do not nest),
-  `{:error, {:invalid_member, ref}}` and `{:error, :invalid_members}`.
-
-  Returns `{:ok, link}`, or `{:error, reason}` (the validation errors above, a
-  store error, or `:vct_unavailable`).
+  IDEMPOTENT UPSERT by point, the seed/dashboard path: the same slug REPLACES
+  name, description and members IN PLACE (preserving `last_opened_at`), while an
+  unchanged payload is a strict NO-OP. Workspaces are UNCAPPED. Validation
+  errors propagate verbatim (`{:member_is_workspace, point}`,
+  `{:invalid_member, ref}`, `:invalid_members`); returns `{:ok, link}` or
+  `{:error, reason}`.
   """
-  @spec create_workspace(term(), term(), keyword()) :: {:ok, t()} | {:error, error_reason()}
-  def create_workspace(name, members, opts \\ []) when is_list(opts),
-    do: Call.call(server(), {:create_workspace, name, members, opts}, {:error, :vct_unavailable})
+  @spec create_workspace(term(), term()) :: {:ok, t()} | {:error, error_reason()}
+  def create_workspace(name, members),
+    do:
+      Call.call(server(), {:create_workspace, name, nil, members, []}, {:error, :vct_unavailable})
+
+  @spec create_workspace(term(), term(), term()) :: {:ok, t()} | {:error, error_reason()}
+  def create_workspace(name, members, opts) when is_list(members) and is_list(opts),
+    do:
+      Call.call(
+        server(),
+        {:create_workspace, name, nil, members, opts},
+        {:error, :vct_unavailable}
+      )
+
+  def create_workspace(name, description, members) when is_list(members),
+    do:
+      Call.call(
+        server(),
+        {:create_workspace, name, description, members, []},
+        {:error, :vct_unavailable}
+      )
+
+  @spec create_workspace(term(), term(), term(), keyword()) ::
+          {:ok, t()} | {:error, error_reason()}
+  def create_workspace(name, description, members, opts)
+      when is_list(members) and is_list(opts),
+      do:
+        Call.call(
+          server(),
+          {:create_workspace, name, description, members, opts},
+          {:error, :vct_unavailable}
+        )
+
+  @doc """
+  Renames a workspace (display name ONLY).
+
+  Resolves `key` (a workspace point/`%Path{}` or a bare workspace name),
+  normalizes the new display name (blank → `{:error, :invalid_name}`) and
+  updates ONLY `name`: the point, its slug, the members and `last_opened_at`
+  are untouched. The same name is a NO-OP. Returns `{:ok, entry}` (the flat
+  `t:workspace_entry/0`) or an error (`:not_found`, `:not_a_workspace`,
+  `:invalid_point`, `:invalid_name`, a store error, `:vct_unavailable`).
+  """
+  @spec rename_workspace(term(), term()) :: {:ok, workspace_entry()} | {:error, error_reason()}
+  def rename_workspace(key, name),
+    do: Call.call(server(), {:rename_workspace, key, name}, {:error, :vct_unavailable})
+
+  @doc """
+  Sets a workspace's `description` (blank → `nil`). The same value is a NO-OP.
+  Returns `{:ok, entry}` or an error.
+  """
+  @spec set_workspace_description(term(), term()) ::
+          {:ok, workspace_entry()} | {:error, error_reason()}
+  def set_workspace_description(key, description),
+    do:
+      Call.call(
+        server(),
+        {:set_workspace_description, key, description},
+        {:error, :vct_unavailable}
+      )
+
+  @doc """
+  Adds ONE member ref to a workspace (appended, or at `opts[:position]`).
+
+  The new member is always `"member"` (even at position 0) and gets a freshly
+  minted, collision-checked id; existing ids and roles never change. A ref that
+  matches an existing member's point AND path is `{:error, :member_exists}`.
+  Returns `{:ok, entry}` or an error.
+  """
+  @spec add_workspace_member(term(), term(), keyword()) ::
+          {:ok, workspace_entry()} | {:error, error_reason()}
+  def add_workspace_member(key, ref, opts \\ []) do
+    Call.call(server(), {:add_workspace_member, key, ref, opts}, {:error, :vct_unavailable})
+  end
+
+  @doc """
+  Removes a member selected by id, point, absolute path or a ref map.
+
+  The selector resolves FIRST; an unknown member is `{:error, :member_not_found}`
+  and removing the last remaining member is `{:error, :last_member}`. When the
+  primary is removed the first remaining member is promoted. Returns
+  `{:ok, entry}` or an error.
+  """
+  @spec remove_workspace_member(term(), term()) ::
+          {:ok, workspace_entry()} | {:error, error_reason()}
+  def remove_workspace_member(key, member_id_or_ref),
+    do:
+      Call.call(
+        server(),
+        {:remove_workspace_member, key, member_id_or_ref},
+        {:error, :vct_unavailable}
+      )
+
+  @doc """
+  Reorders a workspace's members.
+
+  `member_ids` must be an exact PERMUTATION of the current member ids
+  (`{:error, :invalid_member_order}` otherwise). Each ref map (id, role, point,
+  path) is kept unchanged; an unchanged order is a NO-OP. Returns `{:ok, entry}`
+  or an error.
+  """
+  @spec reorder_workspace_members(term(), term()) ::
+          {:ok, workspace_entry()} | {:error, error_reason()}
+  def reorder_workspace_members(key, member_ids),
+    do:
+      Call.call(
+        server(),
+        {:reorder_workspace_members, key, member_ids},
+        {:error, :vct_unavailable}
+      )
+
+  @doc """
+  Deletes a workspace link row (members and their links stay untouched).
+
+  Resolves `key` to a workspace and removes only its row. Returns `:ok` or an
+  error (`:not_found` when unknown, a store error, `:vct_unavailable`).
+  """
+  @spec delete_workspace(term()) :: :ok | {:error, error_reason()}
+  def delete_workspace(key),
+    do: Call.call(server(), {:delete_workspace, key}, {:error, :vct_unavailable})
+
+  @doc """
+  Returns the workspace that owns a repository path or member point.
+
+  A workspace point answers its own entry; a member point (stored or resolved)
+  answers the owning workspace's entry (newest first on ties); an absolute OS
+  path matches a member repo path exactly or as a path-boundary descendant
+  (the LONGEST matching member path wins, newest workspace on ties). Anything
+  else is `{:error, :not_found}`. An unreachable server is
+  `{:error, :vct_unavailable}`.
+  """
+  @spec workspace_for_path(term()) ::
+          {:ok, workspace_entry()} | {:error, :not_found | :vct_unavailable}
+  def workspace_for_path(path_or_point),
+    do: Call.call(server(), {:workspace_for_path, path_or_point}, {:error, :vct_unavailable})
 
   @doc """
   Returns every WORKSPACE link, newest first (`last_opened_at` descending,
@@ -531,30 +586,18 @@ defmodule EvoGit.VCT do
   Resolves a workspace and its members against the CURRENT link table.
 
   This is the LINK-STRUCT form; `workspace_entries/2` answers the same facts
-  with each member flattened into a `t:member_entry/0`, and
-  `workspace_entries/1` resolves a whole roster in one call.
-
-  Accepts:
-
-    * a workspace POINT — a `vct:///workspaces/<name>` binary or a
-      `%EvoGit.VCT.Path{}`;
-    * a BARE workspace name — a binary with no `vct:` prefix and no path
-      separator, matched against a workspace's point segment
-      (`EvoGit.VCT.Path.last_segment/1`) or its display name (the newest wins
-      when several match).
-
-  A point that resolves to an EXISTING non-workspace link answers
-  `{:error, :not_a_workspace}`; a workspace point (or bare name) with no row
-  answers `{:error, :not_found}`; anything else (a non-binary, an unparseable
-  `vct:` point, an OS path) answers `{:error, :invalid_point}`.
-  An unreachable VCT server answers `{:error, :vct_unavailable}` — never
-  `:not_found`, which stays reserved for a genuinely absent workspace.
+  with each member flattened into a `t:member_entry/0`. Accepts a workspace
+  POINT (a `vct:///workspaces/<name>` binary or `%EvoGit.VCT.Path{}`) or a BARE
+  workspace name (matched against the point segment or the display name, newest
+  wins). An EXISTING non-workspace link is `{:error, :not_a_workspace}`, an
+  absent workspace `{:error, :not_found}`, an unusable key
+  `{:error, :invalid_point}` and an unreachable server
+  `{:error, :vct_unavailable}` — never `:not_found`.
 
   Returns `{:ok, %{workspace: link, members: [...], missing: [...], nested:
-  [...]}}` — every member is resolved IN STORED ORDER with
-  `EvoGit.VCT.Table.member_link/2`: a resolved git link goes to `:members`,
-  an unresolvable ref to `:missing` (the STORED ref), and a ref naming another
-  workspace to `:nested` (the STORED ref, never expanded).
+  [...]}}`: members are resolved IN STORED ORDER with
+  `EvoGit.VCT.Table.member_link/2`, an unresolvable ref and a ref naming
+  another workspace landing in `:missing`/`:nested` as the STORED ref.
   """
   @spec workspace_members(String.t() | VctPath.t()) ::
           {:ok, workspace_resolution()}
@@ -720,22 +763,14 @@ defmodule EvoGit.VCT do
 
   @doc """
   Resolves ONE workspace and its members against the CURRENT link table — the
-  single-workspace form of `workspace_entries/1`.
+  single-workspace form of `workspace_entries/1`, with exactly
+  `workspace_members/1`'s acceptance and error rules (a workspace point or a
+  bare name; `:not_found`, `:not_a_workspace`, `:invalid_point`,
+  `:vct_unavailable`).
 
-  Acceptance and error rules are exactly `workspace_members/1`'s: a workspace
-  POINT (`vct:///workspaces/<name>` binary or `%EvoGit.VCT.Path{}`) or a BARE
-  workspace name, with `{:error, :not_found}` for an absent workspace,
-  `{:error, :not_a_workspace}` for an existing non-workspace link,
-  `{:error, :invalid_point}` for an unusable key and
-  `{:error, :vct_unavailable}` when no VCT server answers.
-
-  Only the `:members` shape differs: each resolved member is a FLAT
-  `t:member_entry/0` map (`:point`, `:name`, `:path`) instead of a full
-  `%EvoGit.VCT.Link{}`. Members keep STORED order and `:missing`/`:nested` are
-  the STORED member refs, unexpanded.
-
-  `opts` exists for call-site symmetry with `workspace_entries/1`; no option is
-  currently defined for this form.
+  The entry is the FLAT `t:workspace_entry/0` map; `:members` are
+  `t:member_entry/0` maps in STORED order and `:missing`/`:nested` are the
+  normalized stored refs, unexpanded. No option is currently defined.
   """
   @spec workspace_entries(String.t() | VctPath.t(), keyword()) ::
           {:ok, workspace_entry()}
@@ -868,8 +903,29 @@ defmodule EvoGit.VCT do
   def handle_call({:ensure_link, point, path, opts}, _from, state),
     do: Links.handle_ensure_link(state, point, path, opts)
 
-  def handle_call({:create_workspace, name, members, opts}, _from, state),
-    do: Workspaces.handle_create(state, name, members, opts)
+  def handle_call({:create_workspace, name, description, members, opts}, _from, state),
+    do: WorkspaceAdmin.handle_create(state, name, description, members, opts)
+
+  def handle_call({:rename_workspace, key, name}, _from, state),
+    do: WorkspaceAdmin.handle_rename(state, key, name)
+
+  def handle_call({:set_workspace_description, key, description}, _from, state),
+    do: WorkspaceAdmin.handle_set_description(state, key, description)
+
+  def handle_call({:add_workspace_member, key, ref, opts}, _from, state),
+    do: WorkspaceAdmin.handle_add_member(state, key, ref, opts)
+
+  def handle_call({:remove_workspace_member, key, member}, _from, state),
+    do: WorkspaceAdmin.handle_remove_member(state, key, member)
+
+  def handle_call({:reorder_workspace_members, key, member_ids}, _from, state),
+    do: WorkspaceAdmin.handle_reorder(state, key, member_ids)
+
+  def handle_call({:delete_workspace, key}, _from, state),
+    do: WorkspaceAdmin.handle_delete(state, key)
+
+  def handle_call({:workspace_for_path, key}, _from, state),
+    do: WorkspaceAdmin.handle_workspace_for_path(state, key)
 
   def handle_call({:workspaces, opts}, _from, state),
     do: {:reply, Workspaces.list(state.links, opts), state}
@@ -878,10 +934,10 @@ defmodule EvoGit.VCT do
   # against the same in-memory table, so the caller pays no per-workspace round
   # trip.
   def handle_call({:workspace_entries, opts}, _from, state),
-    do: {:reply, Workspaces.entries(state.links, opts), state}
+    do: {:reply, Workspaces.entries(state.links, state.vct_dir, opts), state}
 
   def handle_call({:workspace_entry, key}, _from, state),
-    do: {:reply, Workspaces.entry(state.links, key), state}
+    do: {:reply, Workspaces.entry(state.links, state.vct_dir, key), state}
 
   def handle_call({:workspace_members, key}, _from, state),
     do: {:reply, Workspaces.resolve(state.links, key), state}

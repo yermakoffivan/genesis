@@ -243,6 +243,7 @@ defmodule EvoGit.VCT.Links do
     Enum.each(ops, fn
       {:materialize, %Link{} = link} -> Materialize.materialize(link, state.vct_dir, links)
       {:forget, link_or_point} -> Materialize.forget_link(link_or_point, state.vct_dir)
+      {:delete_workspace, point} -> Materialize.delete_workspace(point, state.vct_dir)
       _other -> :ok
     end)
   end
