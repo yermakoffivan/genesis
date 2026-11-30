@@ -385,7 +385,8 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   resolution contract; each resolved member is a flat
   `%{point: point, name: name, path: path}` map).
 
-  A workspace is a pure GROUPING point with `path: nil`, so its rows must
+  A workspace has `path: nil` (it is an executable READ-ONLY VIRTUAL NODE whose
+  OWN point is the execution path, never an OS path), so its rows must
   NEVER pass through `filter_absolute_projects/1` (that filter would drop
   every one of them). A pending/error remote context (`remote? == false` with
   a `current_node_id` set) returns `[]` — another node's workspaces must never

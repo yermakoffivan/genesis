@@ -2,9 +2,10 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   @moduledoc """
   Pure VCT-workspace helpers for the `EvoDashWeb.ProjectsLive` command palette.
 
-  A workspace is a pure GROUPING point (`path: nil`): it is never activated,
-  never becomes a task path and never reaches path suggestions or the persisted
-  form state. Only its name/members/description are managed here — the page
+  A workspace is a point (`path: nil`) executed as a READ-ONLY VIRTUAL NODE:
+  its OWN point is the execution/admission path (the core rewrites it to the
+  workspace's physical directory) and no member is ever substituted. These
+  helpers only manage the palette's name/members/description state — the page
   keeps the palette assigns and the event wiring.
   """
   use Gettext, backend: EvoDashWeb.Gettext

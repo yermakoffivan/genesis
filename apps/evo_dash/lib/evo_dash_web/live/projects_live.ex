@@ -1097,8 +1097,9 @@ defmodule EvoDashWeb.ProjectsLive do
   end
 
   # Expands/collapses ONE workspace's member list in the palette. Pure UI state
-  # (no store/RPC call): a workspace is a grouping row, never an activatable
-  # project, so this event must not open, activate or launch anything.
+  # (no store/RPC call): a workspace point is a read-only virtual node whose
+  # execution path is the point itself, so this event must not open, activate or
+  # launch anything.
   @impl true
   def handle_event("toggle_workspace", %{"point" => point}, socket)
       when is_binary(point) and point != "" do
@@ -2798,8 +2799,9 @@ defmodule EvoDashWeb.ProjectsLive do
   # supervised `SafeCall.start/4` read. The tag is NESTED (that is how
   # `start/4` delivers a multi-element tag), and the result is accepted only for
   # the CURRENT load generation, the viewed node AND the selection's execution
-  # path — a member switch, a project change or a node switch drops it. An error
-  # result leaves both blocks nil, and the render omits them (never a spinner).
+  # path — a selection change (project switch or workspace-point change) or a
+  # node switch drops it. An error result leaves both blocks nil, and the render
+  # omits them (never a spinner).
   @impl true
   def handle_info({{:overview_loaded, seq, node, path}, result}, socket) do
     assigns = socket.assigns
@@ -3071,9 +3073,11 @@ defmodule EvoDashWeb.ProjectsLive do
   # ---------------------------------------------------------------------------
   # VCT workspaces (palette "Workspaces" section)
   #
-  # A workspace is a pure GROUPING point (`path: nil`): it is never activated,
-  # never becomes a task path and never reaches `path_suggestions` or the
-  # persisted form state. Only its name/members/description are managed here.
+  # A workspace is a point (`path: nil`) executed as a READ-ONLY VIRTUAL NODE:
+  # its OWN point is the execution/admission path (the core rewrites it to the
+  # workspace's physical directory), never a member and never an OS path.
+  # Activation lives in `VirtualNode`; this palette block only manages a
+  # workspace's name/members/description.
   # ---------------------------------------------------------------------------
 
   # Authoritative VCT reload (projects + workspaces) OFF the LiveView process.
@@ -3114,10 +3118,11 @@ defmodule EvoDashWeb.ProjectsLive do
 
   defp present_param?(value), do: is_binary(value) and String.trim(value) != ""
 
-  # The `?project=` value when it names a VCT WORKSPACE (a grouping point with no
-  # OS path). Such a token is remembered for the overview only — it never
-  # reaches path activation (the local branch rejects it as a non-absolute path,
-  # the remote branch fails its `dir?` check), and it never becomes a task path.
+  # The `?project=` value when it names a VCT WORKSPACE point (no OS path). Such
+  # a token is remembered as the overview's selection and activated as a
+  # read-only virtual node, never through OS path activation (the local branch
+  # rejects it as a non-absolute path, the remote branch fails its `dir?`
+  # check); its execution path IS the point, not a member.
   defp overview_workspace_point("vct:///workspaces/" <> _ = point), do: point
   defp overview_workspace_point(_project), do: nil
 
@@ -3151,7 +3156,8 @@ defmodule EvoDashWeb.ProjectsLive do
   defp git_task_draft?(_), do: false
 
   # The overview's "New task" target: the composer for the overview's EXECUTION
-  # path (the project path, or a workspace's chosen/first-resolvable member).
+  # path — the project path, or the workspace's OWN POINT (the core rewrites the
+  # point to the workspace's physical directory; no member is substituted).
   # Built through `WorkbenchComponent.navigation_path/3` so a remote context
   # carries `&node=` (never `Helpers.with_node_param/2`, which appends `?` and
   # would corrupt the existing query). `wb_task=1` is load-bearing: it is what
