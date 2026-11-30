@@ -181,6 +181,151 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     assert_agent_cards(view, [local_agent])
   end
 
+  test "older-task pages and objective search keep the URL-selected task until the select changes",
+       %{
+         conn: conn,
+         tmp_dir: project
+       } do
+    active = seed_task!(project)
+    agent = seed_agent!(active, project)
+    match = seed_task!(project, :pending)
+    older = "older-task"
+    recent = [choice(active) | Enum.map(2..25, &choice("recent-task-#{&1}"))]
+    owner = self()
+    beam = node()
+
+    Seam.put(:agents_task_choices_runner, fn ^beam, opts ->
+      send(owner, {:choices_requested, opts})
+
+      case opts do
+        [limit: 25, offset: 0] -> %{rows: recent, total: 26}
+        [limit: 25, offset: 25] -> %{rows: [choice(older)], total: 26}
+        [limit: 25, offset: 0, search: "Inspect"] -> %{rows: [choice(match)], total: 1}
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, task_agents_path(active))
+    assert_receive {:choices_requested, [limit: 25, offset: 0]}, @async_wait_budget_ms
+    settle_agents(view)
+    settle_choices(view)
+    load_generation = assigns(view).load_generation
+
+    refute has_element?(view, "#agents-task-search-form")
+    view |> element("#agents-task-search-toggle") |> render_click()
+
+    assert has_element?(
+             view,
+             ~s(#agents-task-search-form #agents-task-search[aria-controls="agents-task-select"])
+           )
+
+    assert has_element?(view, "#agents-task-previous[disabled]")
+    assert has_element?(view, "#agents-task-next:not([disabled])")
+
+    view |> element("#agents-task-next") |> render_click()
+    assert_receive {:choices_requested, [limit: 25, offset: 25]}, @async_wait_budget_ms
+    settle_choices(view, "Loading tasks…")
+    assert has_element?(view, "#agents-task-search-controls [aria-live]", "Page 2")
+
+    assert has_element?(
+             view,
+             ~s(#agents-task-select optgroup[label="Older tasks"] option[value="#{older}"])
+           )
+
+    assert has_element?(view, "#agents-task-next[disabled]")
+    assert has_element?(view, ~s(#agents-task-select > option[value="#{active}"][selected]))
+
+    view |> element("#agents-task-previous") |> render_click()
+    assert has_element?(view, "#agents-task-search-controls [aria-live]", "Page 1")
+    assert has_element?(view, "#agents-task-previous[disabled]")
+
+    assert has_element?(
+             view,
+             ~s(#agents-task-select optgroup[label="Recent Tasks"] option[value="#{active}"][selected])
+           )
+
+    # Changing the objective query from page 2 starts a new search at offset 0.
+    view |> element("#agents-task-next") |> render_click()
+    assert_receive {:choices_requested, [limit: 25, offset: 25]}, @async_wait_budget_ms
+    settle_choices(view, "Loading tasks…")
+    search_tasks(view, " Inspect ")
+
+    assert_receive {:choices_requested, [limit: 25, offset: 0, search: "Inspect"]},
+                   @async_wait_budget_ms
+
+    settle_choices(view, "Loading tasks…")
+
+    assert has_element?(view, ~s(#agents-task-search[value="Inspect"]))
+    assert has_element?(view, "#agents-task-search-controls [aria-live]", "Page 1")
+    assert has_element?(view, "#agents-task-previous[disabled]")
+    assert has_element?(view, "#agents-task-next[disabled]")
+
+    assert has_element?(
+             view,
+             ~s(#agents-task-select optgroup[label="Matching tasks"] option[value="#{match}"]),
+             task_label(match)
+           )
+
+    refute has_element?(view, ~s(#agents-task-select option[value="#{older}"]))
+    assert has_element?(view, ~s(#agents-task-select > option[value="#{active}"][selected]))
+    assert_task_filter(view, active, task_label(active))
+    assert_task_shell(view, active)
+    assert_agent_cards(view, [agent])
+    assert assigns(view).load_generation == load_generation
+
+    change_task(view, match)
+    assert_agents_patch(view, %{"task" => match})
+    settle_agents(view)
+    assert_task_shell(view, match)
+    assert_task_filter(view, match, task_label(match))
+  end
+
+  test "a superseded objective search cannot populate the current chooser", %{conn: conn} do
+    owner = self()
+    beam = node()
+
+    Seam.put(:agents_task_choices_runner, fn ^beam, opts ->
+      case opts do
+        [limit: 25, offset: 0] ->
+          %{rows: [], total: 0}
+
+        [limit: 25, offset: 0, search: "obsolete"] ->
+          held_choices(owner, {:obsolete_search}, %{rows: [choice("obsolete-task")], total: 1})
+
+        [limit: 25, offset: 0, search: "current"] ->
+          held_choices(owner, {:current_search}, %{rows: [choice("current-task")], total: 1})
+      end
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/agents")
+    settle_agents(view)
+    settle_choices(view)
+    view |> element("#agents-task-search-toggle") |> render_click()
+    search_tasks(view, "obsolete")
+    assert_receive {:obsolete_search, obsolete}, @async_wait_budget_ms
+
+    try do
+      search_tasks(view, "current")
+      assert has_element?(view, ~s(#agents-task-search[value="current"]))
+      assert %{page: {"current", 0}, request: {"obsolete", 0}} = assigns(view).task_filter
+    after
+      send(obsolete, :release_choices)
+    end
+
+    # The current worker starts only after the superseded result was processed.
+    assert_receive {:current_search, current}, @async_wait_budget_ms
+
+    try do
+      refute has_element?(view, ~s(#agents-task-select option[value="obsolete-task"]))
+      assert has_element?(view, "#agents-task-filter-status", "Loading tasks…")
+    after
+      send(current, :release_choices)
+    end
+
+    settle_choices(view, "Loading tasks…")
+    assert has_element?(view, ~s(#agents-task-select option[value="current-task"]))
+    refute has_element?(view, ~s(#agents-task-select option[value="obsolete-task"]))
+  end
+
   test "a failed choices load leaves scoped agents usable and retry rejects stale receipts", %{
     conn: conn,
     tmp_dir: project
@@ -196,15 +341,7 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
           exit(:fixture_choices_unavailable)
 
         _ ->
-          owner_ref = Process.monitor(owner)
-          send(owner, {:choices_retry, self(), beam, opts})
-
-          receive do
-            :release_choices -> %{rows: [choice(task)]}
-            {:DOWN, ^owner_ref, :process, ^owner, _reason} -> {:error, :test_ended}
-          after
-            @async_wait_budget_ms -> {:error, :retry_not_released}
-          end
+          held_choices(owner, {:choices_retry, beam, opts}, %{rows: [choice(task)]})
       end
     end)
 
@@ -231,7 +368,7 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
                assigns(view).task_filter
 
       assert seq > before_retry.task_filter.seq
-      stale = {:ok, {:ok, [%{id: "stale-task", label: "Stale objective"}]}}
+      stale = {:ok, {:ok, {[%{id: "stale-task", label: "Stale objective"}], 1}}}
 
       send(view.pid, {{:agents_task_choices_loaded, scope, before_retry.task_filter.seq}, stale})
       send(view.pid, {{:agents_task_choices_loaded, {"other-target", beam}, seq}, stale})
@@ -246,6 +383,22 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     assert has_element?(view, ~s(#agents-task-select optgroup option[value="#{task}"][selected]))
     refute has_element?(view, "#agents-task-filter-retry")
     assert_agent_cards(view, [agent])
+  end
+
+  defp search_tasks(view, query) do
+    view |> form("#agents-task-search-form", %{"query" => query}) |> render_change()
+  end
+
+  defp held_choices(owner, tag, page) do
+    owner_ref = Process.monitor(owner)
+    send(owner, Tuple.insert_at(tag, 1, self()))
+
+    receive do
+      :release_choices -> page
+      {:DOWN, ^owner_ref, :process, ^owner, _reason} -> {:error, :test_ended}
+    after
+      @async_wait_budget_ms -> {:error, :choices_not_released}
+    end
   end
 
   defp change_task(view, task) do
@@ -294,11 +447,11 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
 
   defp assigns(view), do: :sys.get_state(view.pid, @async_wait_budget_ms).socket.assigns
 
-  defp settle_choices(view) do
+  defp settle_choices(view, loading \\ "Loading recent tasks…") do
     TestHelpers.flush_loading(
       view,
-      "Loading recent tasks…",
-      "Recent task choices did not finish loading",
+      loading,
+      "Task choices did not finish loading",
       @async_wait_budget_ms
     )
   end
