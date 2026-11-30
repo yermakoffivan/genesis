@@ -39,9 +39,11 @@ defmodule EvoGit.Store.BootNormalizationTest do
       `tasks.started_at`, `tasks.finished_at`, `projects.last_opened_at`
       (NOT `tasks.updated_at` — that column is only backfilled, never
       re-formatted); unparseable/NULL values are skipped. `projects` is the
-      LEGACY mount table a pre-VCT database still carries: this migration
-      normalizes it and `20260815000007_vct_mounts` then fans its rows into
-      `vct_mounts`, so the fixtures assert the normalized value there.
+      LEGACY source table a pre-VCT database still carries: this migration
+      normalizes it and `20260815000007_vct_mounts` then fans its rows into the
+      VCT link table (created as `vct_mounts` there and renamed to `vct_links`
+      by `20260815000012_vct_links`), so the fixtures assert the normalized
+      value there.
     * results — JSON literal `null` text → SQL NULL; every other untagged
       value (raw non-JSON strings AND untagged JSON objects/arrays/scalars)
       wrapped verbatim as `{"__result_tag__":"string","value":<original>}`;
@@ -222,7 +224,7 @@ defmodule EvoGit.Store.BootNormalizationTest do
   defp snapshot(pid) do
     {
       query_rows(pid, "SELECT * FROM tasks ORDER BY id"),
-      query_rows(pid, "SELECT * FROM vct_mounts ORDER BY path"),
+      query_rows(pid, "SELECT * FROM vct_links ORDER BY path"),
       query_rows(pid, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     }
   end
@@ -275,9 +277,11 @@ defmodule EvoGit.Store.BootNormalizationTest do
 
       # projects.last_opened_at is normalized by the same rule, and the value
       # survives the retirement of the legacy table: `20260815000007_vct_mounts`
-      # fans the row out into `vct_mounts` with its timestamp VERBATIM, so the
-      # already-normalized spelling is what a mount reader sees afterwards.
-      assert query_rows(pid, "SELECT last_opened_at FROM vct_mounts WHERE path = '/p-six'") ==
+      # fans the row out into the VCT link table with its timestamp VERBATIM
+      # (the table itself is later renamed to `vct_links` by
+      # `20260815000012_vct_links`), so the already-normalized spelling is what
+      # a link reader sees afterwards.
+      assert query_rows(pid, "SELECT last_opened_at FROM vct_links WHERE path = '/p-six'") ==
                [["2024-01-01T12:00:00.123Z"]]
     end
 
@@ -502,7 +506,9 @@ defmodule EvoGit.Store.BootNormalizationTest do
 
       # DROP TABLE IF EXISTS — gone, and the surviving inventory is exactly
       # the four expected tables (the legacy `projects` table is retired by
-      # `20260815000007_vct_mounts`). SQLite's own planner-statistics tables
+      # `20260815000007_vct_mounts`, which creates the VCT link table as
+      # `vct_mounts` — `20260815000012_vct_links` renames it, so no other name
+      # survives). SQLite's own planner-statistics tables
       # (`sqlite_stat1`/`sqlite_stat4`) are excluded: the boot path now runs a
       # best-effort `PRAGMA optimize`, which ANALYZEs whatever SQLite deems
       # worth it (see `EvoGit.Store.Boot.start_dynamic/2`).
@@ -514,7 +520,7 @@ defmodule EvoGit.Store.BootNormalizationTest do
                ["schema_migrations"],
                ["task_agent_archives"],
                ["tasks"],
-               ["vct_mounts"]
+               ["vct_links"]
              ]
     end
   end
@@ -566,7 +572,7 @@ defmodule EvoGit.Store.BootNormalizationTest do
       Process.unlink(pid2)
       on_exit(fn -> if Process.alive?(pid2), do: :ok = Boot.stop(pid2) end)
 
-      # Full-database byte identity: task rows, mount rows, table inventory.
+      # Full-database byte identity: task rows, link rows, table inventory.
       assert snapshot(pid2) == before
     end
   end

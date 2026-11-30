@@ -13,8 +13,10 @@ defmodule EvoGit.Store.BootMigrationTest do
   ## Pinned behaviors (per scenario)
 
     * fresh (nonexistent) path → the exact 21-column `tasks` table (the final
-      shape, NO `archive_metadata`), the `task_agent_archives` and `vct_mounts`
-      tables, and all nine migration versions stamped in `schema_migrations`
+      shape, NO `archive_metadata`), the `task_agent_archives` and `vct_links`
+      tables (`vct_mounts` exists nowhere: `20260815000012_vct_links` renames
+      the name migrations 7 and 11 froze), and all eleven migration versions
+      stamped in `schema_migrations`
     * a current 20-column legacy table (still carrying `archive_metadata`)
       without `schema_migrations` → adopted; the seeded row's surviving values
       are preserved BYTE-IDENTICAL (pre-boot raw SELECT == post-boot
@@ -78,16 +80,20 @@ defmodule EvoGit.Store.BootMigrationTest do
   # The workspace-mount rebuild of `vct_mounts` (version 10 is RETIRED and must
   # never be reused).
   @workspace_mounts_version 20_260_815_000_011
+  # The in-place rename of the FROZEN `vct_mounts` history to `vct_links` — the
+  # ONE place the chain reaches the current table name.
+  @vct_links_version 20_260_815_000_012
   # Ascending, exactly as `schema_migrations` reports it: the one schema-creating
   # baseline, the data normalization, the two shipped index migrations (the two
   # composite indexes and the two covering indexes), the merged
   # `task_agent_archives` table + legacy fan-out that drops
   # `tasks.archive_metadata`, the final prune of the four redundant indexes, the
-  # VCT mount table (`vct_mounts`) that retires the legacy `projects` table, the
-  # probe-guarded `tasks.session_mode` adoption, the probe-guarded
-  # `tasks.pause_kind` adoption (each a NO-OP on a fresh database, which the
-  # baseline already creates with both columns) and the `vct_mounts` rebuild
-  # that adds the two workspace columns and makes `path` nullable.
+  # VCT link table (`vct_mounts` as migration 7 creates it) that retires the
+  # legacy `projects` table, the probe-guarded `tasks.session_mode` adoption,
+  # the probe-guarded `tasks.pause_kind` adoption (each a NO-OP on a fresh
+  # database, which the baseline already creates with both columns), the
+  # `vct_mounts` rebuild that adds the two workspace columns and makes `path`
+  # nullable and finally the rename of that table to `vct_links`.
   @migration_versions [
     @baseline_version,
     @normalization_version,
@@ -98,7 +104,8 @@ defmodule EvoGit.Store.BootMigrationTest do
     @vct_mounts_version,
     @session_mode_version,
     @pause_kind_version,
-    @workspace_mounts_version
+    @workspace_mounts_version,
+    @vct_links_version
   ]
 
   # The LEGACY 20 column names in physical order — the shape a pre-release
@@ -602,7 +609,7 @@ defmodule EvoGit.Store.BootMigrationTest do
 
       pid = start_booted_repo!(path)
 
-      # The boot stamped all nine migrations (the Ecto migrator saw version 0).
+      # The boot stamped all eleven migrations (the Ecto migrator saw version 0).
       assert migration_versions(pid) == @migration_versions
 
       # The schema was adopted untouched, with `session_mode` and `pause_kind`
@@ -668,9 +675,9 @@ defmodule EvoGit.Store.BootMigrationTest do
 
       pid = start_booted_repo!(path)
 
-      # The boot stamped all ten migrations (the Ecto migrator saw version 0)...
+      # The boot stamped all eleven migrations (the Ecto migrator saw version 0)...
       assert migration_versions(pid) == @migration_versions
-      assert schema_migrations_count(pid) == [[10]]
+      assert schema_migrations_count(pid) == [[11]]
 
       # ...the appended `error` landed AFTER the pre-existing `updated_at`
       # (SQLite ALTERs can only append) as a NULLABLE add with its declared
@@ -726,7 +733,7 @@ defmodule EvoGit.Store.BootMigrationTest do
       assert task_table_info(pid) == @adopted_19_col_table_info_rows
       refute "archive_metadata" in column_names(pid, "tasks")
       assert migration_versions(pid) == @migration_versions
-      assert schema_migrations_count(pid) == [[10]]
+      assert schema_migrations_count(pid) == [[11]]
 
       row = get_task_row(pid, "r6b1-oldpipe")
       assert {row.id, row.status} == {"r6b1-oldpipe", "completed"}
@@ -855,10 +862,10 @@ defmodule EvoGit.Store.BootMigrationTest do
     end
   end
 
-  # ── Scenario 6: the retired projects table + the VCT mount table ──────────
+  # ── Scenario 6: the retired projects table + the VCT link table ───────────
 
-  describe "projects retirement and vct_mounts creation" do
-    test "an adopted legacy DB drops its projects table and gains the 7-column vct_mounts",
+  describe "projects retirement and vct_links creation" do
+    test "an adopted legacy DB drops its projects table and gains the 7-column vct_links",
          %{root: root} do
       path = db_path(%{root: root}, "projects_retired")
       build_legacy_db!(path, @ddl_15_col, ~w(id status), ["r6b1-noproj", "completed"])
@@ -871,7 +878,12 @@ defmodule EvoGit.Store.BootMigrationTest do
 
       refute table_exists?(pid, "projects")
 
-      assert query_rows(pid, "PRAGMA table_info(vct_mounts)") == [
+      # The legacy name is FROZEN history (migrations 7 and 11 create/rebuild
+      # `vct_mounts`); `20260815000012_vct_links` renames it, so the current
+      # name is the only one left.
+      refute table_exists?(pid, "vct_mounts")
+
+      assert query_rows(pid, "PRAGMA table_info(vct_links)") == [
                [0, "point", "TEXT", 1, nil, 1],
                [1, "path", "TEXT", 0, nil, 0],
                [2, "name", "TEXT", 1, nil, 0],
@@ -881,7 +893,7 @@ defmodule EvoGit.Store.BootMigrationTest do
                [6, "description", "TEXT", 0, nil, 0]
              ]
 
-      # tasks adoption still happened alongside the mount-table creation.
+      # tasks adoption still happened alongside the link-table creation.
       assert length(column_names(pid, "tasks")) == 21
       assert migration_versions(pid) == @migration_versions
     end
@@ -892,8 +904,9 @@ defmodule EvoGit.Store.BootMigrationTest do
       pid = start_booted_repo!(path)
 
       refute table_exists?(pid, "projects")
+      refute table_exists?(pid, "vct_mounts")
 
-      assert column_names(pid, "vct_mounts") == [
+      assert column_names(pid, "vct_links") == [
                "point",
                "path",
                "name",
