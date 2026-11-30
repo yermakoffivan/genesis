@@ -19,7 +19,7 @@ defmodule EvoGit.Runtime.Workspace do
   loaded against the workspace's physical directory, so the workspace's own
   `CONTEXT.md` renders first.
 
-  Custom agent selection rides `EvoGit.Runtime.Helpers.build_root_agent_spec/7`
+  Custom agent selection rides `EvoGit.Runtime.Helpers.build_root_agent_spec/6`
   unchanged, and the spec opts carry the workspace facts the scheduler and the
   prompt assembly read: `:workspace` (the canonical STRING-keyed map), the
   canonical `:workspace_point` and the `:vct_point`.
@@ -125,7 +125,6 @@ defmodule EvoGit.Runtime.Workspace do
         "vct_point",
         :workspace_bases,
         "workspace_bases",
-        :foreign_repos,
         :linked_roots,
         :linked_missing
       ])
@@ -137,7 +136,6 @@ defmodule EvoGit.Runtime.Workspace do
       EvoGit.Agents.Manager,
       objective,
       spec_opts,
-      [],
       nil
     )
   end

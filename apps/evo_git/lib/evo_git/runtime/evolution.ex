@@ -89,13 +89,12 @@ defmodule EvoGit.Runtime.Evolution do
   # module and the emitted log line. Simple mode uses the built-in Manager;
   # custom mode runs the agents.toml agent via EvoGit.Agents.Custom (opts[:agent]
   # is guaranteed non-nil/non-empty here — checked in run/2; unknown ids raise
-  # in Helpers.resolve_root_agent/2, reached from build_root_agent_spec/7).
+  # in Helpers.resolve_root_agent/2, reached from build_root_agent_spec/6).
   defp run_mode(objective, repo_path, current_sha, node_path, opts, default_module, log_text) do
     Logger.info(log_text)
 
     phylo_node = PhyloGraphNode.new(repo_path, current_sha)
     context_node = ContextNode.load(node_path, repo_path)
-    foreign_repos = Helpers.load_foreign_repos(repo_path, opts)
     repo_notes = Helpers.load_repo_notes(repo_path, current_sha)
 
     spec =
@@ -105,23 +104,24 @@ defmodule EvoGit.Runtime.Evolution do
         default_module,
         objective,
         opts,
-        foreign_repos,
         repo_notes
       )
 
     AgentScheduler.run_agent(spec)
-    |> deliver_agent_result(repo_path, opts, foreign_repos)
+    |> deliver_agent_result(repo_path, opts, [])
   end
 
   @doc false
   # The ONE terminal-result branch of `run_mode/7`, exposed (`@doc false`) so a
-  # test can pin the pause pass-through without a live scheduler.
+  # test can pin the pause pass-through without a live scheduler. The trailing
+  # list argument is a retired per-repo carrier kept for the test seam; it is
+  # ignored.
   #
   # A TASK PAUSE is NOT completion: `{:paused, info}` is returned UNCHANGED, at
   # `:info` (never `:error`), with NO `Helpers.notify_finalizing/1` and NO
-  # `Helpers.merge_and_report/3,4` — the caller owns what a paused task means.
+  # `Helpers.merge_and_report/3` — the caller owns what a paused task means.
   @spec deliver_agent_result(term(), String.t(), keyword(), list()) :: term()
-  def deliver_agent_result({:paused, info} = paused, _repo_path, opts, _foreign_repos) do
+  def deliver_agent_result({:paused, info} = paused, _repo_path, opts, _ignored) do
     Logger.info(
       "Evolution: task paused at a turn boundary " <>
         "(task #{inspect(Keyword.get(opts, :task_id))}, " <>
@@ -132,12 +132,12 @@ defmodule EvoGit.Runtime.Evolution do
     paused
   end
 
-  def deliver_agent_result({:ok, %Result{} = agent_output}, repo_path, opts, foreign_repos) do
+  def deliver_agent_result({:ok, %Result{} = agent_output}, repo_path, opts, _ignored) do
     Helpers.notify_finalizing(Keyword.get(opts, :task_id))
-    Helpers.merge_and_report(repo_path, agent_output, "evolve", foreign_repos)
+    Helpers.merge_and_report(repo_path, agent_output, "evolve")
   end
 
-  def deliver_agent_result(error, _repo_path, _opts, _foreign_repos) do
+  def deliver_agent_result(error, _repo_path, _opts, _ignored) do
     Logger.error("Evolution failed: #{inspect(error)}")
     error
   end
