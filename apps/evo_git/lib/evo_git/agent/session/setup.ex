@@ -556,13 +556,6 @@ defmodule EvoGit.Agent.Session.Setup do
     Process.put(:genesis_repo_root, ctx.genesis_repo_root)
     Process.put(:evogit_repo_id, ctx.repo_id)
 
-    # Expose the agent's foreign repos to the tool layer: the dispatch-level
-    # write gate (`EvoGit.Agent.Tools.maybe_block_read_only_foreign_repo/5`)
-    # and the path-level scope check
-    # (`EvoGit.Agent.Tools.Shared.validate_file_scope/3`) read this key to
-    # determine whether the agent operates inside a read-only foreign repo.
-    Process.put(:foreign_repos, ctx.foreign_repos)
-
     # Custom agents (EvoGit.Agents.Custom) resolve their definition at runtime
     # from this process-dict key, set before the agent loop starts (their
     # callbacks are zero-arity, so the spec cannot be passed directly).
@@ -685,7 +678,6 @@ defmodule EvoGit.Agent.Session.Setup do
       {:error, :path_not_exist}
     else
       parent_id = fetch_field!(ctx, :parent_id)
-      foreign_repos = fetch_field!(ctx, :foreign_repos)
       repo_notes = fetch_field!(ctx, :repo_notes)
       quality_level = get_field(ctx, :quality_level)
       repo_root = fetch_field!(ctx, :repo_root)
@@ -730,7 +722,6 @@ defmodule EvoGit.Agent.Session.Setup do
           repo_path: repo_path,
           parent_id: parent_id,
           repo_less: repo_less,
-          foreign_repos: foreign_repos,
           repo_notes: repo_notes,
           quality_level: quality_level,
           agent_module: agent_module,
@@ -835,7 +826,6 @@ defmodule EvoGit.Agent.Session.Setup do
         context: context,
         max_turns: max_turns,
         skill_schemas: skill_schemas,
-        foreign_repos: foreign_repos,
         repo_notes: repo_notes,
         parent_id: parent_id,
         repo_less: repo_less,
@@ -1111,7 +1101,6 @@ defmodule EvoGit.Agent.Session.Setup do
       workspace_view: workspace != nil && workspace_view,
       member_worktrees: member_worktrees,
       workspace_primary_worktree: workspace_primary_worktree,
-      foreign_repos: spec.foreign_repos || [],
       custom_agent_id: Keyword.get(spec.opts, :custom_agent_id),
       attachments: Keyword.get(spec.opts, :attachments),
       quality_level: Keyword.get(spec.opts, :quality_level),
@@ -1159,7 +1148,6 @@ defmodule EvoGit.Agent.Session.Setup do
       workspace_view: workspace && workspace_view,
       member_worktrees: member_worktrees,
       workspace_primary_worktree: workspace_primary_worktree,
-      foreign_repos: state.foreign_repos || [],
       custom_agent_id: state.custom_agent_id,
       attachments: state.attachments,
       quality_level: state.quality_level,

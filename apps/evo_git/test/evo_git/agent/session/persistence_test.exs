@@ -180,7 +180,6 @@ defmodule EvoGit.Agent.Session.PersistenceTest do
       archive: false,
       persistent_state: true,
       restore_agent_state: false,
-      foreign_repos: [],
       repo_notes: nil,
       max_turns: 32,
       max_depth: 2,

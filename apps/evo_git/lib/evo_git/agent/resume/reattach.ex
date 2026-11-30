@@ -473,12 +473,7 @@ defmodule EvoGit.Agent.Resume.Reattach do
         nil
 
       true ->
-        case SubagentProcessing.resolve_subagent_path(
-               raw,
-               repo_path,
-               state.foreign_repos || [],
-               repo_id
-             ) do
+        case SubagentProcessing.resolve_subagent_path(raw, repo_path, [], repo_id) do
           {:ok, ^repo_id, _root, relative} when is_binary(relative) ->
             relative
 

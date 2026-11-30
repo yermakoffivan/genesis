@@ -62,8 +62,7 @@ defmodule EvoGit.Agent.Session.SummaryTest do
       repo_id: "primary",
       repo_root: "/repo/root",
       task_local_id: 5,
-      archive: true,
-      foreign_repos: []
+      archive: true
     ]
 
     struct!(AgentState, Keyword.merge(defaults, overrides))
