@@ -191,6 +191,12 @@ defmodule EvoDashWeb.AgentsLive do
 
   def handle_event("retry_agents_task_choices", _params, socket), do: TaskFilter.retry(socket)
 
+  def handle_event("toggle_agents_task_search", _params, socket),
+    do: TaskFilter.toggle_search(socket)
+
+  def handle_event("search_agents_tasks", params, socket), do: TaskFilter.search(socket, params)
+  def handle_event("page_agents_tasks", params, socket), do: TaskFilter.page(socket, params)
+
   def handle_event("switch_left_view", params, socket),
     do: {:noreply, CommitGraphState.switch_left_view(socket, params["view"])}
 
