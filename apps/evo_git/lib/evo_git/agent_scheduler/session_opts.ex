@@ -121,7 +121,10 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
          :ok <- validate_root_only(opts),
          {:ok, mode} <- fetch_session_mode(opts),
          {:ok, location} <- resolve_location(opts) do
-      {:ok, build_spec(agent_module, objective, node_path, mode, opts, location)}
+      # `build_spec/6` PROPAGATES: every arm answers `{:ok, %AgentSpec{}}` or
+      # `{:error, reason}`, so a failing repo/virtual-node/repo-less build is an
+      # error here instead of being nested inside a success tuple.
+      build_spec(agent_module, objective, node_path, mode, opts, location)
     end
   end
 
@@ -246,6 +249,8 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     end
   end
 
+  # Every arm answers `{:ok, %AgentSpec{}}` or `{:error, reason}` (never a bare
+  # spec), so an unwrapped error can never surface as a success.
   defp build_spec(agent_module, objective, node_path, mode, opts, location) do
     case location do
       # An explicit flag: `:path` is already the physical directory.
@@ -319,7 +324,7 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       |> put_vct_point(fetch_option(opts, :vct_point))
       |> force_non_persistent()
 
-    AgentSpec.new(context_node, nil, agent_module, objective, spec_opts)
+    {:ok, AgentSpec.new(context_node, nil, agent_module, objective, spec_opts)}
   end
 
   defp force_non_persistent(spec_opts) do
@@ -361,7 +366,7 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       |> Keyword.delete(:repo_less)
       |> Keyword.put(:repo_less, true)
 
-    AgentSpec.new(context_node, nil, agent_module, objective, spec_opts)
+    {:ok, AgentSpec.new(context_node, nil, agent_module, objective, spec_opts)}
   end
 
   defp repo_path(opts) do
@@ -374,13 +379,14 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   defp build_repo_spec(agent_module, objective, node_path, mode, opts, path) do
     case PhyloGraphNode.current_head(path) do
       {:ok, head_sha} ->
-        AgentSpec.new(
-          ContextNode.load(node_path, path),
-          PhyloGraphNode.new(path, head_sha),
-          agent_module,
-          objective,
-          spec_opts(opts, mode)
-        )
+        {:ok,
+         AgentSpec.new(
+           ContextNode.load(node_path, path),
+           PhyloGraphNode.new(path, head_sha),
+           agent_module,
+           objective,
+           spec_opts(opts, mode)
+         )}
 
       {:error, reason} ->
         {:error, {:invalid_session_opts, {:not_a_git_repo, path, reason}}}
