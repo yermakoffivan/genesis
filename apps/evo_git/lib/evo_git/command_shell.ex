@@ -188,7 +188,7 @@ defmodule EvoGit.CommandShell do
     "ListProjects.list_projects" => %{
       module: ListProjects,
       level: 1,
-      summary: "Lists the node's Virtual Context Tree project mounts, newest first.",
+      summary: "Lists the node's Virtual Context Tree project links, newest first.",
       args: []
     },
     "ListWorkspaces.list_workspaces" => %{

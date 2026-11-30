@@ -7,8 +7,8 @@ defmodule EvoGit.VCT.Path do
 
       vct:///                     # the VCT root
       vct:///projects             # the projects folder
-      vct:///projects/foo         # a project mount point
-      vct:///projects/foo/bar     # a nested node under a mount
+      vct:///projects/foo         # a project link point
+      vct:///projects/foo/bar     # a nested node under a link
 
   Only LOCAL addressing is supported: the authority must be empty, so
   `vct://host/projects/foo` is rejected with `{:error, :non_local_authority}`
@@ -27,7 +27,7 @@ defmodule EvoGit.VCT.Path do
   @typedoc """
   A canonical VCT point — the formatted `vct:///…` URL.
 
-  This is the ONE spelling used for a mount's `point`, a workspace point and a
+  This is the ONE spelling used for a link's `point`, a workspace point and a
   member ref's `point`.
   """
   @type point :: String.t()
@@ -68,7 +68,7 @@ defmodule EvoGit.VCT.Path do
   @doc """
   Returns the workspaces folder (`vct:///workspaces`).
 
-  A WORKSPACE mount point sits below it (`vct:///workspaces/<slug>`); it is a
+  A WORKSPACE link point sits below it (`vct:///workspaces/<slug>`); it is a
   grouping point like the projects folder itself, never an OS path.
 
   ## Examples

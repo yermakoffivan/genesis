@@ -2,7 +2,7 @@ defmodule EvoGit.Agent.Tools.ListWorkspaces do
   @moduledoc """
   Command handler for the `ListWorkspaces.list_workspaces` command, invoked by
   `EvoGit.CommandShell` via the `run_command` tool. Lists the Virtual Context
-  Tree WORKSPACE mounts of this node, newest first.
+  Tree WORKSPACE links of this node, newest first.
   """
 
   alias EvoGit.Agent.Tools.Shared
@@ -10,8 +10,8 @@ defmodule EvoGit.Agent.Tools.ListWorkspaces do
   @doc """
   Executes the list_workspaces handler.
 
-  Reads the workspace mounts from `EvoGit.VCT` (a live read of its in-memory
-  mount cache) and formats each workspace on one line with its canonical
+  Reads the workspace links from `EvoGit.VCT` (a live read of its in-memory
+  link cache) and formats each workspace on one line with its canonical
   `vct:///workspaces/<slug>` point, display name, ordered member refs and
   description. `EvoGit.VCT.workspaces/1` is a TOTAL read — it answers `[]` when
   the VCT server is absent or dead — so there is no boundary guard here and an
@@ -48,7 +48,7 @@ defmodule EvoGit.Agent.Tools.ListWorkspaces do
   # A workspace with no members renders "-".
   defp format_members(members) when is_list(members) and members != [] do
     members
-    |> Enum.map(&EvoGit.VCT.Mount.member/1)
+    |> Enum.map(&EvoGit.VCT.Link.member/1)
     |> Enum.map(fn
       {:ok, ref} -> Shared.format_member_ref(ref)
       {:error, _reason} -> "<invalid>"

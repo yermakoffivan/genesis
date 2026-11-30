@@ -3,7 +3,7 @@ defmodule EvoGit.Agent.Tools.ShowWorkspace do
   Command handler for the `ShowWorkspace.workspace_members` command, invoked by
   `EvoGit.CommandShell` via the `run_command` tool. Shows ONE Virtual Context
   Tree workspace and its members: the workspace header, every member that
-  resolves against the current mount table, and one diagnostic line per member
+  resolves against the current link table, and one diagnostic line per member
   ref the VCT cannot use (missing, or nesting another workspace).
 
   ## Return contract
@@ -22,7 +22,7 @@ defmodule EvoGit.Agent.Tools.ShowWorkspace do
   Accepts a workspace POINT (`vct:///workspaces/<slug>`) or a bare workspace
   name. Returns the formatted report binary, or `{:error, message}` for a
   handler-level failure the shell propagates: a blank/missing `workspace`
-  argument, an unknown key (`:not_found`), a key naming a non-workspace mount
+  argument, an unknown key (`:not_found`), a key naming a non-workspace link
   (`:not_a_workspace`) or an unusable key (`:invalid_point`). Never raises:
   `EvoGit.VCT.workspace_members/1` answers its documented `{:error, reason}`
   instead of exiting when the VCT is unavailable.
@@ -51,7 +51,7 @@ defmodule EvoGit.Agent.Tools.ShowWorkspace do
   end
 
   defp not_a_workspace_message(key) do
-    "Not a workspace: #{key} is a project or reserved mount, not a workspace. " <>
+    "Not a workspace: #{key} is a project or reserved link, not a workspace. " <>
       "Run 'ListWorkspaces.list_workspaces' to list the workspace points."
   end
 
