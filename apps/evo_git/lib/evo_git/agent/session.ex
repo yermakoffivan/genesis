@@ -1646,35 +1646,101 @@ defmodule EvoGit.Agent.Session do
     to_awaiting_input(%{data | stop_requested: false}, state, text)
   end
 
+  # Workspace identity, used ONLY to compare two selections (never to admit one).
+  #
+  # Identities are TAGGED, so a VCT point and an OS path can never compare equal — switching
+  # between a point and a directory of the same project IS a different workspace.
+  #
+  # The point ↔ OS-path switch rule: because a switch is a CHANGE, the RUNNING arm of
+  # `{:workspace_input, …}` answers `{:error, :workspace_changed}` without queueing the message,
+  # exactly like any other different workspace; only at `:awaiting_input` does `update_workspace/2`
+  # accept and replace the selection. Nodes are compared through `EvoGit.VCT.Path.canonical/1`, so
+  # two spellings of one point (`vct:////workspaces//foo/` vs `vct:///workspaces/foo`) are ONE
+  # workspace and a re-selection is idempotent (no `:workspace_changed`).
   defp workspace_identity(nil), do: {:ok, nil}
 
   defp workspace_identity(%{path: path} = workspace) when is_binary(path) do
-    scope = Map.get(workspace, :node)
+    cond do
+      not workspace_scope_ok?(workspace) ->
+        :error
 
-    if Path.type(path) == :absolute and scope in [nil, node(), Atom.to_string(node())] do
-      {:ok, {Path.expand(path), node()}}
-    else
-      :error
+      String.starts_with?(path, "vct:") ->
+        case EvoGit.VCT.Path.canonical(path) do
+          {:ok, canonical} -> {:ok, {:vct_point, canonical}}
+          {:error, :invalid_point} -> :error
+        end
+
+      Path.type(path) == :absolute ->
+        {:ok, {:os_path, Path.expand(path)}}
+
+      true ->
+        :error
     end
   end
 
   defp workspace_identity(_), do: :error
 
-  defp update_workspace(data, workspace) do
-    valid =
-      is_nil(workspace) or
-        (is_map(workspace) and is_binary(Map.get(workspace, :path)) and
-           Path.type(workspace.path) == :absolute and File.dir?(workspace.path) and
-           Map.get(workspace, :node) in [nil, node(), Atom.to_string(node())])
+  # The ONE node-ownership rule for a selected workspace: unowned, this node, or its string form.
+  defp workspace_scope_ok?(workspace) do
+    Map.get(workspace, :node) in [nil, node(), Atom.to_string(node())]
+  end
 
-    with true <- valid,
+  # Admits a selection and answers what to STORE for it:
+  #
+  #   * `nil` — no project selected;
+  #   * an EXISTING ABSOLUTE DIRECTORY on a permitted node, stored unchanged;
+  #   * a RESOLVABLE `vct:` point (`EvoGit.VCT.executable_location/1`, the ONE point resolution,
+  #     shared with task admission), stored under its CANONICAL spelling — the point IS the
+  #     identity, so the injected selection message names the canonical point.
+  #
+  # Refusals use the task-admission vocabulary: an unresolvable point is
+  # `{:error, :vct_link_unresolvable}`, any other invalid shape `{:error, :invalid_workspace}`.
+  defp validate_workspace(nil), do: {:ok, nil}
+
+  defp validate_workspace(workspace) when is_map(workspace) do
+    path = Map.get(workspace, :path)
+
+    cond do
+      not is_binary(path) or not workspace_scope_ok?(workspace) ->
+        {:error, :invalid_workspace}
+
+      String.starts_with?(path, "vct:") ->
+        case EvoGit.VCT.executable_location(path) do
+          {:ok, %{point: canonical}} -> {:ok, canonical_workspace(workspace, canonical)}
+          {:error, :vct_link_unresolvable} -> {:error, :vct_link_unresolvable}
+        end
+
+      Path.type(path) == :absolute and File.dir?(path) ->
+        {:ok, workspace}
+
+      true ->
+        {:error, :invalid_workspace}
+    end
+  end
+
+  defp validate_workspace(_workspace), do: {:error, :invalid_workspace}
+
+  # The canonical point spelling replaces the caller's spelling of `:path` (and of `:point` when
+  # the map carries one); nothing else about the map is reshaped.
+  defp canonical_workspace(workspace, canonical) do
+    workspace = Map.put(workspace, :path, canonical)
+
+    if Map.has_key?(workspace, :point) do
+      Map.put(workspace, :point, canonical)
+    else
+      workspace
+    end
+  end
+
+  defp update_workspace(data, workspace) do
+    with {:ok, stored} <- validate_workspace(workspace),
          {:ok, meta} <- Store.get_sched_meta(agent_id(data)) do
-      spec = %{meta.spec | opts: Keyword.put(meta.spec.opts, :assistant_workspace, workspace)}
+      spec = %{meta.spec | opts: Keyword.put(meta.spec.opts, :assistant_workspace, stored)}
       Store.put_sched_meta(agent_id(data), %{meta | spec: spec})
       ctx = Keyword.put(data.dispatch_ctx, :spec, spec)
       # Appended authoritative metadata supersedes the previous selection without rewriting
       # the provider's cached prefix, and never loads project files.
-      label = if workspace, do: workspace.path, else: "none"
+      label = if stored, do: stored.path, else: "none"
 
       message =
         EvoGit.Agent.ContextBuilder.build_injected_message(
@@ -1689,7 +1755,8 @@ defmodule EvoGit.Agent.Session do
       Persistence.checkpoint(data.state, state)
       {:ok, %{data | dispatch_ctx: ctx, state: state}}
     else
-      false -> {:error, :invalid_workspace}
+      {:error, reason} -> {:error, reason}
+      # Anything else is an absent/unknown sched-meta row (today's `:error`).
       _ -> {:error, :not_found}
     end
   end
