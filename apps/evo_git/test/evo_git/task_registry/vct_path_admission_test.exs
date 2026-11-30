@@ -228,10 +228,10 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
     end
 
     test "a DECODED (string-keyed) row still threads both keys" do
-      # `:vct_point` / `:virtual_node` are not in `EvoGit.Store.Codec`'s atomized
-      # set, so a resumed task's opts carry them STRING-keyed. Losing them there
-      # would silently turn a read-only virtual node into an ordinary writable
-      # task.
+      # `:vct_point` / `:virtual_node` are atomized in `EvoGit.Store.Codec`, so a
+      # decoded row arrives atom-keyed; the reader still accepts the STRING
+      # spelling defensively. Losing either shape would silently turn a read-only
+      # virtual node into an ordinary writable task.
       opts = [{:path, "/tmp/some-vct-node"}, {"vct_point", @workspace}, {"virtual_node", true}]
 
       assert {nil, runtime_opts} =

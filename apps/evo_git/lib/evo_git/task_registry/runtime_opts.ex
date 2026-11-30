@@ -363,9 +363,10 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
 
     # The location facts of an admitted point: the point just resolved wins
     # (it is the authoritative spelling), otherwise the task opts carry them from
-    # admission — atom-keyed from a caller, string-keyed from a DECODED row
-    # (`:vct_point` / `:virtual_node` are not in `EvoGit.Store.Codec`'s atomized
-    # set, so a resumed task re-decodes them string-keyed).
+    # admission. `:vct_point` / `:virtual_node` ARE in `EvoGit.Store.Codec`'s
+    # atomized set, so a decoded row hands them back atom-keyed like a caller's
+    # opts; the readers below still accept both spellings defensively, which is
+    # harmless (an atom key wins, the string fallback never fires).
     vct_point = derived_point || point_opt(opts, :vct_point)
     virtual_node = derived_virtual or virtual_node?(opts)
 
@@ -464,9 +465,10 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   end
 
   # Reads a task opt under EITHER spelling: `:vct_point` / `:virtual_node` are
-  # set by `admit_task_path/1` with atom keys, but `EvoGit.Store.Codec` does not
-  # atomize them, so a DECODED persisted row hands them back string-keyed — a
-  # resumed or continued task must still find them.
+  # set by `admit_task_path/1` with atom keys AND `EvoGit.Store.Codec` atomizes
+  # them, so a DECODED persisted row hands them back atom-keyed too; the string
+  # fallback is kept defensively (it never fires for a decoded row) so a resumed
+  # or continued task finds them under either shape.
   defp point_opt(opts, key) when is_list(opts) do
     case Keyword.fetch(opts, key) do
       {:ok, value} ->

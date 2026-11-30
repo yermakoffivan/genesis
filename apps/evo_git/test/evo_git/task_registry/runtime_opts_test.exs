@@ -390,8 +390,8 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
               virtual_node: true,
               persistent_state: true
             ],
-            # The DECODED spelling a persisted row carries (`:virtual_node` is
-            # not in `EvoGit.Store.Codec`'s atomized set).
+            # The defensive STRING spelling of the location keys (`:virtual_node`
+            # is atomized in `EvoGit.Store.Codec`; both shapes are accepted).
             [
               {:path, "/physical/node"},
               {"vct_point", "vct:///workspaces/foo"},
@@ -534,8 +534,9 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
         virtual_node: true
       ]
 
-      # `:vct_point` / `:virtual_node` are NOT in `EvoGit.Store.Codec`'s atomized
-      # set, so a resumed task's decoded opts spell them as strings.
+      # `:vct_point` / `:virtual_node` are atomized in `EvoGit.Store.Codec`; the
+      # decoded row really arrives atom-keyed, and the STRING shape is accepted
+      # defensively.
       decoded = [
         {:path, "/physical/node"},
         {"vct_point", "vct:///workspaces/bar"},

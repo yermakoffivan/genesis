@@ -2,8 +2,10 @@ defmodule EvoGit.VCT.Path do
   @moduledoc """
   Canonical value object for Virtual Context Tree (VCT) URLs.
 
-  A VCT path is a pure NAMESPACE address — it is never an execution path and
-  never a prompt path. The VCT root still materializes every point as a
+  A VCT path is a pure NAMESPACE address — it is never itself a filesystem path
+  and never a prompt path (a task admitted on a workspace point is executed at
+  that point's physical directory, resolved through `physical_path/2`). The VCT
+  root still materializes every point as a
   filesystem object addressed by `physical_path/2` (a symlink for a project or
   reserved link, a real directory for a workspace); that object is best effort,
   so a point's OS target is never required to exist. The canonical forms are:

@@ -647,9 +647,10 @@ defmodule EvoGit.TaskRegistry.Pause do
   # (`RuntimeOpts.admit_task_path/1`): it owns no worktree and no branch, so
   # there is nothing to freeze and nothing to restore — the SAME
   # `:not_pausable` verdict an interactive session gets. Both key spellings are
-  # accepted for the SAME reason as `:session_mode` above: the atom form is what
-  # `admit_task_path/1` writes, the string form is what a DECODED row carries
-  # (the key is not in `EvoGit.Store.Codec`'s atomized set).
+  # accepted: the atom form is what `admit_task_path/1` writes and what a DECODED
+  # row carries too (`:virtual_node` IS in `EvoGit.Store.Codec`'s atomized set),
+  # while the string fallback stays harmless (unlike `:session_mode` above, which
+  # really is string-keyed on decode).
   defp virtual_node?(opts) when is_list(opts) do
     Enum.find_value(opts, false, fn
       {key, value} when key in [:virtual_node, "virtual_node"] -> value == true
