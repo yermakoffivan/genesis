@@ -323,18 +323,6 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       assert Keyword.get(spec.opts, :task_id) == "task-vct-project-1"
     end
 
-    # BLOCKED BY A LIB DEFECT — keep the assertion VERBATIM, do not re-pin it:
-    # the documented contract (`agent_scheduler/CONTEXT.md` → Interactive
-    # Sessions, the `SessionOpts` moduledoc and `build/1`'s own `@spec`) is ONE
-    # `{:error, {:invalid_session_opts, {:not_a_git_repo, path, reason}}}`.
-    # `SessionOpts.build/1` currently wraps `build_spec/6`'s refusal in
-    # `{:ok, …}`, so it answers `{:ok, {:error, {:invalid_session_opts,
-    # {:not_a_git_repo, path, reason}}}}` and `start_session/1` then degrades it
-    # to `{:error, {:invalid_session_opts, {:not_a_session_spec, {:error, …}}}}`.
-    # `apps/evo_git/lib` is out of scope for this change, so the case is skipped
-    # to keep the suite green; DELETE the `@tag :skip` once `build/1` propagates
-    # `build_spec/6`'s error tuple.
-    @tag :skip
     test "a PROJECT point on a NON-git directory is refused as :not_a_git_repo",
          %{tmp_dir: tmp} do
       _stack = start_stack(tmp)
