@@ -57,11 +57,11 @@ defmodule EvoDash.ProjectDirectories do
     end
   end
 
-  def mount(target, node_id, "open", directory, _) do
+  def link(target, node_id, "open", directory, _) do
     register(target, node_id, directory)
   end
 
-  def mount(target, node_id, "create", directory, name) do
+  def link(target, node_id, "create", directory, name) do
     with {:ok, name} <- validate_name(name),
          {:ok, path} <- RemoteNode.call_remote(target, Path, :join, [directory, name]),
          :ok <- make_directory(target, path) do
@@ -106,10 +106,10 @@ defmodule EvoDash.ProjectDirectories do
   defp register(target, node_id, path) do
     with {:ok, true} <- RemoteNode.call_remote(target, File, :dir?, [path]),
          {:ok, name} <- RemoteNode.call_remote(target, Path, :basename, [path]),
-         {:ok, project} <- NodeContext.mount_project(target, path, name) do
+         {:ok, project} <- NodeContext.link_project(target, path, name) do
       {:ok, %{node_id: node_id, path: project.path}}
     else
-      _ -> {:error, :mount_failed}
+      _ -> {:error, :link_failed}
     end
   end
 end

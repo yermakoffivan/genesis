@@ -930,7 +930,7 @@ defmodule EvoDash.NodeContext do
   expose recent projects without a VCT point. A failed remote read returns `[]`.
   """
   @type project_entry ::
-          EvoGit.VCT.Mount.t()
+          EvoGit.VCT.Link.t()
           | %{path: String.t(), name: String.t(), last_opened_at: DateTime.t() | nil}
 
   @spec projects(node()) :: [project_entry()]
@@ -956,14 +956,16 @@ defmodule EvoDash.NodeContext do
   end
 
   @doc """
-  Registers an OS project path in the project's execution node. Servers
+  Links an OS project path in the project's execution node. Servers
   without the VCT API use their persistent recent-project registry.
   """
-  @spec mount_project(node(), String.t(), String.t() | nil) ::
+  @spec link_project(node(), String.t(), String.t() | nil) ::
           {:ok, project_entry()} | {:error, term()}
-  def mount_project(node, path, name) do
+  def link_project(node, path, name) do
     result =
-      EvoDash.VCTScope.scoped(fn -> EvoGit.RemoteNode.mount_project(node, path, name) end)
+      EvoDash.VCTScope.scoped(fn -> EvoGit.RemoteNode.link_project(node, path, name) end)
+
+    result = retry_old_remote_link(node, result, path, name)
 
     if missing_project_api?(result, :mount_project) do
       with {:ok, basename} <- call_remote(node, Path, :basename, [path]),
@@ -983,13 +985,36 @@ defmodule EvoDash.NodeContext do
     end
   end
 
+  # This branch detects an older remote node whose RemoteAPI has no
+  # `:link_project/2`: its entry point was `:mount_project/2`, so the call is
+  # retried through that one. The old call answers in `call_remote/4`'s
+  # envelope, normalized here so `link_project/3` keeps its documented spec.
+  defp retry_old_remote_link(
+         node,
+         {:error,
+          {:error,
+           {:exception, :undef, [{EvoGit.AgentScheduler.RemoteAPI, :link_project, _, _} | _]}}},
+         path,
+         name
+       ) do
+    node
+    |> call_remote(EvoGit.AgentScheduler.RemoteAPI, :mount_project, [path, name])
+    |> normalize_old_link()
+  end
+
+  defp retry_old_remote_link(_node, result, _path, _name), do: result
+
+  defp normalize_old_link({:ok, {:ok, link}}), do: {:ok, link}
+  defp normalize_old_link({:ok, {:error, reason}}), do: {:error, reason}
+  defp normalize_old_link(other), do: other
+
   @doc """
-  Forgets one project mount on the given node.
+  Forgets one project link on the given node.
 
   Delegates to `EvoGit.RemoteNode.forget_project/2`. `key` is a VCT point (e.g.
   `vct:///projects/foo`) or an absolute OS path; forgetting works on the local
   node and on remote nodes alike. Returns `:ok` on success, `{:error,
-  :not_found}` when no mount matches, `{:error, :invalid_point}` for a bad VCT
+  :not_found}` when no link matches, `{:error, :invalid_point}` for a bad VCT
   point, or `{:error, {kind, reason}}` on a remote transport failure.
   """
   @spec forget_project(node(), term()) :: :ok | {:error, term()}
@@ -1043,17 +1068,17 @@ defmodule EvoDash.NodeContext do
   # ── VCT workspaces (pure grouping points) ────────────────────────
 
   @doc """
-  Lists the Virtual Context Tree WORKSPACE mounts of the given node, newest
+  Lists the Virtual Context Tree WORKSPACE links of the given node, newest
   first.
 
-  Delegates to `EvoGit.RemoteNode.workspaces/1`. Workspace mounts live OUTSIDE
+  Delegates to `EvoGit.RemoteNode.workspaces/1`. Workspace links live OUTSIDE
   `vct:///projects/…`, so they never appear in `projects/1`; a workspace is a
   pure grouping point with no OS path and is never a task execution path.
   Workspaces are uncapped (`EvoGit.VCT.max_projects/0` never evicts them). A
   failed remote call degrades to `[]` (the core turns a remote error into `[]`),
   so the dashboard never crashes or blocks on the workspace list.
   """
-  @spec workspaces(node()) :: [EvoGit.VCT.Mount.t()]
+  @spec workspaces(node()) :: [EvoGit.VCT.Link.t()]
   def workspaces(node) do
     EvoDash.VCTScope.scoped(fn -> EvoGit.RemoteNode.workspaces(node) end)
   end
@@ -1066,8 +1091,8 @@ defmodule EvoDash.NodeContext do
   `EvoGit.AgentScheduler.RemoteAPI.workspace_entries/0`; remote → one `:erpc`
   call), so a caller that needs the members of every workspace never pays one
   call per entry.
-  Each entry is `%{workspace: mount, members: [%{point: name: path:}], missing:
-  [ref], nested: [ref]}`: `members` are the resolved mounts FLATTENED in
+  Each entry is `%{workspace: link, members: [%{point: name: path:}], missing:
+  [ref], nested: [ref]}`: `members` are the resolved links FLATTENED in
   STORED order, while `missing`/`nested` carry the STORED refs unexpanded. A
   failed read (or an unusable answer) degrades to `[]`, so the dashboard never
   crashes or blocks on the workspace roster.
@@ -1084,11 +1109,11 @@ defmodule EvoDash.NodeContext do
   UPSERT keyed by the SLUGIFIED `name` (`EvoGit.VCT.Table.point_segment/1`):
   re-creating the same name REPLACES the stored name, members and description
   and refreshes `last_opened_at` instead of adding a second row, so no duplicate
-  mount ever appears. `members` is an ORDERED list of member refs (maps carrying
+  link ever appears. `members` is an ORDERED list of member refs (maps carrying
   `"point"` and/or `"path"`; nothing needs to exist) and `opts[:description]` is
   free-form text (blank becomes `nil`).
 
-  Returns `{:ok, %EvoGit.VCT.Mount{}}` on success — a `kind: "workspace"` mount
+  Returns `{:ok, %EvoGit.VCT.Link{}}` on success — a `kind: "workspace"` link
   with `path: nil` — or `{:error, reason}`: `:invalid_name` (a blank or
   non-binary name), `{:member_is_workspace, point}` (workspaces never nest),
   `{:invalid_member, ref}`, `:invalid_members` (a non-list) and
@@ -1096,7 +1121,7 @@ defmodule EvoDash.NodeContext do
   reason}}` on a remote transport failure.
   """
   @spec create_workspace(node(), String.t(), [map()], keyword()) ::
-          {:ok, EvoGit.VCT.Mount.t()} | {:error, term()}
+          {:ok, EvoGit.VCT.Link.t()} | {:error, term()}
   def create_workspace(node, name, members, opts) do
     EvoDash.VCTScope.scoped(fn ->
       EvoGit.RemoteNode.create_workspace(node, name, members, opts)
@@ -1109,11 +1134,11 @@ defmodule EvoDash.NodeContext do
   Delegates to `EvoGit.RemoteNode.workspace_members/2`. `point_or_name` is a
   workspace point (`vct:///workspaces/<name>`) or a BARE workspace name (matched
   against the point's slug or the display name, newest first). Returns `{:ok,
-  %{workspace: mount, members: [mount], missing: [ref], nested: [ref]}}` — every
+  %{workspace: link, members: [link], missing: [ref], nested: [ref]}}` — every
   member resolved IN STORED ORDER, an unresolvable ref reported in `:missing`
   (a member need not exist) and a ref naming another workspace in `:nested`
   (workspaces never nest) — or `{:error, reason}`: `:not_found` (no such
-  workspace), `:not_a_workspace` (the point names an existing project mount),
+  workspace), `:not_a_workspace` (the point names an existing project link),
   `:invalid_point` (a non-binary, an OS path or an unparseable `vct:` point),
   plus `{:error, {kind, reason}}` on a remote transport failure.
   """
@@ -1124,16 +1149,16 @@ defmodule EvoDash.NodeContext do
   end
 
   @doc """
-  Lists the workspace mounts of the given node that cover `project`.
+  Lists the workspace links of the given node that cover `project`.
 
   Delegates to `EvoGit.RemoteNode.workspaces_for/2`. `project` may be a project
   point (`vct:///projects/<name>`), a bare project name or an absolute OS path;
   membership is metadata rather than a filesystem probe, so a workspace whose
-  member names a missing mount still covers it. Returns the covering workspaces
+  member names a missing link still covers it. Returns the covering workspaces
   newest first, `[]` when none — and `[]` when the remote call fails, so the
   dashboard never crashes or blocks on the lookup.
   """
-  @spec workspaces_for(node(), term()) :: [EvoGit.VCT.Mount.t()]
+  @spec workspaces_for(node(), term()) :: [EvoGit.VCT.Link.t()]
   def workspaces_for(node, project) do
     EvoDash.VCTScope.scoped(fn -> EvoGit.RemoteNode.workspaces_for(node, project) end)
   end
