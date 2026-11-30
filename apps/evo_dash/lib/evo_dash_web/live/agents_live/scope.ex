@@ -6,7 +6,7 @@ defmodule EvoDashWeb.AgentsLive.Scope do
 
   import Phoenix.Component, only: [assign: 2, assign: 3]
 
-  alias EvoDashWeb.AgentsLive.{AgentMerge, Inspector, PendingEvents, StreamWatch}
+  alias EvoDashWeb.AgentsLive.{AgentMerge, Inspector, PendingEvents, StreamWatch, TaskFilter}
   alias EvoDashWeb.LiveHooks.NodeAware
 
   def task_id(value) when is_binary(value) do
@@ -89,7 +89,7 @@ defmodule EvoDashWeb.AgentsLive.Scope do
 
     if target_id == socket.assigns[:current_node_id] do
       previous = socket.assigns[:agents_scope]
-      socket = sync(socket)
+      socket = socket |> sync() |> TaskFilter.sync()
 
       if is_nil(socket.redirected) and
            match?(%{phase: :connected, node: n} when is_binary(n), status) and
@@ -134,9 +134,14 @@ defmodule EvoDashWeb.AgentsLive.Scope do
   defp owns_task_event?(assigns, id, node),
     do: is_binary(id) and id == assigns[:task_scope_id] and event_from_scope?(assigns, node)
 
+  @doc "Run the sidebar reload and any Recent Tasks refresh from the same debounced broadcast."
+  def reload_tasks(socket) do
+    {:noreply, socket |> NodeAware.reload_tasks() |> TaskFilter.reload_changed()}
+  end
+
   defp sidebar_task_event(socket, msg, node) do
     if event_from_scope?(socket.assigns, node),
-      do: NodeAware.handle_task_info(socket, msg),
+      do: NodeAware.handle_task_info(TaskFilter.mark_changed(socket), msg),
       else: {:noreply, socket}
   end
 

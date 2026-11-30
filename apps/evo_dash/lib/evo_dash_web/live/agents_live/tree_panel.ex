@@ -31,6 +31,7 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
   attr(:commit_graph_error, :any, default: nil)
   attr(:current_node_id, :any, default: nil)
   attr(:scoped_task_state, :atom, default: nil)
+  attr(:task_filter, :map, default: nil)
 
   def tree_panel(assigns) do
     ~H"""
@@ -65,22 +66,8 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
       <% end %>
       <!-- Agent Tree View -->
       <div class="agents-tree-panel agents-panel card">
-        <%!-- Mode hook for the CSS flex chain: in commits mode the card body must
-        fill the panel so the commit list is the ONE bounded scroller
-        (`#cg-scroll`, whose `position: sticky` lane header resolves against
-        it). The tree view keeps the plain body class. --%>
-        <%!-- The body id is VIEW-KEYED (`agents-tree-body-tree` / `-commits`)
-        so switching views inserts a fresh element and the shared
-        reduced-motion-safe `wizard-step-enter` entrance replays — the
-        switch animates without JS and without a new keyframe. --%>
-        <div
-          id={"agents-tree-body-#{@left_view}"}
-          class={[
-            "card-body p-4 wizard-step-enter",
-            @left_view == :commits && "agents-tree-body-commits"
-          ]}
-        >
-          <div class="flex flex-wrap items-center gap-2 mb-3">
+        <div class="flex shrink-0 flex-col gap-3 px-4 pt-4">
+          <div class="flex flex-wrap items-center gap-2">
             <.icon name="hero-squares-2x2" class="size-5 shrink-0" />
             <div class="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-base-200/60 border border-base-300">
               <button
@@ -114,7 +101,18 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
               </button>
             </div>
           </div>
+          <.task_filter_control :if={@task_filter} filter={@task_filter} />
+        </div>
 
+        <%!-- Only the view body is re-keyed/animated. Keep the shared controls
+        outside the scroller and the commit graph directly under its body. --%>
+        <div
+          id={"agents-tree-body-#{@left_view}"}
+          class={[
+            "card-body p-4 wizard-step-enter",
+            @left_view == :commits && "agents-tree-body-commits"
+          ]}
+        >
           <p
             :if={@scoped_task_state == :ready and @agents_loading}
             class="text-sm text-base-content/70"
@@ -339,6 +337,61 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
         </div>
       </div>
     </div>
+    """
+  end
+
+  attr(:filter, :map, required: true)
+
+  defp task_filter_control(assigns) do
+    ~H"""
+    <form id="agents-task-filter" class="min-w-0 space-y-2" phx-change="select_agents_task">
+      <label for="agents-task-select" class="block text-sm font-medium">
+        {gettext("Task")}
+      </label>
+      <select
+        id="agents-task-select"
+        name="task"
+        class="select select-sm w-full min-w-0 rounded-lg"
+        disabled={@filter.disabled?}
+        aria-describedby="agents-task-filter-status"
+      >
+        <option value="" selected={is_nil(@filter.selected_id)}>{gettext("All agents")}</option>
+        <%= if fallback = @filter.fallback do %>
+          <option value={fallback.id} selected>{fallback.label}</option>
+        <% end %>
+        <optgroup :if={@filter.choices != []} label={gettext("Recent Tasks")}>
+          <option
+            :for={choice <- @filter.choices}
+            value={choice.id}
+            selected={choice.id == @filter.selected_id}
+          >
+            {choice.label}
+          </option>
+        </optgroup>
+      </select>
+      <div id="agents-task-filter-status" role="status" class="text-xs text-base-content/70">
+        <%= cond do %>
+          <% @filter.status == :unavailable -> %>
+            {gettext("Recent tasks are unavailable on this node.")}
+          <% @filter.status == :error -> %>
+            {gettext("Could not load recent tasks.")}
+          <% @filter.choices == [] and @filter.status in [:idle, :loading] -> %>
+            {gettext("Loading recent tasks…")}
+          <% @filter.choices == [] and @filter.status == :ready -> %>
+            {gettext("No recent tasks.")}
+          <% true -> %>
+        <% end %>
+      </div>
+      <button
+        :if={@filter.status == :error}
+        id="agents-task-filter-retry"
+        type="button"
+        class="btn btn-sm btn-outline"
+        phx-click="retry_agents_task_choices"
+      >
+        {gettext("Retry recent tasks")}
+      </button>
+    </form>
     """
   end
 end

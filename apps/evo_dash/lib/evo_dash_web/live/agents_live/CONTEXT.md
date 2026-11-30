@@ -260,7 +260,7 @@ DOM ids/classes live in the partial templates; the shared body keeps the content
 
 ## Notes for Agents — left-panel view-switch motion & live cursor
 
-The card body is view-keyed: `id={"agents-tree-body-#{@left_view}"}` with `class={["card-body p-4 wizard-step-enter", @left_view == :commits && "agents-tree-body-commits"]}`, so a view switch re-keys the element and replays the existing `wizard-step-enter` entrance (reduced-motion safe) instead of snapping — no new keyframes, JS or `assets/**` edits.
+The card body is view-keyed: `id={"agents-tree-body-#{@left_view}"}` with `class={["card-body p-4 wizard-step-enter", @left_view == :commits && "agents-tree-body-commits"]}`, so a view switch re-keys the body and replays the existing reduced-motion-safe `wizard-step-enter` entrance while the view switch and task filter stay mounted above it.
 `agents-tree-body-commits` rides the same element the CSS flex chain starts from, so no wrapper may sit between it and `#commit-graph`.
 The page has NO `.assistant-execution-dot` / `assistant-execution-indicator` markup (that belongs to `/assistant`); its live current-call affordance is `.inspector-stream-cursor` plus the `#inspector-thinking` contract rendered by `StreamPanel` and styled in `app.css`.
 
