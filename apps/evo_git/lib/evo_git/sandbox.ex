@@ -22,6 +22,24 @@ defmodule EvoGit.Sandbox do
   `run_with_partial/5,6,7`, `spawn_detached/1`) — logs a ONE-TIME warning when the
   configuration DEMANDS isolation (`[sandbox] mode = "enabled"`, or an explicit
   `[sandbox] backend`) while no backend is usable.
+
+  ## Read-only working directory (VCT virtual node)
+
+  A process marked with `Process.get(:virtual_node) == true` runs in a VCT
+  workspace node — a real directory whose entries are symlinks to linked member
+  projects — so every command it sandboxes through `run/4` /
+  `run_with_partial/5,6,7` is narrowed to a READ-ONLY policy: the spec inputs
+  `read_only_cwd: true` (⇒ `write_roots: []`, so neither the node nor a linked
+  member project is writable THROUGH it) and `git_metadata_dir: nil` (no git
+  metadata write grant) are threaded to the backend, which renders them itself.
+  They reach the backend through the OPTIONAL `run/5` (a backend that does not
+  implement it is called through `run/4`, exactly like the optional
+  `run_with_partial/7`) and are injected into the `opts` keyword of
+  `run_with_partial/7`, where they override any caller-supplied value. On
+  `EvoGit.Sandbox.None` — which cannot enforce any of it — the dispatch calls
+  `EvoGit.Sandbox.None.warn_read_only_cwd/0` (one explanatory line per BEAM).
+  An ordinary (non-virtual) process sees NO change: no extra option key, no
+  changed argument list, no extra log line.
   """
 
   require Logger
@@ -249,13 +267,28 @@ defmodule EvoGit.Sandbox do
   ## Returns
 
   `{output :: String.t(), exit_code :: non_neg_integer()}`
+
+  A VCT VIRTUAL NODE process (`Process.get(:virtual_node) == true`) is narrowed
+  to a read-only policy (see the moduledoc): the backend is called through its
+  OPTIONAL `run/5` with the spec inputs `read_only_cwd: true` and
+  `git_metadata_dir: nil`; a backend without it is still called through `run/4`
+  and the `EvoGit.Sandbox.None` warning is emitted by this layer.
   """
   @spec run(String.t(), String.t(), [String.t()], String.t() | nil) ::
           {String.t(), non_neg_integer()}
   def run(cwd, executable, args \\ [], repo_root \\ nil) do
     warn_if_unisolated()
     resolved = EvoGit.Executable.resolve(executable)
-    backend().run(cwd, resolved, args, repo_root)
+
+    case virtual_node_spec_opts() do
+      [] ->
+        backend().run(cwd, resolved, args, repo_root)
+
+      spec_opts ->
+        backend = backend()
+        maybe_warn_read_only_cwd(backend)
+        run_with_spec_opts(backend, cwd, resolved, args, repo_root, spec_opts)
+    end
   end
 
   @doc """
@@ -282,6 +315,13 @@ defmodule EvoGit.Sandbox do
     observability-only: it never changes the command, its output or its exit
     status, and a backend that does not implement the 7-arity callback is simply
     called with the 6-arity form.
+    The SPEC inputs `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
+    (see `EvoGit.Sandbox.Spec`) are forwarded to the backend as well, so a
+    caller can narrow the policy itself. A VCT VIRTUAL NODE process
+    (`Process.get(:virtual_node) == true`) gets them forced to
+    `read_only_cwd: true` + `git_metadata_dir: nil` with any caller-supplied
+    `:write_roots` dropped (see the moduledoc); an ordinary process's `opts`
+    list is passed through UNCHANGED.
 
   ## Returns
 
@@ -311,6 +351,16 @@ defmodule EvoGit.Sandbox do
     warn_if_unisolated()
     backend = backend()
     resolved = EvoGit.Executable.resolve(executable)
+
+    opts =
+      case virtual_node_spec_opts() do
+        [] ->
+          opts
+
+        spec_opts ->
+          maybe_warn_read_only_cwd(backend)
+          narrow_spec_opts(opts, spec_opts)
+      end
 
     if Code.ensure_loaded?(backend) and function_exported?(backend, :run_with_partial, 7) do
       backend.run_with_partial(cwd, resolved, args, repo_root, timeout, max_bytes, opts)
@@ -459,6 +509,59 @@ defmodule EvoGit.Sandbox do
           default
         end
     end
+  end
+
+  # --- VCT virtual node (read-only working directory) -------------------------
+
+  # The structural spec narrowing for a VCT VIRTUAL NODE: the calling process
+  # marks itself with `Process.get(:virtual_node) == true` (a task running in a
+  # workspace node — a real directory whose entries are SYMLINKS to the linked
+  # member projects), so every command it sandboxes is read-only FOR THE NODE.
+  #
+  #   * `read_only_cwd: true` makes the spec's `write_roots` `[]`, which covers
+  #     the node itself AND every linked member (each member is a symlink INSIDE
+  #     the node dir, so an empty root list leaves them all read-only). Every
+  #     non-structural grant (tmp dirs, cache dirs, per-task tmpdir, nix) stays
+  #     — a build cache outside the node is not a write through the node.
+  #   * `git_metadata_dir: nil` removes the git metadata write grant, so neither
+  #     the node's own `.git` nor a linked member's is writable through it.
+  #
+  # `[]` for an ordinary process, which keeps every dispatch path byte-identical
+  # (no extra option key, no changed argument list).
+  @read_only_virtual_node_opts [read_only_cwd: true, git_metadata_dir: nil]
+
+  defp virtual_node_spec_opts do
+    if Process.get(:virtual_node) == true, do: @read_only_virtual_node_opts, else: []
+  end
+
+  # `EvoGit.Sandbox.None` performs no filesystem isolation at all, so it cannot
+  # honour a read-only cwd spec: the degradation is stated ONCE per BEAM by the
+  # backend's own latch instead of being silently assumed. Every renderer
+  # backend enforces the spec natively and needs no notice.
+  defp maybe_warn_read_only_cwd(EvoGit.Sandbox.None), do: EvoGit.Sandbox.None.warn_read_only_cwd()
+  defp maybe_warn_read_only_cwd(_backend), do: :ok
+
+  # `run/5` is an OPTIONAL backend capability (like `run_with_partial/7`): a
+  # backend that does not implement it is called through the mandatory `run/4`,
+  # so no backend breaks for a capability only the renderers offer.
+  defp run_with_spec_opts(backend, cwd, resolved, args, repo_root, spec_opts) do
+    if Code.ensure_loaded?(backend) and function_exported?(backend, :run, 5) do
+      backend.run(cwd, resolved, args, repo_root, spec_opts)
+    else
+      backend.run(cwd, resolved, args, repo_root)
+    end
+  end
+
+  # Injects the virtual-node spec inputs into a caller's `opts` keyword list.
+  # The read-only requirement WINS over the caller: `:write_roots` is REMOVED
+  # (an explicit list would otherwise override `:read_only_cwd` per the spec),
+  # and both keys are put with `Keyword.put/3` so a caller-supplied
+  # `read_only_cwd: false` / `git_metadata_dir: <path>` never widens it. Every
+  # other key (observability such as `:execution_id`) is preserved untouched.
+  defp narrow_spec_opts(opts, spec_opts) do
+    Enum.reduce(spec_opts, Keyword.delete(opts, :write_roots), fn {key, value}, acc ->
+      Keyword.put(acc, key, value)
+    end)
   end
 
   # Returns the backend module selected by platform capability detection

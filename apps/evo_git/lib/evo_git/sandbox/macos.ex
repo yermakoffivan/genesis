@@ -112,13 +112,30 @@ defmodule EvoGit.Sandbox.MacOS do
   @spec run(String.t(), String.t(), [String.t()], String.t() | nil) ::
           {String.t(), non_neg_integer()}
   def run(cwd, executable, args \\ [], repo_root \\ nil) when is_list(args) do
+    run(cwd, executable, args, repo_root, [])
+  end
+
+  @doc """
+  Runs command via sandbox-exec, narrowing the profile with spec inputs.
+
+  OPTIONAL capability (like `run_with_partial/7`), used by
+  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a VCT virtual
+  node): `opts` carries `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
+  (plus `generate_profile/3`'s own `:host_tmpdir` / `:tmpdir` / `:task_tmpdir` /
+  `:alias_fun` seams) and is forwarded to the profile build. Absent keys keep the
+  profile byte-for-byte; the disabled (non-sandbox) path ignores them exactly as
+  `run/4` always has, because no profile is rendered there.
+  """
+  @spec run(String.t(), String.t(), [String.t()], String.t() | nil, keyword()) ::
+          {String.t(), non_neg_integer()}
+  def run(cwd, executable, args, repo_root, opts) when is_list(args) do
     if enabled?() do
       resolved_tmpdir = EvoGit.Sandbox.resolve_tmpdir()
 
       # Once this macOS has been observed rejecting the profile's UNVERIFIED
       # rules ((limit ...) / the system-fcntl deny), use the stripped profile
       # directly — no guaranteed-failing first attempt on every call.
-      profile = effective_profile(cwd, repo_root)
+      profile = effective_profile(cwd, repo_root, opts)
 
       {exec, exec_args} =
         if Nix.active?() do
@@ -621,7 +638,11 @@ defmodule EvoGit.Sandbox.MacOS do
   `opts` is the observability option list: `:execution_id` addresses the tracked
   record and `:record_exit_status` (default true) suppresses the terminal-fact
   recording for a command that will be re-run (the unverified-rule retry uses
-  internally). Both paths spawn the child through a directly owned port (the
+  internally). It also carries the profile's spec inputs (`:write_roots`,
+  `:read_only_cwd`, `:git_metadata_dir` — a VCT virtual node's read-only
+  narrowing rides here — plus `:host_tmpdir` / `:tmpdir` / `:task_tmpdir`),
+  forwarded to `generate_profile/3`; absent keys keep the profile
+  byte-for-byte. Both paths spawn the child through a directly owned port (the
   enabled one via `sandbox-exec`) and attach a `:posix` handle carrying its real
   OS pid, so foreground executions are observable and controllable (macOS has
   no systemd, so there is no unit to address instead).
@@ -659,7 +680,7 @@ defmodule EvoGit.Sandbox.MacOS do
 
     if enabled?() do
       resolved_tmpdir = EvoGit.Sandbox.resolve_tmpdir()
-      profile = generate_profile(cwd, repo_root)
+      profile = generate_profile(cwd, repo_root, opts)
 
       # The cached decision (if any) is resolved BEFORE the first attempt so a
       # known-rejecting macOS skips the guaranteed-failing one; the retry keeps
