@@ -251,6 +251,7 @@ The project-settings editor implements the multi-repo read-write UI on `%EvoGit.
 - **Defensive assigns** (seeded by ProjectsLive; tests build maps manually): `new_repo_base_sha` (""), `editing_foreign_repo_id` (nil), `foreign_repo_edit_form` (nil — `%{description:, writable:, base_sha:}`, may carry `path`/`repo_id`); ⚠️ `Map.get(nil, ...)` raises `BadMapError`, so normalize (`Map.get(assigns, :foreign_repo_edit_form) || %{}`).
 - **Events** (handled by ProjectsLive): `edit_foreign_repo` / `save_foreign_repo` / `cancel_edit_foreign_repo`; `add_foreign_repo`/`remove_foreign_repo` also receive `writable`/`base_sha`; do NOT add `phx-click` to `foreign-repo-path-browse-button` (double-fire Known Issue).
 - `project_components.ex` is deliberately EXTENDED past the per-file line policy (a split into `project_components/` is the sanctioned refactor); tests: `project_components_test.exs` ("foreign repo writable/base_sha UI").
+- **Compile-time coupling to the core struct**: `project_components.ex:19` aliases `EvoGit.Core.ForeignRepo` and calls `ForeignRepo.primary?/1` at :1143, :1145 and :1168, so that module cannot be removed from `:evo_git` without editing this file; `task_card_components/repos.ex` reads foreign entries STRUCTURALLY (`Map.get` for `:id`/`:root`/`:path`/`:description`/`:writable`), so a struct→plain-map change degrades silently there instead of failing to compile.
 
 ### Command Palette (`project_omnibox`) — client-side wiring
 
