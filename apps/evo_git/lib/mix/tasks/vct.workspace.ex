@@ -30,10 +30,12 @@ defmodule Mix.Tasks.Vct.Workspace do
   ## `list`
 
   Prints every workspace, newest first (`last_opened_at` descending), as one
-  block per workspace: its point, name, description, then one `- <point>` line
-  per RESOLVED member in stored order and one `MISSING: <stored ref>` line per
-  member ref that resolves to nothing (plus `NESTED:` for a legacy
-  nested-workspace ref). A missing member is reported, never silently dropped.
+  block per workspace: its point, name, description, its materialized
+  `physical path` (`<unavailable>` when it cannot be computed), then one
+  `- <point>` line per RESOLVED member in stored order and one
+  `MISSING: <stored ref>` line per member ref that resolves to nothing (plus
+  `NESTED:` for a legacy nested-workspace ref). A missing member is reported,
+  never silently dropped.
 
   ## `create`
 
@@ -41,7 +43,8 @@ defmodule Mix.Tasks.Vct.Workspace do
   relative path is expanded against the home / current working directory) and
   must be repeated at least once; the repeats build the ordered member list.
   `--description` is optional free-form text. The command prints the resulting
-  point, name, description and STORED members (in order).
+  point, name, description, materialized `physical path` and STORED members
+  (in order).
 
   The point is derived from the SLUGIFIED name (its separators fold into the
   point segment), so `create "Web / App"` writes `vct:///workspaces/Web - App`
@@ -259,6 +262,16 @@ defmodule Mix.Tasks.Vct.Workspace do
     shell().info("Workspace: #{workspace.point}")
     shell().info("  name: #{workspace.name}")
     shell().info("  description: #{describe_description(workspace.description)}")
+    shell().info("  physical path: #{describe_physical_path(workspace.point)}")
+  end
+
+  # The materialized path inside the VCT root, computed WITHOUT requiring it to
+  # exist; an unavailable point prints a placeholder instead of failing the block.
+  defp describe_physical_path(point) do
+    case VCT.physical_path(point) do
+      {:ok, path} -> path
+      {:error, _reason} -> "<unavailable>"
+    end
   end
 
   defp print_stored_members(%Link{members: []}), do: shell().info("  members: (none)")
