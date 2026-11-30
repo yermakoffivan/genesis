@@ -84,6 +84,15 @@ defmodule EvoGit.Agent.Session do
   (`close/2`, `cancel/2`) and never by a clock.
   The WORKTREE is owned by this process through the `WorktreeManager` monitor on the session pid,
   so it is reclaimed exactly once — when the session process stops — and never at a yield.
+  The scheduler-facing notice (the `:awaiting_input` summary status plus `{:agent_session_yield,
+  ...}`) is emitted only AFTER the machine's own `:awaiting_input` transition, and a resume's
+  `:running` notice likewise only after the `:running` transition, so the scheduler mirror never
+  leads the authoritative phase.
+  A `:close` arriving while `:running` from a session whose exchange worker has ALREADY ended (its
+  outcome queued but not yet settled) is PARKED rather than refused: it is answered `:ok` when the
+  exchange yields and `{:error, :finished}` when the outcome is terminal, so a late close is
+  deterministic; `{:error, {:bad_state, :running}}` stays for a genuinely live exchange (cancel it
+  first).
 
   ## Pausing (task-level pause)
 
@@ -479,8 +488,12 @@ defmodule EvoGit.Agent.Session do
   any atom so a later mode needs no API change.
   Replies `:ok` IMMEDIATELY — the caller must not wait for the git/archive work, which runs in the
   finalizer process and reports back as `{:session_finalized, pid, result}`.
-  `:finalizing`/`:done` → `{:error, :finished}`; a running/cancelling/starting session →
-  `{:error, {:bad_state, phase}}` (cancel it first); no such session → `{:error, :not_found}`.
+  `:finalizing`/`:done` → `{:error, :finished}`.
+  A `:running` session whose exchange worker has ALREADY ended is PARKED (no immediate reply) and
+  settled by that exchange's outcome: `:ok` if it yields, `{:error, :finished}` if it finishes or
+  fails; a genuinely LIVE exchange is refused `{:error, {:bad_state, :running}}` (cancel it first),
+  as are `:starting`/`:cancelling`.
+  No such session → `{:error, :not_found}`.
   """
   @spec close(dispatch_target(), atom()) ::
           :ok | {:error, :not_found | :finished | {:bad_state, phase()}}
@@ -506,6 +519,9 @@ defmodule EvoGit.Agent.Session do
       worker_phase: :boundary,
       stopped_worker: nil,
       stop_requested: false,
+      # The parked `from` of a `:close` admitted while the exchange worker had ALREADY ended but
+      # its outcome was not yet settled: the close is answered by that outcome, never refused.
+      pending_close: nil,
       finalizer: nil,
       # The MONITORED pause finalizer (`EvoGit.Agent.Session.Pause`), mirroring `finalizer`: it
       # makes a clean pause durable and reports `{:session_paused, pid, info}`.
@@ -543,6 +559,36 @@ defmodule EvoGit.Agent.Session do
     # NON-BLOCKING: the worktree request is a `:infinity` call to the app-global
     # `WorktreeManager` and must never run inside this event handler.
     {:keep_state, start_binding(data)}
+  end
+
+  # The yield's EXTERNALLY VISIBLE work runs here, only AFTER `to_awaiting_input/3` has moved the
+  # machine into `:awaiting_input`: the scheduler mirror (summary status + yield notice) can then
+  # never lead the authoritative phase. `:next_event` is processed before any queued mailbox
+  # message, so this still runs before a caller could react to the yield.
+  def handle_event(:internal, {:yield_notice, %State{} = state, text}, :awaiting_input, data) do
+    Store.clear_cancel_requested(agent_id(data))
+    Summary.publish(agent_id(data), state, status: :awaiting_input)
+    send_scheduler(data, {:agent_session_yield, agent_id(data), self(), text})
+
+    # Role callback: a PLAIN call in the session process. Cheap and side-effect-light by
+    # contract; a raising callback is a role bug (see the moduledoc).
+    state.agent_module.on_yield(state)
+
+    {:keep_state, data}
+  end
+
+  # The resume's notice runs only AFTER the machine has moved back into `:running` (see
+  # `resume/3`), so the scheduler mirror follows the authoritative phase here too.
+  def handle_event(:internal, :resumed_notice, :running, data) do
+    Summary.publish(agent_id(data), data.state, status: :running)
+    send_scheduler(data, {:agent_session_resumed, agent_id(data), self()})
+    {:keep_state, data}
+  end
+
+  # An unrecognized internal event must never crash the session.
+  def handle_event(:internal, event, phase, data) do
+    log_ignored(phase, data, {:unexpected_internal, event})
+    {:keep_state, data}
   end
 
   # TEST-ONLY SIMULATION SEAM, not a production message: a real worker reports its per-turn
@@ -689,7 +735,8 @@ defmodule EvoGit.Agent.Session do
       current_worker?(data, pid) and reason in [:normal, :shutdown] ->
         # The worker ended WITHOUT reporting an outcome: nothing to finalize, so this run simply
         # ends. (An abnormal exit below is what the scheduler's crash/retry path must see.)
-        {:stop, :normal, data |> reset_activity() |> flush_deltas()}
+        {data, actions} = settle_pending_close(data)
+        stop_worker_down(:normal, data |> reset_activity() |> flush_deltas(), actions)
 
       current_worker?(data, pid) ->
         # BELT AND BRACES (pause precedence): an exchange ABORTED by the scheduler's pause slot
@@ -698,9 +745,11 @@ defmodule EvoGit.Agent.Session do
         # it must never surface as `:failed`/`:cancelled`. The flag wins over the exit reason; the
         # session's own last checkpointed state is the pause base.
         if pause_requested?(data) do
-          {:next_state, :finalizing, start_pause_finalizer(%{data | worker: nil})}
+          {data, actions} = settle_pending_close(%{data | worker: nil})
+          {:next_state, :finalizing, start_pause_finalizer(data), actions}
         else
-          {:stop, reason, data |> reset_activity() |> flush_deltas()}
+          {data, actions} = settle_pending_close(data)
+          stop_worker_down(reason, data |> reset_activity() |> flush_deltas(), actions)
         end
 
       true ->
@@ -938,8 +987,13 @@ defmodule EvoGit.Agent.Session do
     if data.worker_phase in [:llm, :checkpoint] do
       stopped_worker = data.worker.pid
       shutdown_worker(data)
-      {_, _, parked} = stop_reply(%{data | stopped_worker: stopped_worker})
-      {:next_state, :awaiting_input, parked, [{:reply, from, :ok}]}
+
+      # `stop_reply/1` now returns the transition WITH its deferred yield notice (or the parked
+      # close's finalize); those actions must survive, so only the reply is appended here.
+      {_, next_phase, parked_data, actions} =
+        stop_reply(%{data | stopped_worker: stopped_worker})
+
+      {:next_state, next_phase, parked_data, actions ++ [{:reply, from, :ok}]}
     else
       {:keep_state, %{data | stop_requested: true}, [{:reply, from, :ok}]}
     end
@@ -1044,6 +1098,22 @@ defmodule EvoGit.Agent.Session do
     {:keep_state, data, [{:reply, from, {:error, :finished}}]}
   end
 
+  # A close may be ADMITTED while the exchange is wrapping up (the worker is already dead but its
+  # outcome is queued): park it and let that outcome settle the reply. A LIVE worker means the
+  # exchange is genuinely running, so the close is still refused (cancel first).
+  def handle_event({:call, from}, {:close, _mode}, :running, data) do
+    cond do
+      not exchange_ended?(data) ->
+        {:keep_state, data, [{:reply, from, {:error, {:bad_state, :running}}}]}
+
+      data.pending_close == nil ->
+        {:keep_state, %{data | pending_close: from}}
+
+      true ->
+        {:keep_state, data, [{:reply, from, {:error, :finished}}]}
+    end
+  end
+
   def handle_event({:call, from}, {:close, _mode}, phase, data) do
     {:keep_state, data, [{:reply, from, {:error, {:bad_state, phase}}}]}
   end
@@ -1093,7 +1163,10 @@ defmodule EvoGit.Agent.Session do
     # Flush BEFORE the stop; no result delivery, because a force-killed run has no outcome.
     data = data |> reset_activity() |> flush_deltas()
 
-    {:stop_and_reply, :shutdown, [{:reply, from, :ok}], data}
+    # A parked close is answered before the session stops, so no caller is left hanging.
+    {data, close_actions} = settle_pending_close(data)
+
+    {:stop_and_reply, :shutdown, [{:reply, from, :ok} | close_actions], data}
   end
 
   def handle_event({:call, from}, {:cancel, :force}, phase, data)
@@ -1575,9 +1648,6 @@ defmodule EvoGit.Agent.Session do
         data = reset_activity(data)
         state = Input.resume_state(data.state)
 
-        Summary.publish(agent_id(data), state, status: :running)
-        send_scheduler(data, {:agent_session_resumed, agent_id(data), self()})
-
         data = %{
           data
           | state: state,
@@ -1586,7 +1656,9 @@ defmodule EvoGit.Agent.Session do
             last_published_turn: state.turn
         }
 
-        {:next_state, :running, data, [{:reply, from, :ok}]}
+        # The scheduler notice (`:resumed_notice`) is emitted only AFTER the machine is `:running`.
+        {:next_state, :running, data,
+         [{:reply, from, :ok}, {:next_event, :internal, :resumed_notice}]}
 
       {:error, reason} ->
         # The scheduler row is gone: there is nothing left to resume.
@@ -1612,23 +1684,30 @@ defmodule EvoGit.Agent.Session do
       {:finalize_yield, %State{} = state, text} ->
         # The CANCEL-GRACE yield: terminal, result built from the yielded text.
         data = %{data | state: adopt_state(data, state), worker: nil, last_yield_text: text}
-        {:next_state, :finalizing, start_finalizer(data, text)}
+        {data, actions} = settle_pending_close(data)
+        {:next_state, :finalizing, start_finalizer(data, text), actions}
 
       {:pause, %State{} = state} ->
         # A task-level pause honoured at a turn boundary: the engine already checkpointed the
         # conversation ONCE, so the only work left is making the pause durable in the finalizer
         # (never here) and then delivering `{:paused, info}` through `finalize/1`.
         data = %{data | state: adopt_state(data, state), worker: nil}
-        {:next_state, :finalizing, start_pause_finalizer(data)}
+        {data, actions} = settle_pending_close(data)
+        {:next_state, :finalizing, start_pause_finalizer(data), actions}
 
       {:finish, %State{} = state, %Result{} = result} ->
         # The worker already refreshed the commit sha against the post-fallback worktree HEAD.
         state = adopt_state(data, state)
-        finalize(%{data | state: state, worker: nil, result: {:ok, result}})
+
+        {data, actions} =
+          settle_pending_close(%{data | state: state, worker: nil, result: {:ok, result}})
+
+        finalize(data, actions)
 
       {:error, reason} ->
         # Delivered VERBATIM: an error outcome is never converted into a raise or a success.
-        finalize(%{data | worker: nil, result: {:error, reason}})
+        {data, actions} = settle_pending_close(%{data | worker: nil, result: {:error, reason}})
+        finalize(data, actions)
 
       {:unexpected, other} ->
         # LOUD, never a silent drop: an outcome this phase/mode cannot produce still ends the
@@ -1638,22 +1717,23 @@ defmodule EvoGit.Agent.Session do
             "unexpected exchange outcome #{Kernel.inspect(other)}"
         )
 
-        finalize(%{data | worker: nil, result: {:error, {:unexpected_exchange_outcome, other}}})
+        {data, actions} =
+          settle_pending_close(%{
+            data
+            | worker: nil,
+              result: {:error, {:unexpected_exchange_outcome, other}}
+          })
+
+        finalize(data, actions)
     end
   end
 
   # IDLE: no worker or slot; only the bounded pending yield/reset batch may still flush.
+  # Every EXTERNALLY VISIBLE effect is deferred to the `:awaiting_input` internal notice (or, when
+  # a close is parked, replaced by the terminal finalizer), so the machine's transition comes FIRST.
   defp to_awaiting_input(data, %State{} = state, text) do
     state = %{adopt_state(data, state) | phase: :awaiting_input}
     Persistence.checkpoint(data.state, state)
-
-    Store.clear_cancel_requested(agent_id(data))
-    Summary.publish(agent_id(data), state, status: :awaiting_input)
-    send_scheduler(data, {:agent_session_yield, agent_id(data), self(), text})
-
-    # Role callback: a PLAIN call in the session process. Cheap and side-effect-light by
-    # contract; a raising callback is a role bug (see the moduledoc).
-    state.agent_module.on_yield(state)
 
     data = %{
       data
@@ -1665,7 +1745,17 @@ defmodule EvoGit.Agent.Session do
         worker_phase: :boundary
     }
 
-    {:next_state, :awaiting_input, data}
+    case data.pending_close do
+      nil ->
+        {:next_state, :awaiting_input, data,
+         [{:next_event, :internal, {:yield_notice, state, text}}]}
+
+      from ->
+        # A close was parked while the exchange wrapped up: it wins over the idle state, exactly
+        # like a close at `:awaiting_input` (the terminal result supersedes the idle mirror).
+        data = %{data | pending_close: nil}
+        {:next_state, :finalizing, start_finalizer(data, text), [{:reply, from, :ok}]}
+    end
   end
 
   defp stop_reply(data) do
@@ -1884,7 +1974,7 @@ defmodule EvoGit.Agent.Session do
   # (the durable "run done" marking) → `notify_closed/1` LAST (a caller awaiting the close must
   # never observe it before the result). A force-killed session never reaches this function, so
   # the marking stays the ONE completion signal of a genuinely terminal run.
-  defp finalize(data) do
+  defp finalize(data, actions \\ []) do
     # Exit flush: published BEFORE the terminal transition, so no tail of a turn is lost.
     data = %{(data |> reset_activity() |> flush_deltas()) | phase: :finalizing}
 
@@ -1911,7 +2001,12 @@ defmodule EvoGit.Agent.Session do
     maybe_mark_completed(data)
     notify_closed(data)
 
-    {:stop, :normal, %{data | phase: :done}}
+    # A parked close (settled by an outcome) is replied before the stop; `stop_and_reply` is the
+    # ONLY terminal shape that can carry replies (a bare `{:stop, _, _, _}` is not a legal return).
+    case actions do
+      [] -> {:stop, :normal, %{data | phase: :done}}
+      _ -> {:stop_and_reply, :normal, actions, %{data | phase: :done}}
+    end
   end
 
   # Best-effort flush on ANY stop; `terminate/3` must NEVER raise (it would mask the exit reason).
@@ -2031,6 +2126,28 @@ defmodule EvoGit.Agent.Session do
 
   defp current_worker?(%{worker: %Task{pid: pid}}, pid) when is_pid(pid), do: true
   defp current_worker?(_data, _pid), do: false
+
+  # A close may be ADMITTED while the exchange is wrapping up: the worker pid is already
+  # dead, so its outcome is queued and the session settles at that outcome. A LIVE worker
+  # means the exchange is genuinely running, so the close is still refused (cancel first).
+  defp exchange_ended?(%{worker: %Task{pid: pid}}) when is_pid(pid), do: not Process.alive?(pid)
+  defp exchange_ended?(_data), do: false
+
+  # Settles a close parked while the exchange wrapped up: the caller is answered
+  # `{:error, :finished}` and the parked `from` is cleared. No close parked → no actions.
+  defp settle_pending_close(%{pending_close: nil} = data), do: {data, []}
+
+  defp settle_pending_close(data) do
+    {%{data | pending_close: nil}, [{:reply, data.pending_close, {:error, :finished}}]}
+  end
+
+  # The exchange worker died WITHOUT delivering an outcome, so the run ends right here — but a
+  # `:close` parked on that exchange must still be ANSWERED (an unanswered caller would wait out
+  # its own timeout, i.e. the message would be lost). Replies first, then stops.
+  defp stop_worker_down(reason, data, []), do: {:stop, reason, data}
+
+  defp stop_worker_down(reason, data, actions),
+    do: {:stop_and_reply, reason, actions, data}
 
   defp current_start?(%{start_task: %Task{pid: pid}}, pid) when is_pid(pid), do: true
   defp current_start?(_data, _pid), do: false
