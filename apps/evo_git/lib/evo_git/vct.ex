@@ -2,12 +2,16 @@ defmodule EvoGit.VCT do
   @moduledoc """
   The Virtual Context Tree (VCT) link store.
 
-  The VCT is a **pure in-memory namespace** layered over the local filesystem:
-  a link binds a canonical VCT point (`vct:///projects/foo`, see
-  `EvoGit.VCT.Path`) to an absolute OS path (see `EvoGit.VCT.Link`). It is NOT
-  a filesystem — this module never creates a directory for a point, never
-  requires a link's OS path to exist, and never creates a symlink, bind mount,
-  junction or FUSE mount. No on-disk layout changes on the agent side.
+  The VCT is a namespace layered over local OS paths: a link binds a canonical
+  VCT point (`vct:///projects/foo`, see `EvoGit.VCT.Path`) to an absolute OS
+  path (see `EvoGit.VCT.Link`). The link TABLE is authoritative store state,
+  while the VCT root `<data_dir>/vct` is a REAL git repository (see
+  `EvoGit.VCT.Root`) in which every link is MATERIALIZED (see
+  `EvoGit.VCT.Materialize`): a project or reserved link as a SYMLINK to its OS
+  path, and a workspace as a REAL DIRECTORY of member symlinks. That
+  materialized tree is a DERIVED best-effort mirror — a link's OS path is still
+  never required to exist, a filesystem failure never fails a mutation or boot,
+  and a host without symlink support degrades to metadata-only.
 
   This GenServer owns:
 
@@ -62,7 +66,8 @@ defmodule EvoGit.VCT do
   missing/dead server to its documented value instead of raising: a LIST or
   SCALAR read answers its empty shape (`[]`, `nil`, `""`), while a read whose
   return type is an error union (`resolve/1`, `workspace_members/1`,
-  `workspace_entries/2`) answers `{:error, :vct_unavailable}`, exactly like a
+  `workspace_entries/2`, `physical_path/1`, `link_target/1`) answers
+  `{:error, :vct_unavailable}`, exactly like a
   mutation. A transport failure is therefore never disguised as data: a
   `{:error, :not_found}` from this module means ONE thing — the point, path or
   workspace genuinely has no row. A store that is down or unavailable never
@@ -92,9 +97,10 @@ defmodule EvoGit.VCT do
   Its helpers live beside it as INTERNAL modules: `EvoGit.VCT.Call` (transport
   and the one best-effort broadcast), `EvoGit.VCT.Links` (link-table loading,
   validation, listing, resolution, removal and the persist-plus-broadcast
-  funnel), `EvoGit.VCT.Workspaces` (workspace resolution and entry builders) and
-  `EvoGit.VCT.GlobalContext` (the global context file and its lazy git
-  repository).
+  funnel), `EvoGit.VCT.Workspaces` (workspace resolution and entry builders),
+  `EvoGit.VCT.GlobalContext` (the global context file and its commit),
+  `EvoGit.VCT.Root` (the root git repository and its `.gitignore`) and
+  `EvoGit.VCT.Materialize` (the materialized tree below the root).
   The pure list rules stay in `EvoGit.VCT.Table` and the link value object in
   `EvoGit.VCT.Link`.
   """
@@ -107,7 +113,9 @@ defmodule EvoGit.VCT do
   alias EvoGit.VCT.GlobalContext
   alias EvoGit.VCT.Link
   alias EvoGit.VCT.Links
+  alias EvoGit.VCT.Materialize
   alias EvoGit.VCT.Path, as: VctPath
+  alias EvoGit.VCT.Root
   alias EvoGit.VCT.Table
   alias EvoGit.VCT.Workspaces
 
@@ -275,6 +283,58 @@ defmodule EvoGit.VCT do
   """
   @spec max_projects() :: pos_integer()
   def max_projects, do: Links.max_projects()
+
+  @doc """
+  Returns the VCT root directory (`<data_dir>/vct`) of the running instance.
+
+  This is the root of the materialized tree and its git repository. The
+  process-free fallback resolves the `:data_dir` application env (the test
+  seam) through `EvoGit.VCT.Root.default_dir/0`, so an isolated instance with
+  its own `:data_dir` answers its OWN root — never the global default.
+  """
+  @spec root_dir() :: String.t()
+  def root_dir, do: Call.call(server(), :root_dir, Root.default_dir())
+
+  @doc """
+  Returns the path of `point` inside the VCT root.
+
+  `vct:///workspaces/foo` maps to `<root>/workspaces/foo`, and the root point
+  `vct:///` maps to the root itself. The path is computed purely by
+  `EvoGit.VCT.Path.physical_path/2`, so it NEVER requires the path to exist —
+  it is safe to ask even after a failed materialization. A non-point or
+  unparseable input is `{:error, :invalid_point}`; an unreachable VCT server is
+  `{:error, :vct_unavailable}`.
+  """
+  @spec physical_path(term()) :: {:ok, String.t()} | {:error, :invalid_point | :vct_unavailable}
+  def physical_path(point),
+    do: Call.call(server(), {:physical_path, point}, {:error, :vct_unavailable})
+
+  @doc """
+  Returns the OS path a project or reserved link points at (its symlink target).
+
+  Accepts a VCT point (`vct:///…` binary or `%EvoGit.VCT.Path{}`) or an exact
+  OS path. A WORKSPACE point is `{:error, :not_a_link}` — a workspace owns no OS
+  path. An unparseable `vct:` input is `{:error, :invalid_point}`, a point or
+  path with no row is `{:error, :not_found}`, and an unreachable VCT server is
+  `{:error, :vct_unavailable}` — never `:not_found`, which stays reserved for a
+  genuine absence.
+  """
+  @spec link_target(term()) ::
+          {:ok, String.t()}
+          | {:error, :not_a_link | :not_found | :invalid_point | :vct_unavailable}
+  def link_target(point_or_os_path),
+    do: Call.call(server(), {:link_target, point_or_os_path}, {:error, :vct_unavailable})
+
+  @doc """
+  Synchronizes the whole materialized tree with the link table.
+
+  Runs `EvoGit.VCT.Materialize.reconcile/2` — the ONE idempotent whole-tree
+  sync — at boot (after the `:system_links` merge) and is callable by tests.
+  The link table stays authoritative: this is best effort and answers `:ok`
+  even on a symlink-less or read-only host.
+  """
+  @spec reconcile() :: :ok
+  def reconcile, do: Call.call(server(), :reconcile, :ok)
 
   @doc """
   Links an absolute OS path, returning the created or refreshed link.
@@ -670,8 +730,9 @@ defmodule EvoGit.VCT do
 
     vct_dir = Path.join(data_dir, "vct")
 
-    # The VCT directory only — never a link point.
-    File.mkdir_p!(vct_dir)
+    # The VCT root (never a link point): a real git repository with the root
+    # `.gitignore`. TOTAL — boot never fails on filesystem or git trouble.
+    :ok = Root.ensure(vct_dir)
 
     store = Keyword.get(opts, :store, EvoGit.Store)
     pubsub = Keyword.get(opts, :pubsub, EvoGit.PubSub)
@@ -708,6 +769,13 @@ defmodule EvoGit.VCT do
       else
         state
       end
+
+    # The link TABLE is authoritative; the materialized tree under the root is
+    # a derived best-effort mirror. A full reconcile after the system-link merge
+    # brings the tree in line with `state.links` (which already reflects a
+    # persist failure reverting to the loaded table). Best effort — never fails
+    # boot.
+    Materialize.reconcile(state.links, vct_dir)
 
     # A global context restored from a state backup is already on disk but its
     # lazy git repository may not be: sync it now instead of waiting for the
@@ -768,6 +836,21 @@ defmodule EvoGit.VCT do
 
   def handle_call({:vct_paths_for, repo_root, relative_paths}, _from, state),
     do: {:reply, Links.vct_paths(state.links, repo_root, relative_paths), state}
+
+  def handle_call(:root_dir, _from, state),
+    do: {:reply, state.vct_dir, state}
+
+  def handle_call({:physical_path, point}, _from, state),
+    do: {:reply, VctPath.physical_path(state.vct_dir, point), state}
+
+  def handle_call({:link_target, key}, _from, state),
+    do: {:reply, Links.link_target(state.links, key), state}
+
+  def handle_call(:reconcile, _from, state) do
+    # Best effort: materialization NEVER changes the table or broadcasts.
+    Materialize.reconcile(state.links, state.vct_dir)
+    {:reply, :ok, state}
+  end
 
   def handle_call(:global_context_path, _from, state),
     do: {:reply, GlobalContext.path_for(state.vct_dir), state}

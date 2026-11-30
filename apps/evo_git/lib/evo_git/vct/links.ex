@@ -21,6 +21,7 @@ defmodule EvoGit.VCT.Links do
 
   alias EvoGit.VCT.Call
   alias EvoGit.VCT.Link
+  alias EvoGit.VCT.Materialize
   alias EvoGit.VCT.Table
   alias EvoGit.VCT.Workspaces
   alias EvoGit.VCT.Path, as: VctPath
@@ -170,7 +171,14 @@ defmodule EvoGit.VCT.Links do
       {:ok, registered, link} = Table.register(state.links, os_path, name, DateTime.utc_now())
       links = Table.enforce_cap(registered, max_projects())
 
-      commit(state, links, {:ok, link})
+      # The cap may have evicted project links: the enforced list is a
+      # suffix-filtered copy of `registered`, so `registered -- links` is
+      # exactly the dropped rows (struct value equality). Materialize the new
+      # link and forget each evicted object best effort.
+      evicted = registered -- links
+      ops = [{:materialize, link} | Enum.map(evicted, &{:forget, &1})]
+
+      commit(state, links, {:ok, link}, ops)
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -187,9 +195,12 @@ defmodule EvoGit.VCT.Links do
       links = Table.enforce_cap(ensured, max_projects())
 
       if changed? do
-        commit(state, links, {:ok, link})
+        commit(state, links, {:ok, link}, [{:materialize, link}])
       else
-        # Nothing to write: no persist, no broadcast, no timestamp churn.
+        # Nothing to write: no persist, no broadcast, no timestamp churn. Still
+        # repair the materialized tree best effort, so a no-op ensure never
+        # leaves a missing object behind.
+        Materialize.materialize(link, state.vct_dir, state.links)
         {:reply, {:ok, link}, state}
       end
     else
@@ -201,24 +212,39 @@ defmodule EvoGit.VCT.Links do
   @spec handle_forget(map(), term()) :: {:reply, term(), map()}
   def handle_forget(state, key) do
     case remove_from(state.links, key) do
-      {:ok, links, _removed} -> commit(state, links, :ok)
+      {:ok, links, removed} -> commit(state, links, :ok, [{:forget, removed}])
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
   # The ONE mutation funnel: persist the WHOLE table, then replace the cache,
-  # then broadcast ONCE. `ok_reply` is what the caller gets on success.
+  # then broadcast ONCE, then apply the materialization ops best effort.
+  # `ok_reply` is what the caller gets on success; a materialization failure
+  # never changes that reply.
   @doc false
-  @spec commit(map(), [Link.t()], term()) :: {:reply, term(), map()}
-  def commit(state, links, ok_reply) do
+  @spec commit(map(), [Link.t()], term(), [term()]) :: {:reply, term(), map()}
+  def commit(state, links, ok_reply, ops \\ []) do
     case persist(state.store, links) do
       :ok ->
         broadcast_link_change(state.pubsub)
+        apply_ops(ops, state, links)
         {:reply, ok_reply, %{state | links: links}}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
     end
+  end
+
+  # Materialization runs ONLY after a SUCCESSFUL persist AND the single
+  # broadcast — the persisted row stays authoritative, so a persist failure
+  # materializes nothing. Ops are applied with the NEW link list (a workspace's
+  # member symlinks need the resolved table).
+  defp apply_ops(ops, state, links) do
+    Enum.each(ops, fn
+      {:materialize, %Link{} = link} -> Materialize.materialize(link, state.vct_dir, links)
+      {:forget, link_or_point} -> Materialize.forget_link(link_or_point, state.vct_dir)
+      _other -> :ok
+    end)
   end
 
   # The WHOLE table is replaced atomically by the store, so the in-memory list
@@ -328,6 +354,26 @@ defmodule EvoGit.VCT.Links do
     case Table.find_by_point(links, point) do
       nil -> {:error, :not_found}
       link -> {:ok, link}
+    end
+  end
+
+  # The OS path a project/reserved link points at: a workspace owns no OS path
+  # (`:not_a_link`), and a resolved link without a binary path is `:not_found`.
+  # `resolve/2`'s own errors (`:not_found` / `:invalid_point`) pass through.
+  @doc false
+  @spec link_target([Link.t()], term()) ::
+          {:ok, String.t()} | {:error, :not_a_link | :not_found | :invalid_point}
+  def link_target(links, key) do
+    case resolve(links, key) do
+      {:ok, %Link{} = link} ->
+        cond do
+          Link.workspace?(link) -> {:error, :not_a_link}
+          is_binary(link.path) -> {:ok, link.path}
+          true -> {:error, :not_found}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

@@ -35,8 +35,9 @@ defmodule EvoGit.VCT.Workspaces do
              DateTime.utc_now()
            ) do
       # A workspace never counts against the project cap, so `enforce_cap/2` is
-      # deliberately NOT applied here.
-      Links.commit(state, links, {:ok, link})
+      # deliberately NOT applied here. Materialize its directory and member
+      # symlinks immediately after the successful persist.
+      Links.commit(state, links, {:ok, link}, [{:materialize, link}])
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
