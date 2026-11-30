@@ -341,7 +341,8 @@ defmodule EvoGit.VCT do
 
   `path` must be an absolute OS path (`{:error, :relative_path}` otherwise) and
   is normalized (trimmed, trailing separators dropped). It is NEVER required to
-  exist on disk, and no directory is created.
+  exist on disk, and nothing is created at that OS path; the link itself is
+  materialized best effort as a symlink inside the VCT root (`physical_path/1`).
 
   ## Options
 
@@ -406,8 +407,10 @@ defmodule EvoGit.VCT do
   @doc """
   Creates or REPLACES a WORKSPACE link named `name` over `members`.
 
-  A workspace is a pure GROUPING point (`vct:///workspaces/<slug>`): it has no
-  OS path, no directory is created, and nothing is required to exist. `name`
+  A workspace is a GROUPING point (`vct:///workspaces/<slug>`): it has no OS
+  path and nothing is required to exist, while its physical path is materialized
+  best effort as a real directory of member symlinks inside the VCT root
+  (`physical_path/1`). `name`
   must be a non-blank binary (`{:error, :invalid_name}` otherwise); its point is
   derived from the SLUGIFIED name
   (`EvoGit.VCT.Table.point_segment/1`, so spaces and separators are folded into
