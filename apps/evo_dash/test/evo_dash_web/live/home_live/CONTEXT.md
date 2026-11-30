@@ -3,7 +3,8 @@
 ## Intent
 
 This directory tests the support modules and assistant component used by the `GET /assistant` chat page.
-All suites use `async: true` and avoid mounting HomeLive; the approval runner suite owns approval app-env seams and `session_actions_test.exs` owns the `:home_session_*_runner` seams it installs.
+Most suites are `async: true` and avoid mounting HomeLive; three are `async: false` because they own global state — `task_picker_test.exs` and `browser_upload_test.exs` (ConnCase, mounted `/assistant`, isolated Store/TaskRegistry + `EvoDash.ChatHistory`) and `watch_readiness_test.exs` (real `EvoGit.Agent.Session` + `EvoGit.AgentScheduler` state).
+The approval runner suite owns approval app-env seams and `session_actions_test.exs` owns the `:home_session_*_runner` seams it installs.
 ModelSelect config-loading tests use the existing per-process ConfigDir seam and unique files, never process-global environment changes.
 Fixtures resolve the concrete paths through `EvoGit.Config.config_dir/0` and `config_path/0`, because the isolation helper returns the override root rather than the final application directory.
 
@@ -19,6 +20,11 @@ Its tool-row contracts pin shared execution-dot state, busy/accessibility bindin
 `chat_state_test.exs`, `messages_test.exs`, and `transcript_test.exs` cover chat-state normalization, message extraction, and transcript normalization.
 `display_messages_test.exs` covers the ordered chat-transcript projection `EvoDashWeb.HomeLive.DisplayMessages` (`bubbles/1`, `bubble/1`, `user_authored?/1`) with hand-built `%ReqLLM.Message{}` fixtures: the `metadata[:user_authored]` marker, its `:unknown` shape-heuristic fallback, and totality on malformed payloads.
 `delta_test.exs` covers the pure `EvoDashWeb.HomeLive.Delta` reducer of the push-only agent-delta stream.
+
+`workspace_test.exs` (`async: true`) is the pure contract for `EvoDashWeb.HomeLive.Workspace`: `normalize/1` (a `:workspace` shape needs a workspace point and its `:path` REWRITES to the point; a point-less absolute shape degrades to `:project`; a relative path is nil), `restore/2` node + node-id scoping, legacy map migration through `ChatState.build/1` + `restore/1`, `draft_token/1` (`vct:///…` point for a workspace, path for a point-less project), `draft_project/1` / `draft_scope/1` / `settle_workbench_key/1` / `open_tab?/3` workbench re-keying, `git_project/1` (nil for a workspace — no git surface may ever see a `vct:` value), the pending-remote guards on `open/3` + `list/2`, `close/1` idempotence, `clear/1` + `select/2` lock while `chat_status: :running`, and `apply_result/6` stale guards (seq, scope, chat id, running turn).
+`composer_render_test.exs` (`async: true`, `render_component/2` + LazyHTML) pins `Composer.composer/1` / `attach_menu/1` / `interrupt_button/1`: submit/disabled states, no nested forms, the external `#chat-composer-controls` forms (`#workspace-form`, `#chat-attach-manual-form`, `#chat-llm-selection`), the disabled attach disclosure, the read-only virtual-node wording of a workspace selection (`#workspace-toggle` title = point, `#workspace-current-path` = point, `#workspace-current-readonly` says "Read-only" + "CONTEXT.md" and never a member path, no read-only block for a project), the `MotionPanel` open/closed intent (`data-motion-want`, `hidden`, declarative `[data-motion-focus]`, no `phx-mounted`) and the `phx-remove` exit fades.
+`session_actions_test.exs` also pins the workspace send path: `send_message/6` with `assistant_workspace` uses the atomic `:home_session_workspace_send_runner` (the plain send runner must not be used), `session_opts/2` emits `:assistant_workspace` normalized so `path == point` with members display-only, and `:workspace_changed` is a RETRYABLE conflict (`session_ended?/1` false) while `:finished` / `:not_found` end the session.
+`watch_readiness_test.exs` builds a REAL interactive `EvoGit.Agent.Session` from a SINGLE-repo fixture (`SchedMeta`/`AgentState` with `repo_root: root` and a session context `repo_id: "primary"`), so it is the node's only assertion coupled to the single-primary repo model.
 
 ## Constraints
 
