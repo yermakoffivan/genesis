@@ -328,6 +328,77 @@ defmodule EvoGit.VCT do
     do: Call.call(server(), {:link_target, point_or_os_path}, {:error, :vct_unavailable})
 
   @doc """
+  Resolves a VCT POINT to the location a process can execute in
+  (`docs/vct-links.md` §3, §6).
+
+  This is the ONE point resolution shared by task admission
+  (`EvoGit.TaskRegistry.RuntimeOpts`) and interactive-session start, so both
+  execute a point the same way.
+
+  - the returned `:point` is the CANONICAL spelling from the link row, never the
+    caller's spelling;
+  - a WORKSPACE point is a VIRTUAL NODE (`virtual_node?: true`): read-only, with
+    no repository, and `:path` is its physical directory inside the VCT root;
+  - every other link (project, reserved system link) runs in the OS path it
+    binds (`virtual_node?: false`);
+  - `:path` is best effort — the tree is reconciled (best effort, total) before
+    a workspace node is handed over, and the path is never required to exist;
+  - any failure (no row, an unparseable point, a dead VCT server, `:not_a_link`
+    on a workspace whose directory cannot be resolved, …) answers exactly
+    `{:error, :vct_link_unresolvable}` — callers never have to know which
+    sub-step failed;
+  - TOTAL, never raises: a term that is not a `"vct:…"` binary and not a
+    `%EvoGit.VCT.Path{}` (an ordinary OS path included) is
+    `{:error, :vct_link_unresolvable}` — this function resolves POINTS only.
+  """
+  @spec executable_location(term()) ::
+          {:ok, %{point: VctPath.point(), path: String.t(), virtual_node?: boolean()}}
+          | {:error, :vct_link_unresolvable}
+  def executable_location(point) do
+    if point?(point) do
+      resolve_executable_location(point)
+    else
+      {:error, :vct_link_unresolvable}
+    end
+  end
+
+  # The ONE spelling of "this term names a VCT point": the canonical `vct:`
+  # scheme prefix, or the parsed value object (which carries no prefix).
+  # Deliberately prefix-based, not parse-based, so an unparseable
+  # `"vct:garbage"` is still routed through the resolver (and refused) rather
+  # than treated as an OS path.
+  defp point?(point) when is_binary(point), do: String.starts_with?(point, "vct:")
+  defp point?(%VctPath{}), do: true
+  defp point?(_point), do: false
+
+  # The point must RESOLVE (a row exists, whose `point` is canonical) and
+  # resolve to a location a process can run in. Both halves answer the SAME
+  # refusal, because a point that cannot name an executable location is one
+  # fact from the caller's point of view.
+  defp resolve_executable_location(point) do
+    with {:ok, link} <- resolve(point),
+         {:ok, os_path, virtual_node?} <- executable_path(link.point) do
+      {:ok, %{point: link.point, path: os_path, virtual_node?: virtual_node?}}
+    else
+      _unresolvable -> {:error, :vct_link_unresolvable}
+    end
+  end
+
+  # The OS location a resolved point executes in, plus whether it is a VIRTUAL
+  # NODE. A workspace point is executable but owns no repository, so it runs in
+  # its PHYSICAL path (the tree is reconciled first — best effort, total); every
+  # other link point executes in the OS path it binds.
+  defp executable_path(point) do
+    if workspace_point?(point) do
+      _ = reconcile()
+
+      with {:ok, dir} <- physical_path(point), do: {:ok, dir, true}
+    else
+      with {:ok, target} <- link_target(point), do: {:ok, target, false}
+    end
+  end
+
+  @doc """
   Synchronizes the whole materialized tree with the link table.
 
   Runs `EvoGit.VCT.Materialize.reconcile/2` — the ONE idempotent whole-tree

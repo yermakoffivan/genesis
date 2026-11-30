@@ -5,7 +5,8 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   Builds the `runtime_opts` keyword list passed to `EvoGit.Runtime.*` modules
   when executing genesis, evolve, or skill extraction tasks, and owns the four
   task-option admissions (`:path` — including the resolution of a `vct:///…`
-  point into the OS path its task runs in —, `:model_spec` / legacy `:model_id`,
+  point into the OS path its task runs in, through the ONE shared
+  `EvoGit.VCT.executable_location/1` —, `:model_spec` / legacy `:model_id`,
   the optional `:session_mode` driver selection, and the optional
   `:persistent_state` per-agent-state opt-out).
   """
@@ -218,7 +219,8 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
 
   - absent, or `nil` → `{:ok, opts}` unchanged (the repo-less `:reflect` task has
     no path, and that must stay valid);
-  - a binary starting with `"vct:"` → resolved through `EvoGit.VCT`:
+  - a binary starting with `"vct:"` → resolved through
+    `EvoGit.VCT.executable_location/1` (the ONE shared point resolution):
     - a WORKSPACE point → `{:ok, opts}` with `:path` rewritten to the point's
       physical directory, `:vct_point` set to the canonical point and
       `:virtual_node` set to `true` (the tree is reconciled, best effort, first);
@@ -262,10 +264,11 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   # Admission of a `vct:` point: the point must RESOLVE (a row exists) and
   # resolve to a location the task can run in. Both halves answer the SAME
   # refusal, because a point that cannot name an executable location is one
-  # fact from the caller's point of view.
+  # fact from the caller's point of view. The resolution itself lives in
+  # `EvoGit.VCT.executable_location/1`, shared with interactive-session start.
   defp admit_vct_point(opts, point) do
-    case resolve_point_location(point) do
-      {:ok, canonical_point, os_path, virtual_node?} ->
+    case EvoGit.VCT.executable_location(point) do
+      {:ok, %{point: canonical_point, path: os_path, virtual_node?: virtual_node?}} ->
         opts =
           opts
           |> Keyword.put(:path, os_path)
@@ -273,34 +276,8 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
 
         {:ok, if(virtual_node?, do: Keyword.put(opts, :virtual_node, true), else: opts)}
 
-      {:error, _unresolvable} ->
+      {:error, :vct_link_unresolvable} ->
         {:error, :vct_link_unresolvable}
-    end
-  end
-
-  # The ONE point resolution both gates share: the link row (whose `point` is
-  # the canonical spelling), the OS path the task runs in, and whether the point
-  # is a VIRTUAL NODE.
-  defp resolve_point_location(point) when is_binary(point) do
-    with {:ok, link} <- EvoGit.VCT.resolve(point),
-         {:ok, os_path, virtual_node?} <- point_location(point) do
-      {:ok, link.point, os_path, virtual_node?}
-    end
-  end
-
-  defp resolve_point_location(_point), do: {:error, :invalid_point}
-
-  # The OS location a resolved point executes in, plus whether it is a VIRTUAL
-  # NODE. A workspace point is executable but owns no repository, so it runs in
-  # its PHYSICAL path (the tree is reconciled first — best effort, total); every
-  # other link point executes in the OS path it binds.
-  defp point_location(point) when is_binary(point) do
-    if EvoGit.VCT.workspace_point?(point) do
-      _ = EvoGit.VCT.reconcile()
-
-      with {:ok, dir} <- EvoGit.VCT.physical_path(point), do: {:ok, dir, true}
-    else
-      with {:ok, target} <- EvoGit.VCT.link_target(point), do: {:ok, target, false}
     end
   end
 
@@ -312,11 +289,11 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   # existing caller stays byte-identical.
   defp executable_location!(path) when is_binary(path) do
     if vct_point?(path) do
-      case resolve_point_location(path) do
-        {:ok, canonical_point, os_path, virtual_node?} ->
+      case EvoGit.VCT.executable_location(path) do
+        {:ok, %{point: canonical_point, path: os_path, virtual_node?: virtual_node?}} ->
           {os_path, canonical_point, virtual_node?}
 
-        {:error, _reason} ->
+        {:error, :vct_link_unresolvable} ->
           raise ArgumentError,
                 "invalid task path #{inspect(path)}: the VCT point does not resolve to an " <>
                   "executable OS path (no link row names it, or the VCT is unavailable)"
@@ -340,8 +317,9 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   the task did not opt out); every other optional key is omitted when unset.
 
   A task whose `:path` is still a `vct:` point (a direct caller that bypassed
-  `admit_task_path/1`) is resolved here — `:repo_path` becomes the OS path it
-  names — and an unresolvable point raises a descriptive `ArgumentError`. The
+  `admit_task_path/1`) is resolved here — through
+  `EvoGit.VCT.executable_location/1` — and `:repo_path` becomes the OS path it
+  names, while an unresolvable point raises a descriptive `ArgumentError`. The
   location facts (`:vct_point`, and `:virtual_node: true` for a workspace) are
   carried on for an ADMITTED point, from the point itself when it was just
   resolved and from the task opts otherwise.
