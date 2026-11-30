@@ -9,11 +9,13 @@ defmodule EvoDashWeb.DraftScope do
   `%EvoGit.VCT.Link{}`, a plain map (atom or string keys) or a bare binary, and
   `store_key/2` turns it into the exact `sessionStorage` key the browser uses.
 
-  A token is a STORAGE/SCOPE identity only. Task admission, `link_project` and
-  interactive agent-session start always take the absolute OS path
-  (`path/1`) — never a token. A workspace token in particular is a grouping
-  identity: it has no OS path and must never be handed to `start_task`, which is
-  why `path/1` answers nil for a workspace link.
+  A workspace point IS an executable read-only virtual node: the core runs the
+  task inside the VCT tree, where the workspace's linked members are symlinks.
+  `path/1` stays OS-only — it is the value File, git and project-config reads call.
+  `exec_path/1` is the value task admission, interactive agent-session start and
+  `link_project` take; a workspace's exec path is its own point, which the core
+  resolves and rewrites.
+  No code may run a File or git read on a `vct:` string.
 
   The token is returned VERBATIM: the core already canonicalizes VCT points, and
   a raw path must survive a round-trip to a remote node unchanged (no
@@ -54,7 +56,7 @@ defmodule EvoDashWeb.DraftScope do
 
   @doc """
   Returns the token for a PROJECT selection (a `kind: "git"` link or a bare
-  path); nil for a workspace, whose grouping point is not an execution target.
+  path); nil for a workspace, which carries its own `workspace/1` token.
   """
   @spec project(selection()) :: token() | nil
   def project(selection), do: if(workspace?(selection), do: nil, else: token(selection))
@@ -67,9 +69,37 @@ defmodule EvoDashWeb.DraftScope do
   @spec point?(term()) :: boolean()
   def point?(token), do: is_binary(token) and String.starts_with?(token, @point_prefix)
 
+  @doc "True only for a `vct:///workspaces/…` point; false for anything else."
+  @spec workspace_point?(term()) :: boolean()
+  def workspace_point?(token),
+    do: is_binary(token) and String.starts_with?(token, @workspace_prefix)
+
   @doc """
-  Returns the absolute OS execution path of a selection — the value a task start,
+  True when the selection is a workspace — a point that is executable but owns
+  no git repository of its own (a read-only virtual node).
+  """
+  @spec virtual_node?(selection()) :: boolean()
+  def virtual_node?(selection), do: workspace?(selection)
+
+  @doc """
+  Returns the EXECUTION/ADMISSION path of a selection — the value a task start,
   `link_project` or an agent-session start takes.
+
+  That is the OS path (`path/1`) when the selection has one, else the
+  selection's workspace point when it is a workspace (the core resolves and
+  rewrites it into the workspace's physical directory). nil otherwise.
+  """
+  @spec exec_path(selection()) :: String.t() | nil
+  def exec_path(selection) do
+    case path(selection) do
+      nil -> if(workspace?(selection), do: token(selection))
+      path -> path
+    end
+  end
+
+  @doc """
+  Returns the absolute OS path of a selection — the value File, git and
+  project-config reads take (task admission uses `exec_path/1` instead).
 
   Never returns a `vct:` value: a selection that only carries a VCT point (a
   workspace link has no path at all) answers nil.

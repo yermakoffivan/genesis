@@ -1065,15 +1065,17 @@ defmodule EvoDash.NodeContext do
     end
   end
 
-  # ── VCT workspaces (pure grouping points) ────────────────────────
+  # ── VCT workspaces (executable read-only virtual nodes) ──────────
 
   @doc """
   Lists the Virtual Context Tree WORKSPACE links of the given node, newest
   first.
 
   Delegates to `EvoGit.RemoteNode.workspaces/1`. Workspace links live OUTSIDE
-  `vct:///projects/…`, so they never appear in `projects/1`; a workspace is a
-  pure grouping point with no OS path and is never a task execution path.
+  `vct:///projects/…`, so they never appear in `projects/1`; a workspace point
+  owns no OS path, is EXECUTABLE as a read-only virtual node through its own
+  point (the core rewrites that point to the workspace's physical directory),
+  and is never a member/OS task execution path.
   Workspaces are uncapped (`EvoGit.VCT.max_projects/0` never evicts them). A
   failed remote call degrades to `[]` (the core turns a remote error into `[]`),
   so the dashboard never crashes or blocks on the workspace list.
@@ -1325,6 +1327,32 @@ defmodule EvoDash.NodeContext do
   @spec ls(node(), String.t()) :: {:ok, [String.t()]} | {:error, term()}
   def ls(node, path) do
     EvoGit.RemoteNode.ls(node, path)
+  end
+
+  @doc """
+  Resolves a VCT point to its physical path on `node` — `vct:///…` is a location
+  name, the bytes live at `EvoGit.VCT.physical_path/1`'s answer.
+
+  This is a VCT SERVER call (a GenServer call through `EvoGit.VCT.Call`), so
+  callers must run it OFF the LiveView process (`EvoDash.SafeCall.run/1`).
+  A nil `node` means this BEAM node.
+
+  The remote transport is resolved at CALL time, on every call, from
+  `Process.get(:node_context_vct_rpc)` first and then the app env
+  `:node_context_vct_rpc` (default `&EvoGit.RemoteNode.call_remote/4`); this is
+  a TEST seam only. A `Task`-spawned caller must carry `$callers` for the
+  process-dictionary value to be inherited.
+  """
+  @spec physical_path(node() | nil, String.t()) :: {:ok, String.t()} | {:error, term()}
+  def physical_path(_node, point) when not is_binary(point), do: {:error, :invalid_point}
+
+  def physical_path(node, point) do
+    case vct_rpc().(node || node(), EvoGit.VCT, :physical_path, [point]) do
+      {:ok, {:ok, path}} -> {:ok, path}
+      {:ok, {:error, reason}} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+      _other -> {:error, :unexpected_result}
+    end
   end
 
   @doc """
@@ -1970,6 +1998,13 @@ defmodule EvoDash.NodeContext do
   defp process_rpc do
     Process.get(:node_context_process_rpc) ||
       Application.get_env(:evo_dash, :node_context_process_rpc, &EvoGit.RemoteNode.call_remote/4)
+  end
+
+  # Resolved on EVERY call so a process-local test seam can stub the VCT
+  # transport (a `physical_path/2` success path included).
+  defp vct_rpc do
+    Process.get(:node_context_vct_rpc) ||
+      Application.get_env(:evo_dash, :node_context_vct_rpc, &EvoGit.RemoteNode.call_remote/4)
   end
 
   # Compares the viewed node with THIS BEAM. The parameter is named `target`

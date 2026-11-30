@@ -859,6 +859,84 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
   end
 
+  # The foreign-repository feature keeps working exactly as before, but the
+  # panel now says out loud that it is the LEGACY mechanism (superseded by VCT
+  # links and workspace members). Event names, form ids and DOM ids stay put.
+  describe "project_settings_tab/1 foreign repositories (legacy wording)" do
+    test "names the feature, states that it is legacy, and keeps every control" do
+      repo = %ForeignRepo{
+        id: "original",
+        root: "/home/user/original",
+        description: "the original codebase",
+        writable: true,
+        base_sha: "abc1234"
+      }
+
+      html =
+        render_component(&ProjectComponents.project_settings_tab/1,
+          active_project: "/home/user/project",
+          foreign_repos: [repo],
+          show_add_foreign_repo: true,
+          editing_foreign_repo_id: "original",
+          foreign_repo_edit_form: %{
+            repo_id: "original",
+            path: "/home/user/original",
+            description: "the original codebase",
+            writable: true,
+            base_sha: "abc1234"
+          }
+        )
+
+      doc = parse(html)
+
+      # A section heading that names the feature, in the panel's small heading scale.
+      assert [heading] =
+               doc
+               |> Floki.find("h3")
+               |> Enum.filter(&(Floki.text(&1) =~ "Foreign Repositories"))
+
+      heading_classes = classes(heading)
+      assert "text-sm" in heading_classes
+      assert "font-medium" in heading_classes
+
+      # ONE explanatory line carrying the legacy status AND the old substance.
+      text = Floki.text(doc)
+
+      assert text =~
+               "Legacy: foreign repos are additional codebases accessible to agents during task execution"
+
+      assert text =~ "Superseded by VCT links and workspace members, but still supported."
+      # The writable/get-their-own-worktree sentence is preserved.
+      assert html =~ "Writable foreign repos get their own worktree and evogit-agent-* branch"
+      # No arbitrary font-size tokens anywhere in the panel.
+      refute html =~ ~r/text-\[\d/
+
+      # Every existing event, form id and DOM id still renders.
+      assert [_] = Floki.find(doc, "button[phx-click=toggle_add_foreign_repo_form]")
+
+      assert [_] = Floki.find(doc, "form[phx-submit=add_foreign_repo]")
+      assert [_] = Floki.find(doc, "form[phx-submit=save_foreign_repo]")
+
+      assert [_] =
+               Floki.find(
+                 doc,
+                 "input#foreign-repo-path-input[phx-change=foreign_repo_path_input]"
+               )
+
+      assert attribute(html, "button[phx-click=edit_foreign_repo]", "phx-value-repo_id") == [
+               "original"
+             ]
+
+      assert attribute(html, "button[phx-click=remove_foreign_repo]", "phx-value-repo_id") == [
+               "original"
+             ]
+
+      assert attribute(html, "button[phx-click=cancel_edit_foreign_repo]", "phx-click") == [
+               "cancel_edit_foreign_repo"
+             ]
+    end
+  end
+
   # --- helpers ---
 
   # A VCT mount as the palette receives it (one entry of the project registry).

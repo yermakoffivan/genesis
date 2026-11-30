@@ -184,9 +184,11 @@ defmodule EvoDashWeb.HomeLive.ChatBootstrap do
 
   ## Chat scope -----------------------------------------------------------
 
-  # `?wb_project=` carries a PATH (the workbench client's only spelling), so a
-  # workbench tab starts PATH-keyed and re-settles onto the VCT point of the
-  # project the mount resolves to (`SessionResolution.adopt_workbench_scope/1`).
+  # `?wb_project=` carries a project PATH or a workspace POINT (the workbench
+  # client's two spellings), so a project tab starts PATH-keyed and re-settles
+  # onto the VCT point of the project the mount resolves to
+  # (`SessionResolution.adopt_workbench_scope/1`); a workspace point is already
+  # its own settled identity.
   def attach_chat(socket, params) do
     if connected?(socket) and is_nil(socket.assigns.chat_id) do
       if params["session"] || params["wb_draft"] do
