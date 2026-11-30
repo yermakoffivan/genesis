@@ -7,7 +7,7 @@ defmodule EvoGit.VCTTest.Helpers do
   `EvoGit.TestSupport.StoreTemplate`) plus an `EvoGit.VCT` bound to that store
   through `:store` — and points the CALLING test process at the VCT through the
   `:evogit_vct_server` process-dictionary seam. The app-global singletons are
-  never touched, so the mount-table suites may run concurrently.
+  never touched, so the link-table suites may run concurrently.
 
   The broadcast channel is isolated too: every stack starts a UNIQUE
   `Phoenix.PubSub` instance and the VCT is started with `pubsub: <that name>`,
@@ -29,7 +29,7 @@ defmodule EvoGit.VCTTest.Helpers do
     root = Path.join(tmp_dir, "stack-#{unique}")
     File.mkdir_p!(root)
     sqlite_path = Path.join(root, "tasks.sqlite")
-    # A byte copy of the schema-complete template: the seven migrations' DDL is
+    # A byte copy of the schema-complete template: the boot migrations' DDL is
     # paid once per BEAM, not once per test.
     StoreTemplate.new!().(sqlite_path)
 
@@ -81,10 +81,10 @@ defmodule EvoGit.VCTTest.Helpers do
     path
   end
 
-  @doc "Truncates a mount timestamp to the store's millisecond wire precision."
+  @doc "Truncates a link timestamp to the store's millisecond wire precision."
   def ms(nil), do: nil
   def ms(%DateTime{} = datetime), do: DateTime.truncate(datetime, :millisecond)
 
-  @doc "Returns the mount points of a mount list, in order."
-  def points(mounts), do: Enum.map(mounts, & &1.point)
+  @doc "Returns the link points of a link list, in order."
+  def points(links), do: Enum.map(links, & &1.point)
 end

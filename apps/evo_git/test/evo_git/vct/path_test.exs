@@ -7,6 +7,8 @@ defmodule EvoGit.VCT.PathTest do
 
   alias EvoGit.VCT.Path
 
+  @vct_root "/data/vct"
+
   describe "root/0, projects/0 and workspaces/0" do
     test "root is the empty segment list" do
       assert Path.root() == %Path{segments: []}
@@ -213,6 +215,70 @@ defmodule EvoGit.VCT.PathTest do
 
       assert Path.relative_to("vct:///projects/bar", "vct:///projects/foo") ==
                {:error, :not_under}
+    end
+  end
+
+  describe "physical_path/2" do
+    test "maps the root point to the root directory itself" do
+      assert Path.physical_path(@vct_root, Path.root()) == {:ok, @vct_root}
+      assert Path.physical_path(@vct_root, "vct:///") == {:ok, @vct_root}
+    end
+
+    test "maps a project link point below projects/" do
+      assert Path.physical_path(@vct_root, "vct:///projects/genesis") ==
+               {:ok, Elixir.Path.join(@vct_root, "projects/genesis")}
+    end
+
+    test "maps a workspace point below workspaces/" do
+      assert Path.physical_path(@vct_root, "vct:///workspaces/foo") ==
+               {:ok, Elixir.Path.join(@vct_root, "workspaces/foo")}
+    end
+
+    test "maps a reserved top-level point directly below the root" do
+      assert Path.physical_path(@vct_root, "vct:///genesis-source") ==
+               {:ok, Elixir.Path.join(@vct_root, "genesis-source")}
+    end
+
+    test "accepts a %Path{} and keeps nested segments" do
+      assert Path.physical_path(@vct_root, Path.projects()) ==
+               {:ok, Elixir.Path.join(@vct_root, "projects")}
+
+      assert Path.physical_path(@vct_root, Path.parse!("vct:///projects/foo/bar/baz")) ==
+               {:ok, Elixir.Path.join(@vct_root, "projects/foo/bar/baz")}
+
+      assert Path.physical_path(@vct_root, Path.projects()) ==
+               Path.physical_path(@vct_root, "vct:///projects")
+    end
+
+    test "never requires the physical path to exist" do
+      assert Path.physical_path("/nonexistent-vct-root", "vct:///projects/absent") ==
+               {:ok, "/nonexistent-vct-root/projects/absent"}
+    end
+
+    test "rejects a non-binary root_dir" do
+      assert Path.physical_path(nil, Path.root()) == {:error, :invalid_point}
+      assert Path.physical_path(123, "vct:///projects/genesis") == {:error, :invalid_point}
+    end
+
+    test "rejects a non-point, a foreign URL and a dotted VCT URL" do
+      for point <- [
+            nil,
+            123,
+            "projects/genesis",
+            "http://example.com/x",
+            "vct:///projects/../foo",
+            "vct://host/projects/genesis"
+          ] do
+        assert Path.physical_path(@vct_root, point) == {:error, :invalid_point}
+      end
+    end
+
+    test "rejects a struct carrying an invalid segment" do
+      assert Path.physical_path(@vct_root, %Path{segments: [".."]}) ==
+               {:error, :invalid_point}
+
+      assert Path.physical_path(@vct_root, %Path{segments: ["projects", nil]}) ==
+               {:error, :invalid_point}
     end
   end
 

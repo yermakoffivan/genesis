@@ -285,16 +285,16 @@ defmodule EvoGit.SelfReflectiveSourceTest do
     test "does not infer a source checkout from the launch directory" do
       set_app_env(:self_reflective_source_root, nil)
       System.delete_env("GENESIS_SOURCE_ROOT")
-      # Step 3 of the chain (the reserved `vct:///genesis-source` mount) is
+      # Step 3 of the chain (the reserved `vct:///genesis-source` link) is
       # BOOT-time host state, not launch-directory state: `EvoGit.Application`
       # declares it while the BEAM still resolves the machine's REAL data dir
       # (`test_helper.exs`'s XDG_DATA_HOME redirect runs only after app boot), so
       # on a host whose managed `<data_dir>/genesis-source` is a valid clone the
-      # app-global mount holds a checkout no test here created — and whether this
+      # app-global link holds a checkout no test here created — and whether this
       # assertion still sees it depends on which earlier test in this module last
-      # re-pointed that shared mount (test order is seed-randomized). Pin an
+      # re-pointed that shared link (test order is seed-randomized). Pin an
       # EMPTY per-test VCT (`:evogit_vct_server`) instead, so the step is
-      # test-owned and is really walked: no mount at the point, no checkout.
+      # test-owned and is really walked: no link at the point, no checkout.
       start_vct_stack!("avail-no-infer")
       refute SelfReflectiveSource.available?()
     end
@@ -311,51 +311,59 @@ defmodule EvoGit.SelfReflectiveSourceTest do
                "vct:///genesis-source"
     end
 
-    test "system_mounts/0 declares the reserved mount for source_dir/0" do
-      dir = tmp_path!("system-mount")
+    test "system_links/0 declares the reserved link for source_dir/0" do
+      dir = tmp_path!("system-link")
       set_app_env(:self_reflective_source_dir, dir)
 
-      assert SelfReflectiveSource.system_mounts() == [
+      assert SelfReflectiveSource.system_links() == [
                %{point: "vct:///genesis-source", path: dir, name: "genesis-source"}
              ]
     end
 
-    test "ensure_mount/0 registers the reserved mount on a fresh isolated VCT" do
-      dir = tmp_path!("ensure-mount")
+    test "ensure_link/0 registers the reserved link on a fresh isolated VCT" do
+      dir = tmp_path!("ensure-link")
       File.mkdir_p!(dir)
       on_exit(fn -> File.rm_rf!(dir) end)
       set_app_env(:self_reflective_source_dir, dir)
-      stack = start_vct_stack!("ensure-mount")
+      stack = start_vct_stack!("ensure-link")
 
-      assert {:ok, mount} = SelfReflectiveSource.ensure_mount()
-      assert mount.point == "vct:///genesis-source"
-      assert mount.name == "genesis-source"
-      assert Table.comparison_form(mount.path) == Table.comparison_form(dir)
-      assert_test_mount(stack, dir)
+      assert {:ok, link} = SelfReflectiveSource.ensure_link()
+      assert link.point == "vct:///genesis-source"
+      assert link.name == "genesis-source"
+      assert Table.comparison_form(link.path) == Table.comparison_form(dir)
+      assert_test_link(stack, dir)
+
+      # The link row is authoritative, but the link is ALSO materialized under
+      # the isolated VCT root: a symlink at `physical_path/1` pointing at the
+      # checkout, with `link_target/1` reporting that same target.
+      assert {:ok, physical} = VCT.physical_path(SelfReflectiveSource.point())
+      assert physical == Path.join(stack.vct_dir, "genesis-source")
+      assert File.read_link(physical) == {:ok, dir}
+      assert VCT.link_target(SelfReflectiveSource.point()) == {:ok, dir}
     end
 
-    test "ensure_mount/0 is idempotent (one mount row, same point)" do
+    test "ensure_link/0 is idempotent (one link row, same point)" do
       dir = tmp_path!("ensure-idempotent")
       File.mkdir_p!(dir)
       on_exit(fn -> File.rm_rf!(dir) end)
       set_app_env(:self_reflective_source_dir, dir)
       stack = start_vct_stack!("ensure-idempotent")
 
-      assert {:ok, first} = SelfReflectiveSource.ensure_mount()
-      assert {:ok, second} = SelfReflectiveSource.ensure_mount()
+      assert {:ok, first} = SelfReflectiveSource.ensure_link()
+      assert {:ok, second} = SelfReflectiveSource.ensure_link()
 
       assert second.point == first.point
       assert Table.comparison_form(second.path) == Table.comparison_form(dir)
-      assert_test_mount(stack, dir)
+      assert_test_link(stack, dir)
     end
 
-    test "ensure_mount/0 returns an error (never raises) when no VCT is reachable" do
+    test "ensure_link/0 returns an error (never raises) when no VCT is reachable" do
       set_app_env(:self_reflective_source_dir, tmp_path!("ensure-no-vct"))
       # The app-global VCT may be running in this suite: deleting the seam then
       # falls back to it, so only totality is required here.
       Process.delete(:evogit_vct_server)
 
-      result = SelfReflectiveSource.ensure_mount()
+      result = SelfReflectiveSource.ensure_link()
 
       if Process.whereis(EvoGit.VCT) do
         assert match?({:ok, _}, result) or match?({:error, _}, result)
@@ -366,31 +374,31 @@ defmodule EvoGit.SelfReflectiveSourceTest do
       # A deterministic unreachable server: the PDA seam wins over the
       # registered singleton, so the VCT call must degrade, not raise.
       Process.put(:evogit_vct_server, :evogit_vct_absent_server)
-      assert {:error, :vct_unavailable} = SelfReflectiveSource.ensure_mount()
-      refute SelfReflectiveSource.status().mounted
+      assert {:error, :vct_unavailable} = SelfReflectiveSource.ensure_link()
+      refute SelfReflectiveSource.status().linked
     end
 
-    test "clone/0 ensures the VCT mount after a successful clone" do
-      fixture = genesis_fixture!("mount-clone")
-      clone_dir = tmp_path!("mount-clone-dir")
+    test "clone/0 ensures the VCT link after a successful clone" do
+      fixture = genesis_fixture!("link-clone")
+      clone_dir = tmp_path!("link-clone-dir")
       set_app_env(:self_reflective_source_dir, clone_dir)
       set_app_env(:self_reflective_source_url, fixture.origin)
       on_exit(fn -> File.rm_rf!(clone_dir) end)
-      stack = start_vct_stack!("mount-clone")
+      stack = start_vct_stack!("link-clone")
 
       assert {:ok, _status} = SelfReflectiveSource.clone()
 
-      assert_test_mount(stack, clone_dir)
-      assert SelfReflectiveSource.status().mounted
+      assert_test_link(stack, clone_dir)
+      assert SelfReflectiveSource.status().linked
     end
 
-    test "update/0 ensures the VCT mount after a successful update" do
-      fixture = genesis_fixture!("mount-update")
-      clone_dir = tmp_path!("mount-update-dir")
+    test "update/0 ensures the VCT link after a successful update" do
+      fixture = genesis_fixture!("link-update")
+      clone_dir = tmp_path!("link-update-dir")
       set_app_env(:self_reflective_source_dir, clone_dir)
       set_app_env(:self_reflective_source_url, fixture.origin)
       on_exit(fn -> File.rm_rf!(clone_dir) end)
-      stack = start_vct_stack!("mount-update")
+      stack = start_vct_stack!("link-update")
 
       assert {:ok, _} = SelfReflectiveSource.clone()
 
@@ -402,57 +410,57 @@ defmodule EvoGit.SelfReflectiveSourceTest do
       assert {:ok, status} = SelfReflectiveSource.update()
       assert status.version == "0.2.0"
 
-      assert_test_mount(stack, clone_dir)
+      assert_test_link(stack, clone_dir)
     end
 
-    test "status/0 exposes point/0 and the mounted flag" do
-      dir = tmp_path!("status-mounted")
+    test "status/0 exposes point/0 and the linked flag" do
+      dir = tmp_path!("status-linked")
       File.mkdir_p!(dir)
       other = tmp_path!("status-other")
       File.mkdir_p!(other)
       on_exit(fn -> File.rm_rf!(dir) end)
       on_exit(fn -> File.rm_rf!(other) end)
       set_app_env(:self_reflective_source_dir, dir)
-      start_vct_stack!("status-mounted")
+      start_vct_stack!("status-linked")
 
       status = SelfReflectiveSource.status()
       assert status.point == "vct:///genesis-source"
-      refute status.mounted
+      refute status.linked
 
-      assert {:ok, _} = SelfReflectiveSource.ensure_mount()
-      assert SelfReflectiveSource.status().mounted
+      assert {:ok, _} = SelfReflectiveSource.ensure_link()
+      assert SelfReflectiveSource.status().linked
 
-      # Re-pointing the mount elsewhere makes it no longer the managed dir.
-      assert {:ok, _} = VCT.ensure_mount(SelfReflectiveSource.point(), other)
-      refute SelfReflectiveSource.status().mounted
+      # Re-pointing the link elsewhere makes it no longer the managed dir.
+      assert {:ok, _} = VCT.ensure_link(SelfReflectiveSource.point(), other)
+      refute SelfReflectiveSource.status().linked
     end
 
-    test "status/0 reports mounted: false and never raises without a VCT" do
+    test "status/0 reports linked: false and never raises without a VCT" do
       set_app_env(:self_reflective_source_dir, tmp_path!("status-no-vct"))
       Process.put(:evogit_vct_server, :evogit_vct_absent_server)
 
       status = SelfReflectiveSource.status()
       assert status.point == "vct:///genesis-source"
-      refute status.mounted
+      refute status.linked
     end
 
-    test "a VCT mount pointing at a valid checkout wins over the managed dir" do
+    test "a VCT link pointing at a valid checkout wins over the managed dir" do
       # No `:self_reflective_source_dir` seam: `source_dir/0` is the default
       # managed dir, so the VCT step of the chain is active.
       managed = default_managed_dir_fixture!()
       checkout = valid_checkout_fixture!("vct-wins-checkout")
       start_vct_stack!("vct-wins")
 
-      # No mount yet: the managed dir is the reference.
+      # No link yet: the managed dir is the reference.
       assert SelfReflectiveSource.reference_path() == managed
       assert SelfReflectiveSource.status().is_reference
 
-      assert {:ok, _} = VCT.ensure_mount(SelfReflectiveSource.point(), checkout)
+      assert {:ok, _} = VCT.ensure_link(SelfReflectiveSource.point(), checkout)
       assert SelfReflectiveSource.reference_path() == checkout
       refute SelfReflectiveSource.status().is_reference
 
-      # Re-pointing the mount back at the managed dir restores the reference.
-      assert {:ok, _} = VCT.ensure_mount(SelfReflectiveSource.point(), managed)
+      # Re-pointing the link back at the managed dir restores the reference.
+      assert {:ok, _} = VCT.ensure_link(SelfReflectiveSource.point(), managed)
       assert SelfReflectiveSource.reference_path() == managed
       assert SelfReflectiveSource.status().is_reference
     end
@@ -460,9 +468,9 @@ defmodule EvoGit.SelfReflectiveSourceTest do
     test "the :self_reflective_source_dir seam bypasses the VCT step" do
       checkout = valid_checkout_fixture!("vct-bypass-checkout")
       start_vct_stack!("vct-bypass")
-      assert {:ok, _} = VCT.ensure_mount(SelfReflectiveSource.point(), checkout)
+      assert {:ok, _} = VCT.ensure_link(SelfReflectiveSource.point(), checkout)
 
-      # Seam set to an INVALID managed dir: the VCT mount is ignored, so the
+      # Seam set to an INVALID managed dir: the VCT link is ignored, so the
       # chain falls through to the managed dir and resolves to nil.
       invalid = tmp_path!("vct-bypass-invalid")
       File.mkdir_p!(invalid)
@@ -470,7 +478,7 @@ defmodule EvoGit.SelfReflectiveSourceTest do
       set_app_env(:self_reflective_source_dir, invalid)
       assert SelfReflectiveSource.reference_path() == nil
 
-      # Seam set to a VALID managed dir: it wins over the VCT mount.
+      # Seam set to a VALID managed dir: it wins over the VCT link.
       managed = managed_dir_fixture!("vct-bypass-managed")
       set_app_env(:self_reflective_source_dir, managed)
       assert SelfReflectiveSource.reference_path() == managed
@@ -566,25 +574,25 @@ defmodule EvoGit.SelfReflectiveSourceTest do
     end
   end
 
-  describe "source mode: mounts and resolution" do
-    test "system_mounts/0 declares the running checkout in :source mode" do
-      dir = valid_checkout_fixture!("sysmount-source")
+  describe "source mode: links and resolution" do
+    test "system_links/0 declares the running checkout in :source mode" do
+      dir = valid_checkout_fixture!("syslink-source")
       set_app_env(:self_reflective_source_mode, :source)
       set_app_env(:self_reflective_running_source_dir, dir)
       Application.delete_env(:evo_git, :self_reflective_source_dir)
 
-      assert SelfReflectiveSource.system_mounts() == [
+      assert SelfReflectiveSource.system_links() == [
                %{point: "vct:///genesis-source", path: dir, name: "genesis-source"}
              ]
     end
 
-    test "reference_path/0 prefers the running checkout over a VCT mount elsewhere" do
+    test "reference_path/0 prefers the running checkout over a VCT link elsewhere" do
       running = valid_checkout_fixture!("ref-running")
       elsewhere = valid_checkout_fixture!("ref-elsewhere")
       start_vct_stack!("ref-running")
-      # A stale reserved mount left by an earlier release run must NOT win over
+      # A stale reserved link left by an earlier release run must NOT win over
       # the checkout this instance was built from.
-      assert {:ok, _} = VCT.ensure_mount(SelfReflectiveSource.point(), elsewhere)
+      assert {:ok, _} = VCT.ensure_link(SelfReflectiveSource.point(), elsewhere)
 
       set_app_env(:self_reflective_source_mode, :source)
       set_app_env(:self_reflective_running_source_dir, running)
@@ -762,14 +770,14 @@ defmodule EvoGit.SelfReflectiveSourceTest do
     stack
   end
 
-  # Asserts the isolated stack holds EXACTLY ONE mount at the reserved point and
+  # Asserts the isolated stack holds EXACTLY ONE link at the reserved point and
   # that it binds `dir` (both through the VCT and through the persisted table).
-  defp assert_test_mount(stack, dir) do
+  defp assert_test_link(stack, dir) do
     assert {:ok, resolved} = VCT.resolve(SelfReflectiveSource.point())
     assert resolved.point == "vct:///genesis-source"
     assert Table.comparison_form(resolved.path) == Table.comparison_form(dir)
 
-    rows = EvoGit.Store.list_vct_mounts(stack.store)
+    rows = EvoGit.Store.list_vct_links(stack.store)
     assert [row] = Enum.filter(rows, &(&1["point"] == "vct:///genesis-source"))
     assert Table.comparison_form(row["path"]) == Table.comparison_form(dir)
   end

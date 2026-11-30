@@ -16,19 +16,19 @@ defmodule EvoGit.VCTWorkspaceTest do
   import EvoGit.VCTTest.Helpers
 
   alias EvoGit.VCT
-  alias EvoGit.VCT.Mount
+  alias EvoGit.VCT.Link
   alias EvoGit.VCT.Path, as: VctPath
   alias EvoGit.VCT.Table
 
   @moduletag :tmp_dir
 
   describe "create_workspace/3" do
-    test "creates a workspace mount with no OS path and ordered members", %{tmp_dir: tmp} do
-      start_stack(tmp)
+    test "creates a workspace link with no OS path and ordered members", %{tmp_dir: tmp} do
+      stack = start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
       b = dir!(Path.join(tmp, "app-b"))
 
-      assert {:ok, %Mount{} = workspace} =
+      assert {:ok, %Link{} = workspace} =
                VCT.create_workspace(
                  "Frontend",
                  [
@@ -53,9 +53,14 @@ defmodule EvoGit.VCTWorkspaceTest do
              ]
 
       assert [^workspace] = VCT.workspaces()
-      # A workspace is neither a project nor a reserved mount.
+      # A workspace is neither a project link nor a reserved link.
       assert VCT.projects() == []
       refute File.exists?(workspace.point)
+
+      # The workspace IS materialized as a REAL directory under the VCT root
+      # (never a symlink); none of its members resolve here (nothing is linked
+      # at those points/paths), so the directory stays empty.
+      assert %{} == workspace_symlinks!(stack, workspace)
     end
 
     test "derives the point from the slugified name and keeps the display name", %{tmp_dir: tmp} do
@@ -75,9 +80,9 @@ defmodule EvoGit.VCTWorkspaceTest do
       stack = start_stack(tmp)
       assert {:ok, workspace} = VCT.create_workspace("Empty", [])
       assert workspace.members == []
-      assert [%Mount{point: point}] = VCT.workspaces()
+      assert [%Link{point: point}] = VCT.workspaces()
       assert point == workspace.point
-      assert [%{"point" => ^point}] = EvoGit.Store.list_vct_mounts(stack.store)
+      assert [%{"point" => ^point}] = EvoGit.Store.list_vct_links(stack.store)
     end
 
     test "rejects a blank, non-binary or nil name", %{tmp_dir: tmp} do
@@ -145,7 +150,7 @@ defmodule EvoGit.VCTWorkspaceTest do
       # Exactly ONE broadcast for the second (real) mutation, and ONE row.
       assert_receive {:vct_updated, _node}, 500
       refute_receive {:vct_updated, _node}, 150
-      assert [%{"point" => point}] = EvoGit.Store.list_vct_mounts(stack.store)
+      assert [%{"point" => point}] = EvoGit.Store.list_vct_links(stack.store)
       assert point == first.point
     end
   end
@@ -153,11 +158,11 @@ defmodule EvoGit.VCTWorkspaceTest do
   describe "workspace_members/1" do
     test "resolves point-only, path-only and point-first members in stored order",
          %{tmp_dir: tmp} do
-      start_stack(tmp)
+      stack = start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
       b = dir!(Path.join(tmp, "app-b"))
-      {:ok, app_a} = VCT.mount(a)
-      {:ok, app_b} = VCT.mount(b)
+      {:ok, app_a} = VCT.link(a)
+      {:ok, app_b} = VCT.link(b)
 
       assert {:ok, workspace} =
                VCT.create_workspace("Mixed", [
@@ -179,6 +184,13 @@ defmodule EvoGit.VCTWorkspaceTest do
 
       # The same workspace by BARE name.
       assert {:ok, ^resolution} = VCT.workspace_members("Mixed")
+
+      # Materialization mirrors the RESOLVED members: one symlink per resolved
+      # member with an OS path, in stored order (the third member is a duplicate
+      # of the first, so its sanitized name is deduped — but it still points at
+      # `a`).
+      assert workspace_symlinks!(stack, workspace) ==
+               %{"app-a" => a, "app-b" => b, "app-a-2" => a}
     end
 
     test "a member whose target was forgotten becomes missing, in stored order",
@@ -186,8 +198,8 @@ defmodule EvoGit.VCTWorkspaceTest do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
       b = dir!(Path.join(tmp, "app-b"))
-      {:ok, app_a} = VCT.mount(a)
-      {:ok, app_b} = VCT.mount(b)
+      {:ok, app_a} = VCT.link(a)
+      {:ok, app_b} = VCT.link(b)
 
       assert {:ok, workspace} =
                VCT.create_workspace("Mixed", [
@@ -211,18 +223,18 @@ defmodule EvoGit.VCTWorkspaceTest do
       # A nested-member row cannot come from `create_workspace/3` (it refuses a
       # workspace point), so it is written STRAIGHT INTO THE STORE — a
       # hand-written/legacy/corrupted row. Loading is LENIENT and keeps it
-      # (`Mount.from_map/1` preserves members as stored), so the honest
+      # (`Link.from_map/1` preserves members as stored), so the honest
       # end-to-end path proves resolution reports the ref instead of the loader
       # dropping the whole workspace.
       nested = %{
-        Mount.new("vct:///workspaces/Outer", nil,
+        Link.new("vct:///workspaces/Outer", nil,
           kind: "workspace",
           last_opened_at: ~U[2026-01-02 00:00:00Z]
         )
         | members: [%{"point" => inner.point, "path" => nil}]
       }
 
-      :ok = EvoGit.Store.save_vct_mounts(stack.store, [Mount.to_map(inner), Mount.to_map(nested)])
+      :ok = EvoGit.Store.save_vct_links(stack.store, [Link.to_map(inner), Link.to_map(nested)])
 
       restart_vct!(stack)
 
@@ -241,14 +253,14 @@ defmodule EvoGit.VCTWorkspaceTest do
       # is written directly — the same leniency rule as the nested case: the
       # resolution, not the loader, decides that a ref resolves to nothing.
       broken = %{
-        Mount.new("vct:///workspaces/Broken", nil,
+        Link.new("vct:///workspaces/Broken", nil,
           kind: "workspace",
           last_opened_at: ~U[2026-01-02 00:00:00Z]
         )
         | members: [%{"point" => nil, "path" => "relative/path"}]
       }
 
-      :ok = EvoGit.Store.save_vct_mounts(stack.store, [Mount.to_map(broken)])
+      :ok = EvoGit.Store.save_vct_links(stack.store, [Link.to_map(broken)])
 
       restart_vct!(stack)
 
@@ -262,7 +274,7 @@ defmodule EvoGit.VCTWorkspaceTest do
     test "rejects non-workspace points, garbage and OS paths", %{tmp_dir: tmp} do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
-      {:ok, app_a} = VCT.mount(a)
+      {:ok, app_a} = VCT.link(a)
 
       assert {:error, :not_a_workspace} = VCT.workspace_members(app_a.point)
 
@@ -284,7 +296,7 @@ defmodule EvoGit.VCTWorkspaceTest do
     test "matches a project by point, bare name and absolute OS path", %{tmp_dir: tmp} do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
-      {:ok, app_a} = VCT.mount(a)
+      {:ok, app_a} = VCT.link(a)
       assert app_a.point == "vct:///projects/app-a"
 
       assert {:ok, frontend} =
@@ -294,7 +306,7 @@ defmodule EvoGit.VCTWorkspaceTest do
                VCT.create_workspace("Backend", [%{"point" => "vct:///projects/api"}])
 
       for project <- [app_a.point, VctPath.parse!(app_a.point), "app-a", a, a <> "/"] do
-        assert [%Mount{point: point}] = VCT.workspaces_for(project)
+        assert [%Link{point: point}] = VCT.workspaces_for(project)
         assert point == frontend.point
       end
 
@@ -303,34 +315,34 @@ defmodule EvoGit.VCTWorkspaceTest do
 
       # A project in no workspace, and nothing usable at all.
       assert VCT.workspaces_for("vct:///projects/orphan") == []
-      assert VCT.workspaces_for(Path.join(tmp, "unmounted")) == []
+      assert VCT.workspaces_for(Path.join(tmp, "unlinked")) == []
       assert VCT.workspaces_for(nil) == []
       assert VCT.workspaces_for(42) == []
       assert VCT.workspaces_for("") == []
       assert VCT.workspaces_for("vct://") == []
     end
 
-    test "answers newest first and keeps membership through the member's mount",
+    test "answers newest first and keeps membership through the member's link",
          %{tmp_dir: tmp} do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "app-a"))
-      {:ok, app_a} = VCT.mount(a)
+      {:ok, app_a} = VCT.link(a)
 
       assert {:ok, early} = VCT.create_workspace("Early", [%{"path" => a}])
-      assert [%Mount{point: point}] = VCT.workspaces_for(app_a.point)
+      assert [%Link{point: point}] = VCT.workspaces_for(app_a.point)
       assert point == early.point
 
       assert {:ok, late} = VCT.create_workspace("Late", [%{"path" => a}])
       assert Enum.map(VCT.workspaces_for(app_a.point), & &1.point) == [late.point, early.point]
       assert Enum.map(VCT.workspaces_for(a), & &1.point) == [late.point, early.point]
 
-      # Membership is METADATA, never a filesystem probe: forgetting the mount
+      # Membership is METADATA, never a filesystem probe: forgetting the link
       # does not drop the workspace from the OS-path spelling of the project …
       assert :ok = VCT.forget(app_a.point)
       assert Enum.map(VCT.workspaces_for(a), & &1.point) == [late.point, early.point]
 
       # … while the POINT spelling now resolves to no OS path (nothing is
-      # mounted there any more), so it no longer enriches to the same project.
+      # linked there any more), so it no longer enriches to the same project.
       assert VCT.workspaces_for(app_a.point) == []
 
       # An unrelated path still matches nothing.
@@ -343,26 +355,26 @@ defmodule EvoGit.VCTWorkspaceTest do
          %{tmp_dir: tmp} do
       start_stack(tmp)
       a = dir!(Path.join(tmp, "alpha"))
-      {:ok, alpha} = VCT.mount(a)
+      {:ok, alpha} = VCT.link(a)
       {:ok, workspace} = VCT.create_workspace("Frontend group", [%{"path" => a}])
 
-      assert [%Mount{point: point}] = VCT.projects()
+      assert [%Link{point: point}] = VCT.projects()
       assert point == alpha.point
       assert VCT.projects(limit: 5) |> Enum.map(& &1.point) == [alpha.point]
 
-      assert [%Mount{point: first}, %Mount{point: second}] =
+      assert [%Link{point: first}, %Link{point: second}] =
                VCT.projects(include_workspaces: true)
 
       assert first == workspace.point
       assert second == alpha.point
 
       # `:limit` applies AFTER the merge.
-      assert [%Mount{point: ^first}] = VCT.projects(include_workspaces: true, limit: 1)
+      assert [%Link{point: ^first}] = VCT.projects(include_workspaces: true, limit: 1)
 
       # Search: excluded by default, matched by name/point when included.
       assert VCT.search("group") == []
-      assert [%Mount{point: ^first}] = VCT.search("group", include_workspaces: true)
-      assert [%Mount{point: ^first}] = VCT.search("workspaces/front", include_workspaces: true)
+      assert [%Link{point: ^first}] = VCT.search("group", include_workspaces: true)
+      assert [%Link{point: ^first}] = VCT.search("workspaces/front", include_workspaces: true)
 
       # A blank query returns BOTH kinds, and still only projects by default.
       assert length(VCT.search("", include_workspaces: true)) == 2
@@ -380,7 +392,7 @@ defmodule EvoGit.VCTWorkspaceTest do
       assert :ok = VCT.forget(workspace.point)
       assert VCT.workspaces() == []
       assert {:error, :not_found} = VCT.forget(workspace.point)
-      assert EvoGit.Store.list_vct_mounts(stack.store) == []
+      assert EvoGit.Store.list_vct_links(stack.store) == []
 
       assert {:ok, second} = VCT.create_workspace("Backend", [])
 
@@ -388,7 +400,7 @@ defmodule EvoGit.VCTWorkspaceTest do
       assert VCT.workspaces() == []
       assert {:error, :not_found} = VCT.forget("Backend")
       assert {:error, :not_found} = VCT.forget(second.point)
-      assert EvoGit.Store.list_vct_mounts(stack.store) == []
+      assert EvoGit.Store.list_vct_links(stack.store) == []
     end
 
     test "still refuses a reserved point, with or without a row", %{tmp_dir: tmp} do
@@ -397,9 +409,9 @@ defmodule EvoGit.VCTWorkspaceTest do
       assert {:error, :reserved_point} = VCT.forget("vct:///genesis-source")
       assert {:error, :reserved_point} = VCT.forget(VctPath.parse!("vct:///"))
 
-      assert {:ok, _mount} = VCT.ensure_mount("vct:///genesis-source", Path.join(tmp, "source"))
+      assert {:ok, _link} = VCT.ensure_link("vct:///genesis-source", Path.join(tmp, "source"))
       assert {:error, :reserved_point} = VCT.forget("vct:///genesis-source")
-      assert {:ok, %Mount{}} = VCT.resolve("vct:///genesis-source")
+      assert {:ok, %Link{}} = VCT.resolve("vct:///genesis-source")
     end
   end
 
@@ -435,7 +447,7 @@ defmodule EvoGit.VCTWorkspaceTest do
 
       restart_vct!(stack)
 
-      assert [%Mount{point: point} = loaded] = VCT.workspaces()
+      assert [%Link{point: point} = loaded] = VCT.workspaces()
       assert point == workspace.point
       assert loaded.name == "Group"
       assert loaded.kind == "workspace"
@@ -455,35 +467,56 @@ defmodule EvoGit.VCTWorkspaceTest do
     end
   end
 
-  describe "coexistence with git mounts" do
-    test "a workspace never owns an OS path or shadows a git mount", %{tmp_dir: tmp} do
-      start_stack(tmp)
+  describe "coexistence with git links" do
+    test "a workspace never owns an OS path or shadows a git link", %{tmp_dir: tmp} do
+      stack = start_stack(tmp)
       root = dir!(Path.join(tmp, "repo"))
-      {:ok, repo} = VCT.mount(root, name: "Repo")
+      {:ok, repo} = VCT.link(root, name: "Repo")
       {:ok, workspace} = VCT.create_workspace("Group", [%{"path" => root}])
 
-      assert [%Mount{point: point}] = VCT.projects()
+      assert [%Link{point: point}] = VCT.projects()
       assert point == repo.point
 
-      assert %Mount{point: ^point, kind: "git"} = VCT.mount_for_path(Path.join(root, "src/auth"))
+      # The project link is materialized as a SYMLINK to its OS path; the
+      # workspace directory is REAL and its single resolved member symlink
+      # points back at the same project.
+      assert {:ok, physical} = VCT.physical_path(repo.point)
+      assert File.lstat!(physical).type == :symlink
+      assert File.read_link!(physical) == root
+      assert workspace_symlinks!(stack, workspace) == %{"Repo" => root}
+
+      assert %Link{point: ^point, kind: "git"} = VCT.link_for_path(Path.join(root, "src/auth"))
       assert VCT.vct_path_for(root, "./src") == repo.point <> "/src"
 
-      # `resolve/1` answers the workspace for its POINT and the git mount for
+      # `resolve/1` answers the workspace for its POINT and the git link for
       # its OS path — a workspace is never an OS-path owner.
-      assert {:ok, %Mount{kind: "workspace"}} = VCT.resolve(workspace.point)
-      assert {:ok, %Mount{point: ^point, kind: "git"}} = VCT.resolve(root)
+      assert {:ok, %Link{kind: "workspace"}} = VCT.resolve(workspace.point)
+      assert {:ok, %Link{point: ^point, kind: "git"}} = VCT.resolve(root)
 
-      # Removing the git mount leaves the workspace with no path to answer with.
+      # Removing the git link leaves the workspace with no path to answer with.
       assert :ok = VCT.forget(repo.point)
       assert VCT.projects() == []
-      assert [%Mount{point: workspace_point}] = VCT.workspaces()
+      assert [%Link{point: workspace_point}] = VCT.workspaces()
       assert workspace_point == workspace.point
-      assert VCT.mount_for_path(root) == nil
-      assert VCT.mount_for_path(Path.join(root, "src/auth")) == nil
+      assert VCT.link_for_path(root) == nil
+      assert VCT.link_for_path(Path.join(root, "src/auth")) == nil
       assert VCT.vct_path_for(root, "./src") == nil
-      assert {:ok, %Mount{point: ^workspace_point}} = VCT.resolve(workspace_point)
+      assert {:ok, %Link{point: ^workspace_point}} = VCT.resolve(workspace_point)
       assert {:error, :not_found} = VCT.resolve(root)
     end
+  end
+
+  # Asserts a workspace's MATERIALIZED directory: `<stack.vct_dir>/workspaces/<name>`
+  # exists as a REAL directory (never a symlink) and answers the `name => target`
+  # map of its member symlinks.
+  defp workspace_symlinks!(stack, workspace) do
+    assert {:ok, physical} = VCT.physical_path(workspace.point)
+    assert Path.dirname(physical) == Path.join(stack.vct_dir, "workspaces")
+    assert File.lstat!(physical).type == :directory
+
+    Map.new(File.ls!(physical), fn name ->
+      {name, File.read_link!(Path.join(physical, name))}
+    end)
   end
 
   # Restarts the stack's VCT so its read cache reloads from the store. Returns
