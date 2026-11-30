@@ -28,6 +28,7 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   alias EvoGit.AgentSpec
   alias EvoGit.Config.Keys
   alias EvoGit.Core.ForeignRepo
+  alias EvoGit.Core.Workspace
   alias EvoGit.AgentScheduler.Subagents
 
   # --- Agent Registry ---
@@ -361,8 +362,18 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     # session starts, so cancel/cleanup and a crash-restart rebuild find them,
     # and `worktree` names the PRIMARY member's worktree (the single-repo
     # consumers' value).
+    #
+    # A READ-ONLY project-scoped Assistant session owns NEITHER: it carries no
+    # member worktree and no view directory, so its `%SchedMeta{}` row keeps
+    # `member_worktrees: %{}` and `workspace_view: nil`. Recording computed
+    # worktree paths there would hand the tool layer a writable scope the
+    # session must not have.
     {meta, sched_worktree} =
-      WorkspaceDispatch.put_facts(meta, spec, task_local_id, worktree_path)
+      if read_only_workspace_session?(spec) do
+        {meta, worktree_path}
+      else
+        WorkspaceDispatch.put_facts(meta, spec, task_local_id, worktree_path)
+      end
 
     Store.put_sched_meta(agent_id, %{meta | worktree: sched_worktree})
 
@@ -519,15 +530,25 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   """
   @spec commit_pending_in_worktree() :: :ok
   def commit_pending_in_worktree do
-    # A WORKSPACE run has no git repository of its own: its cwd is a VIEW
-    # directory of member symlinks, so a `git add --all` there would fail (or,
-    # worse, touch a member through a symlink). The fallback therefore commits
-    # EVERY member worktree this agent tracks, one repository at a time, and
-    # records the per-member commits on the process dictionary for the
-    # workspace runtime; git is NEVER run in the view directory.
-    case WorkspaceDispatch.commit_pending_members() do
-      :ok -> :ok
-      :not_workspace -> commit_pending_single_worktree()
+    # A repo-less agent never commits ANYTHING: the plain `/assistant` has no
+    # worktree at all, and the READ-ONLY project-scoped Assistant owns no member
+    # worktree either — its member repositories are inspection-only and its own
+    # tree is a directory of member symlinks. Hoisting the check ahead of the
+    # workspace funnel means a wrongly provisioned repo-less session can never
+    # commit a member repository (the writable workspace run is never repo-less
+    # and keeps the per-member funnel unchanged).
+    if Process.get(:repo_less) == true do
+      :ok
+    else
+      # A WRITABLE WORKSPACE run has no git repository of its own: its cwd is a
+      # VIEW directory of member symlinks, so the funnel commits EVERY member
+      # worktree this agent tracks, one repository at a time; git is NEVER run in
+      # the view directory. Every other agent keeps its single-worktree
+      # behaviour byte-identically.
+      case WorkspaceDispatch.commit_pending_members() do
+        :ok -> :ok
+        :not_workspace -> commit_pending_single_worktree()
+      end
     end
   end
 
@@ -931,11 +952,14 @@ defmodule EvoGit.AgentScheduler.Dispatch do
 
   # --- Worktree Path ---
   # The worktree path a dispatch records. Ordinary agents get the task-scoped
-  # directory under the repo's `.genesis/workers/`; a WORKSPACE run's cwd is its
-  # private VIEW directory (`EvoGit.Runtime.Workspace.View`), never anything
-  # under a member repo.
+  # directory under the repo's `.genesis/workers/`; a WRITABLE WORKSPACE run's
+  # cwd is its private VIEW directory (`EvoGit.Runtime.Workspace.View`), never
+  # anything under a member repo. A READ-ONLY workspace session has no view
+  # directory, so it records the ordinary synthetic repo-less path — never
+  # materialized, sched_meta bookkeeping only.
   defp dispatch_worktree_path(agent_repo_root, meta, task_local_id, spec) do
-    if WorkspaceDispatch.spec(spec) do
+    # `&&` (not `and`): `spec/1` answers `nil` for a non-workspace spec.
+    if WorkspaceDispatch.spec(spec) && not read_only_workspace_session?(spec) do
       WorkspaceDispatch.view_path(meta, task_local_id)
     else
       Path.join([
@@ -945,6 +969,24 @@ defmodule EvoGit.AgentScheduler.Dispatch do
       ])
     end
   end
+
+  # The DISPATCH-side discriminator of a READ-ONLY workspace session: the spec
+  # carries workspace facts AND the `repo_less` flag, which is exactly what a
+  # writable workspace run never does (it owns member worktrees instead).
+  #
+  # The stricter identity checks — a matching `:workspace_point`/`:vct_point`,
+  # at least one member, no tracked member worktrees — belong to ADMISSION and
+  # are decided once by `EvoGit.Agent.WorkspaceScope.read_only_workspace/1`
+  # (through `EvoGit.AgentScheduler.InteractiveRoot.session_meta?/3`). Dispatch
+  # branches on the repo-less flag because the FAILURE MODES are asymmetric:
+  # misreading a read-only session as writable would create member worktrees and
+  # hand it a writable scope, while misreading a malformed workspace spec as
+  # read-only merely records no worktree and leaves every member write refused.
+  defp read_only_workspace_session?(%AgentSpec{opts: opts} = spec) when is_list(opts) do
+    Keyword.get(opts, :repo_less) == true and WorkspaceDispatch.spec(spec) != nil
+  end
+
+  defp read_only_workspace_session?(_spec), do: false
 
   # A WORKSPACE run has no single-valued git history to resume: its plan is the
   # plain first-attempt shape (no durable restore, no base resolution, therefore
@@ -973,26 +1015,39 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   @spec resolve_agent_repo_root(AgentSpec.t(), State.t()) :: String.t() | nil
   def resolve_agent_repo_root(%AgentSpec{} = spec, state) do
     cond do
-      # A WORKSPACE run resolves to the workspace's PHYSICAL directory. This arm
-      # sits FIRST (before the `repo_id` branching) because a member-scoped child
-      # keeps its parent's `repo_id` (`"primary"`) and must never fall into the
-      # foreign-repo lookup.
+      # A WORKSPACE run — WRITABLE or the READ-ONLY project-scoped Assistant —
+      # resolves to the workspace's PHYSICAL directory. For the read-only
+      # session that directory is the workspace of member symlinks, so a
+      # relative read like `./<member-id>/src/x.ex` reaches the real member
+      # repository. This arm sits FIRST (before the `repo_id` branching and
+      # before the `repo_less` arm) because a member-scoped child keeps its
+      # parent's `repo_id` (`"primary"`) and a read-only workspace session must
+      # never fall into the `repo_less` arm's `"[system]"` (SelfReflective)
+      # placeholder.
       workspace = WorkspaceDispatch.spec(spec) ->
         WorkspaceDispatch.repo_root(workspace, spec)
 
       Keyword.get(spec.opts, :repo_less) ->
-        # Repo-less agents (e.g. self-reflective/chatbot agents) run WITHOUT a
-        # git repo or worktree. Their phylo_node is nil, so the regular
-        # primary-repo branch below would crash on `spec.phylo_node.repo`.
-        # Resolve a plain binary instead — the real Genesis source root
-        # (self-reflective agents analyze the codebase that runs them) or the
-        # "[system]" placeholder. Both this and
-        # `EvoGit.Runtime.SelfReflective.source_root/0` delegate to the shared
-        # `EvoGit.SelfReflectiveSource.reference_path/0` (single source of
-        # truth) so they always agree.
-        if spec.agent_module == EvoGit.Agents.SelfReflective,
-          do: "[system]",
-          else: resolve_repo_less_root()
+        # The workspace arm above normally decides a workspace session; this
+        # fallback keeps the workspace physical directory if one ever gets here.
+        case WorkspaceDispatch.spec(spec) do
+          %Workspace{} = workspace ->
+            WorkspaceDispatch.repo_root(workspace, spec)
+
+          nil ->
+            # Repo-less agents (e.g. self-reflective/chatbot agents) run WITHOUT
+            # a git repo or worktree. Their phylo_node is nil, so the regular
+            # primary-repo branch below would crash on `spec.phylo_node.repo`.
+            # Resolve a plain binary instead — the real Genesis source root
+            # (self-reflective agents analyze the codebase that runs them) or
+            # the "[system]" placeholder. Both this and
+            # `EvoGit.Runtime.SelfReflective.source_root/0` delegate to the
+            # shared `EvoGit.SelfReflectiveSource.reference_path/0` (single
+            # source of truth) so they always agree.
+            if spec.agent_module == EvoGit.Agents.SelfReflective,
+              do: "[system]",
+              else: resolve_repo_less_root()
+        end
 
       true ->
         resolve_agent_repo_root_regular(spec, state)

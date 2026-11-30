@@ -160,6 +160,10 @@ defmodule EvoGit.Agent.Tools do
   one real worktree per member, so `maybe_allow_workspace/5` lets every write
   tool through and `Shared.validate_file_scope/4` confines each write to the
   member worktrees mapped to that agent.
+  A REPO-LESS workspace session (the read-only project-scoped Assistant started
+  on a VCT workspace point) is covered by the repo-less gate in
+  `maybe_block_repo_less/5`, which admits only `write_context`/`edit_context`
+  against the workspace's own `CONTEXT.md`.
   """
   def read_only_schemas do
     schemas =
@@ -610,20 +614,48 @@ defmodule EvoGit.Agent.Tools do
   def timeout_arg_is_wait_budget?(tool_name), do: ToolNames.normalize(tool_name) == "job_output"
 
   # Defense-in-depth write guard: repo-less agents (marked via
-  # `Process.get(:repo_less)` — chatbot-style agents without a git worktree)
-  # must never touch git or write files. Block write CALLS for them before
-  # dispatching (`write_call?/2`: the name-based write set PLUS the shell's
+  # `Process.get(:repo_less)` — agents without a git worktree of their own) may
+  # never touch git or write files. Block write CALLS for them before dispatching
+  # (`write_call?/2`: the name-based write set PLUS the shell's
   # `run_in_background` start argument — a detached job is a write capability
   # even though it is not a tool name); ordinary tools route through here.
   # The reserved evaluator instead enforces its own owner/lifecycle boundary.
-  # The repo-less guard runs FIRST
-  # (ordered before the workspace gate), then the workspace gate, then the
-  # foreign-repo gate, then `execute_tool`.
+  #
+  # TWO legitimate repo-less shapes exist, and the rule below states the
+  # read-only one ONCE, unconditionally — it is never inferred from
+  # `:member_worktrees` being absent/empty:
+  #
+  #   1. The repo-less reflective Assistant (`/reflect`, `/assistant`) has no
+  #      workspace facts in the process dictionary at all: every write call is
+  #      refused, byte-identically to before the workspace work landed.
+  #   2. The READ-ONLY PROJECT-SCOPED Assistant — a repo-less
+  #      `EvoGit.Agents.SelfReflective` session started on a VCT workspace point.
+  #      It still owns the PROJECT's context, so the workspace's OWN
+  #      `CONTEXT.md` stays writable through `write_context`/`edit_context` (the
+  #      ONE exception, see `read_only_workspace_context_write?/1`). EVERY member
+  #      write stays refused — `@write_tools` (including `run_git` and the shell,
+  #      foreground or background) and custom write tools alike — because the
+  #      agent owns no member worktree: its member repositories are inspection
+  #      only, and changes are spawned as tasks.
+  #
+  # The repo-less guard runs FIRST (ordered before the workspace gate), then the
+  # workspace gate, then the foreign-repo gate, then `execute_tool`.
   defp maybe_block_repo_less(tool_name, args, repo_path, repo_root, node_path) do
     cond do
       # Boolean-safe on purpose (`!= true` / `not`, never bare `nil && …` inside
       # `not/1`): `Process.get(:repo_less)` is simply UNSET for ordinary agents.
-      Process.get(:repo_less) != true or not write_call?(tool_name, args) ->
+      Process.get(:repo_less) != true ->
+        maybe_allow_workspace(tool_name, args, repo_path, repo_root, node_path)
+
+      # The ONE write a READ-ONLY PROJECT-SCOPED Assistant may perform: the
+      # workspace's own CONTEXT.md. Confinement is the context tool's job —
+      # `Shared.validate_workspace_context_scope/4` anchors at
+      # `:workspace_context_root`, so a member-symlink target resolves OUTSIDE it
+      # and is refused there. Deliberately NO second scope check here.
+      read_only_workspace_context_write?(tool_name) ->
+        maybe_allow_workspace(tool_name, args, repo_path, repo_root, node_path)
+
+      not write_call?(tool_name, args) ->
         maybe_allow_workspace(tool_name, args, repo_path, repo_root, node_path)
 
       # The NARROW case is tested FIRST, deliberately: the shell tool is itself
@@ -642,6 +674,36 @@ defmodule EvoGit.Agent.Tools do
         # `write_call?/2` held and the call is not a background start, so the
         # name-based write set is what matched (plus custom write tools).
         "Error: this agent has read-only access to the system — the #{tool_name} tool is disabled."
+    end
+  end
+
+  # The ONE write exception for a repo-less agent: updating the workspace's OWN
+  # `CONTEXT.md` from a READ-ONLY PROJECT-SCOPED Assistant session (a repo-less
+  # `SelfReflective` started on a VCT workspace point). Such an agent still owns
+  # the project's context but no member worktree, so this is the only tool pair
+  # it may run and only when the process dictionary actually carries workspace
+  # facts (`:workspace_context_root` + a non-empty `:workspace` map). Everything
+  # else — member writes, `run_git`, the shell in every mode, custom write tools
+  # — is refused downstream by the generic repo-less arm.
+  #
+  # Path confinement is enforced by the context tools themselves
+  # (`Shared.validate_workspace_context_scope/4` → `WorkspaceScope`), which
+  # anchors at `:workspace_context_root`; this predicate is a NAME-and-FACTS
+  # check only, never a second scope check.
+  defp read_only_workspace_context_write?(tool_name) do
+    Process.get(:repo_less) == true and
+      ToolNames.normalize(tool_name) in ["write_context", "edit_context"] and
+      workspace_context_root_present?() and
+      case Process.get(:workspace) do
+        workspace when is_map(workspace) -> map_size(workspace) > 0
+        _absent -> false
+      end
+  end
+
+  defp workspace_context_root_present? do
+    case Process.get(:workspace_context_root) do
+      root when is_binary(root) -> String.trim(root) != ""
+      _absent -> false
     end
   end
 

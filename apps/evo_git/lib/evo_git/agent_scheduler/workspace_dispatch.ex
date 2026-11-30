@@ -10,7 +10,8 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
     * `spec/1` — the `%EvoGit.Core.Workspace{}` facts of a workspace spec, or
       `nil` for every other spec (the ONE predicate the callers branch on);
     * `put_facts/4` — the `%SchedMeta{}` facts (member worktrees + view
-      directory) and the worktree value a workspace dispatch records;
+      directory) and the worktree value a workspace dispatch records (nothing
+      for a repo-less spec, which provisions no worktrees);
     * `commit_pending_members/0` — the auto-commit fallback over the member
       worktrees the CALLING agent process tracks.
   Every function here is total and returns an ordinary value for a
@@ -43,37 +44,50 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
   private view directory, with `worktree` naming the PRIMARY member's worktree
   (the value every single-repo consumer reads).
 
-  Answers `{meta, worktree}`; a non-workspace spec gets its meta and worktree
-  back unchanged.
+  Answers `{meta, worktree}`; a non-workspace spec AND a repo-less spec get
+  their meta and worktree back unchanged (a repo-less session provisions
+  nothing).
   """
   @spec put_facts(map(), map(), pos_integer(), String.t() | nil) ::
           {map(), String.t() | nil}
   def put_facts(meta, spec, task_local_id, worktree_path) do
-    case spec(spec) do
-      %Workspace{} = workspace ->
-        member_worktrees =
-          EvoGit.AgentScheduler.WorkspaceWorktrees.paths(
-            workspace,
-            meta,
-            task_local_id
-          )
+    # A repo-less spec provisions nothing, so it records NO member worktree map /
+    # view dir, while `spec/1` still classifies it as a workspace so
+    # `Dispatch.resolve_agent_repo_root/2` resolves the workspace's PHYSICAL dir.
+    if repo_less?(spec) do
+      {meta, worktree_path}
+    else
+      case spec(spec) do
+        %Workspace{} = workspace ->
+          member_worktrees =
+            EvoGit.AgentScheduler.WorkspaceWorktrees.paths(
+              workspace,
+              meta,
+              task_local_id
+            )
 
-        workspace_view = view_path(meta, task_local_id)
-        primary_worktree = primary_member_worktree(workspace, member_worktrees)
+          workspace_view = view_path(meta, task_local_id)
+          primary_worktree = primary_member_worktree(workspace, member_worktrees)
 
-        meta = %{
-          meta
-          | member_worktrees: member_worktrees,
-            workspace_view: workspace_view,
-            worktree: primary_worktree || worktree_path
-        }
+          meta = %{
+            meta
+            | member_worktrees: member_worktrees,
+              workspace_view: workspace_view,
+              worktree: primary_worktree || worktree_path
+          }
 
-        {meta, primary_worktree || worktree_path}
+          {meta, primary_worktree || worktree_path}
 
-      _ordinary_spec ->
-        {meta, worktree_path}
+        _ordinary_spec ->
+          {meta, worktree_path}
+      end
     end
   end
+
+  # The spec's repo-less marker (the `:repo_less` opt every dispatch path reads),
+  # TOTAL for any spec shape.
+  defp repo_less?(%{opts: opts}) when is_list(opts), do: Keyword.get(opts, :repo_less) == true
+  defp repo_less?(_spec), do: false
 
   @doc """
   The ONE view-directory path of a workspace run:

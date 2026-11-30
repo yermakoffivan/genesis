@@ -1208,6 +1208,13 @@ defmodule EvoGit.Agent.Session do
     repo_less = Keyword.get(ctx, :repo_less) == true
     meta = Keyword.fetch!(ctx, :meta)
 
+    {workspace_view, member_worktrees} =
+      workspace_provisioning(
+        repo_less,
+        {Keyword.get(ctx, :workspace_view) || spec.workspace_view,
+         Keyword.get(ctx, :member_worktrees) || %{}}
+      )
+
     # Every key `Setup.build_initial_state/3` fetches, plus the ctx-derived ones. The identity
     # and model fields come from the SAME scheduler row the old ETS reads supplied; the cache
     # identity has no dedicated row field yet, so it is PROJECTED from `llm_generation_params`
@@ -1226,8 +1233,8 @@ defmodule EvoGit.Agent.Session do
       # hand-built ctx; `nil`/`%{}` for every other agent, so its state is
       # byte-identical.
       workspace: Keyword.get(ctx, :workspace) || workspace_facts(spec),
-      workspace_view: Keyword.get(ctx, :workspace_view) || spec.workspace_view,
-      member_worktrees: Keyword.get(ctx, :member_worktrees) || %{},
+      workspace_view: workspace_view,
+      member_worktrees: member_worktrees,
       task_id: Map.get(meta, :task_id),
       parent_id: row.parent_id,
       archive: row.archive,
@@ -1353,18 +1360,31 @@ defmodule EvoGit.Agent.Session do
     end
   end
 
+  # `repo_less` ALWAYS WINS for the RUN LOCATION: a repo-less session runs at its
+  # repo-less path — for the READ-ONLY, workspace-scoped shape that is the
+  # workspace's PHYSICAL directory (`Dispatch.resolve_agent_repo_root/2`), never
+  # a VIEW directory this shape never creates. A workspace run that is NOT
+  # repo-less runs in its private view directory.
   defp agent_repo_path(ctx, repo_less) do
     cond do
-      workspace_run?(ctx) ->
-        Keyword.get(ctx, :workspace_view) || Keyword.fetch!(ctx, :worktree_path)
-
       repo_less ->
         Keyword.get(ctx, :repo_less_repo_path) || Keyword.fetch!(ctx, :repo_root)
+
+      workspace_run?(ctx) ->
+        Keyword.get(ctx, :workspace_view) || Keyword.fetch!(ctx, :worktree_path)
 
       true ->
         Keyword.fetch!(ctx, :worktree_path)
     end
   end
+
+  # The workspace PROVISIONING values of this run: `repo_less` zeroes the view
+  # directory and the member worktrees (this shape creates none) while the
+  # workspace FACTS themselves stay installed.
+  defp workspace_provisioning(true, _values), do: {nil, %{}}
+
+  defp workspace_provisioning(_repo_less, {view, member_worktrees}),
+    do: {view, member_worktrees}
 
   # A WORKSPACE run's dispatch ctx carries a non-empty `:workspace` facts map;
   # every other ctx (and an absent key) answers `false` so its path is

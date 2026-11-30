@@ -7,9 +7,13 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   actual genesis, evolution, or skill extraction work.
 
   A task admitted on a VCT WORKSPACE point is a WORKSPACE RUN
-  (`docs/workspace-model.md` §3): `:evolve` runs the workspace runtime (the root
-  agent works one level above every member repository) and `:genesis` stays
-  repository-scoped by running in the PRIMARY member.
+  (`docs/workspace-model.md` §3): `:evolve` (and a custom evolve) runs the
+  workspace runtime (the root agent works one level above every member
+  repository) — ONE-SHOT by default, and INTERACTIVE when the task opts carry
+  `session_mode: "interactive"`, which drives the session phase
+  `EvoGit.Runtime.WorkspaceSession` with the same spec shape, worktrees, view
+  directory and per-member report. `:genesis` stays repository-scoped by running
+  in the PRIMARY member.
   """
 
   alias EvoGit.TaskRegistry.MergeContext
@@ -156,10 +160,23 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # branch/worktree history, and a workspace run has no such single run to merge
   # from or resume. Their task-level equivalents are per-member review merges /
   # a fresh task, which the review surface owns.
+  #
+  # The run is ONE-SHOT by default and INTERACTIVE when the task opts say so:
+  # `session_mode: "interactive"` drives the session phase
+  # (`EvoGit.Runtime.WorkspaceSession`), which dispatches the same kind of agent
+  # — same spec facts, worktrees, per-agent view directory and per-member report
+  # — but keeps it alive across exchanges instead of blocking on one run. The
+  # selector reads the RAW task opts (`interactive_session?/1`), exactly like the
+  # repo-less `:reflect` clause: `session_mode` is a STRING at the data plane.
   defp do_execute_workspace(opts, task_id) do
     register_task_process(task_id)
     {_input_arg, runtime_opts} = RuntimeOpts.build_common_runtime_opts(opts, task_id, :evolve)
-    EvoGit.Runtime.Workspace.run(Keyword.get(opts, :objective, ""), runtime_opts)
+
+    if interactive_session?(opts) do
+      EvoGit.Runtime.WorkspaceSession.run(Keyword.get(opts, :objective, ""), runtime_opts)
+    else
+      EvoGit.Runtime.Workspace.run(Keyword.get(opts, :objective, ""), runtime_opts)
+    end
   end
 
   # Rewrites a workspace run's opts into an ORDINARY single-repository genesis run
