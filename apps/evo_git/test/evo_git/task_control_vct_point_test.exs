@@ -10,11 +10,12 @@ defmodule EvoGit.TaskControlVctPointTest do
 
   * a point survives `prepare/2` BYTE-IDENTICALLY (it is a location NAME, never
     a path to expand) while ordinary paths keep expanding (`~`, `..`);
-  * a WORKSPACE point is admitted as a read-only VIRTUAL NODE (physical
-    directory, canonical `vct_point`, `virtual_node: true`,
-    `persistent_state: false`) and reaches `EvoGit.Runtime.VirtualNode`;
+  * a WORKSPACE point is admitted as a WRITABLE multi-repository workspace run
+    (the workspace's physical directory, canonical `vct_point` +
+    `workspace_point`, the STRING-keyed `workspace` facts and a FORCED
+    `persistent_state: false`) and reaches `EvoGit.Runtime.Workspace`;
   * a PROJECT link point is admitted as an ORDINARY repository task at the
-    link's OS target (canonical `vct_point`, no `virtual_node`);
+    link's OS target (canonical `vct_point`, no `workspace` facts);
   * a relative path is still refused at BOTH layers, an unresolvable point
     answers `vct_link_unresolvable`, `check/1` reports a point read-only,
     `resume_from` matches two spellings of one point canonically, and `list/1`
@@ -38,8 +39,8 @@ defmodule EvoGit.TaskControlVctPointTest do
   * the app-global `EvoGit.VCT` singleton and its `vct_links` rows in the
     per-run app-global `tasks.sqlite`, plus the `<data_dir>/vct` tree it
     materializes (every link created here is forgotten in `on_exit`);
-  * the BEAM-global `:virtual_node_run_fun` app-env seam (installed around the
-    virtual-node case so no agent or LLM is ever dispatched);
+  * the BEAM-global `:workspace_run_fun` app-env seam (installed around the
+    workspace case so no agent or LLM is ever dispatched);
   * the app-global `EvoGit.AgentScheduler`'s `model_profiles`, emptied around
     the ordinary-repository starts so their wrapper fails fast with
     `:llm_not_configured` instead of reaching a real provider (and restores the
@@ -70,15 +71,15 @@ defmodule EvoGit.TaskControlVctPointTest do
     :ok
   end
 
-  describe "a WORKSPACE point starts a read-only virtual-node task" do
-    test "admits the canonical point, the physical directory and persistent_state false",
+  describe "a WORKSPACE point starts a writable multi-repository workspace run" do
+    test "admits the canonical point, the workspace directory and persistent_state false",
          %{tmp_dir: tmp_dir} do
       slug = "ws-#{unique()}"
       member = init_repo!(Path.join(tmp_dir, slug))
-      {_member_link, workspace} = workspace!(slug, member)
+      {member_link, workspace} = workspace!(slug, member)
       canonical = workspace.point
 
-      assert {:ok, %{point: ^canonical, path: physical, virtual_node?: true}} =
+      assert {:ok, %{point: ^canonical, path: physical, workspace?: true}} =
                EvoGit.VCT.executable_location(canonical)
 
       assert File.dir?(physical)
@@ -90,37 +91,46 @@ defmodule EvoGit.TaskControlVctPointTest do
                })
 
       assert prepared["path"] == canonical
-      # The schema default the caller sent: the virtual node must override it.
+      # The schema default the caller sent: a workspace run must override it.
       assert prepared["persistent_state"] == true
 
       # The seam runs in the WRAPPER process, so it needs the test pid: a bare
       # `self()` there would report to the wrapper itself.
       test_pid = self()
 
-      with_virtual_node_seam(
+      with_workspace_seam(
         fn objective, runtime_opts ->
-          send(test_pid, {:virtual_node_run, objective, runtime_opts})
-          {:ok, %{result: "seam", commit_sha: nil, branch_name: nil, tag: nil}}
+          send(test_pid, {:workspace_run, objective, runtime_opts})
+          {:ok, %{result: "seam", repos: %{}, vct: %{point: canonical, commit_sha: nil}}}
         end,
         fn ->
           assert {:ok, %{id: id, status: "running"}} = TaskControl.start(prepared)
 
           # The WRAPPER resolved the admitted point: this proves admission
-          # handed the runtime the workspace's physical directory, not the
-          # caller's spelling of the point.
-          assert_receive {:virtual_node_run, "survey", runtime_opts}, @receive_timeout
+          # handed the runtime the workspace's own directory, not the caller's
+          # spelling of the point.
+          assert_receive {:workspace_run, "survey", runtime_opts}, @receive_timeout
           assert runtime_opts[:repo_path] == physical
           assert runtime_opts[:vct_point] == canonical
-          assert runtime_opts[:virtual_node] == true
+          assert runtime_opts[:workspace_point] == canonical
           assert runtime_opts[:persistent_state] == false
+
+          # The workspace facts ride the runtime opts STRING-keyed, exactly as a
+          # persisted task opt carries them, with the LINKED member's point.
+          assert %{"point" => ^canonical, "members" => [%{"point" => member_point}]} =
+                   runtime_opts[:workspace]
+
+          assert member_point == member_link.point
 
           task = TaskRegistry.get_task(id)
           assert task.type == :evolve
-          assert task.opts[:virtual_node] == true
           assert task.opts[:vct_point] == canonical
+          assert task.opts[:workspace_point] == canonical
           assert task.opts[:persistent_state] == false
           assert task.opts[:path] == physical
           assert task.project_path == physical
+          assert %{"point" => ^canonical} = task.opts[:workspace]
+          refute Keyword.has_key?(task.opts, :virtual_node)
 
           stop_task!(id)
         end
@@ -129,7 +139,7 @@ defmodule EvoGit.TaskControlVctPointTest do
   end
 
   describe "a PROJECT link point starts an ordinary repository task" do
-    test "admits the link's OS target and no virtual-node marker", %{tmp_dir: tmp_dir} do
+    test "admits the link's OS target and no workspace facts", %{tmp_dir: tmp_dir} do
       slug = "proj-#{unique()}"
       repo = init_repo!(Path.join(tmp_dir, slug))
       link = project_link!(slug, repo)
@@ -155,6 +165,8 @@ defmodule EvoGit.TaskControlVctPointTest do
         assert task.opts[:path] == repo
         assert task.project_path == repo
         refute Keyword.has_key?(task.opts, :virtual_node)
+        refute Keyword.has_key?(task.opts, :workspace)
+        refute Keyword.has_key?(task.opts, :workspace_point)
 
         stop_task!(id)
       end)
@@ -236,7 +248,7 @@ defmodule EvoGit.TaskControlVctPointTest do
       assert {:ok, status} = TaskControl.check(%{"path" => canonical})
       assert status.project.ready == true
       assert status.project.path == canonical
-      assert status.project.vct == %{point: canonical, path: physical, virtual_node: true}
+      assert status.project.vct == %{point: canonical, path: physical, workspace: true}
       refute Map.get(status.project, :reason)
 
       repo = init_repo!(Path.join(tmp_dir, "#{slug}-proj"))
@@ -246,7 +258,7 @@ defmodule EvoGit.TaskControlVctPointTest do
       assert status.project.ready == true
       assert status.project.git_action == "use_repository"
       assert status.project.path == link.point
-      assert status.project.vct == %{point: link.point, path: repo, virtual_node: false}
+      assert status.project.vct == %{point: link.point, path: repo, workspace: false}
       refute Map.get(status.project, :reason)
     end
   end
@@ -423,7 +435,7 @@ defmodule EvoGit.TaskControlVctPointTest do
 
   # Every started task is force-killed before its test ends: a real runtime
   # must never outlive the test that started it. A task that already finished
-  # (the virtual-node case completes at once) is the expected `:not_running`.
+  # (the workspace case completes at once) is the expected `:not_running`.
   defp stop_task!(id) do
     case TaskRegistry.force_kill_task(id) do
       :ok -> :ok
@@ -431,18 +443,18 @@ defmodule EvoGit.TaskControlVctPointTest do
     end
   end
 
-  # The app-env seam read at CALL time by `EvoGit.Runtime.VirtualNode.run/2`, so
+  # The app-env seam read at CALL time by `EvoGit.Runtime.Workspace.run/2`, so
   # the wrapper never builds a spec, registers an agent or reaches a provider.
-  defp with_virtual_node_seam(seam, fun) do
-    original = Application.get_env(:evo_git, :virtual_node_run_fun)
-    Application.put_env(:evo_git, :virtual_node_run_fun, seam)
+  defp with_workspace_seam(seam, fun) do
+    original = Application.get_env(:evo_git, :workspace_run_fun)
+    Application.put_env(:evo_git, :workspace_run_fun, seam)
 
     try do
       fun.()
     after
       if original == nil,
-        do: Application.delete_env(:evo_git, :virtual_node_run_fun),
-        else: Application.put_env(:evo_git, :virtual_node_run_fun, original)
+        do: Application.delete_env(:evo_git, :workspace_run_fun),
+        else: Application.put_env(:evo_git, :workspace_run_fun, original)
     end
   end
 
