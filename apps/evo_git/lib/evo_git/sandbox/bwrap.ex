@@ -91,7 +91,9 @@ defmodule EvoGit.Sandbox.Bwrap do
   2. `--dev /dev`, `--proc /proc` — fresh dev and procfs (the proc mount is allowed
      because the pid namespace is unshared).
   3. `--bind-try` for each of `spec.tmp_paths` (`/tmp`, `/var/tmp`) — writable.
-  4. `--bind-try` for the writable paths: `spec.cwd` (the worktree), the resolved
+  4. `--bind-try` for the writable paths: `spec.write_roots` (the worktree cwd
+     by default, `[]` for a read-only working directory such as a VCT virtual
+     node — then the cwd keeps only the read-only root above), the resolved
      `spec.cache_write_paths` (`[sandbox] write_paths`, see "Configurable Writable
      Paths" in `sandbox/CONTEXT.md`), `spec.nix_paths` (`/nix/store` + `/nix/var`
      when `Nix.enabled?()`), and the git metadata dir (linked-worktree `gitdir:`
@@ -251,9 +253,10 @@ defmodule EvoGit.Sandbox.Bwrap do
   `opts` forwards `:tmpdir` / `:task_tmpdir` values the CALLER already resolved
   in the per-task process (the detached registry carries no per-task tmpdir):
   the threaded `:tmpdir` drives `--setenv TMPDIR` and the threaded
-  `:task_tmpdir` drives the extra `--bind-try` write grant. Absent keys keep the
-  live spec resolution, so a caller that passes nothing gets the historical argv
-  byte-for-byte.
+  `:task_tmpdir` drives the extra `--bind-try` write grant. It also forwards
+  the spec inputs `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
+  (see `EvoGit.Sandbox.Spec`). Absent keys keep the live spec resolution, so a
+  caller that passes nothing gets the historical argv byte-for-byte.
   """
   @spec args(String.t(), String.t(), [String.t()], String.t() | nil, keyword()) :: [String.t()]
   def args(cwd, executable, args \\ [], repo_root \\ nil, opts \\ []) when is_list(args) do
@@ -264,7 +267,14 @@ defmodule EvoGit.Sandbox.Bwrap do
     spec =
       Spec.build(
         :bwrap,
-        [cwd: cwd, repo_root: repo_root] ++ Keyword.take(opts, [:tmpdir, :task_tmpdir])
+        [cwd: cwd, repo_root: repo_root] ++
+          Keyword.take(opts, [
+            :tmpdir,
+            :task_tmpdir,
+            :write_roots,
+            :read_only_cwd,
+            :git_metadata_dir
+          ])
       )
 
     build_args(spec, executable, args, capability() != :degraded)
@@ -368,13 +378,16 @@ defmodule EvoGit.Sandbox.Bwrap do
     tmp_bind_args =
       Enum.flat_map(spec.tmp_paths, fn path -> ["--bind-try", path, path] end)
 
-    # Writable binds: the worktree (cwd), the resolved `[sandbox] write_paths`
+    # Writable binds: the spec's structural write roots (the worktree cwd by
+    # default, `[]` for a read-only working directory such as a VCT virtual
+    # node, or a caller-supplied list), the resolved `[sandbox] write_paths`
     # cache dirs, nix store/var (when enabled) and the git metadata dir
     # (resolved through linked-worktree `gitdir:` pointers by the spec, so
     # `git commit` works in worktrees whose `.git` is a pointer file into a
-    # common dir).
+    # common dir). A path outside `write_roots` keeps only the `--ro-bind / /`
+    # read access above.
     writable_bind_args =
-      ([spec.cwd] ++
+      (spec.write_roots ++
          spec.cache_write_paths ++ spec.nix_paths ++ List.wrap(spec.git_metadata_dir))
       |> Enum.flat_map(fn path -> ["--bind-try", path, path] end)
 

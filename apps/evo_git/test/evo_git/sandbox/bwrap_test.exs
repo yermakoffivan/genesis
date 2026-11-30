@@ -488,6 +488,87 @@ defmodule EvoGit.Sandbox.BwrapTest do
     end
   end
 
+  describe "args/5 — read-only working directory (VCT virtual node)" do
+    setup do
+      redirect_xdg_config_home()
+      :ok
+    end
+
+    test "write_roots: [] emits NO rw bind for the cwd and keeps the ro-bind root" do
+      cwd = System.tmp_dir!()
+      args = Bwrap.args(cwd, "/usr/bin/env", [], nil, write_roots: [])
+
+      refute has_subsequence?(args, ["--bind-try", cwd, cwd]),
+             "expected no writable cwd bind, got: #{inspect(args)}"
+
+      # Reads still come through the read-only root bind, and the cwd stays the
+      # working directory.
+      assert has_subsequence?(args, ["--ro-bind", "/", "/"])
+      assert has_subsequence?(args, ["--chdir", cwd])
+    end
+
+    test "read_only_cwd: true behaves like write_roots: []" do
+      cwd = System.tmp_dir!()
+      args = Bwrap.args(cwd, "/usr/bin/env", [], nil, read_only_cwd: true)
+
+      refute has_subsequence?(args, ["--bind-try", cwd, cwd])
+    end
+
+    test "a read-only cwd keeps the tmp, cache and per-task binds" do
+      path =
+        Path.join(
+          System.tmp_dir!(),
+          "evogit_bwrap_ro_task_#{System.unique_integer([:positive])}"
+        )
+
+      args =
+        Bwrap.args(System.tmp_dir!(), "/usr/bin/env", [], nil,
+          read_only_cwd: true,
+          task_tmpdir: path
+        )
+
+      for tmp <- Platform.tmp_paths() do
+        assert has_subsequence?(args, ["--bind-try", tmp, tmp])
+      end
+
+      assert has_subsequence?(args, ["--bind-try", path, path])
+
+      for dir <- @default_cache_dirs do
+        cache = Path.join(System.user_home!(), dir)
+
+        assert has_subsequence?(args, ["--bind-try", cache, cache]),
+               "expected the cache bind #{cache} to survive a read-only cwd"
+      end
+    end
+
+    test "an explicit write_roots list replaces the cwd bind" do
+      cwd = System.tmp_dir!()
+      args = Bwrap.args(cwd, "/usr/bin/env", [], nil, write_roots: ["/spec/writable"])
+
+      assert has_subsequence?(args, ["--bind-try", "/spec/writable", "/spec/writable"])
+      refute has_subsequence?(args, ["--bind-try", cwd, cwd])
+    end
+
+    test "git_metadata_dir: nil leaves no writable bind under the node" do
+      base = Path.join(System.tmp_dir!(), "evogit_bwrap_ro_#{System.unique_integer([:positive])}")
+      repo = Path.join(base, "node")
+      File.mkdir_p!(Path.join(repo, ".git"))
+      on_exit(fn -> File.rm_rf!(base) end)
+
+      args =
+        Bwrap.args(repo, "/usr/bin/env", [], repo, read_only_cwd: true, git_metadata_dir: nil)
+
+      binds =
+        args
+        |> Enum.chunk_every(3, 1, :discard)
+        |> Enum.filter(&match?(["--bind-try" | _], &1))
+        |> Enum.map(fn ["--bind-try", path, _same] -> path end)
+
+      refute Enum.any?(binds, &(&1 == repo or String.starts_with?(&1, repo <> "/"))),
+             "expected no writable bind inside the node, got: #{inspect(binds)}"
+    end
+  end
+
   describe "args/4 — deny list" do
     test "hides every sensitive home dir behind an empty tmpfs AFTER the ro-bind" do
       args = build_args()

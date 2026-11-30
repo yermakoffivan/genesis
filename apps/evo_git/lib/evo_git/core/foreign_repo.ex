@@ -2,6 +2,13 @@ defmodule EvoGit.Core.ForeignRepo do
   @moduledoc """
   Represents a reference to a Git repository in the multi-repo system.
 
+  **Legacy**: superseded by VCT links and workspace members; kept as an input
+  adapter. `foreign_repos` stays a documented task/config surface, but every
+  consumer expresses its extra roots through the ONE funnel
+  `EvoGit.Core.LinkedRoot.for_task/2` (a foreign repo keeps its `writable` flag
+  there, a workspace member is read-only by construction), and its eventual
+  removal is a deletion rather than a redesign (`docs/vct-links.md` §8).
+
   Each repo has a unique `id` (string), an absolute `root` path, an optional
   `description`, a `writable` flag (default `false` — foreign repos are
   read-only unless explicitly marked writable), and an optional `base_sha`

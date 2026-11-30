@@ -243,6 +243,37 @@ defmodule EvoGit.Core.ContextNode do
   """
   @spec build_context(String.t(), String.t()) :: {:ok, String.t()} | {:error, :invalid_path}
   def build_context(relative_path, repo_path) do
+    build_context(relative_path, repo_path, [])
+  end
+
+  @doc """
+  Builds the context string for a task, naming the LOCATION the agent runs in.
+
+  The 2-arity form is the ordinary project task; this form adds the VCT
+  location facts.
+
+  ## Options
+
+    * `:virtual` — `true` when the agent runs in a VCT **virtual node** (a
+      workspace point) rather than a worktree. The rendered location block then
+      says so, names the node's VCT point and its PHYSICAL path (the
+      `repo_path` argument), and never claims a worktree or an isolated
+      worktree per subagent. Default `false`.
+    * `:vct_point` — the `"vct:///…"` point naming `repo_path`, or `nil`. For a
+      project task it only ADDS one location line; the worktree line stays.
+      Default `nil`.
+
+  Byte identity is a hard requirement: with `virtual: false` and no
+  `:vct_point` the output (and therefore message #1 of every existing prompt)
+  is byte-identical to the 2-arity form. The point is taken from the opts ONLY
+  — this module never asks the VCT server for it.
+  """
+  @spec build_context(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, :invalid_path}
+  def build_context(relative_path, repo_path, opts) when is_list(opts) do
+    virtual = Keyword.get(opts, :virtual, false) == true
+    vct_point = normalize_vct_point(Keyword.get(opts, :vct_point))
+
     case hierarchy_nodes(relative_path, repo_path) do
       {:ok, nodes} ->
         context_max = context_max_bytes()
@@ -261,14 +292,7 @@ defmodule EvoGit.Core.ContextNode do
 
         stages = global_stage(context_max) ++ in_repo_stages
 
-        location_info =
-          """
-          Current Repository (worktree): '#{repo_path}'. The current working directory (cwd) is also set to the repository path.
-          Current Assigned Node: '#{relative_path}'. You should be focusing on the context and files under this node.
-          IMPORTANT: The worktree path is fixed for this agent's lifetime and the cwd is set to it. Always use relative paths when referring to files in this repository.
-          IMPORTANT: Subagents you spawn each get their OWN isolated worktree with cwd automatically set correctly. Never include worktree paths or `cd` commands in subagent objectives — just tell them what to do (e.g., "run `mix test`").
-          """
-          |> String.trim_trailing()
+        location_info = location_info(relative_path, repo_path, virtual, vct_point)
 
         case stages do
           [] ->
@@ -282,6 +306,75 @@ defmodule EvoGit.Core.ContextNode do
         {:error, reason}
     end
   end
+
+  # The location block: the ONE place the absolute path of the run appears.
+  #
+  # `virtual: false` with no `:vct_point` renders the ORIGINAL four lines
+  # byte-for-byte (every existing prompt stays stable). A project task WITH a
+  # point gains exactly one line after its worktree line. A VIRTUAL node
+  # replaces the worktree claim with the VCT location: the node's point and its
+  # physical path, with the subagent line saying they SHARE that node (there is
+  # no per-agent worktree to create).
+  defp location_info(relative_path, repo_path, virtual, vct_point) do
+    [
+      repository_line(repo_path, virtual),
+      vct_line(repo_path, virtual, vct_point),
+      assigned_node_line(relative_path),
+      fixed_location_line(virtual),
+      subagent_line(virtual)
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+  end
+
+  defp repository_line(repo_path, false) do
+    "Current Repository (worktree): '#{repo_path}'. The current working directory (cwd) is also set to the repository path."
+  end
+
+  defp repository_line(repo_path, true) do
+    "Current Repository (VCT virtual node): this task runs on a VCT virtual node — a read-only grouping of linked projects with NO worktree, branch or merge. The current working directory (cwd) is set to this node's physical path '#{repo_path}'."
+  end
+
+  # Only a point is a location fact; without one the block stays silent (the
+  # "no empty block" rule) so an unlinked project task is byte-identical.
+  defp vct_line(_repo_path, _virtual, nil), do: nil
+
+  defp vct_line(_repo_path, false, vct_point) do
+    "VCT point: '#{vct_point}'. This task runs in that point's project repository, not inside the VCT tree."
+  end
+
+  defp vct_line(repo_path, true, vct_point) do
+    "VCT point: '#{vct_point}'. The bytes live at the physical path '#{repo_path}', which is where the linked projects appear (each one is a symlink)."
+  end
+
+  defp assigned_node_line(relative_path) do
+    "Current Assigned Node: '#{relative_path}'. You should be focusing on the context and files under this node."
+  end
+
+  defp fixed_location_line(false) do
+    "IMPORTANT: The worktree path is fixed for this agent's lifetime and the cwd is set to it. Always use relative paths when referring to files in this repository."
+  end
+
+  defp fixed_location_line(true) do
+    "IMPORTANT: The physical path is fixed for this agent's lifetime and the cwd is set to it. Always use relative paths when referring to files in this node."
+  end
+
+  defp subagent_line(false) do
+    "IMPORTANT: Subagents you spawn each get their OWN isolated worktree with cwd automatically set correctly. Never include worktree paths or `cd` commands in subagent objectives — just tell them what to do (e.g., \"run `mix test`\")."
+  end
+
+  defp subagent_line(true) do
+    "IMPORTANT: Subagents you spawn share this SAME virtual node — its physical path is their cwd too, and nothing is checked out for them. Never include worktree paths or `cd` commands in subagent objectives — just tell them what to do (e.g., \"read './CONTEXT.md'\")."
+  end
+
+  defp normalize_vct_point(point) when is_binary(point) do
+    case String.trim(point) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalize_vct_point(_point), do: nil
 
   # The VCT global context is rendered exactly like an in-repo stage, but with
   # the fixed label `global/CONTEXT.md` — never "/" or an OS path, and never the

@@ -101,9 +101,17 @@ defmodule EvoGit.Sandbox.Linux do
     end
   end
 
-  @doc "Generates systemd-run argument list."
-  @spec args(String.t(), String.t(), [String.t()], String.t() | nil) :: [String.t()]
-  def args(cwd, executable, args \\ [], repo_root \\ nil) when is_list(args) do
+  @doc """
+  Generates systemd-run argument list.
+
+  `opts` carries the SPEC inputs a caller resolves itself: `:write_roots`,
+  `:read_only_cwd` and `:git_metadata_dir` (see `EvoGit.Sandbox.Spec`). Absent
+  keys keep the historical shape byte-for-byte — the cwd is the one writable
+  structural root and the git metadata dir comes from this call site's pinned
+  `<repo_root>/.git` input.
+  """
+  @spec args(String.t(), String.t(), [String.t()], String.t() | nil, keyword()) :: [String.t()]
+  def args(cwd, executable, args \\ [], repo_root \\ nil, opts \\ []) when is_list(args) do
     # Foreground shape: block until the unit exits (`--wait`), pipe its output
     # to the caller (`--pipe`) and let systemd GC the unit afterwards
     # (`--collect`).
@@ -112,12 +120,15 @@ defmodule EvoGit.Sandbox.Linux do
     # `<repo_root>/.git` when a repo root is given (and nothing otherwise) —
     # deliberately NOT the pointer-resolving `Helpers.git_metadata_dir/2`
     # default, so a repo-root `.git` pointer file never starts resolving to the
-    # common dir here.
+    # common dir here. A caller-supplied `:git_metadata_dir` still wins.
     spec =
-      Spec.build(:linux,
-        cwd: cwd,
-        repo_root: repo_root,
-        git_metadata: if(repo_root, do: [Path.join(repo_root, ".git")], else: [])
+      Spec.build(
+        :linux,
+        [
+          cwd: cwd,
+          repo_root: repo_root,
+          git_metadata: if(repo_root, do: [Path.join(repo_root, ".git")], else: [])
+        ] ++ Keyword.take(opts, [:write_roots, :read_only_cwd, :git_metadata_dir])
       )
 
     build_args(spec, executable, args, [], ["--wait", "--pipe", "--collect"], [])
@@ -156,8 +167,10 @@ defmodule EvoGit.Sandbox.Linux do
   `opts` carries the values the CALLER already resolved in the per-task process
   (the long-lived detached registry carries none of them): `:tmpdir` feeds the
   unit's `--setenv=TMPDIR=` and `:task_tmpdir` feeds its additional
-  `ReadWritePaths=`. Absent keys keep the live spec resolution, so a caller that
-  passes nothing gets the historical argv byte-for-byte.
+  `ReadWritePaths=`. It also forwards the spec inputs `:write_roots`,
+  `:read_only_cwd` and `:git_metadata_dir`. Absent keys keep the live spec
+  resolution, so a caller that passes nothing gets the historical argv
+  byte-for-byte.
   """
   @spec detached_args(String.t(), String.t(), [String.t()], String.t(), String.t(), keyword()) ::
           [String.t()]
@@ -167,7 +180,13 @@ defmodule EvoGit.Sandbox.Linux do
       Spec.build(
         :linux,
         [cwd: cwd, git_metadata: List.wrap(Helpers.git_metadata_dir(cwd, nil))] ++
-          Keyword.take(opts, [:tmpdir, :task_tmpdir])
+          Keyword.take(opts, [
+            :tmpdir,
+            :task_tmpdir,
+            :write_roots,
+            :read_only_cwd,
+            :git_metadata_dir
+          ])
       )
 
     build_args(
@@ -209,13 +228,16 @@ defmodule EvoGit.Sandbox.Linux do
         ["-p", "InaccessiblePaths=-#{path}"]
       end)
 
-    # Add cwd, the system temp folders, the resolved `[sandbox] write_paths`
-    # cache dirs, nix store/var, the managed per-task tmpdir (when installed —
-    # an ADDITIONAL writable path alongside the always-present system tmp dirs)
-    # and the git metadata dir. The "-" prefix ensures systemd won't crash if a
-    # directory doesn't exist yet.
+    # Add the spec's structural write roots (the worktree cwd by default, `[]`
+    # for a read-only working directory such as a VCT virtual node, or a
+    # caller-supplied list), the system temp folders, the resolved
+    # `[sandbox] write_paths` cache dirs, nix store/var, the managed per-task
+    # tmpdir (when installed — an ADDITIONAL writable path alongside the
+    # always-present system tmp dirs) and the git metadata dir. The "-" prefix
+    # ensures systemd won't crash if a directory doesn't exist yet.
     read_write_paths =
-      [spec.cwd | spec.tmp_paths] ++
+      spec.write_roots ++
+        spec.tmp_paths ++
         spec.cache_write_paths ++
         spec.nix_paths ++
         List.wrap(spec.task_tmpdir) ++

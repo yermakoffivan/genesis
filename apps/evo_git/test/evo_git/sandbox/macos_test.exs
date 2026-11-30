@@ -575,6 +575,55 @@ defmodule EvoGit.Sandbox.MacOSTest do
     end
   end
 
+  describe "generate_profile/3 — read-only working directory (VCT virtual node)" do
+    test "write_roots: [] emits no write rule for the cwd but keeps its READ allow" do
+      profile = MacOS.generate_profile("/some/cwd", nil, write_roots: [])
+
+      refute profile =~ ~s{(allow file-write* (subpath "/some/cwd"))},
+             "expected no write rule for a read-only cwd"
+
+      assert profile =~ ~s{(allow file-read* (subpath "/some/cwd"))},
+             "expected the cwd READ allow to be kept"
+
+      # Temp and cache grants survive: they are outside the node.
+      assert profile =~ ~s{(allow file-write* (subpath "/tmp"))}
+      assert profile =~ cache_rule(".cache")
+    end
+
+    test "read_only_cwd: true behaves like write_roots: []" do
+      profile = MacOS.generate_profile("/some/cwd", nil, read_only_cwd: true)
+
+      refute profile =~ ~s{(allow file-write* (subpath "/some/cwd"))}
+      assert profile =~ ~s{(allow file-read* (subpath "/some/cwd"))}
+    end
+
+    test "an explicit write_roots list gets the rw pair and the cwd keeps only reads" do
+      profile = MacOS.generate_profile("/some/cwd", nil, write_roots: ["/some/writable"])
+
+      assert profile =~ ~s{(allow file-write* (subpath "/some/writable"))}
+      refute profile =~ ~s{(allow file-write* (subpath "/some/cwd"))}
+      assert profile =~ ~s{(allow file-read* (subpath "/some/cwd"))}
+    end
+
+    test "git_metadata_dir: nil emits no git metadata write rule" do
+      base = Path.join(System.tmp_dir!(), "evogit_macos_ro_#{System.unique_integer([:positive])}")
+      node = Path.join(base, "node")
+      File.mkdir_p!(Path.join(node, ".git"))
+      on_exit(fn -> File.rm_rf!(base) end)
+
+      # Linked-worktree-free plain repo: the derived metadata dir is node/.git.
+      profile = MacOS.generate_profile(node, node, read_only_cwd: true)
+      assert profile =~ ~s{(allow file-write* (subpath "#{Path.join(node, ".git")}"))}
+
+      read_only = MacOS.generate_profile(node, node, read_only_cwd: true, git_metadata_dir: nil)
+
+      refute read_only =~ ~s{(allow file-write* (subpath "#{Path.join(node, ".git")}"))},
+             "expected no writable git metadata rule inside the node"
+
+      refute read_only =~ ~s{(allow file-write* (subpath "#{node}"))}
+    end
+  end
+
   # Seatbelt matches RESOLVED vnodes, so a rule written with a path's logical
   # spelling (`/tmp` → `/private/tmp`) never matches. Every rendered path is
   # emitted once per spelling, logical first, through the default-inert

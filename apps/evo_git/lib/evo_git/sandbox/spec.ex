@@ -26,6 +26,26 @@ defmodule EvoGit.Sandbox.Spec do
   spelling. Resolution that would NEST is refused (`nil`), so a helper built on
   it can never loop.
 
+  ## Structural write policy (`:write_roots`, `:read_only_cwd`, `:git_metadata_dir`)
+
+  These three are a REAL API, not test seams: a caller that must narrow or
+  widen what the sandbox may write supplies them per call.
+
+    * `:write_roots` — the absolute paths granted recursive WRITE access.
+      ABSENT means the structural default `[cwd]`, which is byte-identical to
+      every historical call site. An explicit list WINS over `:read_only_cwd`,
+      and an explicit `[]` means "no writable root at all".
+    * `:read_only_cwd` — boolean, default `false`. `true` with no `:write_roots`
+      makes `write_roots` `[]`, so the cwd is readable but never writable (a
+      VCT virtual node: reads anywhere, writes nowhere inside the node). It
+      narrows NOTHING else — the temp dirs, the package-manager cache dirs and
+      the managed per-task tmpdir stay writable, because a build cache outside
+      the node is not a write through the node.
+    * `:git_metadata_dir` — overrides the derived git metadata write path (a
+      binary). An explicit `nil` grants NO git metadata path, which a virtual
+      node needs: neither the node's own `.git` nor a linked member's may be
+      writable through the node.
+
   ## Injection seams (test seams)
 
   Every input can be injected per call, so a test can pin ONE value without
@@ -60,7 +80,8 @@ defmodule EvoGit.Sandbox.Spec do
       renderer's foreground and detached shapes resolve DIFFERENT inputs
       (foreground: `<repo_root>/.git` when a repo root is given; detached:
       `git_metadata_dir(cwd, nil)`), and that asymmetry must not silently
-      unify.
+      unify. `:git_metadata_dir` (above) is the real-API override and wins
+      over it.
   """
 
   alias EvoGit.{Config, Nix, Platform}
@@ -79,7 +100,9 @@ defmodule EvoGit.Sandbox.Spec do
     * `read_roots` — recursive read allowances (`["/"]`: the whole filesystem
       is readable, protection comes from `deny_paths` + the credential denies).
     * `write_roots` — recursive write allowances that are structural rather
-      than configurable (today only `cwd`).
+      than configurable: `[cwd]` by default, a caller-supplied list
+      (`:write_roots`) or `[]` for a read-only working directory
+      (`:read_only_cwd`) such as a VCT virtual node.
     * `read_only_subpaths` — paths granted READ-ONLY access although an
       enclosing deny root would hide them (macOS: the two SSH host-verification
       files under the otherwise denied `~/.ssh`).
@@ -330,9 +353,11 @@ defmodule EvoGit.Sandbox.Spec do
   @doc """
   Builds the policy spec for `backend`.
 
-  `:cwd` is required; every other option is a default-inert test seam (see the
-  moduledoc). Never raises for a `nil`/missing value — only a missing `:cwd`
-  raises (`KeyError`).
+  `:cwd` is required. `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
+  are REAL inputs (see the moduledoc): they narrow or widen what the sandbox
+  may write, and their defaults reproduce the historical output exactly. Every
+  other option is a default-inert test seam. Never raises for a `nil`/missing
+  value — only a missing `:cwd` raises (`KeyError`).
   """
   @spec build(backend(), keyword()) :: t()
   def build(backend, opts) when backend in @backends and is_list(opts) do
@@ -350,7 +375,7 @@ defmodule EvoGit.Sandbox.Spec do
       repo_root: repo_root,
       home: home,
       read_roots: ["/"],
-      write_roots: [cwd],
+      write_roots: write_roots(opts, cwd),
       read_only_subpaths: read_only_subpaths(backend, home),
       deny_paths: deny_paths(backend),
       deny_write_paths: credential_deny_paths,
@@ -382,6 +407,22 @@ defmodule EvoGit.Sandbox.Spec do
 
   defp read_only_subpaths(_backend, _home), do: []
 
+  # The structural write roots. An explicitly supplied `:write_roots` WINS —
+  # including an explicit `[]`, which is how a caller asks for a working
+  # directory nothing may write. Absent, the historical `[cwd]` stands unless
+  # `:read_only_cwd` asks for the read-only posture instead. A non-list value
+  # is ignored (this function is contractually total), falling back to the
+  # same `:read_only_cwd` decision.
+  defp write_roots(opts, cwd) do
+    case Keyword.fetch(opts, :write_roots) do
+      {:ok, roots} when is_list(roots) ->
+        Enum.filter(roots, &is_binary/1)
+
+      _other ->
+        if Keyword.get(opts, :read_only_cwd) == true, do: [], else: [cwd]
+    end
+  end
+
   defp deny_paths(:macos), do: @system_deny_paths
   defp deny_paths(_backend), do: []
 
@@ -408,14 +449,23 @@ defmodule EvoGit.Sandbox.Spec do
     end
   end
 
+  # `:git_metadata_dir` is the real-API override (a binary, or an explicit
+  # `nil` for "grant NOTHING"), so it wins over the historical `:git_metadata`
+  # call-site pin, which in turn wins over live resolution.
   # `:git_metadata` pins the EXACT historical input of a call site (a binary, a
   # one-element list or `nil`); absent means "resolve it here", the shared
   # default used by the macOS and bwrap renderers.
   defp git_metadata_dir(opts, cwd, repo_root) do
     value =
-      case Keyword.fetch(opts, :git_metadata) do
-        {:ok, value} -> value
-        :error -> Helpers.git_metadata_dir(cwd, repo_root)
+      case Keyword.fetch(opts, :git_metadata_dir) do
+        {:ok, value} ->
+          value
+
+        :error ->
+          case Keyword.fetch(opts, :git_metadata) do
+            {:ok, value} -> value
+            :error -> Helpers.git_metadata_dir(cwd, repo_root)
+          end
       end
 
     case List.wrap(value) do
