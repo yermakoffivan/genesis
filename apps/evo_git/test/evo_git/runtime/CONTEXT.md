@@ -20,9 +20,12 @@ forces serialization — keep it accurate when the forcing state changes. Do NOT
   app env and the `GENESIS_SOURCE_ROOT` OS env var (read by production
   `EvoGit.Runtime.SelfReflective.source_root/0` / `EvoGit.SelfReflectiveSource.reference_path/0`),
   plus the live scheduler's `model_profiles`.
-- **`virtual_node_test.exs`** — the `:virtual_node_run_fun` app env, read at call time by
-  `VirtualNode.run/2` so task selection routes to the seam instead of the scheduler (no LLM). It is
-  installed/removed per test; the completion tests need no global state (temp git roots only).
+- **`workspace_test.exs`** — the `:workspace_run_fun` app env (2-arity), read at call time by
+  `EvoGit.Runtime.Workspace.run/2` so task selection routes to the seam instead of the scheduler
+  (no LLM); installed/removed per test. Everything else is temp git roots and per-test unique agent ids.
+- **`workspace_e2e_test.exs`** — the scripted engine seam `:agent_exchange_llm_call` plus the live
+  app-global scheduler's `model_profiles`/`llm_model` and the app-global `EvoGit.VCT`; each case uses
+  per-test temp member repos, a per-test unique workspace slug and a per-test unique agent id.
 
 Genuinely `async: true` (verified to mutate no BEAM-global state):
 
@@ -96,11 +99,26 @@ Helper `make_git_repo!/1` (lines 31–48) makes a fresh git repo with one commit
 - No test of the rev_parse-error outer arm of `merge_and_report/4` (`helpers.ex:87–96`).
 - No test of a writable-foreign-repo RUNTIME path (simple/custom evolve advancing a foreign repo's commit and rolling it into `repos`) — the roll-up is covered only in sibling nodes (`agent_scheduler/lifecycle_test.exs`), not end-to-end here.
 
-## Virtual-Node Runtime Coverage (`virtual_node_test.exs`)
-
-`virtual_node_test.exs` (`async: false`) never runs an LLM: task selection is proved through the `:virtual_node_run_fun` app-env seam, which `VirtualNode.run/2` consults before the scheduler.
-It pins the spec shape (`phylo_node == nil`, `EvoGit.Agents.Manager` root, `virtual_node == true`, context node `repo` = the physical directory, `node_path` default `"./"` and normalisation of an explicit one), the virtual-node opt pass-through (`:vct_point`, `:linked_roots`, `:linked_missing`, task/model/persistent keys), and that `:repo_path` never leaks into `spec.opts`.
-`linked_roots` is derived through `LinkedRoot.for_task/2`: with no resolvable VCT member it is `[]`, and a task `:foreign_repos` entry becomes a `:foreign_repo`/`linked` root.
-Selection is pinned for BOTH the atom-keyed and the decoded STRING-keyed `:virtual_node` opt, asserting the runtime opts handed to `VirtualNode` carry `repo_path` = the physical directory, `virtual_node: true` and `vct_point`.
-Completion tests build a real temp git "VCT root": a changed `workspaces/<name>/CONTEXT.md` records `vct.point` + a 12-char commit sha, commits ONLY that path (`vct: update context for <point>`), leaves `repos == %{}` and top-level `commit_sha` nil; an unchanged node and a non-git root both return `{:ok, _}` with `vct.commit_sha == nil`; a directory outside the VCT root and a non-workspace point are skipped.
-Not covered here: the live `AgentScheduler.run_agent/1` success path (no fake-LLM harness), so the seam proves routing but not a real chat; and the workspace-member resolution against a populated VCT (`linked_roots` degrades to `[]` in the fixture).
+## Workspace Runtime Coverage (`workspace_test.exs`, `workspace_e2e_test.exs`)
+`workspace_test.exs` (`async: false`) never runs an LLM: workspace TASK SELECTION is proved through the
+`:workspace_run_fun` app-env seam, which `EvoGit.Runtime.Workspace.run/2` consults before the scheduler.
+It pins `build_spec/2` (`phylo_node == nil`, `EvoGit.Agents.Manager` root, context node `repo` = the
+workspace's physical directory, `:workspace`/`:workspace_point`/`:vct_point` in the spec opts, and that
+`:repo_path`/the raw workspace opt never leak into them), `WorkspaceWorktrees.worker_name/2`/`paths/3`
+and `ensure_all/5` (one ordinary worktree per required member at
+`<member>/.genesis/workers/<worker_T<n>_A<m>>` on ONE shared branch name based on that member's HEAD,
+rollback on failure, `{:error, {:agent_state_missing, agent_id}}` without a row), the VIEW directory
+(`Workspace.View.path/3` under `<data_dir>/workspace_views/<task_id>/<agent_local_id>`, one DIRECTORY
+SYMLINK per member named by member `id`, the workspace's own `CONTEXT.md`, never a git repository), the
+report (`Workspace.complete/3` → `repos` with one entry per member id incl. an unchanged member, the
+PRIMARY's `commit_sha`/`branch_name` on top level, the `vct` key), `ContextCommit.commit/3` (12-char
+short sha, `nil` for an unchanged or non-git root, nothing when the workspace is outside the VCT root),
+`run/1,2` (seam routing, `{:error, :workspace_missing}` without facts) and `RuntimeOpts.admit_task_path/1`
+on a workspace point (`:path` = the physical directory, `:workspace`/`:workspace_point`/`:vct_point`,
+`persistent_state: false`, `{:error, :vct_link_unresolvable}` for an unknown or empty-member workspace).
+Member worktrees never write the members' REAL working trees: a member repo shows at most a `?? .genesis/`
+entry afterwards.
+`workspace_e2e_test.exs` runs the same runtime for REAL (real git repos, real worktrees, a scripted engine
+seam, no network and no LLM): ONE worktree per member under each member repo, the SAME branch name in
+every member repo, a commit in each CHANGED member repo, and the expected `repos` map (one entry per
+member id, the primary mirroring top-level `commit_sha`/`branch_name`).
