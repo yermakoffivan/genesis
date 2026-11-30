@@ -1,11 +1,15 @@
 defmodule EvoGit.TestSupport.MCPToolsBaseline do
   @moduledoc "MCP tool descriptions and dispatch to the shared task-control boundary."
 
-  @path %{type: "string", description: "Absolute project directory on the Genesis host."}
+  @path %{
+    type: "string",
+    description:
+      "Absolute project directory on the Genesis host, or a vct:/// link point (a workspace point runs as a read-only virtual node)."
+  }
   @id %{type: "string", description: "Task ID returned by Genesis."}
   @tools [
     {"genesis_check", :check,
-     "Check Genesis version, model readiness, configuration file paths on the Genesis host and optional project path. Does not test provider connectivity or apply file edits.",
+     "Check Genesis version, model readiness, configuration file paths on the Genesis host and optional project path or link point. Does not test provider connectivity or apply file edits.",
      %{path: @path}, [], true},
     {"genesis_reload_config", :reload_config,
      "Reload Genesis configuration through the existing scheduler API, then return configuration readiness. Takes no secrets or file contents. Does not restart existing agents or test provider connectivity; node distribution changes require a service restart.",
@@ -47,7 +51,7 @@ defmodule EvoGit.TestSupport.MCPToolsBaseline do
        include_objective: %{type: "boolean", default: false}
      }, ["task_id"], true},
     {"genesis_list_tasks", :list,
-     "Find recent tasks, optionally filtered by absolute project path. Use after reconnecting instead of submitting duplicate work.",
+     "Find recent tasks, optionally filtered by absolute project path or vct:/// link point. Use after reconnecting instead of submitting duplicate work.",
      %{
        path: @path,
        limit: %{type: "integer", minimum: 1, maximum: 50, default: 20},
