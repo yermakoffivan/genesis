@@ -9,7 +9,8 @@ The workbench tab rail owns the page name, so the page renders no in-canvas titl
 - `tasks_live.ex` — the LiveView: filters, pagination, keyed task stream, modals, mutating events.
 - `page_load.ex` — `EvoDashWeb.TasksLive.PageLoad`: the ONE async, exit-safe page-load path (spawn seams, loader task, pure helpers) over the summary projection, and the owner of the filter vocabulary — `filters/1` (the SQL keyword), `needs_review_filter?/1`, `review_status_filter/1` (status-filter precedence) and the single client-side post-load choke point `visible_tasks/2,3`.
 - `task_detail.ex` — `EvoDashWeb.TasksLive.TaskDetail`: the lazy per-card DETAIL + PAGED ARCHIVE cache (async fetches, cache/in-flight guards, invalidation, seq/node stale guards, one-page prune).
-- `virtual_node_paths.ex` — `EvoDashWeb.TasksLive.VirtualNodePaths`: the per-{node, point} PHYSICAL-path cache for VCT virtual-node tasks (off-process `EvoGit.VCT.physical_path/1` lookup, node + seq stale guards, no polling).
+- `virtual_node_paths.ex` — `EvoDashWeb.TasksLive.VirtualNodePaths`: the per-{node, point} PHYSICAL-path cache for VCT virtual-node tasks (off-process `EvoGit.VCT.physical_path/1` lookup, node + seq stale guards, no polling) and the `handle_result/2` continuation that re-emits the stream rows a landed path answers.
+- `pause.ex` — `EvoDashWeb.TasksLive.Pause`: the pause/resume modal and confirm bodies (`open_modal/2`, `close_modal/1`, `confirm/1`, `resume/2`), including the virtual-node pause refusal (flash, no core call, no `action_busy` marker).
 - `session.ex` — `EvoDashWeb.TasksLive.Session`: stateless idle-session close confirmation markup (`confirm_close_session_modal/1`, `busy` attr driving the confirm button's disabled/spinner state).
 - `EvoDashWeb.ModalHelpers` (`live/modal_helpers.ex`) — the `__using__` macro injecting `view_full_result/2`, `close_result_modal/1`, `view_full_options/2`, `close_options_modal/1`; only TasksLive uses it.
 ## Push-based change detection (no polling)
@@ -173,7 +174,7 @@ Each control is rendered by the card and gated by the page's ONE `@action_busy` 
 | `pausing` | — | disabled (Pause renders for `[:running, :pausing]` and stays inert while draining) | — | yes | — | yes |
 | `paused` | — | — | yes | yes | — | yes |
 | `completed` / `failed` / `cancelled` | — | — | — | — | — | yes |
-Event markers behind the matrix: Cancel `open_cancel_modal`, Pause `open_pause_modal`, Resume `resume_task` (direct for `:clean`, `phx-confirm`-gated for `:dirty`), Force kill `open_force_kill_modal`, Close session `open_close_session_modal`, Delete `delete_task` (unconditional, behind the card's "Danger zone" divider).
+Event markers behind the matrix: Cancel `open_cancel_modal`, Pause `open_pause_modal` (`EvoDashWeb.TasksLive.Pause`), Resume `resume_task` (direct for `:clean`, `phx-confirm`-gated for `:dirty`), Force kill `open_force_kill_modal`, Close session `open_close_session_modal`, Delete `delete_task` (unconditional, behind the card's "Danger zone" divider).
 `action_busy` makes every action idempotent: `start_task_mutation/5` returns unchanged while that task id already holds a busy marker, so a duplicate `confirm_pause_task` or a double-clicked confirm dispatches exactly ONE core call.
 
 ## needs-review count line & empty state
@@ -253,5 +254,5 @@ A refused spawn (`SafeCall.start/3` answers `{:error, reason}` and sends nothing
 The landed result then re-inserts every stream row whose point it answers, because a stream row is not re-rendered by a plain assign change.
 `VirtualNodePaths.path/2` is the single reader: the binary path of an `:ok` entry, else nil (nil point, non-map cache and garbage entries included).
 A node switch clears the whole cache (`VirtualNodePaths.reset/0`) together with the other per-node caches; there is no polling, no timer and no PubSub subscription.
-PAUSE is REFUSED at page level for a virtual-node row (`open_pause_modal` and `confirm_pause_task` both check the row in `@tasks`, tolerant of the id's string form): no modal opens, no `NodeContext.pause_task/2` call is made, `:action_busy` is never set, and the flash reads "This task runs on a VCT virtual node, which has no branch to freeze — it can't be paused.".
+PAUSE is REFUSED at page level for a virtual-node row (`EvoDashWeb.TasksLive.Pause.open_modal/2` and `Pause.confirm/1` both check the row in `@tasks`, tolerant of the id's string form): no modal opens, no `NodeContext.pause_task/2` call is made, `:action_busy` is never set, and the flash reads "This task runs on a VCT virtual node, which has no branch to freeze — it can't be paused.".
 The core's own answer for such a task is `{:error, :not_pausable}`, whose page copy is "This task cannot be paused (interactive sessions and VCT virtual nodes can't be paused).".
