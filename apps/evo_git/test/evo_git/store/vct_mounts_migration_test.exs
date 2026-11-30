@@ -1,22 +1,29 @@
 defmodule EvoGit.Store.VctMountsMigrationTest do
   @moduledoc """
   `20260815000007_vct_mounts` — the migration that puts the Virtual Context Tree
-  (VCT) mount table into SQLite and retires the legacy `projects` table.
+  (VCT) link table into SQLite and retires the legacy `projects` table. The
+  name it creates (`vct_mounts`) is frozen history: `20260815000012_vct_links`
+  renames it to the current `vct_links`, so every full-chain expectation below
+  ends there.
 
   Three audiences, one suite:
 
     * a LEGACY database (a release that still shipped `projects` rows) → every
-      usable row is carried into `vct_mounts`, the table is DROPPED, and the
-      result is capped to the 100 newest mounts; unusable rows are skipped
+      usable row is carried into the VCT table, `projects` is DROPPED, and the
+      result is capped to the 100 newest links; unusable rows are skipped. The
+      table this file is named after is only an INTERMEDIATE state: version 7
+      creates `vct_mounts`, version 11 rebuilds it and
+      `20260815000012_vct_links` renames it to `vct_links`, so the finished
+      chain has `vct_links` and NO `vct_mounts`
     * a RELEASED v0.14.1 database (`schema_migrations` stamped with versions
-      1..6, which Ecto therefore never re-runs) → versions 7, 8, 9 and 11 are
-      the ONLY pending migrations: version 7 carries the rows over and drops
-      `projects`, version 8 appends `tasks.session_mode`, version 9 appends
-      `tasks.pause_kind` and version 11 rebuilds `vct_mounts` with the two
-      nullable workspace columns; an unreadable `projects` table instead ABORTS
-      the chain at version 7, leaving both the table and its rows (and every
-      pending version) intact
-    * a FRESH database → `vct_mounts` exists with its seven columns and
+      1..6, which Ecto therefore never re-runs) → versions 7, 8, 9, 11 and 12
+      are the ONLY pending migrations: version 7 carries the rows over and
+      drops `projects`, version 8 appends `tasks.session_mode`, version 9
+      appends `tasks.pause_kind`, version 11 rebuilds `vct_mounts` with the two
+      nullable workspace columns and version 12 renames it to `vct_links`; an
+      unreadable `projects` table instead ABORTS the chain at version 7,
+      leaving both the table and its rows (and every pending version) intact
+    * a FRESH database → `vct_links` exists with its seven columns and
       `projects` NEVER appears in `sqlite_master` (the baseline migration no
       longer creates it)
 
@@ -76,19 +83,22 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
   )
   """
 
-  # The five legacy columns the row projection reads (`mount_rows/1`).
-  @mount_columns ~w(point path name kind last_opened_at)
+  # The five legacy columns every VCT link row carries unchanged (the head of
+  # the projection `EvoGit.Store.list_vct_links/1` reads).
+  @link_columns ~w(point path name kind last_opened_at)
 
-  # The table's FULL column list after the whole chain: `20260815000011` rebuilds
-  # `vct_mounts` to add the two workspace columns and make `path` nullable.
-  @mount_table_columns ~w(point path name kind last_opened_at members description)
+  # The link table's FULL column list after the whole chain: `20260815000011`
+  # rebuilds it to add the two workspace columns and make `path` nullable, and
+  # `20260815000012_vct_links` renames the table without touching a column.
+  @link_table_columns ~w(point path name kind last_opened_at members description)
 
   # ── The released v0.14.1 upgrade fixture ─────────────────────────────────
   #
   # v0.14.1 shipped exactly the six migrations BELOW version 7, so a real
   # v0.14.1 `schema_migrations` carries these rows and Ecto never re-runs them:
   # the ONLY pending work on such a database is `…00007_vct_mounts`,
-  # `…00008_session_mode` and `…00009_task_pause_kind`.
+  # `…00008_session_mode`, `…00009_task_pause_kind`,
+  # `…00011_vct_workspace_mounts` and `…00012_vct_links`.
   @released_versions [
     20_260_815_000_001,
     20_260_815_000_002,
@@ -102,6 +112,16 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
   @session_mode_version 20_260_815_000_008
   @pause_kind_version 20_260_815_000_009
   @workspace_mounts_version 20_260_815_000_011
+  @vct_links_version 20_260_815_000_012
+
+  # Every pending version of a v0.14.1 database, in the order the chain runs.
+  @released_pending [
+    @vct_version,
+    @session_mode_version,
+    @pause_kind_version,
+    @workspace_mounts_version,
+    @vct_links_version
+  ]
 
   # The `tasks` table v0.14.1 shipped: the 19 pre-`session_mode` columns in
   # canonical order (`…00001` created it that way and `…00005` had already
@@ -196,7 +216,7 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
   """
 
   # The fan-out fixture, shared by the pre-Ecto and the released-v0.14.1
-  # cases: the SAME rows must derive the SAME mounts on either upgrade path.
+  # cases: the SAME rows must derive the SAME links on either upgrade path.
   @legacy_rows [
     # Two different paths with the same basename: the point collides and
     # the NEWER row keeps the unsuffixed point.
@@ -204,16 +224,16 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
     {"/home/user/other/demo", "  ", "2025-01-03T00:00:00.000Z"},
     # A non-blank stored display name wins over the basename.
     {"/home/user/projects/legacy", "Legacy Display", "2025-01-02T00:00:00.000Z"},
-    # A NULL timestamp sorts last, exactly like a never-opened mount.
+    # A NULL timestamp sorts last, exactly like a never-opened link.
     {"/home/user/projects/last", nil, nil},
     # Unusable: relative, blank, missing and whitespace-only paths never
-    # become a mount.
+    # become a link.
     {"relative/path", "rel", "2025-01-09T00:00:00.000Z"},
     {"", "blank", "2025-01-08T00:00:00.000Z"},
     {"   ", "spaces", "2025-01-07T00:00:00.000Z"}
   ]
 
-  @expected_mounts [
+  @expected_links [
     [
       "vct:///projects/demo",
       "/home/user/projects/demo",
@@ -254,7 +274,7 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
   # ── (a) legacy projects rows ───────────────────────────────────────────────
 
   describe "a legacy database with projects rows" do
-    test "derives the mount rows, preserves names, skips unusable rows and drops projects",
+    test "derives the link rows, preserves names, skips unusable rows and drops projects",
          %{root: root} do
       path = Path.join(root, "legacy.sqlite")
 
@@ -267,15 +287,17 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
       pid = start_booted_repo!(path)
 
       # Every usable row, in point order, with its derived point/name.
-      assert mount_rows(pid) == @expected_mounts
+      assert link_rows(pid) == @expected_links
 
-      # The legacy table is GONE (post-condition of the migration), and the
-      # fresh mount table carries exactly its seven canonical columns.
+      # The legacy table is GONE (post-condition of the migration), the finished
+      # chain renamed its VCT table to `vct_links`, and that table carries
+      # exactly its seven canonical columns.
       refute "projects" in table_names(pid)
-      assert column_names(pid, "vct_mounts") == @mount_table_columns
+      refute "vct_mounts" in table_names(pid)
+      assert column_names(pid, "vct_links") == @link_table_columns
     end
 
-    test "caps the fan-out at the 100 NEWEST mounts", %{root: root} do
+    test "caps the fan-out at the 100 NEWEST links", %{root: root} do
       path = Path.join(root, "cap.sqlite")
 
       # 120 legacy rows, oldest first: `project-001` is the oldest and
@@ -293,7 +315,7 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
 
       pid = start_booted_repo!(path)
 
-      points = mount_rows(pid) |> Enum.map(&hd/1)
+      points = link_rows(pid) |> Enum.map(&hd/1)
 
       assert length(points) == 100
       # The 100 NEWEST survive: 021..120.
@@ -302,24 +324,27 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
       refute "vct:///projects/project-020" in points
       refute "vct:///projects/project-001" in points
       refute "projects" in table_names(pid)
+      refute "vct_mounts" in table_names(pid)
     end
   end
 
   # ── (b) released v0.14.1 database ─────────────────────────────────────────
   #
   # v0.14.1 stamped versions 1..6 and shipped the `projects` table, so the
-  # ONLY migration such a database still runs is `…00007_vct_mounts`. Ecto
-  # tracks version numbers only (no checksums), so the five already-applied
-  # versions can never re-run and must not be "repaired" by this fixture.
+  # ONLY migrations such a database still runs are `…00007_vct_mounts` (which
+  # creates `vct_mounts`), `…00008`, `…00009`, `…00011` (the workspace rebuild)
+  # and `…00012_vct_links` (the rename to `vct_links`). Ecto tracks version
+  # numbers only (no checksums), so the six already-applied versions can never
+  # re-run and must not be "repaired" by this fixture.
 
   describe "a released v0.14.1 database" do
-    test "applies only the pending versions (7, 8, 9 and 11) and derives the mounts from its projects rows",
+    test "applies only the pending versions (7, 8, 9, 11 and 12) and derives the links from its projects rows",
          %{root: root} do
       path = Path.join(root, "released.sqlite")
       build_released_db!(path, @legacy_rows)
 
       # Ground truth BEFORE boot: a genuine v0.14.1 file — the six shipped
-      # versions, the legacy `projects` table with rows, no `vct_mounts`.
+      # versions, the legacy `projects` table with rows, no VCT table at all.
       assert Enum.sort(raw_table_names!(path)) ==
                ["projects", "schema_migrations", "task_agent_archives", "tasks"]
 
@@ -327,34 +352,22 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
 
       pid = start_repo!(path)
 
-      # EXACTLY four migrations are pending: the VCT one, the `session_mode`
-      # adoption, the `pause_kind` adoption, then the workspace-mount rebuild.
-      assert Boot.run_migrations(pid) ==
-               [
-                 @vct_version,
-                 @session_mode_version,
-                 @pause_kind_version,
-                 @workspace_mounts_version
-               ]
-
-      assert migration_versions(pid) ==
-               @released_versions ++
-                 [
-                   @vct_version,
-                   @session_mode_version,
-                   @pause_kind_version,
-                   @workspace_mounts_version
-                 ]
+      # EXACTLY five migrations are pending: the VCT one, the `session_mode`
+      # adoption, the `pause_kind` adoption, the workspace rebuild and the
+      # rename to `vct_links`.
+      assert Boot.run_migrations(pid) == @released_pending
+      assert migration_versions(pid) == @released_versions ++ @released_pending
 
       # The SAME fan-out rules the pre-Ecto fixture pins: newest first, `-N`
       # suffixes on collisions, stored display names preserved, NULL
       # timestamps last, unusable paths skipped.
-      assert mount_rows(pid) == @expected_mounts
+      assert link_rows(pid) == @expected_links
 
-      # The legacy table is dropped and the mount table carries its seven
-      # canonical columns.
+      # The legacy table is dropped, the finished chain renamed its VCT table
+      # to `vct_links`, and that table carries its seven canonical columns.
       refute "projects" in table_names(pid)
-      assert column_names(pid, "vct_mounts") == @mount_table_columns
+      refute "vct_mounts" in table_names(pid)
+      assert column_names(pid, "vct_links") == @link_table_columns
 
       # Nothing else moved: the released `tasks`/archive shapes and the final
       # six-index set are exactly what v0.14.1 already had, plus the
@@ -374,7 +387,7 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
                   agent_settings foreign_repos compression_count started_at completed_at)
     end
 
-    test "an EMPTY legacy projects table upgrades to an empty mount table", %{root: root} do
+    test "an EMPTY legacy projects table upgrades to an empty link table", %{root: root} do
       path = Path.join(root, "released_empty.sqlite")
       build_released_db!(path, [])
 
@@ -385,27 +398,15 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
 
       # The majority of real users: nothing to carry over, so version 7 still
       # creates the table, drops the empty legacy one and stamps itself (and
-      # versions 8, 9 and 11 stamp themselves too).
-      assert Boot.run_migrations(pid) ==
-               [
-                 @vct_version,
-                 @session_mode_version,
-                 @pause_kind_version,
-                 @workspace_mounts_version
-               ]
+      # versions 8, 9, 11 and 12 stamp themselves too).
+      assert Boot.run_migrations(pid) == @released_pending
 
-      assert mount_rows(pid) == []
+      assert link_rows(pid) == []
       refute "projects" in table_names(pid)
-      assert column_names(pid, "vct_mounts") == @mount_table_columns
+      refute "vct_mounts" in table_names(pid)
+      assert column_names(pid, "vct_links") == @link_table_columns
 
-      assert migration_versions(pid) ==
-               @released_versions ++
-                 [
-                   @vct_version,
-                   @session_mode_version,
-                   @pause_kind_version,
-                   @workspace_mounts_version
-                 ]
+      assert migration_versions(pid) == @released_versions ++ @released_pending
     end
 
     test "an unreadable legacy projects table ABORTS the migration and survives", %{root: root} do
@@ -427,11 +428,13 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
         Boot.run_migrations(pid)
       end
 
-      # The transaction rolled back: the legacy table AND its row survive, the
-      # half-built mount table is gone and version 7 stays PENDING (so the
-      # next boot retries it once the shape is fixed).
+      # The transaction rolled back: the legacy table AND its row survive, no
+      # VCT table exists (the half-built one is gone and the rename never ran)
+      # and version 7 stays PENDING, so the next boot retries it once the shape
+      # is fixed.
       assert "projects" in table_names(pid)
       refute "vct_mounts" in table_names(pid)
+      refute "vct_links" in table_names(pid)
 
       assert query_rows(pid, "SELECT path, name FROM projects") == [
                ["/home/user/projects/demo", "demo"]
@@ -444,15 +447,17 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
   # ── (c) fresh database ────────────────────────────────────────────────────
 
   describe "a fresh database" do
-    test "creates vct_mounts and never creates projects", %{root: root} do
+    test "creates vct_links and never creates projects", %{root: root} do
       path = Path.join(root, "fresh.sqlite")
       refute File.exists?(path)
 
       pid = start_booted_repo!(path)
 
       refute "projects" in table_names(pid)
-      assert column_names(pid, "vct_mounts") == @mount_table_columns
-      assert mount_rows(pid) == []
+      # The rename is the LAST VCT step, so the historical name is absent.
+      refute "vct_mounts" in table_names(pid)
+      assert column_names(pid, "vct_links") == @link_table_columns
+      assert link_rows(pid) == []
     end
   end
 
@@ -575,12 +580,12 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
     if Process.alive?(pid), do: :ok = Boot.stop(pid), else: :ok
   end
 
-  # Every mount row in `point` order, as a plain list of the five columns —
-  # the projection `EvoGit.Store.list_vct_mounts/1` reads.
-  defp mount_rows(pid) do
+  # Every link row in `point` order, as a plain list of the five columns the
+  # `EvoGit.Store.list_vct_links/1` projection starts with.
+  defp link_rows(pid) do
     query_rows(
       pid,
-      "SELECT #{Enum.join(@mount_columns, ", ")} FROM vct_mounts ORDER BY point"
+      "SELECT #{Enum.join(@link_columns, ", ")} FROM vct_links ORDER BY point"
     )
   end
 
