@@ -2,7 +2,8 @@ defmodule EvoGit.Agent.ContextBuilderTest do
   @moduledoc """
   Pure-function unit tests for `EvoGit.Agent.ContextBuilder`'s turn-tagging and
   creation-time timestamp stamping helpers, plus its prompt section builders
-  (foreign-repos, repo-notes, and delegation-authority sections).
+  (virtual-context-tree, linked-projects, repo-notes and
+  delegation-authority sections).
 
   Timestamps are Unix seconds (`System.system_time(:second)`). Idempotence
   assertions use deterministic pre-stamped values so they never race with `now`.
@@ -15,6 +16,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
 
   alias EvoGit.Agent.ContextBuilder
   alias EvoGit.Core.ForeignRepo
+  alias EvoGit.Core.LinkedRoot
 
   # Distinctive past Unix-seconds value — far from any real `now`.
   @old_ts 1_600_000_000
@@ -188,7 +190,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       body =
         [
           context_tree,
-          ContextBuilder.build_foreign_repos_section([]),
+          ContextBuilder.build_linked_projects_section(%{foreign_repos: []}),
           ContextBuilder.build_repo_notes_section(nil)
         ]
         |> Enum.reject(&ContextBuilder.blank?/1)
@@ -204,7 +206,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       body =
         [
           context_tree,
-          ContextBuilder.build_foreign_repos_section([]),
+          ContextBuilder.build_linked_projects_section(%{foreign_repos: []}),
           ContextBuilder.build_repo_notes_section(@rendered_notes)
         ]
         |> Enum.reject(&ContextBuilder.blank?/1)
@@ -216,55 +218,187 @@ defmodule EvoGit.Agent.ContextBuilderTest do
     end
   end
 
-  describe "build_foreign_repos_section/1" do
-    test "returns an empty string when there are no non-primary foreign repos" do
-      assert ContextBuilder.build_foreign_repos_section([]) == ""
+  describe "build_virtual_context_tree_section/1" do
+    test "project task: renders the concept, the explicit point and the physical path" do
+      section =
+        ContextBuilder.build_virtual_context_tree_section(%{
+          vct_point: "vct:///projects/genesis",
+          repo_path: "/home/me/Source/genesis"
+        })
 
-      assert ContextBuilder.build_foreign_repos_section([
-               ForeignRepo.new("primary", "/tmp/primary")
-             ]) == ""
+      assert String.starts_with?(section, "# Virtual Context Tree\n\n")
+      assert section =~ "LOCATION NAME in the Virtual Context Tree"
+      assert section =~ "symlink"
+      assert section =~ "This task runs at point `vct:///projects/genesis`"
+      assert section =~ "physical path is `/home/me/Source/genesis`"
+      # A project task gets NO read-only paragraph and no member roster.
+      refute section =~ "READ-ONLY"
+      refute section =~ "Linked projects:"
+      refute section =~ "Missing linked projects"
     end
 
-    test "writable repo row contains BOTH its root and its persistent worktree path" do
-      repo = ForeignRepo.new("orig", "/tmp/orig", writable: true, description: "The original")
-      section = ContextBuilder.build_foreign_repos_section([repo])
+    test "virtual node: adds the READ-ONLY paragraph, the member roster and the missing note" do
+      node_path = "/data/vct/workspaces/foobar"
 
+      section =
+        ContextBuilder.build_virtual_context_tree_section(%{
+          virtual_node: true,
+          vct_point: "vct:///workspaces/foobar",
+          repo_path: node_path,
+          linked_roots: [
+            %LinkedRoot{
+              id: "genesis",
+              root: "/home/me/Source/genesis",
+              point: "vct:///projects/genesis",
+              kind: :workspace_member
+            },
+            %LinkedRoot{
+              id: "docs",
+              root: "/home/me/Source/genesis-doc",
+              point: "vct:///projects/docs",
+              kind: :workspace_member
+            }
+          ],
+          linked_missing: ["vct:///projects/gone"]
+        })
+
+      assert section =~ "This task runs at point `vct:///workspaces/foobar`"
+      assert section =~ node_path
+      assert section =~ "READ-ONLY"
+      assert section =~ "only `write_context` / `edit_context`"
+      assert section =~ "Linked projects:"
+      assert section =~ "- `vct:///projects/genesis` — `/home/me/Source/genesis`"
+      assert section =~ "- `vct:///projects/docs` — `/home/me/Source/genesis-doc`"
+      assert section =~ "Missing linked projects"
+      assert section =~ "`vct:///projects/gone`"
+    end
+
+    test "virtual node with no members renders no empty roster" do
+      section =
+        ContextBuilder.build_virtual_context_tree_section(%{
+          virtual_node: true,
+          vct_point: "vct:///workspaces/empty",
+          repo_path: "/data/vct/workspaces/empty",
+          linked_roots: [],
+          linked_missing: []
+        })
+
+      assert section =~ "READ-ONLY"
+      refute section =~ "Linked projects:"
+      refute section =~ "Missing linked projects"
+    end
+
+    test "is omitted entirely when no point resolves" do
+      # Repo-less task, an empty map and an explicit blank point all degrade to
+      # "" — never a section with empty fields.
+      assert ContextBuilder.build_virtual_context_tree_section(%{}) == ""
+      assert ContextBuilder.build_virtual_context_tree_section(%{repo_path: nil}) == ""
+      assert ContextBuilder.build_virtual_context_tree_section(%{vct_point: "   "}) == ""
+
+      unlinked =
+        Path.join(System.tmp_dir!(), "evogit_unlinked_#{System.unique_integer([:positive])}")
+
+      assert ContextBuilder.build_virtual_context_tree_section(%{repo_path: unlinked}) == ""
+    end
+
+    test "a blank :vct_point falls back to the point containing :repo_path" do
+      # No live VCT link exists for a temp dir, so the fallback resolves nothing
+      # and the section degrades exactly like an absent point.
+      unlinked =
+        Path.join(System.tmp_dir!(), "evogit_unlinked_#{System.unique_integer([:positive])}")
+
+      assert ContextBuilder.build_virtual_context_tree_section(%{
+               vct_point: "",
+               repo_path: unlinked
+             }) == ""
+    end
+  end
+
+  describe "build_linked_projects_section/1" do
+    test "returns an empty string when there are no extra roots" do
+      assert ContextBuilder.build_linked_projects_section(%{foreign_repos: []}) == ""
+      assert ContextBuilder.build_linked_projects_section(%{}) == ""
+
+      assert ContextBuilder.build_linked_projects_section(%{
+               foreign_repos: [ForeignRepo.new("primary", "/tmp/primary")]
+             }) == ""
+    end
+
+    test "renders ONE neutral table for foreign repos (no legacy heading)" do
+      repos = [
+        ForeignRepo.new("orig", "/tmp/orig", writable: true, description: "The original"),
+        ForeignRepo.new("ref", "/tmp/ref", description: "A reference")
+      ]
+
+      section = ContextBuilder.build_linked_projects_section(%{foreign_repos: repos})
+      assert String.starts_with?(section, "# Linked Projects\n\n")
+      refute section =~ "Foreign Repositories"
+      assert section =~ "| Point | Root | Description | Access |"
+      # A writable foreign repo keeps its persistent worktree path.
       assert section =~
-               "| :orig | /tmp/orig (worktree: /tmp/orig/.genesis/foreign_repos/orig) | The original |"
+               "| :orig | /tmp/orig (worktree: /tmp/orig/.genesis/foreign_repos/orig) | The original | writable |"
+
+      assert section =~ "| :ref | /tmp/ref | A reference | read-only |"
+      assert section =~ "Use absolute paths (e.g. `/tmp/orig`)"
+      assert section =~ "delegated write work happens"
     end
 
-    test "read-only repo row contains only the root (no worktree string)" do
-      repo = ForeignRepo.new("ref", "/tmp/ref", description: "A reference")
-      section = ContextBuilder.build_foreign_repos_section([repo])
+    test "renders a workspace's linked roots only (points, roots, read-only)" do
+      roots = [
+        %LinkedRoot{
+          id: "genesis",
+          root: "/home/me/Source/genesis",
+          point: "vct:///projects/genesis",
+          description: "The main project",
+          kind: :workspace_member
+        }
+      ]
 
-      assert section =~ "| :ref | /tmp/ref | A reference |"
+      section = ContextBuilder.build_linked_projects_section(%{linked_roots: roots})
+      assert section =~ "# Linked Projects"
+      assert section =~ "| `vct:///projects/genesis` (:genesis) |"
+      assert section =~ "/home/me/Source/genesis"
+      assert section =~ "The main project"
+      assert section =~ "read-only"
+      # No writable entry → no writable clarification.
+      refute section =~ "delegated write work happens"
       refute section =~ "worktree"
     end
 
-    test "no writable repos → output is byte-identical to the legacy form (no 'worktree' substring)" do
-      repos = [
-        ForeignRepo.new("primary", "/tmp/primary"),
-        ForeignRepo.new("ref", "/tmp/ref", description: "A reference"),
-        ForeignRepo.new("no_desc", "/tmp/no_desc")
+    test "merges foreign repos and workspace members, deduped by root" do
+      foreign_repos = [
+        ForeignRepo.new("orig", "/tmp/shared", description: "Same project"),
+        ForeignRepo.new("ref", "/tmp/ref", description: "A reference")
       ]
 
-      expected =
-        "# Foreign Repositories\n\n" <>
-          "| ID | Path | Description |\n|------|------|-------------|\n" <>
-          "| :ref | /tmp/ref | A reference |\n| :no_desc | /tmp/no_desc | (no description) |\n\n" <>
-          "Use absolute paths (e.g., `/tmp/ref`) when delegating to foreign repositories."
+      linked_roots = [
+        %LinkedRoot{
+          id: "shared",
+          root: "/tmp/shared",
+          point: "vct:///projects/shared",
+          kind: :workspace_member
+        },
+        %LinkedRoot{
+          id: "extra",
+          root: "/tmp/extra",
+          point: "vct:///projects/extra",
+          kind: :workspace_member
+        }
+      ]
 
-      assert ContextBuilder.build_foreign_repos_section(repos) == expected
-      refute ContextBuilder.build_foreign_repos_section(repos) =~ "worktree"
-    end
+      section =
+        ContextBuilder.build_linked_projects_section(%{
+          foreign_repos: foreign_repos,
+          linked_roots: linked_roots
+        })
 
-    test "writable repo also appends the root-vs-worktree clarification sentence" do
-      repo = ForeignRepo.new("orig", "/tmp/orig", writable: true)
-      section = ContextBuilder.build_foreign_repos_section([repo])
-
-      assert section =~
-               "For a writable foreign repo, the repo root is where delegated write work happens; " <>
-                 "the worktree is a read-only checkout of the latest committed state."
+      # The FIRST occurrence wins: the foreign-repo row for /tmp/shared stays,
+      # the duplicate member row (and its point) is dropped.
+      assert section =~ "| :orig | /tmp/shared |"
+      refute section =~ "vct:///projects/shared"
+      # Distinct roots are all present.
+      assert section =~ "| :ref | /tmp/ref |"
+      assert section =~ "vct:///projects/extra"
     end
   end
 
@@ -481,9 +615,11 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       assert String.ends_with?(block, "\n</context>")
       assert block =~ "root body"
       assert block =~ "docs body"
-      # Single-repo task -> no authority / foreign-repos sections.
+      # Single-repo, unlinked task -> no authority / linked-projects sections
+      # and no VCT teaching section (no point resolves).
       refute block =~ "Delegation authority"
-      refute block =~ "Foreign Repositories"
+      refute block =~ "Linked Projects"
+      refute block =~ "Virtual Context Tree"
     end
 
     test "re-reading after an edit reflects the new content (fresh read, not cached)" do
@@ -594,6 +730,89 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       assert block =~ "running"
 
       # The clock stays the LAST section of the block.
+      assert String.ends_with?(
+               block,
+               "Current local time: 2025-06-14 09:32 (Etc/UTC)\n</context>"
+             )
+    end
+
+    test "renders the virtual context tree BEFORE the authority and linked-projects sections" do
+      repo = temp_repo("# Root\n", "# Docs\n")
+
+      block =
+        ContextBuilder.build_context_block(%{
+          node_path: "./docs",
+          repo_path: repo,
+          parent_id: nil,
+          repo_less: false,
+          virtual_node: true,
+          vct_point: "vct:///workspaces/foobar",
+          foreign_repos: [ForeignRepo.new("ref", "/tmp/ref", description: "A reference")],
+          linked_roots: [
+            %LinkedRoot{
+              id: "genesis",
+              root: "/home/me/Source/genesis",
+              point: "vct:///projects/genesis",
+              kind: :workspace_member
+            }
+          ],
+          linked_missing: [],
+          repo_notes: nil,
+          quality_level: nil,
+          now: ~U[2025-06-14 09:32:00Z]
+        })
+
+      # The teaching section names the node and its read-only rule.
+      assert block =~ "# Virtual Context Tree"
+      assert block =~ "This task runs at point `vct:///workspaces/foobar`"
+      assert block =~ "READ-ONLY"
+      # The neutral linked-projects table carries BOTH funnel inputs.
+      assert block =~ "# Linked Projects"
+      assert block =~ "| :ref | /tmp/ref |"
+      assert block =~ "vct:///projects/genesis"
+      refute block =~ "Foreign Repositories"
+      # Pinned order: context tree, virtual context tree, delegation authority,
+      # linked projects, …, clock LAST.
+      order =
+        [
+          "# Context Tree",
+          "# Virtual Context Tree",
+          "Delegation authority",
+          "# Linked Projects",
+          "Current local time:"
+        ]
+        |> Enum.map(fn needle ->
+          {position, _length} = :binary.match(block, needle)
+          position
+        end)
+
+      assert order == Enum.sort(order)
+
+      assert String.ends_with?(
+               block,
+               "Current local time: 2025-06-14 09:32 (Etc/UTC)\n</context>"
+             )
+    end
+
+    test "omits the virtual context tree and linked projects for an unlinked single-repo task" do
+      repo = temp_repo("# Root\n", "# Docs\n")
+
+      block =
+        ContextBuilder.build_context_block(%{
+          node_path: "./docs",
+          repo_path: repo,
+          parent_id: nil,
+          repo_less: false,
+          foreign_repos: [],
+          repo_notes: nil,
+          quality_level: nil,
+          now: ~U[2025-06-14 09:32:00Z]
+        })
+
+      refute block =~ "# Virtual Context Tree"
+      refute block =~ "# Linked Projects"
+      assert block =~ "# Context Tree"
+
       assert String.ends_with?(
                block,
                "Current local time: 2025-06-14 09:32 (Etc/UTC)\n</context>"
