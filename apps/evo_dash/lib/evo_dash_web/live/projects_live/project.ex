@@ -11,6 +11,7 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   alias EvoGit.Core.ForeignRepo
   alias EvoGit.ProjectConfig
   alias EvoDash.NodeContext
+  alias EvoDashWeb.DraftScope
   alias EvoDashWeb.LLMSelection
   alias EvoDashWeb.ProjectsLive.ProjectFlow
 
@@ -166,30 +167,38 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   @doc """
   Detects the task mode for a given project path.
   Returns one of: `"genesis_new"`, `"genesis_existing"`, `"evolve_simple"`.
+
+  A VCT point is a virtual node: it has no OS path to expand or inspect, so it
+  always answers `"evolve_simple"`.
   """
   def detect_mode(path) do
-    path = Path.expand(path)
+    if DraftScope.point?(path) do
+      "evolve_simple"
+    else
+      path = Path.expand(path)
 
-    cond do
-      new_codebase?(path) -> "genesis_new"
-      not File.exists?(Path.join(path, "CONTEXT.md")) -> "genesis_existing"
-      true -> "evolve_simple"
+      cond do
+        new_codebase?(path) -> "genesis_new"
+        not File.exists?(Path.join(path, "CONTEXT.md")) -> "genesis_existing"
+        true -> "evolve_simple"
+      end
     end
   end
 
   @doc """
   Node-aware variant of `detect_mode/1`. When `node == node()`, delegates to
   the local variant. When remote, uses `NodeContext` for filesystem checks.
+
+  A VCT point short-circuits to `"evolve_simple"` before any node check, so it
+  never costs an RPC.
   """
   def detect_mode(node, path) do
-    if node == node() do
-      detect_mode(path)
-    else
-      cond do
-        new_codebase?(node, path) -> "genesis_new"
-        not NodeContext.file_exists?(node, Path.join(path, "CONTEXT.md")) -> "genesis_existing"
-        true -> "evolve_simple"
-      end
+    cond do
+      DraftScope.point?(path) -> "evolve_simple"
+      node == node() -> detect_mode(path)
+      new_codebase?(node, path) -> "genesis_new"
+      not NodeContext.file_exists?(node, Path.join(path, "CONTEXT.md")) -> "genesis_existing"
+      true -> "evolve_simple"
     end
   end
 
@@ -312,15 +321,22 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   stat'ed (no file, an unreadable path, or a REMOTE project whose config lives
   on the other host).
 
+  A VCT point is a virtual node: no local config/mtime read exists, so it
+  answers nil.
+
   The page keeps this beside the parsed config so the task-broadcast debounce
   can decide CHEAPLY whether re-parsing is necessary — `File.stat/1` is cheap,
   parsing TOML is not. Pure: no store/registry/RPC call.
   """
   @spec project_config_mtime(String.t() | nil) :: term() | nil
   def project_config_mtime(project_root) when is_binary(project_root) do
-    case File.stat(Path.join(project_root, @config_filename)) do
-      {:ok, %File.Stat{mtime: mtime}} -> mtime
-      {:error, _reason} -> nil
+    if DraftScope.point?(project_root) do
+      nil
+    else
+      case File.stat(Path.join(project_root, @config_filename)) do
+        {:ok, %File.Stat{mtime: mtime}} -> mtime
+        {:error, _reason} -> nil
+      end
     end
   end
 
@@ -329,45 +345,30 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   @doc """
   Loads the project configuration from a `genesis.toml` file in the project root.
   Returns `{config, worktree_script, commands}`.
+
+  A VCT point is a virtual node: no local config read exists, so it answers
+  `{nil, nil, %{}}`.
   """
   def load_project_config(project_root) do
-    config = ProjectConfig.read(project_root)
-    load_project_config(project_root, config)
+    if DraftScope.point?(project_root) do
+      {nil, nil, %{}}
+    else
+      config = ProjectConfig.read(project_root)
+      load_project_config(project_root, config)
+    end
   end
 
   @doc """
   Same as `load_project_config/1` but accepts an already-parsed config map
   (from `ProjectConfig.read/1`) to avoid re-reading the file from disk.
+
+  A VCT point is a virtual node: no local config/mtime read exists, so it
+  answers `{nil, nil, %{}}` and no other project's config can leak through.
   """
-  def load_project_config(_project_root, config) do
-    worktree_script =
-      case config do
-        %{"worktree" => %{"script" => script}} when is_binary(script) -> script
-        _ -> nil
-      end
-
-    commands =
-      case config do
-        %{"commands" => cmds} when is_map(cmds) ->
-          cmds |> Enum.filter(fn {_k, v} -> is_binary(v) end) |> Map.new()
-
-        _ ->
-          %{}
-      end
-
-    {config, worktree_script, commands}
-  end
-
-  @doc """
-  Node-aware variant of `load_project_config/2`. When `node == node()`, delegates to
-  the local variant. When remote, uses the config map fetched from the remote node.
-  """
-  def load_project_config(node, path, config) do
-    if node == node() do
-      load_project_config(path, config)
+  def load_project_config(project_root, config) do
+    if DraftScope.point?(project_root) do
+      {nil, nil, %{}}
     else
-      # Remote: config is already parsed from the remote genesis.toml.
-      # Use the same extraction logic as the local variant.
       worktree_script =
         case config do
           %{"worktree" => %{"script" => script}} when is_binary(script) -> script
@@ -388,24 +389,74 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   end
 
   @doc """
+  Node-aware variant of `load_project_config/2`. When `node == node()`, delegates to
+  the local variant. When remote, uses the config map fetched from the remote node.
+
+  A VCT point is a virtual node: no local config read exists, so it answers
+  `{nil, nil, %{}}` instead of taking the remote branch.
+  """
+  def load_project_config(node, path, config) do
+    if DraftScope.point?(path) do
+      {nil, nil, %{}}
+    else
+      if node == node() do
+        load_project_config(path, config)
+      else
+        # Remote: config is already parsed from the remote genesis.toml.
+        # Use the same extraction logic as the local variant.
+        worktree_script =
+          case config do
+            %{"worktree" => %{"script" => script}} when is_binary(script) -> script
+            _ -> nil
+          end
+
+        commands =
+          case config do
+            %{"commands" => cmds} when is_map(cmds) ->
+              cmds |> Enum.filter(fn {_k, v} -> is_binary(v) end) |> Map.new()
+
+            _ ->
+              %{}
+          end
+
+        {config, worktree_script, commands}
+      end
+    end
+  end
+
+  @doc """
   Loads foreign repos from the project's genesis.toml configuration.
   Returns a sorted list of `ForeignRepo` structs.
+
+  A VCT point is a virtual node: no local config read exists, so it answers
+  `[]`.
   """
   def load_foreign_repos(repo_path) do
-    config = ProjectConfig.read(repo_path)
-    load_foreign_repos(repo_path, config)
+    if DraftScope.point?(repo_path) do
+      []
+    else
+      config = ProjectConfig.read(repo_path)
+      load_foreign_repos(repo_path, config)
+    end
   end
 
   @doc """
   Same as `load_foreign_repos/1` but accepts an already-parsed config map
   (from `ProjectConfig.read/1`) to avoid re-reading the file from disk.
-  """
-  def load_foreign_repos(_repo_path, config) do
-    repos = extract_foreign_repos(config)
 
-    Enum.sort_by(repos, fn repo ->
-      {if(ForeignRepo.primary?(repo.id), do: 0, else: 1), repo.id}
-    end)
+  A VCT point is a virtual node: no local config read exists, so it answers
+  `[]`.
+  """
+  def load_foreign_repos(repo_path, config) do
+    if DraftScope.point?(repo_path) do
+      []
+    else
+      repos = extract_foreign_repos(config)
+
+      Enum.sort_by(repos, fn repo ->
+        {if(ForeignRepo.primary?(repo.id), do: 0, else: 1), repo.id}
+      end)
+    end
   end
 
   @doc """
