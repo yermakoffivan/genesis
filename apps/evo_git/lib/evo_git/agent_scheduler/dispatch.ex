@@ -17,7 +17,6 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   require Logger
 
   alias EvoGit.Adapters.Git
-  alias EvoGit.Agent.WorkspaceScope
   alias EvoGit.AgentScheduler.AgentState
   alias EvoGit.AgentScheduler.ModelSelection
   alias EvoGit.AgentScheduler.SchedMeta
@@ -370,7 +369,7 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     # worktree paths there would hand the tool layer a writable scope the
     # session must not have.
     {meta, sched_worktree} =
-      if WorkspaceScope.read_only_session?(spec) do
+      if read_only_workspace_session?(spec) do
         {meta, worktree_path}
       else
         WorkspaceDispatch.put_facts(meta, spec, task_local_id, worktree_path)
@@ -950,7 +949,7 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   # materialized, sched_meta bookkeeping only.
   defp dispatch_worktree_path(agent_repo_root, meta, task_local_id, spec) do
     # `&&` (not `and`): `spec/1` answers `nil` for a non-workspace spec.
-    if WorkspaceDispatch.spec(spec) && not WorkspaceScope.read_only_session?(spec) do
+    if WorkspaceDispatch.spec(spec) && not read_only_workspace_session?(spec) do
       WorkspaceDispatch.view_path(meta, task_local_id)
     else
       Path.join([
@@ -960,6 +959,24 @@ defmodule EvoGit.AgentScheduler.Dispatch do
       ])
     end
   end
+
+  # The DISPATCH-side discriminator of a READ-ONLY workspace session: the spec
+  # carries workspace facts AND the `repo_less` flag, which is exactly what a
+  # writable workspace run never does (it owns member worktrees instead).
+  #
+  # The stricter identity checks — a matching `:workspace_point`/`:vct_point`,
+  # at least one member, no tracked member worktrees — belong to ADMISSION and
+  # are decided once by `EvoGit.Agent.WorkspaceScope.read_only_workspace/1`
+  # (through `EvoGit.AgentScheduler.InteractiveRoot.session_meta?/3`). Dispatch
+  # branches on the repo-less flag because the FAILURE MODES are asymmetric:
+  # misreading a read-only session as writable would create member worktrees and
+  # hand it a writable scope, while misreading a malformed workspace spec as
+  # read-only merely records no worktree and leaves every member write refused.
+  defp read_only_workspace_session?(%AgentSpec{opts: opts} = spec) when is_list(opts) do
+    Keyword.get(opts, :repo_less) == true and WorkspaceDispatch.spec(spec) != nil
+  end
+
+  defp read_only_workspace_session?(_spec), do: false
 
   # A WORKSPACE run has no single-valued git history to resume: its plan is the
   # plain first-attempt shape (no durable restore, no base resolution, therefore
