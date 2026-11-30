@@ -51,20 +51,34 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   A `:path` whose value starts with `"vct:"` is a Virtual Context Tree point,
   resolved ONCE here with `EvoGit.VCT.executable_location/1` — never per
   message. The resolved OS path and the CANONICAL point go into the spec; the
-  supplied point never does.
+  supplied point never does. Three point classes:
 
   - A WORKSPACE point (`vct:///workspaces/<slug>`) is a WORKSPACE RUN
-    (`docs/workspace-model.md` §3), which needs one writable worktree per member
-    and a cwd above them. An interactive session cannot express that yet, so it
-    is refused ONCE here as `{:error, :workspace_session_unsupported}`; a later
-    stage owns workspace sessions.
+    (`docs/workspace-model.md` §3): the members are writable and the session
+    works one level above them. Its workspace facts are loaded ONCE here
+    (`EvoGit.VCT.workspace_entries/2`, retried through
+    `EvoGit.VCT.workspace_for_path/1`) and normalized with
+    `EvoGit.Core.Workspace.from_entry/1`; the context node is loaded at the
+    workspace's PHYSICAL directory and `phylo_node` is `nil`.
+    The writable shape carries `:workspace` (the STRING-keyed map),
+    `:workspace_point` and `:vct_point` (both the canonical point), and
+    `:persistent_state` is FORCED `false`: a workspace run owns one worktree per
+    member, so there is no single restorable run (the same rule
+    `EvoGit.TaskRegistry.RuntimeOpts.admit_persistent_state/1` applies).
+    With `:repo_less` the SAME facts build the READ-ONLY workspace-scoped
+    assistant shape instead (`repo_less: true`, `repo_id: "primary"`,
+    `foreign_repos: []`, no phylo node, no worktree), which reads the members
+    through the workspace directory's symlinks and leaves `:persistent_state`
+    at the caller's value.
+    A workspace with no RESOLVED member, and one with no usable physical path,
+    is not executable: both answer the ONE refusal below.
   - A PROJECT or RESERVED point resolves to the OS path it binds and builds an
     ORDINARY repo session in that target (`build_repo_spec/6`), with
     `:vct_point` forwarded so the prompt teaching section names the containing
     point. A target that is not a git repository keeps the usual `{:error,
     {:invalid_session_opts, {:not_a_git_repo, os_path, reason}}}` refusal.
   - An unresolvable point (no link row, an unparseable `vct:` binary, a dead
-    VCT server) is refused ONCE here as `{:error,
+    VCT server, a zero-member workspace) is refused ONCE here as `{:error,
     {:invalid_session_opts, {:vct_link_unresolvable, point}}}` — the ONE shape,
     where `point` is the supplied `:path` binary.
 
@@ -81,6 +95,7 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   alias EvoGit.AgentScheduler.Store
   alias EvoGit.Core.ContextNode
   alias EvoGit.Core.PhyloGraphNode
+  alias EvoGit.Core.Workspace
   alias EvoGit.Runtime.Helpers
 
   # Keys consumed here (never forwarded into the spec opts).
@@ -221,11 +236,10 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   defp resolve_point(point) do
     case EvoGit.VCT.executable_location(point) do
       # A WORKSPACE point is a workspace RUN (`docs/workspace-model.md` §3): its
-      # members are writable and its root agent works one level above them, which
-      # an interactive session cannot express yet. Refused ONCE here, with its own
-      # reason, rather than building a spec the runtime cannot honour.
-      {:ok, %{point: _canonical, path: _os_path, workspace?: true}} ->
-        {:error, :workspace_session_unsupported}
+      # members are writable and its root agent works one level above them. Its
+      # facts are loaded ONCE here, so `build_spec/6` only assembles the spec.
+      {:ok, %{point: canonical, path: os_path, workspace?: true}} ->
+        resolve_workspace_point(point, canonical, os_path)
 
       {:ok, %{point: canonical, path: os_path, workspace?: false}} ->
         {:ok, {:repo, os_path, canonical}}
@@ -235,10 +249,81 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     end
   end
 
+  # The workspace facts, read from the ONE batched workspace read. A point the
+  # single-workspace form does not know is retried through
+  # `workspace_for_path/1` (the "which workspace owns this point/path" read), so
+  # a caller-supplied spelling that only the ownership index knows still
+  # resolves — the SAME two-step `EvoGit.TaskRegistry.RuntimeOpts` uses.
+  defp resolve_workspace_point(point, canonical, os_path) do
+    case workspace_entry(point) do
+      {:ok, entry} ->
+        workspace = entry |> Workspace.from_entry() |> put_canonical_workspace_point(canonical)
+
+        # A workspace with no RESOLVED member has nothing to execute in, and one
+        # with no usable physical path has nowhere to execute: both are the ONE
+        # refusal, because such a point is equally not executable.
+        case {workspace.members, workspace_path(workspace, os_path)} do
+          {[_member | _rest], path} when is_binary(path) ->
+            {:ok, {:workspace, %{workspace | path: path}}}
+
+          _unresolvable ->
+            {:error, {:invalid_session_opts, {:vct_link_unresolvable, point}}}
+        end
+
+      {:error, _reason} ->
+        {:error, {:invalid_session_opts, {:vct_link_unresolvable, point}}}
+    end
+  end
+
+  defp workspace_entry(point) do
+    case EvoGit.VCT.workspace_entries(point, []) do
+      {:ok, entry} when is_map(entry) and map_size(entry) > 0 -> {:ok, entry}
+      {:error, :not_found} -> EvoGit.VCT.workspace_for_path(point)
+      {:error, reason} -> {:error, reason}
+      _not_found -> {:error, :not_found}
+    end
+  end
+
+  # The location resolver's spelling is authoritative: it fills an entry whose
+  # point came back blank, while a non-blank entry point is already canonical.
+  defp put_canonical_workspace_point(%Workspace{point: point} = workspace, canonical)
+       when point in [nil, ""],
+       do: %{workspace | point: canonical}
+
+  defp put_canonical_workspace_point(workspace, _canonical), do: workspace
+
+  # The directory the workspace session executes in: the workspace's own
+  # (materialized) directory, else the location resolver's physical path.
+  defp workspace_path(%Workspace{path: path}, _os_path) when is_binary(path) and path != "",
+    do: path
+
+  defp workspace_path(_workspace, os_path) do
+    case os_path do
+      path when is_binary(path) and path != "" -> path
+      _blank -> nil
+    end
+  end
+
   # Every arm answers `{:ok, %AgentSpec{}}` or `{:error, reason}` (never a bare
   # spec), so an unwrapped error can never surface as a success.
   defp build_spec(agent_module, objective, node_path, mode, opts, location) do
     case location do
+      # A WORKSPACE point: the one-shot workspace-run shape, or — with
+      # `:repo_less` — the read-only workspace-scoped assistant shape.
+      {:workspace, %Workspace{} = workspace} ->
+        if Keyword.get(opts, :repo_less) do
+          build_workspace_repo_less_spec(
+            agent_module,
+            objective,
+            node_path,
+            mode,
+            opts,
+            workspace
+          )
+        else
+          build_workspace_spec(agent_module, objective, node_path, mode, opts, workspace)
+        end
+
       # A project/reserved point: an ordinary repo session in its OS target,
       # carrying the canonical point. `:repo_less` keeps today's precedence.
       {:repo, os_path, canonical} ->
@@ -312,6 +397,73 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       {:error, reason} ->
         {:error, {:invalid_session_opts, {:not_a_git_repo, path, reason}}}
     end
+  end
+
+  # The WRITABLE workspace shape — the SAME one a one-shot workspace run uses:
+  # the context node sits at the workspace's PHYSICAL directory (so a relative
+  # `./<member-id>/…` path traverses the materialized member symlinks), there is
+  # no phylo node, and the workspace facts ride the spec opts for the dispatch,
+  # which computes the per-member worktrees and the private view dir itself.
+  # Persistence is FORCED off: a workspace run owns one worktree per member, so
+  # it has no single restorable run.
+  defp build_workspace_spec(agent_module, objective, node_path, mode, opts, workspace) do
+    spec_opts =
+      opts
+      |> spec_opts(mode)
+      |> delete_option(:repo_less)
+      |> delete_option(:foreign_repos)
+      |> delete_option(:member_worktrees)
+      |> delete_option(:workspace_view)
+      |> put_workspace_facts(workspace)
+      |> Keyword.put(:persistent_state, false)
+
+    {:ok,
+     AgentSpec.new(
+       ContextNode.load(node_path, workspace.path),
+       nil,
+       agent_module,
+       objective,
+       spec_opts
+     )}
+  end
+
+  # The READ-ONLY workspace-scoped shape: a repo-less assistant whose context
+  # tree is still the workspace's physical directory, so its reads land in the
+  # real member repositories through the symlinks. It is NOT a workspace RUN, so
+  # `:persistent_state` keeps the caller's value and no view/member-worktree
+  # facts are installed.
+  defp build_workspace_repo_less_spec(agent_module, objective, node_path, mode, opts, workspace) do
+    spec_opts =
+      opts
+      |> spec_opts(mode)
+      |> delete_option(:repo_less)
+      |> Keyword.put(:repo_less, true)
+      |> delete_option(:repo_id)
+      |> Keyword.put(:repo_id, "primary")
+      |> delete_option(:foreign_repos)
+      |> Keyword.put(:foreign_repos, [])
+      |> delete_option(:member_worktrees)
+      |> delete_option(:workspace_view)
+      |> put_workspace_facts(workspace)
+
+    {:ok,
+     AgentSpec.new(
+       ContextNode.load(node_path, workspace.path),
+       nil,
+       agent_module,
+       objective,
+       spec_opts
+     )}
+  end
+
+  # The workspace facts, under both spellings replaced by the canonical ones.
+  defp put_workspace_facts(opts, %Workspace{} = workspace) do
+    opts
+    |> delete_option(:workspace)
+    |> Keyword.put(:workspace, Workspace.to_map(workspace))
+    |> delete_option(:workspace_point)
+    |> Keyword.put(:workspace_point, workspace.point)
+    |> put_canonical_point(workspace.point)
   end
 
   # Forwarded spec opts: the caller's keys minus the ones consumed here, with
