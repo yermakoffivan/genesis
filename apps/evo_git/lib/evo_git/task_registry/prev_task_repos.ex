@@ -13,11 +13,13 @@ defmodule EvoGit.TaskRegistry.PrevTaskRepos do
 
   Used by `EvoGit.TaskRegistry.MergeContext` and
   `EvoGit.TaskRegistry.ResumeContext` to override each carried foreign repo's
-  `base_sha` with the commit the previous task produced in that repo. All
-  functions are pure — no I/O, no GenServer.
+  `base_sha` with the commit the previous task produced in that repo — and, for
+  a WORKSPACE run, to seed `:workspace_bases` (`workspace_bases/2`) from the
+  same per-member `repos` map. All functions are pure — no I/O, no GenServer.
   """
 
   alias EvoGit.Core.ForeignRepo
+  alias EvoGit.Core.Workspace
   alias EvoGit.TaskInfo
 
   @doc """
@@ -94,6 +96,55 @@ defmodule EvoGit.TaskRegistry.PrevTaskRepos do
   end
 
   def apply_starting_commits(foreign_repos, _prev_task), do: foreign_repos
+
+  @doc """
+  Returns the per-member starting-commit map seeded from a previous task's
+  `repos` map for a NEW workspace run: `%{member_id => base_sha}`, restricted to
+  the members the CURRENT workspace actually has (intersection of the previous
+  result's `repos` keys and `workspace`'s ordered member ids). Each value is the
+  previous task's `repos[member_id]["commit_sha"]` when it is a non-empty binary;
+  a member with no usable commit is OMITTED (the runtime then falls back to that
+  member repository's HEAD). TOTAL and PURE: a nil/garbage previous task or
+  workspace answers `%{}`.
+  """
+  @spec workspace_bases(%TaskInfo{} | nil, Workspace.t() | map() | nil) ::
+          %{optional(String.t()) => String.t()}
+  def workspace_bases(prev_task, workspace) do
+    workspace = Workspace.from_opts(workspace)
+    repos = prev_repos_map(prev_task)
+
+    workspace
+    |> Workspace.member_ids()
+    |> Enum.reduce(%{}, fn member_id, acc ->
+      case repo_commit_sha(repos, member_id) do
+        nil -> acc
+        sha -> Map.put(acc, member_id, sha)
+      end
+    end)
+  end
+
+  @doc """
+  Reads the CURRENT task opt that marks a WORKSPACE run (`:workspace`, either key
+  spelling), or `nil` when the task is not a workspace run. Any non-nil,
+  non-`false` value counts (a malformed map still marks a workspace run),
+  matching `EvoGit.TaskRegistry.RuntimeOpts` admission. PURE/TOTAL.
+  """
+  @spec workspace_opt(keyword() | term()) :: term() | nil
+  def workspace_opt(opts) when is_list(opts) do
+    case Keyword.fetch(opts, :workspace) do
+      {:ok, value} when not is_nil(value) and value != false -> value
+      _ -> string_workspace_opt(opts)
+    end
+  end
+
+  def workspace_opt(_opts), do: nil
+
+  defp string_workspace_opt(opts) do
+    case List.keyfind(opts, "workspace", 0) do
+      {"workspace", value} when not is_nil(value) and value != false -> value
+      _ -> nil
+    end
+  end
 
   @doc """
   Formats a "Writable foreign repos: <id>@<base_sha|HEAD>, ..." line from a

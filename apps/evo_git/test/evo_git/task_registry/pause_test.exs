@@ -1323,6 +1323,89 @@ defmodule EvoGit.TaskRegistry.PauseTest do
     end
   end
 
+  ## A workspace run: never pausable, never resumable — still cancellable
+
+  describe "a WORKSPACE run — resume, cancel and force kill" do
+    test "a :paused WORKSPACE row is refused on resume with {:error, :not_pausable}" do
+      unique = System.unique_integer([:positive])
+      point = "vct:///workspaces/foo"
+      task_id = "resume_workspace_run_#{unique}"
+
+      seed_task!(task_id, :paused,
+        pause_kind: :clean,
+        lease_expires_at: nil,
+        opts: [
+          path: "/physical/workspace-view",
+          workspace_point: point,
+          workspace: workspace_map(point)
+        ]
+      )
+
+      # A durable ROOT run exists, so the ONLY thing that can refuse the resume
+      # is the workspace marker — never the durable-tree gate.
+      seed_durable_run!(task_id)
+      start_registry_with_spawn_seam!(self())
+
+      assert {:workspace, _map} = List.keyfind(reload(task_id).opts, :workspace, 0)
+
+      assert {:error, :not_pausable} = TaskRegistry.resume_task(task_id)
+
+      fetched = reload(task_id)
+      assert fetched.status == :paused
+      assert fetched.pause_kind == :clean
+      assert fetched.lease_expires_at == nil
+      refute_receive {:wrapper_spawned, _, _, _, _}, 0
+    end
+
+    test "graceful cancel still works on a :running WORKSPACE row" do
+      # The workspace marker is consulted ONLY by the pause/resume gates: a
+      # workspace task is not pausable, not NOT cancellable.
+      unique = System.unique_integer([:positive])
+      point = "vct:///workspaces/foo"
+      task_id = "cancel_workspace_run_#{unique}"
+
+      seed_task!(task_id, :running,
+        opts: [
+          path: "/physical/workspace-view",
+          workspace_point: point,
+          workspace: workspace_map(point)
+        ]
+      )
+
+      on_exit(fn ->
+        if :ets.whereis(:evogit_cancelling_tasks) != :undefined do
+          :ets.delete(:evogit_cancelling_tasks, task_id)
+        end
+      end)
+
+      assert :ok = TaskRegistry.cancel_task(task_id)
+      assert reload(task_id).status == :cancelling
+    end
+
+    test "force kill still works on a :paused WORKSPACE row" do
+      unique = System.unique_integer([:positive])
+      point = "vct:///workspaces/foo"
+      task_id = "forcekill_workspace_run_#{unique}"
+
+      seed_task!(task_id, :paused,
+        pause_kind: :clean,
+        lease_expires_at: nil,
+        opts: [
+          path: "/physical/workspace-view",
+          workspace_point: point,
+          workspace: workspace_map(point)
+        ]
+      )
+
+      assert :ok = TaskRegistry.force_kill_task(task_id)
+
+      fetched = reload(task_id)
+      assert fetched.status == :failed
+      assert fetched.error.kind == :force_kill
+      assert fetched.pause_kind == nil
+    end
+  end
+
   ## Persistent-state opt-out
 
   describe "persistent_state: false — neither pausable nor resumable" do

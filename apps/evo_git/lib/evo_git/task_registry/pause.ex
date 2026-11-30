@@ -221,9 +221,12 @@ defmodule EvoGit.TaskRegistry.Pause do
   On a paused row it re-runs the SAME admission `start_task/2` runs
   (`RuntimeOpts.admit_task_path/1`, `admit_model_selection/2` against the CURRENT
   config, `admit_session_mode/1`, `admit_persistent_state/1`); a failed admission
-  answers that `{:error, reason}` and leaves the row `:paused`. It then requires
-  the task's durable ROOT row, resolved from the durable TREE snapshot
-  (`read_snapshot/2`: ONE bounded, offloaded
+  answers that `{:error, reason}` and leaves the row `:paused`. A WORKSPACE RUN
+  (`:workspace`, a task admitted on a workspace point) is refused with
+  `{:error, :not_pausable}` — it owns one worktree per member and no single run
+  to restore, so pause never parks one and a manually-paused one must not be
+  resumable. It then requires the task's durable ROOT row, resolved from the
+  durable TREE snapshot (`read_snapshot/2`: ONE bounded, offloaded
   `EvoGit.TaskRegistry.AgentStateRead.roster/2` read split by the pure
   `EvoGit.AgentState.Snapshot.build/2`), because a resume with nothing to restore
   — no durable row at all, or a roster holding only child rows — would silently
@@ -311,9 +314,18 @@ defmodule EvoGit.TaskRegistry.Pause do
          {:ok, opts} <-
            EvoGit.TaskRegistry.RuntimeOpts.admit_model_selection(opts, EvoGit.Config.resolve()),
          {:ok, opts} <- EvoGit.TaskRegistry.RuntimeOpts.admit_session_mode(opts),
+         :ok <- ensure_not_workspace_run(opts),
          {:ok, opts} <- EvoGit.TaskRegistry.RuntimeOpts.admit_persistent_state(opts) do
       {:ok, opts}
     end
+  end
+
+  # A WORKSPACE RUN owns one worktree per member and no single run to restore, so
+  # it is never resumable — the SAME verdict `pause/2` answers. A pause never
+  # parks one, but a row that carries the marker anyway (a manual/legacy row, or
+  # a workspace task admitted before this gate existed) must not be re-enqueued.
+  defp ensure_not_workspace_run(opts) do
+    if workspace_run?(opts), do: {:error, :not_pausable}, else: :ok
   end
 
   # The durable-tree gate: the ROOT row, not "any durable row". A resume with no

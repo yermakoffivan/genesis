@@ -10,6 +10,13 @@ defmodule EvoGit.TaskRegistry.MergeContext do
   task's opts, including per-repo starting commits: each carried foreign
   repo's `base_sha` is overridden with the commit the previous task produced
   in that repo (from its result `repos` map) when present.
+
+  A WORKSPACE run (a current task carrying `:workspace`) is seeded from the
+  previous task's per-member `repos` map instead: `:workspace_bases` holds one
+  starting commit per member the CURRENT workspace has, `:starting_commit` is
+  never set (there is no single repository to seed) and `:foreign_repos` is
+  never read — the workspace facts win. A legacy task keeps the foreign-repo
+  seeding byte-identically.
   """
 
   alias EvoGit.TaskInfo
@@ -20,66 +27,83 @@ defmodule EvoGit.TaskRegistry.MergeContext do
   task identified by `merge_from`.
 
   Strips the `:merge_from`/`:merge_target` keys (they must never leak into the
-  runtime opts), then — when the previous task is found — sets
-  `:starting_commit` to the previous task's end commit, carries over the
-  previous task's `:foreign_repos` (normalizing each entry and overriding each
-  repo's `base_sha` with the previous task's result `repos` commit when
-  present), and prepends the merge context block to the `:objective`. Returns
-  the original opts (minus the merge keys) when the previous task can't be
-  found.
+  runtime opts), then — when the previous task is found — seeds the starting
+  point and prepends the merge context block to the `:objective`.
+
+  A legacy task is seeded with `:starting_commit` (the previous task's end
+  commit) and the previous task's `:foreign_repos` (normalizing each entry and
+  overriding each repo's `base_sha` with the previous task's result `repos`
+  commit when present). A WORKSPACE run is seeded with `:workspace_bases`
+  instead and never reads `:foreign_repos`. Returns the original opts (minus
+  the merge keys) when the previous task can't be found.
   """
   def apply_merge_context(opts, _task_id, merge_from, merge_target) do
-    # Strip :merge_from/:merge_target first so they never leak into runtime opts.
     opts = Keyword.drop(opts, [:merge_from, :merge_target])
-
     prev_task = EvoGit.TaskRegistry.get_task(merge_from)
 
     if is_nil(prev_task) do
-      # Previous task not found — run the task with the original opts.
       opts
     else
-      opts =
-        if is_binary(prev_task.commit_sha) and prev_task.commit_sha != "" do
-          # The previous task's end commit takes priority as :starting_commit.
-          Keyword.put(opts, :starting_commit, prev_task.commit_sha)
-        else
-          opts
-        end
-
-      opts =
-        case prev_task.opts do
-          prev_opts when is_list(prev_opts) ->
-            # Give the merge agent the same foreign repo access. The previous
-            # task's opts came back from the SQLite store, where the Codec JSON
-            # round-trip turned %ForeignRepo{} structs into string-keyed maps —
-            # normalize them back into structs (dropping unparseable entries) so
-            # downstream dot-access (Runtime.Helpers.merge_foreign_repos/2) never
-            # crashes with a KeyError.
-            case Keyword.get(prev_opts, :foreign_repos) do
-              nil ->
-                opts
-
-              foreign_repos when is_list(foreign_repos) ->
-                repos =
-                  foreign_repos
-                  |> PrevTaskRepos.normalize_foreign_repos()
-                  |> PrevTaskRepos.apply_starting_commits(prev_task)
-
-                Keyword.put(opts, :foreign_repos, repos)
-
-              _ ->
-                opts
-            end
-
-          _ ->
-            opts
-        end
+      opts = seed(opts, prev_task)
 
       block =
         build_merge_context_block(prev_task, merge_target, Keyword.get(opts, :foreign_repos, []))
 
       objective = Keyword.get(opts, :objective, "")
       Keyword.put(opts, :objective, block <> "\n\n" <> objective)
+    end
+  end
+
+  # A WORKSPACE run carries per-member bases instead of foreign repos: the
+  # previous task's per-member `repos` map seeds each member's starting commit and
+  # `:foreign_repos` is NEVER read (the workspace facts win). A legacy task keeps
+  # the foreign-repo seeding byte-identically.
+  defp seed(opts, prev_task) do
+    case PrevTaskRepos.workspace_opt(opts) do
+      nil ->
+        opts |> put_starting_commit(prev_task) |> carry_foreign_repos(prev_task)
+
+      _workspace ->
+        opts |> Keyword.delete(:foreign_repos) |> put_workspace_bases(prev_task)
+    end
+  end
+
+  defp put_starting_commit(opts, %TaskInfo{commit_sha: sha}) when is_binary(sha) and sha != "",
+    do: Keyword.put(opts, :starting_commit, sha)
+
+  defp put_starting_commit(opts, _prev_task), do: opts
+
+  defp carry_foreign_repos(opts, %TaskInfo{} = prev_task) do
+    case prev_task.opts do
+      prev_opts when is_list(prev_opts) ->
+        # Give the merge agent the same foreign repo access. The previous
+        # task's opts came back from the SQLite store, where the Codec JSON
+        # round-trip turned %ForeignRepo{} structs into string-keyed maps —
+        # normalize them back into structs (dropping unparseable entries) so
+        # downstream dot-access (Runtime.Helpers.merge_foreign_repos/2) never
+        # crashes with a KeyError.
+        case Keyword.get(prev_opts, :foreign_repos) do
+          foreign_repos when is_list(foreign_repos) ->
+            repos =
+              foreign_repos
+              |> PrevTaskRepos.normalize_foreign_repos()
+              |> PrevTaskRepos.apply_starting_commits(prev_task)
+
+            Keyword.put(opts, :foreign_repos, repos)
+
+          _ ->
+            opts
+        end
+
+      _ ->
+        opts
+    end
+  end
+
+  defp put_workspace_bases(opts, prev_task) do
+    case PrevTaskRepos.workspace_bases(prev_task, PrevTaskRepos.workspace_opt(opts)) do
+      bases when map_size(bases) == 0 -> opts
+      bases -> Keyword.put(opts, :workspace_bases, bases)
     end
   end
 
