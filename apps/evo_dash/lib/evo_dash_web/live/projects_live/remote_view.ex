@@ -2,6 +2,18 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   @moduledoc """
   Task configuration shared by local and remote projects, and connection states
   for remote projects.
+
+  The configuration panel is split in two, and a VIRTUAL NODE only changes the
+  second half:
+
+    * Task Options (archive, persist agent state, Starting Node for the evolve
+      mode, build system) are per-RUN choices, so they render for every target —
+      a `vct:///workspaces/<slug>` virtual node included.
+    * The Project Settings disclosure body is repository-bound: for a virtual
+      node it is replaced by the single honest
+      `project_settings_virtual_node_note/1`, because a `vct:` point owns no
+      repository. No `genesis.toml` field, foreign-repository editor, path
+      picker, or File/git/RPC read is rendered against the point string.
   """
 
   use EvoDashWeb, :html
@@ -37,37 +49,43 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   attr(:virtual_node?, :boolean,
     default: false,
     doc:
-      "A `vct:///workspaces/<slug>` target owns no repository, so project settings do not apply."
+      "A `vct:///workspaces/<slug>` target owns no repository, so the Project Settings body degrades to `project_settings_virtual_node_note/1`; Task Options still render."
   )
 
-  @doc "Renders visible Task Options and a collapsed Project Settings disclosure."
+  @doc """
+  Renders visible Task Options and a collapsed Project Settings disclosure.
+
+  Task Options always render. The disclosure's BODY is `project_settings_tab/1`
+  for a repository-backed target and the virtual-node note for a
+  `vct:///workspaces/<slug>` point.
+  """
   def task_configuration(assigns) do
     ~H"""
-    <%= if @virtual_node? do %>
-      <EvoDashWeb.ProjectComponents.project_settings_virtual_node_note class="border-t border-base-300 pt-4" />
-    <% else %>
-      <EvoDashWeb.TaskFormComponents.task_options_tab
-        mode={@task_mode}
-        node_path={@task_node_path}
-        starting_commit={@task_starting_commit}
-        resume_from={@task_resume_from}
-        archive={@task_archive}
-        persist_agent_state?={@persist_agent_state?}
-        build_systems={@build_systems}
-        selected_build_system={@task_build_system}
-      />
-      <details
-        id="workbench-task-settings"
-        class={["group border-t border-base-300", !@inline && "mt-4"]}
-        phx-mounted={JS.ignore_attributes("open")}
+    <EvoDashWeb.TaskFormComponents.task_options_tab
+      mode={@task_mode}
+      node_path={@task_node_path}
+      starting_commit={@task_starting_commit}
+      resume_from={@task_resume_from}
+      archive={@task_archive}
+      persist_agent_state?={@persist_agent_state?}
+      build_systems={@build_systems}
+      selected_build_system={@task_build_system}
+    />
+    <details
+      id="workbench-task-settings"
+      class={["group border-t border-base-300", !@inline && "mt-4"]}
+      phx-mounted={JS.ignore_attributes("open")}
+    >
+      <summary
+        id="workbench-task-settings-title"
+        class="min-h-[var(--row-h)] pointer-coarse:min-h-[var(--touch-target)] cursor-pointer flex items-center gap-2 text-sm font-semibold"
       >
-        <summary
-          id="workbench-task-settings-title"
-          class="min-h-[var(--row-h)] pointer-coarse:min-h-[var(--touch-target)] cursor-pointer flex items-center gap-2 text-sm font-semibold"
-        >
-          <.icon name="hero-chevron-right" class="size-4 shrink-0 group-open:rotate-90" />
-          {gettext("Project Settings")}
-        </summary>
+        <.icon name="hero-chevron-right" class="size-4 shrink-0 group-open:rotate-90" />
+        {gettext("Project Settings")}
+      </summary>
+      <%= if @virtual_node? do %>
+        <EvoDashWeb.ProjectComponents.project_settings_virtual_node_note class="pb-4" />
+      <% else %>
         <div class="pb-4">
           <EvoDashWeb.ProjectComponents.project_settings_tab
             active_project={@active_project_path}
@@ -88,8 +106,8 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
             remote={@remote}
           />
         </div>
-      </details>
-    <% end %>
+      <% end %>
+    </details>
     """
   end
 

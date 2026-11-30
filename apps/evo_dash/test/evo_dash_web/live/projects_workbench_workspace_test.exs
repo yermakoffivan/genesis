@@ -82,6 +82,31 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
              workspace.point
            )
 
+    # ONE read-only note: the composer's own notice, never a second copy.
+    composer_doc =
+      view |> element("#workbench-task-composer") |> render() |> Floki.parse_fragment!()
+
+    assert length(Floki.find(composer_doc, "#virtual-node-read-only-note")) == 1
+
+    # The configuration panel degrades honestly: Task Options stay (they are
+    # per-run), while the Project Settings body is the one virtual-node note —
+    # no genesis.toml form and no foreign-repository editor for a point that
+    # owns no repository.
+    assert has_element?(view, "#workbench-task-composer #task-options")
+
+    assert has_element?(
+             view,
+             "#workbench-task-composer #workbench-task-settings #project-settings-virtual-node[role=status]"
+           )
+
+    assert length(Floki.find(composer_doc, "#project-settings-virtual-node")) == 1
+    assert Floki.find(composer_doc, "form[phx-submit=add_foreign_repo]") == []
+    assert Floki.find(composer_doc, "form[phx-submit=save_foreign_repo]") == []
+    assert Floki.find(composer_doc, "[phx-click=toggle_add_foreign_repo_form]") == []
+    assert Floki.find(composer_doc, "#foreign-repo-path-input") == []
+    refute Floki.text(composer_doc) =~ "genesis.toml found"
+    refute Floki.text(composer_doc) =~ "Foreign Repositories"
+
     refute has_element?(view, "#workbench-project-overview")
 
     assert has_element?(

@@ -360,6 +360,7 @@ defmodule EvoDashWeb.ProjectsLive do
                   </EvoDashWeb.TaskFormComponents.task_form>
                   <RemoteView.task_configuration
                     inline={true}
+                    virtual_node?={DraftScope.workspace_point?(@active_project_path)}
                     active_project_path={@active_project_path}
                     tauri_detected={@tauri_detected}
                     platform={@platform}
