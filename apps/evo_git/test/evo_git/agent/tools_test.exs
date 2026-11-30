@@ -1342,84 +1342,87 @@ defmodule EvoGit.Agent.ToolsTest do
     end
   end
 
-  describe "execute/5 - virtual node write gate" do
+  describe "execute/5 - workspace write allowance (writable member worktrees)" do
     setup %{tmp_dir: tmp_dir} do
-      Process.put(:virtual_node, true)
-      Process.put(:vct_point, "vct:///workspaces/demo")
-      # The node's own physical dir (what `Shared.validate_file_scope/4`
-      # confines context writes to).
-      Process.put(:repo_path, tmp_dir)
+      member_a = Path.join(tmp_dir, "member_a")
+      member_b = Path.join(tmp_dir, "member_b")
+      view = Path.join(tmp_dir, "view")
+      workspace_root = Path.join(tmp_dir, "workspace")
+      Enum.each([member_a, member_b, view, workspace_root], &File.mkdir_p!/1)
 
-      on_exit(fn ->
-        Process.delete(:virtual_node)
-        Process.delete(:vct_point)
-        Process.delete(:repo_path)
-      end)
+      # The facts the workspace runner installs on the agent's process: one
+      # worktree per member, the workspace's physical context root, and the view
+      # directory as the cwd (`:repo_path`). Every test process is fresh, so no
+      # cleanup is needed.
+      Process.put(:member_worktrees, %{"a" => member_a, "b" => member_b})
+      Process.put(:workspace_context_root, workspace_root)
+      Process.put(:repo_path, view)
 
-      :ok
+      %{member_a: member_a, member_b: member_b, view: view, workspace_root: workspace_root}
     end
 
-    test "blocks every write tool with one error naming the node's point", %{tmp_dir: tmp_dir} do
-      # The guard classifies an ALIAS-AWARE name and blocks BEFORE any tool
-      # runs, so the argument values are never interpreted.
-      for {name, args} <- [
-            {"write", %{"file_path" => "test.txt", "content" => "x"}},
-            {"write_file", %{"file_path" => "test.txt", "content" => "x"}},
-            {"edit", %{"file_path" => "test.txt", "old_string" => "a", "new_string" => "b"}},
-            {"create_files", %{"paths" => [%{"path" => "test.txt", "content" => "x"}]}},
-            {"make_dir", %{"path" => "sub"}},
-            {"run_git", %{"args" => ["status"]}},
-            {"run_bash", %{"command" => "echo hi"}},
-            {"Bash", %{"command" => "echo hi"}},
-            {"skill_add", %{"name" => "demo"}}
-          ] do
-        result = Tools.execute(name, args, tmp_dir, tmp_dir, ".")
+    test "allows a write tool inside one of this agent's member worktrees", %{
+      member_a: member_a,
+      view: view
+    } do
+      target = Path.join([member_a, "sub", "file.txt"])
 
-        assert is_binary(result),
-               "expected #{inspect(name)} to be refused with a string, got: #{inspect(result)}"
+      result =
+        Tools.execute("write_file", %{"file_path" => target, "content" => "x"}, view, view, ".")
 
-        assert result =~ "vct:///workspaces/demo",
-               "expected the point in the refusal, got: #{inspect(result)}"
+      assert result =~ "Successfully wrote to"
+      assert File.read!(target) == "x"
+    end
 
-        assert result =~ "READ-ONLY"
-        assert result =~ "write_context"
-        assert result =~ "edit_context"
+    test "refuses a write outside every member worktree (including the view dir)", %{view: view} do
+      inside_view = Path.join(view, "nope.txt")
+
+      outside =
+        Path.join(System.tmp_dir!(), "evogit_ws_out_#{System.unique_integer([:positive])}.txt")
+
+      for target <- [inside_view, outside] do
+        result =
+          Tools.execute("write_file", %{"file_path" => target, "content" => "x"}, view, view, ".")
+
+        assert result =~ "Error: "
+        assert result =~ "only write inside the member repositories"
+        refute File.exists?(target)
       end
     end
 
-    test "names the context tools generically when the point is absent", %{tmp_dir: tmp_dir} do
-      Process.delete(:vct_point)
-
-      result = Tools.execute("write", %{"file_path" => "x.txt", "content" => "x"}, tmp_dir)
-
-      assert result =~ "virtual context-tree node"
-      assert result =~ "READ-ONLY"
-      assert result =~ "write_context"
-    end
-
-    test "allows read tools", %{tmp_dir: tmp_dir} do
-      File.write!(Path.join(tmp_dir, "visible.txt"), "read-only still reads")
-
-      result = Tools.execute("read", %{"file_path" => "visible.txt"}, tmp_dir, tmp_dir, ".")
-
-      assert result =~ "read-only still reads"
-      refute result =~ "READ-ONLY"
-    end
-
-    test "allows write_context and edit_context inside the node's own directory", %{
+    test "refuses a symlink escape out of a member worktree", %{
+      member_a: member_a,
+      view: view,
       tmp_dir: tmp_dir
+    } do
+      escaping = Path.join(tmp_dir, "escaping")
+      File.mkdir_p!(escaping)
+      File.ln_s!(escaping, Path.join(member_a, "escape"))
+      target = Path.join([member_a, "escape", "file.txt"])
+
+      result =
+        Tools.execute("write_file", %{"file_path" => target, "content" => "x"}, view, view, ".")
+
+      assert result =~ "Error: "
+      assert result =~ "RESOLVE"
+      refute File.exists?(Path.join(escaping, "file.txt"))
+    end
+
+    test "allows write_context and edit_context for the WORKSPACE's own context", %{
+      workspace_root: workspace_root,
+      view: view
     } do
       write_result =
         Tools.execute(
           "write_context",
           %{"dir_path" => "src", "content" => "# Src\n\nHello\n", "commit" => false},
-          tmp_dir,
-          tmp_dir,
+          view,
+          view,
           "."
         )
 
       assert write_result =~ "Successfully updated CONTEXT.md"
-      assert File.read!(Path.join([tmp_dir, "src", "CONTEXT.md"])) =~ "Hello"
+      assert File.read!(Path.join([workspace_root, "src", "CONTEXT.md"])) =~ "Hello"
 
       edit_result =
         Tools.execute(
@@ -1430,14 +1433,65 @@ defmodule EvoGit.Agent.ToolsTest do
             "new_string" => "Hello there",
             "commit" => false
           },
-          tmp_dir,
-          tmp_dir,
+          view,
+          view,
           "."
         )
 
       assert edit_result =~ "successfully"
-      refute edit_result =~ "READ-ONLY"
-      assert File.read!(Path.join([tmp_dir, "src", "CONTEXT.md"])) =~ "Hello there"
+      assert File.read!(Path.join([workspace_root, "src", "CONTEXT.md"])) =~ "Hello there"
+    end
+
+    test "refuses write_context on a MEMBER repository path", %{
+      member_a: member_a,
+      view: view
+    } do
+      File.mkdir_p!(Path.join(member_a, "lib"))
+
+      result =
+        Tools.execute(
+          "write_context",
+          %{
+            "dir_path" => Path.join(member_a, "lib"),
+            "content" => "# lib\n",
+            "commit" => false
+          },
+          view,
+          view,
+          "."
+        )
+
+      assert result =~ "Error: "
+      assert result =~ "workspace's own context"
+      refute File.exists?(Path.join([member_a, "lib", "CONTEXT.md"]))
+    end
+
+    test "a workspace agent may still read anything", %{member_a: member_a, view: view} do
+      File.write!(Path.join(member_a, "visible.txt"), "readable in a member")
+
+      result =
+        Tools.execute(
+          "read",
+          %{"file_path" => Path.join(member_a, "visible.txt")},
+          view,
+          view,
+          "."
+        )
+
+      assert result =~ "readable in a member"
+    end
+
+    test "an ordinary (non-workspace) agent keeps the pre-existing scope rules", %{view: view} do
+      Process.delete(:member_worktrees)
+      Process.delete(:workspace_context_root)
+
+      target = Path.join(view, "ordinary.txt")
+
+      result =
+        Tools.execute("write_file", %{"file_path" => target, "content" => "x"}, view, view, ".")
+
+      assert result =~ "Successfully wrote to"
+      assert File.read!(target) == "x"
     end
   end
 

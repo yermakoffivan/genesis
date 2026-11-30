@@ -90,14 +90,71 @@ defmodule EvoGit.Agents.PromptSubagentNamesTest do
   test "a SHARED prompt fragment names no concrete subagent tool" do
     # `writable_foreign_repo_clause/0` is included by Architect AND ContextExtractor,
     # whose spawnable sets differ — so any concrete tool name in it is a false
-    # capability claim for at least one reader.
-    refute Regex.match?(
-             ~r/subagent_[a-z_]+/,
-             EvoGit.Agents.PromptFragments.writable_foreign_repo_clause()
-           ),
-           "PromptFragments.writable_foreign_repo_clause/0 must stay generic: it is shared by " <>
-             "roles with different subagent_modules/0, so it cannot name a concrete " <>
-             "subagent_* tool."
+    # capability claim for at least one reader. The workspace clauses are the
+    # same kind of shared fragment (rendered for a root OR a nested agent).
+    for fragment <- [
+          EvoGit.Agents.PromptFragments.writable_foreign_repo_clause(),
+          EvoGit.Agents.PromptFragments.workspace_clause(),
+          EvoGit.Agents.PromptFragments.workspace_spawn_clause()
+        ] do
+      refute Regex.match?(~r/subagent_[a-z_]+/, fragment),
+             "a shared PromptFragments clause must stay generic: it is shared by " <>
+               "roles with different subagent_modules/0, so it cannot name a concrete " <>
+               "subagent_* tool. Got: #{inspect(fragment)}"
+    end
+  end
+
+  describe "the # Workspace prompt fragments" do
+    alias EvoGit.Agent.WorkspacePrompt
+
+    test "the workspace clause teaches the per-member git rule and the context tool anchor" do
+      clause = EvoGit.Agents.PromptFragments.workspace_clause()
+
+      assert clause =~ "NOT itself a git repository"
+      assert clause =~ "git -C <member-id>/..."
+      assert clause =~ "member worktree"
+      assert clause =~ "WORKSPACE's own `CONTEXT.md`"
+    end
+
+    test "the workspace spawn clause is scoped by a workspace-relative node path" do
+      clause = EvoGit.Agents.PromptFragments.workspace_spawn_clause()
+
+      assert clause =~ "workspace-relative"
+      assert clause =~ "./<member-id>"
+      assert clause =~ "every member"
+    end
+
+    test "the retired Virtual Context Tree wording is gone from every shared fragment" do
+      refute EvoGit.Agents.PromptFragments.workspace_clause() =~ "Virtual Context Tree"
+      refute EvoGit.Agents.PromptFragments.workspace_spawn_clause() =~ "Virtual Context Tree"
+    end
+
+    test "the rendered # Workspace section is ROLE-AWARE and replaces the retired sections" do
+      facts = %{
+        "point" => "vct:///workspaces/acme",
+        "slug" => "acme",
+        "name" => "Acme",
+        "path" => "/data/vct/workspaces/acme",
+        "members" => [
+          %{"id" => "alpha", "role" => "primary", "name" => "alpha", "path" => "/repos/alpha"}
+        ]
+      }
+
+      root = WorkspacePrompt.section(%{workspace: facts, parent_id: nil})
+      nested = WorkspacePrompt.section(%{workspace: facts, parent_id: 7})
+
+      assert root =~ "# Workspace"
+      assert root =~ "ROOT agent"
+      refute root =~ "NESTED agent"
+
+      assert nested =~ "# Workspace"
+      assert nested =~ "NESTED agent"
+      refute nested =~ "ROOT agent"
+
+      # The retired virtual-tree teaching section never renders for a workspace.
+      refute root =~ "# Virtual Context Tree"
+      refute nested =~ "# Virtual Context Tree"
+    end
   end
 
   describe "the Manager regression (subagent_context_extractor)" do
