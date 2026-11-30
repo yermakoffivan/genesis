@@ -6171,6 +6171,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
   import EvoDashWeb.ProjectsLiveTest.Helpers
 
   alias EvoDashWeb.ProjectsLive.Overview
+  alias EvoDashWeb.ProjectsLive.TaskSubmit
   alias EvoGit.VCT
 
   setup [:setup_temp_dir, :set_onboarding_completed, :reset_active_tasks_hub]
@@ -6260,7 +6261,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
   end
 
   describe "workspace scope" do
-    test "frames the workspace, names the first resolved member and follows a member switch",
+    test "frames the workspace by its point and opens a member from its own row",
          %{conn: conn, tmp_dir: tmp_dir} do
       first = seed_member!(tmp_dir, unique("overview-ws-first"))
       second = seed_member!(tmp_dir, unique("overview-ws-second"))
@@ -6278,50 +6279,148 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert has_element?(view, "#workbench-project-overview")
       assert has_element?(view, ~s(#workbench-project-overview[data-overview-kind="workspace"]))
       assert has_element?(view, "[data-overview-point]", workspace.point)
+      assert has_element?(view, ~s(#overview-title[data-overview-name="#{workspace.name}"]))
+      # A workspace owns no OS path and no Git identity: it is a virtual node.
+      assert has_element?(view, "[data-overview-path]", "no OS path")
+      assert has_element?(view, "[data-overview-head]", "Not available for a virtual node")
 
-      # The FIRST resolved member is the execution target.
-      member_line = wait_for_member_line(view)
-      assert member_line =~ first.path
-      assert has_element?(view, "select#overview-member-select")
-      assert has_element?(view, "[data-overview-member-option]")
+      # The POINT is the execution target — no member is ever substituted, so
+      # the member-selection form is gone entirely.
+      refute has_element?(view, "select#overview-member-select")
+      refute has_element?(view, "[data-overview-execution-member]")
+      refute has_element?(view, "#overview-member-form")
 
-      # A member's select VALUE is its VCT point (`member_options/1` keys on the
-      # point and only falls back to the raw path for an unlinked member).
+      # Every RESOLVED member keeps its own "Open member project" row.
       assert has_element?(
                view,
-               ~s(select#overview-member-select option[value="#{second.point}"]),
-               second.name
+               ~s(button[phx-value-path="#{first.path}"]),
+               "Open member project"
              )
 
-      render_change(view, "overview_select_member", %{"overview_member" => second.point})
+      assert has_element?(
+               view,
+               ~s(button[phx-value-path="#{second.path}"]),
+               "Open member project"
+             )
 
-      member_line = view |> element("[data-overview-execution-member]") |> render()
-      assert member_line =~ second.path
-      refute member_line =~ first.path
+      scope = Overview.scope(assigns(view))
+      assert scope.kind == :workspace
+      assert scope.path == nil
+      assert scope.point == workspace.point
+      assert scope.exec_path == workspace.point
+      assert scope.virtual_node? == true
+
+      # A path outside the loaded member rows is ignored (the handler
+      # whitelists member options): the page stays on the workspace.
+      render_click(view, "overview_open_member", %{"path" => "/nope"})
+      refute has_element?(view, "[data-overview-path]", "/nope")
+      assert has_element?(view, ~s(#workbench-project-overview[data-overview-kind="workspace"]))
+
+      # A member row opens that member's own PROJECT overview.
+      view |> element(~s(button[phx-value-path="#{second.path}"])) |> render_click()
+      assert_patch(view, ~p"/projects?#{%{project: second.path}}")
+      await_async_loads(view)
+
+      assert has_element?(view, ~s(#workbench-project-overview[data-overview-kind="project"]))
+      assert has_element?(view, "[data-overview-path]", second.path)
+      assert has_element?(view, ~s(#overview-title[data-overview-name="#{second.name}"]))
+      assert has_element?(view, ~s(.workbench-context-title[title="#{second.name}"]))
     end
 
-    test "a workspace with no resolvable member refuses the New task entry point",
+    test "a workspace with no resolvable member is still a runnable virtual node",
          %{conn: conn} do
-      ghost = %{"point" => unique("vct:///projects/overview-ghost"), "path" => nil}
+      # A real provider profile BEFORE the mount: the composer's launch bundle
+      # is read by the mount-time batch, and the core's admission reads the
+      # same config from the registry process.
+      write_provider_profile_config()
+      point_registry_at_test_config!()
+      point_registry_at_test_vct!()
+
+      ghost_point = unique("vct:///projects/overview-ghost")
+      ghost = %{"point" => ghost_point, "path" => nil}
       workspace = seed_workspace!(unique("overview-empty-workspace"), [ghost], "empty workspace")
 
       {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
       wait_for_workspace(view, workspace.point)
 
       assert has_element?(view, "#workbench-project-overview")
-      assert has_element?(view, "[data-overview-no-member]")
-      assert has_element?(view, "[data-overview-missing]")
-      assert has_element?(view, "button#overview-new-task[disabled]")
-      # A workspace token never reaches execution: no real member, no OS path.
-      refute has_element?(view, "a#overview-chat-assistant")
+      assert has_element?(view, ~s(#workbench-project-overview[data-overview-kind="workspace"]))
+      assert has_element?(view, "[data-overview-point]", workspace.point)
+      # The zero-member note is a neutral STATUS, never an error, and the
+      # missing refs stay listed.
+      assert has_element?(view, "[data-overview-no-member][role=status]")
+      assert has_element?(view, "[data-overview-no-member]", ghost_point)
+      assert has_element?(view, "[data-overview-missing]", ghost_point)
+      refute has_element?(view, "[data-overview-member-option]")
 
-      html = render_click(view, "compose_task", %{})
-      refute has_element?(view, "#workbench-task-composer")
-      assert has_element?(view, "#workbench-project-overview")
-      # The refusal is surfaced (flash) instead of navigating; the alert naming
-      # the missing member stays on screen.
-      assert html =~ "workspace"
-      assert assigns(view).compose_task? == false
+      # A virtual node is ALWAYS runnable: the point is the execution target.
+      assert has_element?(view, "button#overview-new-task")
+      refute has_element?(view, "button#overview-new-task[disabled]")
+
+      view |> element("button#overview-new-task") |> render_click()
+
+      assert_patch(view, ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}")
+
+      assert has_element?(view, "#workbench-task-composer")
+      assert has_element?(view, "#virtual-node-read-only-note")
+      refute has_element?(view, "#workbench-project-overview")
+      assert assigns(view)[:compose_task?] == true
+
+      # The dashboard's submit boundary takes the POINT and forwards no
+      # foreign repos (a workspace's members are its extra roots already).
+      assert {:ok, submit_opts} =
+               TaskSubmit.build_opts(
+                 "walk the workspace",
+                 :evolve,
+                 "simple",
+                 workspace.point,
+                 %{},
+                 assigns(view)
+               )
+
+      assert submit_opts[:path] == workspace.point
+      refute Keyword.has_key?(submit_opts, :foreign_repos)
+
+      # Launch the REAL rendered form. `node_path: "./nonexistent-dir"` keeps
+      # the spawned wrapper on the doomed path: it dies at node-path validation
+      # before any agent/LLM dispatch (see "task_submit clears the prompt").
+      _html =
+        view
+        |> element("#task-form")
+        |> render_submit(%{prompt: "walk the workspace", node_path: "./nonexistent-dir"})
+
+      html = await_task_launch(view)
+      [id] = Regex.run(~r/task started with ID: ([a-f0-9]{16})/, html, capture: :all_but_first)
+
+      on_exit(fn ->
+        # Cleanup in on_exit: rescue so teardown failures don't mask real test failures.
+        try do
+          EvoGit.TaskRegistry.cancel_task(id)
+        rescue
+          _ -> :ok
+        end
+
+        try do
+          EvoGit.TaskRegistry.delete_task(id)
+        rescue
+          _ -> :ok
+        end
+      end)
+
+      wait_for_task_terminal(id)
+
+      task = EvoGit.TaskRegistry.get_task(id)
+      opts = Map.new(task.opts)
+
+      # The stored row is POST-admission: the core rewrote the point to the
+      # workspace's PHYSICAL directory (never the point, never a member path)
+      # and recorded the virtual-node facts.
+      assert opts[:vct_point] == workspace.point
+      assert opts[:virtual_node] == true
+      refute Map.has_key?(opts, :foreign_repos)
+      assert {:ok, physical} = VCT.physical_path(workspace.point)
+      assert opts[:path] == physical
+      refute opts[:path] == workspace.point
     end
   end
 
@@ -6439,7 +6538,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert Overview.draft_id() != draft
     end
 
-    test "member options, execution member and missing refs" do
+    test "member options, workspace slug, point scope and missing refs" do
       view = %{
         resolved: [
           %{point: "vct:///projects/alpha", path: "/tmp/alpha", name: "alpha"},
@@ -6451,14 +6550,78 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
 
       options = Overview.member_options(view)
       assert Enum.map(options, & &1.path) == ["/tmp/alpha", "/tmp/beta"]
+      # A member's key is its VCT point, falling back to the raw path.
+      assert Enum.map(options, & &1.key) == ["vct:///projects/alpha", "/tmp/beta"]
+      assert Enum.map(options, & &1.label) == ["alpha", "beta"]
 
-      assert %{path: "/tmp/beta"} = Overview.execution_member(view, "/tmp/beta")
-      assert %{path: "/tmp/alpha"} = Overview.execution_member(view, nil)
-      assert %{path: "/tmp/alpha"} = Overview.execution_member(view, "/tmp/unknown")
+      assert Overview.workspace_slug("vct:///workspaces/my-slug") == "my-slug"
+      assert Overview.workspace_slug(nil) == nil
+      assert Overview.workspace_slug(42) == nil
+
+      point = "vct:///workspaces/w"
+
+      scope =
+        Overview.scope(%{
+          overview_workspace_point: point,
+          workspaces: [
+            %{
+              workspace: %{point: point, name: "W"},
+              resolved: [%{point: "vct:///projects/alpha", path: "/tmp/alpha", name: "alpha"}],
+              missing: [],
+              nested: []
+            }
+          ],
+          current_node_name: "Local"
+        })
+
+      # A workspace is a POINT-only virtual node: `exec_path` is the point (the
+      # core rewrites it), never a member path.
+      assert scope.kind == :workspace
+      assert scope.name == "W"
+      assert scope.path == nil
+      assert scope.point == point
+      assert scope.exec_path == point
+      assert scope.virtual_node? == true
+      assert scope.node_label == "Local"
 
       missing = Overview.missing_refs(view)
       assert length(missing) == 1
       assert is_binary(hd(missing))
+    end
+
+    test "load/2 reads a point through its physical directory and never a git identity" do
+      point = "vct:///workspaces/load-unit"
+      dir = Path.join(System.tmp_dir!(), "overview-load-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(dir) end)
+
+      # `load/2` runs its body inside `EvoDash.SafeCall.run/1` in the CALLER
+      # process, so a process-dictionary RPC stub reaches it. Only the VCT
+      # transport is stubbed; the task read stays the real local store read.
+      Process.put(:node_context_vct_rpc, fn _node, EvoGit.VCT, :physical_path, [requested] ->
+        case requested do
+          ^point -> {:ok, {:ok, dir}}
+          _other -> {:ok, {:error, :vct_unavailable}}
+        end
+      end)
+
+      on_exit(fn -> Process.delete(:node_context_vct_rpc) end)
+
+      # (a) A resolvable point reads recent tasks through the RESOLVED physical
+      # directory (never the point) and reports no git identity.
+      fixture =
+        insert_task_fixture!(opts: [path: dir], status: :completed)
+
+      assert %{git: nil, tasks: tasks} = Overview.load(node(), point)
+      assert Enum.any?(tasks, &(&1.id == fixture.id))
+
+      # (b) An unresolvable point reads nothing at all.
+      assert %{git: nil, tasks: []} = Overview.load(node(), "vct:///workspaces/other")
+
+      # (c) An ordinary OS path keeps the git + tasks shape.
+      assert %{git: git, tasks: path_tasks} = Overview.load(node(), dir)
+      assert is_list(path_tasks)
+      assert is_nil(git) or is_map(git)
     end
   end
 
@@ -6492,24 +6655,12 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
   # template, built through the shared `make_git_repo!/2` fixture builder.
   defp repo!(path), do: make_git_repo!(path, Process.get(:overview_git_template))
 
-  # The execution-member line is rendered only once the workspace VIEWS have
-  # landed off-process (`{:workspaces_loaded, ...}`), so this awaits the
-  # RENDERED half (bounded by `wait_assigns/2`) instead of reading one frame
-  # early — no hand-rolled sleep loop.
-  defp wait_for_member_line(view) do
-    wait_assigns(view, fn _assigns ->
-      has_element?(view, "[data-overview-execution-member]")
-    end)
-
-    view |> element("[data-overview-execution-member]") |> render()
-  end
-
   # The remote overview chrome is derived from BATCH-seeded state: the live
   # "Chat with Assistant" link renders only for a CONFIRMED selection
   # (`Overview.confirmed_scope?/2` needs the `{path, point}` entry the async
   # project batch assigns) on a gate-free (connected) target. Reading the
   # rendered DOM through `wait_assigns/2` — the same bounded, deadline-based
-  # idiom as `wait_for_member_line/1` below — settles that frame instead of
+  # idiom as `wait_for_workspace/2` below — settles that frame instead of
   # asserting on the one the activation result happened to land in.
   defp wait_for_overview_chrome(view) do
     wait_assigns(view, fn _assigns -> has_element?(view, "a#overview-chat-assistant") end)
@@ -6561,6 +6712,43 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
 
   defp member_ref(%{point: point, path: path}), do: %{"point" => point, "path" => path}
 
+  # The core's `TaskRegistry.start_task/2` admission resolves a `vct:` point
+  # INSIDE the registry process (`EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1`),
+  # which inherits nothing from this test. Point that process at this test's
+  # PRIVATE VCT instance for the duration — the same `:evogit_vct_server` key
+  # the core resolves (`EvoGit.VCT.server/0`), the identical `:sys.replace_state`
+  # pattern `point_registry_at_test_config!/0` uses for the config dir — and
+  # restore it on exit (LIFO, so BEFORE this test's VCT stack is stopped).
+  # Only admission consults the VCT from that process, and only for a `vct:`
+  # path, so concurrent plain-path launches are unaffected.
+  defp point_registry_at_test_vct! do
+    registry = Process.whereis(EvoGit.TaskRegistry)
+    vct = Process.get(:evogit_vct_server)
+    assert is_atom(vct) and not is_nil(vct)
+    {:dictionary, dictionary} = Process.info(registry, :dictionary)
+    previous = Keyword.get(dictionary, :evogit_vct_server)
+
+    :sys.replace_state(registry, fn state ->
+      Process.put(:evogit_vct_server, vct)
+      state
+    end)
+
+    on_exit(fn ->
+      # Teardown-only: a failed test may have already stopped the registry.
+      try do
+        :sys.replace_state(registry, fn state ->
+          if is_nil(previous),
+            do: Process.delete(:evogit_vct_server),
+            else: Process.put(:evogit_vct_server, previous)
+
+          state
+        end)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+  end
+
   defp forget_quietly(key) do
     try do
       VCT.forget(key)
@@ -6573,9 +6761,9 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
   # The workspace VIEWS arrive off-process (`{:workspaces_loaded, seq, node,
   # result}`), one frame after the mount. Reading assigns through `:sys.get_state`
   # proves the LOAD landed, not that the resulting diff reached the test
-  # process, so the DOM half is awaited too: the overview's member form (or, for
-  # a workspace with nothing resolvable, its `data-overview-no-member` alert) is
-  # rendered only from the loaded views.
+  # process, so the DOM half is awaited too: the overview's POINT plus a member
+  # "Open member project" row (or, for a workspace with nothing resolvable, its
+  # `data-overview-no-member` note) is rendered only from the loaded views.
   defp wait_for_workspace(view, point) do
     wait_assigns(view, fn assigns ->
       Enum.any?(assigns[:workspaces] || [], fn
@@ -6585,8 +6773,9 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
     end)
 
     wait_assigns(view, fn _assigns ->
-      has_element?(view, "[data-overview-execution-member]") or
-        has_element?(view, "[data-overview-no-member]")
+      has_element?(view, "[data-overview-point]") and
+        (has_element?(view, ~s(button[phx-click="overview_open_member"])) or
+           has_element?(view, "[data-overview-no-member]"))
     end)
   end
 end

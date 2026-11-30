@@ -4,16 +4,20 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
   use EvoDashWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
-  import EvoDashWeb.TestHelpers, only: [flush_loading: 4]
 
   alias EvoGit.VCT
 
   @async_wait_budget_ms 30_000
+  @assigns_timeout_ms 30_000
+  @wait_poll_ms 2
 
-  test "workspace navigation keeps its VCT point while the selected member scopes the workbench",
-       %{
-         conn: conn
-       } do
+  # A workspace is an EXECUTABLE but READ-ONLY VIRTUAL NODE: its own VCT point
+  # IS the selection, the draft scope and the task admission path (the core
+  # rewrites it to the workspace's physical directory), and no member is ever
+  # substituted as the execution target. Opening a member row leaves the
+  # workspace for THAT member's own project.
+  test "a workspace point is a read-only virtual node and a member opens its own project",
+       %{conn: conn} do
     EvoDash.Test.ConfigDir.isolate!("workbench_workspace_config")
     EvoGit.Config.VersionState.complete_onboarding()
     conn = Plug.Test.init_test_session(conn, %{})
@@ -33,43 +37,171 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
     {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
 
-    # Wait for a resolved member; the no-member marker is also absent before loading.
-    flush_loading(
-      view,
-      ~r/\A(?!.*data-overview-execution-member)/s,
-      "workspace members did not resolve",
-      @async_wait_budget_ms
-    )
+    # The workspace VIEWS arrive off-process (`{:workspaces_loaded, …}`), so wait
+    # for the rendered frame carrying the resolved member rows; the project batch
+    # resolves each member's VCT point, which is the member's draft scope later.
+    await_workspace_members!(view, [first, second])
+    await_project_links!(view, [first, second])
+
+    # ── A. the point model: a workspace is selected BY ITS POINT ────────────
+    assert assigns(view)[:active_project_path] == workspace.point
+    assert assigns(view)[:workbench_reconnect_params]["project"] == workspace.point
+
+    title = ~s(.workbench-tab-rail > .workbench-context-title[title="#{workspace.name}"])
+    assert has_element?(view, title, workspace.name)
 
     assert has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]")
     assert has_element?(view, "[data-overview-point]", workspace.point)
-    title = ~s(.workbench-tab-rail > .workbench-context-title[title="#{workspace.name}"])
-    assert has_element?(view, title, workspace.name)
-    assert_member_scope(view, workspace.point, first.path)
+    assert has_element?(view, "[data-overview-name]", workspace.name)
+    assert has_element?(view, "[data-overview-head]", "Not available for a virtual node")
+    assert has_element?(view, "[data-overview-path]", "Grouping point — no OS path")
+    assert has_element?(view, "#workbench-project-overview #virtual-node-read-only-note")
+    assert has_element?(view, "[data-virtual-node-point]", workspace.point)
+
+    # The POINT is the draft scope, and nothing is composing yet.
+    assert has_element?(
+             view,
+             ~s(#dashboard-root[data-task-draft-project="#{workspace.point}"][data-task-draft-scope="#{workspace.point}"][data-workbench-compose="false"])
+           )
+
+    assert_no_git_surface(view, workspace)
+    assert_member_rows(view, [first, second])
     assert_workspace_default_draft(view, workspace.point)
 
-    view
-    |> form("#overview-member-form", %{"overview_member" => second.point})
-    |> render_change()
+    # ── B. "New task" composes against the POINT — never a member ────────────
+    view |> element("button#overview-new-task") |> render_click()
 
-    assert has_element?(view, "[data-overview-execution-member]", second.path)
-    assert has_element?(view, title, workspace.name)
-    assert_member_scope(view, workspace.point, second.path)
-    assert_workspace_default_draft(view, workspace.point)
+    composer_url = ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}"
+    assert_patch(view, composer_url, @async_wait_budget_ms)
 
-    render_patch(view, ~p"/projects?#{%{project: workspace.point, wb_home: "1"}}")
-
-    assert_member_scope(view, workspace.point, second.path)
+    assert has_element?(view, "#workbench-task-composer")
 
     assert has_element?(
              view,
-             "#workbench-idle [data-workbench-idle-window]:not([hidden])",
-             "No window selected"
+             "#workbench-task-composer #virtual-node-read-only-note",
+             workspace.point
            )
+
+    refute has_element?(view, "#workbench-project-overview")
+
+    assert has_element?(
+             view,
+             ~s(#dashboard-root[data-workbench-compose="true"][data-task-draft-project="#{workspace.point}"][data-task-draft-scope="#{workspace.point}"])
+           )
+
+    overview_url = ~p"/projects?#{%{project: workspace.point}}"
+    render_patch(view, overview_url)
+    assert_patch(view, overview_url, @async_wait_budget_ms)
+    assert has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]")
+
+    # ── C. a member row opens that member's OWN project ──────────────────────
+    member_button = ~s(button[phx-click="overview_open_member"][phx-value-path="#{second.path}"])
+    view |> element(member_button) |> render_click()
+
+    member_url = ~p"/projects?#{%{project: second.path}}"
+    assert_patch(view, member_url, @async_wait_budget_ms)
+
+    assert has_element?(view, "#workbench-project-overview[data-overview-kind=project]")
+    refute has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]")
+    assert has_element?(view, "[data-overview-path]", second.path)
+    assert has_element?(view, "[data-overview-name]", second.name)
+    refute has_element?(view, "[data-virtual-node-point]")
+    refute has_element?(view, "[data-overview-head]")
+
+    assert has_element?(
+             view,
+             ~s(.workbench-tab-rail > .workbench-context-title[title="#{second.name}"]),
+             second.name
+           )
+
+    # The member IS the selected project now: its OS path is the URL/draft
+    # project, its own VCT point is the draft scope, and the workspace point is
+    # gone from every execution/selection surface.
+    assert has_element?(
+             view,
+             ~s(#dashboard-root[data-task-draft-project="#{second.path}"][data-task-draft-scope="#{second.point}"])
+           )
+
+    refute has_element?(view, ~s(#dashboard-root[data-task-draft-project="#{workspace.point}"]))
+    refute has_element?(view, ~s(#app-layout[data-workbench-project="#{workspace.point}"]))
+    refute has_element?(view, ~s([title="#{workspace.name}"]))
+    assert has_element?(view, ~s(#app-layout[data-workbench-project="#{second.path}"]))
+    assert has_element?(view, ~s(#dashboard-root[data-project="#{second.path}"]))
+    assert has_element?(view, "#workbench-git-toggle")
+    assert has_element?(view, "#workbench-git")
+    assert has_element?(view, "#workbench-history-toggle")
+
+    assert has_element?(
+             view,
+             ~s(#workbench-history-project-filter option[selected][value="#{second.path}"])
+           )
+
+    # ── D. the empty workbench stays scoped to the workspace POINT ───────────
+    empty_url = ~p"/projects?#{%{project: workspace.point, wb_home: "1"}}"
+    render_patch(view, empty_url)
+    assert_patch(view, empty_url, @async_wait_budget_ms)
+
+    # A workspace owns no project window: `workbench_project` is nil, so the
+    # empty workbench shows its "No projects" line — NOT the "No window
+    # selected" one, which needs an open project.
+    assert has_element?(view, "#workbench-idle[role=status]")
+    assert has_element?(view, "[data-workbench-idle-projects]:not([hidden])", "No projects")
+    refute has_element?(view, "[data-workbench-idle-window]:not([hidden])")
 
     refute has_element?(view, "#workbench-project-overview")
     refute has_element?(view, "#task-form")
     refute has_element?(view, "#app-layout[data-workbench-default-draft]")
+
+    assert has_element?(
+             view,
+             ~s(#dashboard-root[data-task-draft-project="#{workspace.point}"][data-task-draft-scope="#{workspace.point}"][data-workbench-compose="false"])
+           )
+  end
+
+  # A workspace owns no checkout: `workbench_git_project` is nil, so the layout
+  # renders NO Git toggle and NO Git/Source-Control pane — never the `vct:`
+  # point and never a substituted member path.
+  defp assert_no_git_surface(view, workspace) do
+    refute has_element?(view, "#workbench-git-toggle")
+    refute has_element?(view, "#workbench-git")
+    refute has_element?(view, "#workbench-git-diff-host")
+    refute has_element?(view, "#workbench-history-toggle")
+
+    # `#dashboard-root[data-project]` takes the workbench project's OS path; a
+    # workspace has none, so a nil value renders NO attribute at all.
+    refute has_element?(view, ~s(#dashboard-root[data-project]))
+    # `#app-layout[data-workbench-project]` is always present, EMPTY when the
+    # selection is not a project.
+    assert has_element?(view, ~s(#app-layout[data-workbench-project=""]))
+
+    # History is never scoped to a workspace: the project filter (and with it
+    # every option value) does not exist for it.
+    refute has_element?(view, "#workbench-history-project-filter")
+    refute has_element?(view, "#workbench-history-filters")
+
+    history_html = view |> element("#workbench-history") |> render()
+    refute history_html =~ workspace.point
+  end
+
+  # Every RESOLVED member is offered as its own project row, and NO member is
+  # ever presented as the workspace's execution target.
+  defp assert_member_rows(view, members) do
+    doc = view |> element("#workbench-project-overview") |> render() |> Floki.parse_fragment!()
+
+    for member <- members do
+      row = doc |> Floki.find("li") |> Enum.find(&(Floki.text(&1) =~ member.path))
+      assert row, "workspace member #{member.path} was not listed in the overview"
+      assert Floki.text(row) =~ member.name
+
+      assert [button] = Floki.find(row, ~s(button[phx-click="overview_open_member"]))
+      assert Floki.attribute(button, "phx-value-path") == [member.path]
+      assert Floki.text(button) =~ "Open member project"
+    end
+
+    refute has_element?(view, "[data-overview-execution-member]")
+    refute has_element?(view, "#overview-member-form")
+    refute has_element?(view, "[data-overview-no-member]")
+    refute has_element?(view, "[data-overview-missing]")
   end
 
   defp assert_workspace_default_draft(view, workspace_point) do
@@ -77,7 +209,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     assert [href] = Floki.attribute(dom, "a#overview-chat-assistant", "href")
     assert %URI{path: "/assistant", query: query} = URI.parse(href)
     assert %{"wb_project" => ^workspace_point, "wb_draft" => draft_id} = URI.decode_query(query)
-    assert draft_id != ""
+    assert draft_id =~ ~r/\A[0-9a-f]{24}\z/
     assert Floki.attribute(dom, "#app-layout", "data-workbench-default-draft") == [href]
   end
 
@@ -89,19 +221,49 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     link
   end
 
-  defp assert_member_scope(view, workspace, member) do
-    assert has_element?(view, ~s(#app-layout[data-workbench-project="#{member}"]))
-
-    assert has_element?(
-             view,
-             ~s(#dashboard-root[data-project="#{member}"][data-task-draft-project="#{workspace}"][data-workbench-compose=false])
-           )
-
-    assert has_element?(
-             view,
-             ~s(#workbench-history-project-filter option[selected][value="#{member}"])
-           )
-
-    assert has_element?(view, "#workbench-git-toggle")
+  defp await_workspace_members!(view, members) do
+    wait_until!("workspace members did not resolve", fn ->
+      Enum.all?(members, fn member ->
+        has_element?(
+          view,
+          ~s(button[phx-click="overview_open_member"][phx-value-path="#{member.path}"])
+        )
+      end)
+    end)
   end
+
+  defp await_project_links!(view, members) do
+    wait_until!("the project registry did not load the member links", fn ->
+      projects = assigns(view)[:projects] || []
+
+      Enum.all?(members, fn member ->
+        Enum.any?(projects, fn project ->
+          Map.get(project, :path) == member.path and Map.get(project, :point) == member.point
+        end)
+      end)
+    end)
+  end
+
+  # Deterministic bounded poll (2 ms cadence, 30 s budget): every async page load
+  # here is a supervised off-process token, so only the rendered outcome settles.
+  defp wait_until!(message, fun) do
+    deadline = System.monotonic_time(:millisecond) + @async_wait_budget_ms
+    poll!(message, fun, deadline)
+  end
+
+  defp poll!(message, fun, deadline) do
+    cond do
+      fun.() ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("#{message} (#{@async_wait_budget_ms} ms)")
+
+      true ->
+        Process.sleep(@wait_poll_ms)
+        poll!(message, fun, deadline)
+    end
+  end
+
+  defp assigns(view), do: :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns
 end
