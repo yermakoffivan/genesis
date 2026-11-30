@@ -102,10 +102,6 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
             </div>
             <.task_filter_control :if={@task_filter} filter={@task_filter} />
           </div>
-          <.task_search_controls
-            :if={@task_filter && @task_filter.search_open?}
-            filter={@task_filter}
-          />
           <.task_filter_status :if={@task_filter} filter={@task_filter} />
         </div>
 
@@ -349,101 +345,35 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
 
   defp task_filter_control(assigns) do
     ~H"""
-    <div class="flex min-w-0 grow basis-36 items-center gap-2">
-      <form id="agents-task-filter" class="min-w-0 flex-1" phx-change="select_agents_task">
-        <label for="agents-task-select" class="sr-only">{gettext("Task")}</label>
-        <select
-          id="agents-task-select"
-          name="task"
-          class="select select-sm w-full min-w-0 rounded-lg"
-          disabled={@filter.disabled?}
-          aria-describedby={filter_message(@filter) && "agents-task-filter-status"}
-          aria-busy={@filter.status == :loading && "true"}
-        >
-          <option value="" selected={is_nil(@filter.selected_id)}>{gettext("All agents")}</option>
-          <%= if fallback = @filter.fallback do %>
-            <option value={fallback.id} selected>{fallback.label}</option>
-          <% end %>
-          <optgroup :if={@filter.choices != []} label={choice_group(@filter)}>
-            <option
-              :for={choice <- @filter.choices}
-              value={choice.id}
-              selected={choice.id == @filter.selected_id}
-            >
-              {choice.label}
-            </option>
-          </optgroup>
-        </select>
-      </form>
-      <button
-        id="agents-task-search-toggle"
-        type="button"
-        class="btn btn-sm btn-square btn-ghost shrink-0"
-        aria-label={gettext("Search older tasks")}
-        title={gettext("Search older tasks")}
-        aria-expanded={to_string(@filter.search_open?)}
-        aria-controls={@filter.search_open? && "agents-task-search-controls"}
-        phx-click="toggle_agents_task_search"
+    <form
+      id="agents-task-filter"
+      class="min-w-0 grow basis-36"
+      phx-change="select_agents_task"
+    >
+      <label for="agents-task-select" class="sr-only">{gettext("Task")}</label>
+      <select
+        id="agents-task-select"
+        name="task"
+        class="select select-sm w-full min-w-0 rounded-lg"
         disabled={@filter.disabled?}
+        aria-describedby={filter_message(@filter) && "agents-task-filter-status"}
+        aria-busy={@filter.status == :loading && "true"}
       >
-        <.icon name="hero-magnifying-glass" class="size-4" />
-      </button>
-    </div>
-    """
-  end
-
-  attr(:filter, :map, required: true)
-
-  defp task_search_controls(assigns) do
-    ~H"""
-    <div id="agents-task-search-controls" class="flex min-w-0 items-center gap-2">
-      <form
-        id="agents-task-search-form"
-        class="min-w-0 flex-1"
-        phx-change="search_agents_tasks"
-        phx-submit="search_agents_tasks"
-      >
-        <label for="agents-task-search" class="sr-only">{gettext("Search tasks")}</label>
-        <input
-          id="agents-task-search"
-          type="search"
-          name="query"
-          value={@filter.query}
-          maxlength="256"
-          placeholder={gettext("Search tasks…")}
-          phx-debounce="300"
-          aria-controls="agents-task-select"
-          class="input input-sm w-full min-w-0 rounded-lg"
-        />
-      </form>
-      <button
-        type="button"
-        id="agents-task-previous"
-        phx-click="page_agents_tasks"
-        phx-value-direction="previous"
-        disabled={!@filter.previous?}
-        aria-label={gettext("Previous task page")}
-        title={gettext("Previous task page")}
-        class="btn btn-sm btn-square btn-ghost shrink-0"
-      >
-        <.icon name="hero-chevron-left" class="size-4" />
-      </button>
-      <span class="shrink-0 text-xs text-base-content/70" aria-live="polite">
-        {gettext("Page %{page}", page: @filter.page_number)}
-      </span>
-      <button
-        type="button"
-        id="agents-task-next"
-        phx-click="page_agents_tasks"
-        phx-value-direction="next"
-        disabled={!@filter.next?}
-        aria-label={gettext("Next task page")}
-        title={gettext("Next task page")}
-        class="btn btn-sm btn-square btn-ghost shrink-0"
-      >
-        <.icon name="hero-chevron-right" class="size-4" />
-      </button>
-    </div>
+        <option value="" selected={is_nil(@filter.selected_id)}>{gettext("All agents")}</option>
+        <%= if fallback = @filter.fallback do %>
+          <option value={fallback.id} selected disabled>{fallback.label}</option>
+        <% end %>
+        <optgroup :if={@filter.choices != []} label={gettext("Running tasks")}>
+          <option
+            :for={choice <- @filter.choices}
+            value={choice.id}
+            selected={choice.id == @filter.selected_id}
+          >
+            {choice.label}
+          </option>
+        </optgroup>
+      </select>
+    </form>
     """
   end
 
@@ -467,34 +397,20 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
         class="btn btn-sm btn-outline"
         phx-click="retry_agents_task_choices"
       >
-        {if @filter.recent?, do: gettext("Retry recent tasks"), else: gettext("Retry tasks")}
+        {gettext("Retry running tasks")}
       </button>
     </div>
     """
   end
 
-  defp choice_group(%{recent?: true}), do: gettext("Recent Tasks")
-  defp choice_group(%{query: ""}), do: gettext("Older tasks")
-  defp choice_group(_filter), do: gettext("Matching tasks")
-
   defp filter_message(%{status: :unavailable}),
-    do: gettext("Recent tasks are unavailable on this node.")
+    do: gettext("Running tasks are unavailable on this node.")
 
-  defp filter_message(%{status: :error, recent?: true}),
-    do: gettext("Could not load recent tasks.")
-
-  defp filter_message(%{status: :error}), do: gettext("Could not load tasks.")
-
-  defp filter_message(%{choices: [], status: status, recent?: true})
-       when status in [:idle, :loading],
-       do: gettext("Loading recent tasks…")
+  defp filter_message(%{status: :error}), do: gettext("Could not load running tasks.")
 
   defp filter_message(%{choices: [], status: status}) when status in [:idle, :loading],
-    do: gettext("Loading tasks…")
+    do: gettext("Loading running tasks…")
 
-  defp filter_message(%{choices: [], status: :ready, recent?: true}),
-    do: gettext("No recent tasks.")
-
-  defp filter_message(%{choices: [], status: :ready}), do: gettext("No matching tasks.")
+  defp filter_message(%{choices: [], status: :ready}), do: gettext("No running tasks.")
   defp filter_message(_filter), do: nil
 end

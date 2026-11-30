@@ -134,14 +134,14 @@ defmodule EvoDashWeb.AgentsLive.Scope do
   defp owns_task_event?(assigns, id, node),
     do: is_binary(id) and id == assigns[:task_scope_id] and event_from_scope?(assigns, node)
 
-  @doc "Run the sidebar reload and any Recent Tasks refresh from the same debounced broadcast."
+  @doc "Run the sidebar reload and running-choices refresh from the same debounced broadcast."
   def reload_tasks(socket) do
     {:noreply, socket |> NodeAware.reload_tasks() |> TaskFilter.reload_changed()}
   end
 
   defp sidebar_task_event(socket, msg, node) do
     if event_from_scope?(socket.assigns, node),
-      do: NodeAware.handle_task_info(TaskFilter.mark_changed(socket), msg),
+      do: NodeAware.handle_task_info(TaskFilter.task_changed(socket, msg), msg),
       else: {:noreply, socket}
   end
 

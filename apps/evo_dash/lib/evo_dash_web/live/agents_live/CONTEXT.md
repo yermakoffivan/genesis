@@ -34,7 +34,7 @@
 ## Template Composition
 
 `agents_live.html.heex` holds only the shell (`Layouts.app`, the `RemoteGateComponents.gate_active?/1` branch, `div.agents-page-layout`, the three component calls).
-The workbench tab rail owns the page name, so the template renders no in-canvas `h1`/subtitle: without a task scope the grid is the single `xl:grid-rows-[minmax(0,1fr)]` panel row, and a task-scoped view adds only the non-scrolling `#agents-task-scope` strip (`Task: <id>` + objective) with the All agents link in an `auto` row.
+The workbench tab rail owns the page name, so the template renders no in-canvas `h1`/subtitle; scoped and unscoped views share the single panel row and the task chooser in `TreePanel`'s non-scrolling header.
 `TreePanel` renders `div.agents-left-col`, `DetailPanel` `div.agents-detail-col`, `Modals` the modals as SIBLINGS of `.agents-page-layout`; function components add no wrapper, so the DOM is byte-for-byte the pre-split markup (`.agents-page-layout` keeps exactly its two column children).
 Partials `use EvoDashWeb, :html`, hold no state/event/async work, and take whole assigns with shell-side fallbacks (`assigns[:commit_graph] || []` etc.); `agents_live.ex` carries no template helper and no partial aliases.
 
@@ -88,22 +88,18 @@ Only current timer tokens can drain (`{:flush_agent_events, token}` → `Loader.
 The atom `:flush_agent_events` maps to `Loader.flush(socket, :manual)` and the atom `:commit_graph_tick` to `CommitGraphState.tick/1` for manually driven legacy tests; production timers are always tagged.
 During a scoped snapshot read, matching pushes wait in the buffer, and the admitted response re-arms one flush so the snapshot cannot overwrite an already-applied event batch.
 
-## Recent Tasks and Older-Task Search
+## Running Task Chooser
 
 `TreePanel` renders the labelled native `#agents-task-select` (`name="task"`) inside `#agents-task-filter`, inline with the view switch at normal widths and outside the scrollable, view-keyed body.
-`TaskFilter.presentation/1` provides `All agents`, a selected fallback for the focused id when absent from the current page (with its verified scoped objective when available), and a `Recent Tasks`, `Older tasks` or `Matching tasks` optgroup.
+`TaskFilter.presentation/1` provides `All agents` and a `Running tasks` optgroup, with no history, search or paging controls.
+A focused id absent from the running choices remains visible as a selected, disabled option using the verified scoped objective when available; explicit links to completed tasks still work.
 Options put a whitespace-normalized, UTF-8-safe 96-byte objective preview before the opaque id; `select_agents_task` delegates to `TaskFilter.select/2`, which accepts blank for All agents or an offered id (the current id is a no-op), preserves the target and view, and omits the previous `agent_id`.
-The `#agents-task-search-toggle` disclosure opens a compact native search form and Previous/Next controls, reusing the same select without JS.
-Route `toggle_agents_task_search` to `TaskFilter.toggle_search/1`, `search_agents_tasks` (`%{"query" => query}`, debounced change and submit) to `TaskFilter.search/2`, and `page_agents_tasks` (`%{"direction" => "previous" | "next"}`) to `TaskFilter.page/2`.
-Opening the disclosure does not requery; nonempty search resets to offset zero, and blank search can browse older unfiltered tasks starting from the cached Recent Tasks page.
-Closing the disclosure resets search and returns to Recent Tasks; same-context task patches preserve the active search, while unavailable or changed targets discard it.
-`TaskFilter.start/1` runs after `Scope.prepare/2` and `Loader.start_page_load/1`; it independently fetches `[limit: 25, offset: 0]` through `NodeContext.call_remote/4` and `RemoteAPI.select_tasks_page/1`, regardless of which tasks have agents.
-All pages use that same projection and its server-side `:search` option (only for a nonblank query, capped at 256 UTF-8 bytes); the server derives offsets in steps of 25, keeps one active page plus the Recent Tasks cache, and only enables Next when the reported total allows it.
-The worker resolves `:agents_task_choices_runner` through `EvoDash.Seam` (arity two: BEAM node and opts, returning `%{rows: rows, total: count}`, `{:ok, page}` or `{:error, reason}`; a missing total disables forward paging) and sends `{{:agents_task_choices_loaded, {target_id, beam_node}, seq}, result}` to `TaskFilter.loaded/4`.
-Receipts require the same available target and BEAM and exact outstanding sequence; pending targets cannot access local choices, and superseded query/page results cannot replace the currently offered ids.
-At most one read runs per available scope; repeated unchanged queries do not fetch again, changed queries replace the pending intent, and same-page refresh failures retain the last good choices.
-`Scope.connection_status/2` invalidates disconnected choices before re-patching; `Scope.reload_tasks/1` uses the existing task-event debounce to refresh the active page and coalesces refreshes during reads without polling.
-`retry_agents_task_choices` delegates to `TaskFilter.retry/1` for the current failed page, without reloading the agent roster.
+`TaskFilter.start/1` runs after `Scope.prepare/2` and `Loader.start_page_load/1`; it independently reads the full running summary roster via `NodeContext.call_remote/4` and `RemoteAPI.list_tasks_summary([:running])`, which filters exact running status in SQL regardless of which tasks have agents.
+The worker resolves `:agents_task_choices_runner` through `EvoDash.Seam` (arity two: BEAM node and `[status: :running]`, returning rows, `%{rows: rows}`, either wrapped in `{:ok, value}`, or `{:error, reason}`); it projects only exact `:running` rows and sends `{{:agents_task_choices_loaded, {target_id, beam_node}, seq}, result}` to `TaskFilter.loaded/4`.
+Admission checks the exact outstanding sequence and available target/BEAM and requires exact `:running` on projected choices; same-context task patches reuse the choices, while unavailable or changed targets invalidate them without a local fallback.
+`Scope.task_event/2` forwards only matching-node lifecycle events, immediately evicting departed or deleted choices; review-only nil status updates do not affect the picker.
+`Scope.reload_tasks/1` uses the existing task-event debounce to refresh the choices with at most one read per available scope; an in-flight snapshot crossed by a lifecycle event is discarded, so it cannot reintroduce an evicted choice.
+`retry_agents_task_choices` delegates to `TaskFilter.retry/1` for a failed choices read without reloading the agent roster; an error retains the unaffected choices.
 
 ## Left-Panel View Switcher & Commit-History (Temporal) View
 
