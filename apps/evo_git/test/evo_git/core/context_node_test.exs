@@ -667,4 +667,179 @@ defmodule EvoGit.Core.ContextNodeTest do
                {:error, :invalid_path}
     end
   end
+
+  describe "build_context/3 — workspace run" do
+    @local_marker "<!-- genesis:local -->"
+
+    # A workspace's own CONTEXT.md lives at its PHYSICAL directory; each member
+    # chain lives in that member's WORKTREE (never the real repo).
+    defp build_workspace!(tmp_dir) do
+      root = Path.join(tmp_dir, "vct/workspaces/acme")
+      File.mkdir_p!(root)
+      File.write!(Path.join(root, "CONTEXT.md"), "# Workspace\nworkspace rules\n")
+
+      members = [
+        %{"id" => "alpha", "role" => "primary", "path" => "/repos/alpha"},
+        %{"id" => "beta", "role" => "member", "path" => "/repos/beta"}
+      ]
+
+      alpha_wt = Path.join(tmp_dir, "alpha-wt")
+      beta_wt = Path.join(tmp_dir, "beta-wt")
+
+      for {wt, body} <- [{alpha_wt, "# Alpha\nalpha body\n"}, {beta_wt, "# Beta\nbeta body\n"}] do
+        File.mkdir_p!(wt)
+        File.write!(Path.join(wt, "CONTEXT.md"), body)
+      end
+
+      File.mkdir_p!(Path.join(alpha_wt, "src/auth"))
+
+      File.write!(
+        Path.join([alpha_wt, "src", "CONTEXT.md"]),
+        "# Alpha Src\n" <> @local_marker <> "\nsrc local\n"
+      )
+
+      File.write!(
+        Path.join([alpha_wt, "src", "auth", "CONTEXT.md"]),
+        "# Alpha Auth\n" <> @local_marker <> "\nauth local\n"
+      )
+
+      workspace = %{
+        "point" => "vct:///workspaces/acme",
+        "slug" => "acme",
+        "name" => "Acme",
+        "description" => "Two repos",
+        "path" => root,
+        "members" => members
+      }
+
+      view_dir = Path.join(tmp_dir, "view")
+
+      %{
+        workspace: workspace,
+        view_dir: view_dir,
+        opts: [
+          workspace: workspace,
+          workspace_root: root,
+          member_worktrees: %{"alpha" => alpha_wt, "beta" => beta_wt},
+          view_dir: view_dir,
+          vct_point: "vct:///workspaces/acme"
+        ]
+      }
+    end
+
+    test "workspace root: workspace stage first, then every member root, once each", %{
+      tmp_dir: tmp_dir
+    } do
+      ws = build_workspace!(tmp_dir)
+      assert {:ok, output} = ContextNode.build_context("./", ws.view_dir, ws.opts)
+
+      assert String.starts_with?(output, "# Context Tree\nFile: ./CONTEXT.md\n")
+      assert output =~ "# Workspace\nworkspace rules"
+      assert output =~ "File: alpha/CONTEXT.md\n```\n# Alpha\nalpha body\n```"
+      assert output =~ "File: beta/CONTEXT.md\n```\n# Beta\nbeta body\n```"
+      # A member is an ANCESTOR of a workspace-root agent: Shared only.
+      refute output =~ "src local"
+      refute output =~ "alpha-wt"
+      # Location block: workspace, never a worktree.
+      assert output =~ "Current Workspace: 'vct:///workspaces/acme' (not a git repository)"
+      assert output =~ "Current Assigned Node: './'"
+      assert output =~ "Current Workspace View: '#{ws.view_dir}'"
+      refute output =~ "Current Repository (worktree)"
+    end
+
+    test "a node inside ONE member renders only that member's chain, assigned node :all", %{
+      tmp_dir: tmp_dir
+    } do
+      ws = build_workspace!(tmp_dir)
+
+      assert {:ok, output} =
+               ContextNode.build_context("./alpha/src/auth", ws.view_dir, ws.opts)
+
+      refute output =~ "beta body"
+      # Member root + ancestor (:shared) + assigned node (:all).
+      assert output =~ "File: alpha/CONTEXT.md"
+      assert output =~ "File: alpha/src/CONTEXT.md"
+      assert output =~ "File: alpha/src/auth/CONTEXT.md"
+      assert output =~ "auth local"
+      refute output =~ "src local"
+      # Exactly one member chain.
+      assert length(:binary.matches(output, "File: alpha/CONTEXT.md")) == 1
+      assert output =~ "Current Assigned Node: './alpha/src/auth'"
+    end
+
+    test "the workspace stage renders the whole file only when it IS the assigned node", %{
+      tmp_dir: tmp_dir
+    } do
+      ws = build_workspace!(tmp_dir)
+
+      File.write!(
+        Path.join(ws.workspace["path"], "CONTEXT.md"),
+        "# Workspace\nshared rules\n" <> @local_marker <> "\nworkspace local\n"
+      )
+
+      {:ok, root_output} = ContextNode.build_context("./", ws.view_dir, ws.opts)
+      assert root_output =~ "workspace local"
+
+      {:ok, member_output} = ContextNode.build_context("./alpha", ws.view_dir, ws.opts)
+      assert member_output =~ "shared rules"
+      refute member_output =~ "workspace local"
+    end
+
+    test "a member with no worktree renders nothing (never raises)", %{tmp_dir: tmp_dir} do
+      ws = build_workspace!(tmp_dir)
+      worktrees = Keyword.fetch!(ws.opts, :member_worktrees)
+      opts = Keyword.put(ws.opts, :member_worktrees, Map.take(worktrees, ["alpha"]))
+
+      assert {:ok, output} = ContextNode.build_context("./", ws.view_dir, opts)
+      assert output =~ "alpha body"
+      refute output =~ "beta body"
+    end
+
+    test "an invalid workspace path errors instead of reading outside", %{tmp_dir: tmp_dir} do
+      ws = build_workspace!(tmp_dir)
+
+      assert ContextNode.build_context("/abs", ws.view_dir, ws.opts) == {:error, :invalid_path}
+
+      assert ContextNode.build_context("../escape", ws.view_dir, ws.opts) ==
+               {:error, :invalid_path}
+    end
+
+    test "is_ignored?/2 probes the member worktree, never the workspace view dir", %{
+      tmp_dir: tmp_dir
+    } do
+      repo = Path.join(tmp_dir, "member-repo")
+      File.mkdir_p!(repo)
+      assert {:ok, _} = EvoGit.Adapters.Git.init(repo)
+      File.write!(Path.join(repo, ".gitignore"), "ignored_dir/\n")
+
+      node = ContextNode.load("./member/ignored_dir/file.ex", "/view", "primary")
+      workspace = %{"point" => "vct:///workspaces/acme", "members" => [%{"id" => "member"}]}
+      opts = [workspace: workspace, member_worktrees: %{"member" => repo}]
+
+      assert ContextNode.is_ignored?(node, opts)
+      refute ContextNode.is_ignored?(%{node | path: "./member/lib/app.ex"}, opts)
+      # The workspace root is not a git repository: never ignored.
+      refute ContextNode.is_ignored?(%{node | path: "./"}, opts)
+      # An ordinary node keeps the original in-repo probe.
+      ordinary = ContextNode.load("./ignored_dir/file.ex", repo)
+      assert ContextNode.is_ignored?(ordinary)
+    end
+
+    test "a workspace node STRUCT carrying the facts makes is_ignored?/1 member-aware", %{
+      tmp_dir: tmp_dir
+    } do
+      repo = Path.join(tmp_dir, "member-repo-struct")
+      File.mkdir_p!(repo)
+      assert {:ok, _} = EvoGit.Adapters.Git.init(repo)
+      File.write!(Path.join(repo, ".gitignore"), "ignored_dir/\n")
+
+      node = %{
+        ContextNode.load("./member/ignored_dir/file.ex", "/view", "primary")
+        | workspace: %{"point" => "vct:///workspaces/acme"},
+          member_worktrees: %{"member" => repo}
+      }
+
+      assert ContextNode.is_ignored?(node)
+    end
+  end
 end

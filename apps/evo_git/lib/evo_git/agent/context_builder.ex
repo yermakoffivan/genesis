@@ -20,6 +20,21 @@ defmodule EvoGit.Agent.ContextBuilder do
   says where the agent is without duplicating the CONTEXT.md chain, the linked
   projects table or the tool documentation (`docs/vct-links.md` §7).
 
+  ## The Workspace — a writable multi-repo project
+
+  A WORKSPACE run (the `%EvoGit.Agent.State{}` carries a non-empty
+  `:workspace` map, `:workspace_view` and `:member_worktrees`) renders ONE
+  `# Workspace` section
+  (`build_workspace_section/1`) in the SAME slot as the virtual-tree /
+  linked-projects pair, and it REPLACES both: the workspace display name, its
+  VCT point, its physical path, the ordered member table (`id`, role, repo path,
+  cwd-relative path), the per-member git rule, the role authority statement and
+  the delegation clause (wording lives in
+  `EvoGit.Agents.PromptFragments.workspace_clause/0` and
+  `workspace_spawn_clause/0`). A workspace run never carries `:virtual_node`,
+  and `:virtual_node`/`:linked_roots`/`:foreign_repos` render exactly as
+  before for every non-workspace run.
+
   ## `foreign_repos` is a LEGACY input adapter
 
   `# Linked Projects` (`build_linked_projects_section/1`) is ONE neutral table,
@@ -74,18 +89,36 @@ defmodule EvoGit.Agent.ContextBuilder do
   the explicit `:vct_point`, else the point CONTAINING `:repo_path`. A
   non-virtual task with no resolvable point is byte-identical to the 2-arity
   form (`ContextNode`'s own contract).
+
+  A WORKSPACE run also hands over `:workspace`, `:workspace_root` (the
+  workspace's physical directory, `workspace["path"]`), `:member_worktrees`
+  and `:view_dir` (`:workspace_view`, else `:repo_path`), so the chain renders
+  the workspace's own `CONTEXT.md` followed by each reached member's chain read
+  from its worktree. Every key is read with `Map.get/2`, so a `%State{}` that
+  does not carry the workspace fields renders exactly as before.
   """
   def build_dynamic_context(state) do
+    workspace = Map.get(state, :workspace)
+
     case ContextNode.build_context(
            state.node_path,
            state.repo_path,
            virtual: Map.get(state, :virtual_node) == true,
-           vct_point: resolve_vct_point(state)
+           vct_point: resolve_vct_point(state),
+           workspace: workspace,
+           workspace_root: workspace_root(workspace),
+           member_worktrees: Map.get(state, :member_worktrees) || %{},
+           view_dir: Map.get(state, :workspace_view) || state.repo_path
          ) do
       {:ok, context} -> context
       {:error, _} -> "Current Path: '#{state.node_path}'."
     end
   end
+
+  # The workspace's PHYSICAL directory (where its own CONTEXT.md lives), taken
+  # from the workspace facts. `nil` for a non-workspace run.
+  defp workspace_root(%{} = workspace), do: Map.get(workspace, "path")
+  defp workspace_root(_workspace), do: nil
 
   # --- Virtual Context Tree (prompt teaching) ---
 
@@ -208,6 +241,123 @@ defmodule EvoGit.Agent.ContextBuilder do
   end
 
   defp point_for_path(_repo_path), do: nil
+
+  @doc """
+  Builds the ONE `# Workspace` section of the first user prompt.
+
+  Rendered for a WORKSPACE run only — the input map carries a non-empty
+  `:workspace` facts map (`%{"point", "slug", "name", "description", "path",
+  "members" => [%{"id", "role", "name", "path", "point"}]}`, scope-limited to
+  the members THIS agent may touch, supplied by the execution cluster) plus the
+  optional `:parent_id` used for the role authority statement. It REPLACES both
+  `build_virtual_context_tree_section/1` and
+  `build_linked_projects_section/1` for a workspace run (a workspace run never
+  carries `:virtual_node`).
+
+  Content: the display name, the VCT point, the physical path, the ordered
+  member table (`id | role | repo path | cwd-relative path`), the per-member git
+  rule and write authority (`EvoGit.Agents.PromptFragments.workspace_clause/0`),
+  the ROOT/NESTED authority statement, and the delegation clause
+  (`workspace_spawn_clause/0`).
+
+  Returns `""` for a non-workspace run, mirroring
+  `build_authority_section/1`'s empty-string convention so the caller's
+  blank-filter drops it.
+  """
+  @spec build_workspace_section(map()) :: String.t()
+  def build_workspace_section(%{} = state) do
+    case workspace_facts(state) do
+      nil ->
+        ""
+
+      workspace ->
+        [
+          "# Workspace",
+          workspace_facts_lines(workspace),
+          workspace_member_table(workspace),
+          EvoGit.Agents.PromptFragments.workspace_clause(),
+          workspace_authority_line(Map.get(state, :parent_id)),
+          EvoGit.Agents.PromptFragments.workspace_spawn_clause()
+        ]
+        |> Enum.reject(&blank?/1)
+        |> Enum.join("\n\n")
+    end
+  end
+
+  # A non-empty string-keyed workspace facts map, or `nil` for an ordinary run.
+  defp workspace_facts(%{} = state) do
+    case Map.get(state, :workspace) do
+      %{} = workspace when map_size(workspace) > 0 -> workspace
+      _absent -> nil
+    end
+  end
+
+  # The workspace's identity facts, one per line, omitting whatever is absent.
+  defp workspace_facts_lines(workspace) do
+    [
+      workspace_fact("Name", Map.get(workspace, "name")),
+      workspace_fact("VCT point", Map.get(workspace, "point")),
+      workspace_fact("Physical path", Map.get(workspace, "path")),
+      workspace_fact("Description", Map.get(workspace, "description"))
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+  end
+
+  defp workspace_fact(_label, value) when not is_binary(value), do: nil
+
+  defp workspace_fact(_label, value) when value == "", do: nil
+
+  defp workspace_fact(label, value) do
+    "#{label}: `#{value}`"
+  end
+
+  # The ORDERED member table: the workspace facts' order IS the workspace's
+  # member order. No members (a malformed/degraded fact map) renders nothing.
+  defp workspace_member_table(workspace) do
+    case workspace_members(workspace) do
+      [] ->
+        ""
+
+      members ->
+        rows = Enum.map_join(members, "\n", &workspace_member_row/1)
+
+        "| id | role | repo path | cwd-relative path |\n" <>
+          "|----|------|-----------|-------------------|\n" <> rows
+    end
+  end
+
+  defp workspace_member_row(member) do
+    id = workspace_member_field(member, "id", "member")
+    role = workspace_member_field(member, "role", "member")
+    path = workspace_member_field(member, "path", "(unresolved)")
+
+    "| `#{id}` | #{role} | `#{path}` | `./#{id}` |"
+  end
+
+  defp workspace_member_field(%{} = member, key, default) do
+    case Map.get(member, key) do
+      value when is_binary(value) -> if blank?(value), do: default, else: value
+      _absent -> default
+    end
+  end
+
+  defp workspace_members(%{} = workspace) do
+    case Map.get(workspace, "members") do
+      members when is_list(members) -> Enum.filter(members, &is_map/1)
+      _absent -> []
+    end
+  end
+
+  # Role AUTHORITY statement: the root owns every member repository, a nested
+  # agent only touches the members its node path reaches and reports upward.
+  defp workspace_authority_line(nil) do
+    "- **Workspace authority**: You are the **ROOT agent** of this task: every member repository belongs to this workspace run, and writes go to your own per-member worktrees. The context tools write the workspace's own `CONTEXT.md`."
+  end
+
+  defp workspace_authority_line(_parent_id) do
+    "- **Workspace authority**: You are a **NESTED agent**: you only touch the members your node path reaches, and you report changes that belong outside that scope up to your parent agent (the higher level in the delegation chain)."
+  end
 
   @doc """
   Builds the `# Linked Projects` markdown section of the first user prompt.
@@ -529,19 +679,23 @@ defmodule EvoGit.Agent.ContextBuilder do
   see `build_clock_section/1`), the optional `:background_jobs` list (the
   agent's live/finished background shell jobs, rendered by
   `EvoGit.Agent.BackgroundJobNotice.section/1`; absent/`nil`/`[]` renders
-  nothing, so the block stays byte-identical for an agent with no jobs), and the
+  nothing, so the block stays byte-identical for an agent with no jobs), the
   optional VCT location facts `:virtual_node`, `:vct_point`, `:linked_roots`,
   `:linked_missing` (see `build_virtual_context_tree_section/1` and
-  `build_linked_projects_section/1`). A `%EvoGit.Agent.State{}` satisfies this.
+  `build_linked_projects_section/1`), and the optional WORKSPACE facts
+  `:workspace`, `:workspace_view`, `:member_worktrees` (see
+  `build_workspace_section/1`). A `%EvoGit.Agent.State{}` satisfies this.
   Purely reads the CONTEXT.md chain from disk via `build_dynamic_context/1` —
   so calling it again later re-reads the CURRENT chain — plus the static
   sections, drops blank ones, joins them with `"\\n\\n"`, and wraps them via
   `context_block/1`.
 
   Section order is pinned (environment band LAST, so the stable sections form a
-  cacheable prefix): `context tree`, `virtual context tree`, delegation
-  authority, linked projects, repo notes, quality guidance, background jobs,
-  then the CLOCK line.
+  cacheable prefix): `context tree`, `workspace` OR
+  `virtual context tree` + `linked projects`, delegation authority,
+  repo notes, quality guidance, background jobs, then the CLOCK line. A
+  workspace run renders the ONE `# Workspace` section in the pair's slot and
+  omits both virtual-tree sections.
 
   Returns `""` when the joined body is blank (matching `context_block/1`'s
   convention), so the caller's blank-filter drops it.
@@ -554,6 +708,7 @@ defmodule EvoGit.Agent.ContextBuilder do
     repo_less = Map.get(state, :repo_less) == true
     foreign_repos = Map.get(state, :foreign_repos) || []
     parent_id = Map.get(state, :parent_id)
+    workspace = Map.get(state, :workspace)
 
     context_tree =
       if Map.get(state, :agent_module) == EvoGit.Agents.SelfReflective do
@@ -563,20 +718,35 @@ defmodule EvoGit.Agent.ContextBuilder do
           node_path: Map.get(state, :node_path),
           repo_path: Map.get(state, :repo_path),
           virtual_node: Map.get(state, :virtual_node),
-          vct_point: Map.get(state, :vct_point)
+          vct_point: Map.get(state, :vct_point),
+          workspace: workspace,
+          workspace_root: workspace_root(workspace),
+          member_worktrees: Map.get(state, :member_worktrees) || %{},
+          workspace_view: Map.get(state, :workspace_view)
         })
+      end
+
+    # A workspace run renders ONE `# Workspace` section in the SAME slot as the
+    # virtual-tree / linked-projects pair and REPLACES both.
+    workspace_section = build_workspace_section(state)
+
+    {virtual_section, linked_section} =
+      case workspace_section do
+        "" -> {build_virtual_context_tree_section(state), build_linked_projects_section(state)}
+        _workspace -> {"", ""}
       end
 
     body =
       [
         context_tree,
-        build_virtual_context_tree_section(state),
+        workspace_section,
+        virtual_section,
         build_authority_section(%{
           parent_id: parent_id,
           repo_less: repo_less,
           foreign_repos: foreign_repos
         }),
-        build_linked_projects_section(state),
+        linked_section,
         build_repo_notes_section(Map.get(state, :repo_notes)),
         build_quality_guidance_section(%{
           parent_id: parent_id,
