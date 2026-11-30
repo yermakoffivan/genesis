@@ -1,10 +1,10 @@
-defmodule EvoGit.Store.Operations.VctMounts do
+defmodule EvoGit.Store.Operations.VctLinks do
   @moduledoc """
-  Ecto operations for the Virtual Context Tree (VCT) mount table
-  (`vct_mounts`).
+  Ecto operations for the Virtual Context Tree (VCT) link table
+  (`vct_links`).
 
   The VCT namespace itself (point derivation, re-pointing, the cap) belongs to
-  `EvoGit.VCT` / `EvoGit.VCT.Table`; this module only moves the mount LIST in
+  `EvoGit.VCT` / `EvoGit.VCT.Table`; this module only moves the link LIST in
   and out of SQLite, so the store layer never depends on the VCT modules.
 
   ## Conventions (shared with the sibling Operations modules)
@@ -12,7 +12,7 @@ defmodule EvoGit.Store.Operations.VctMounts do
   Every public function takes the repo pid FIRST and runs its whole body
   inside `EvoGit.Store.RepoScope.with_repo/2`; every statement goes through
   `EvoGit.Repo.*` + `Ecto.Query` against
-  `EvoGit.Store.Schemas.VctMountRow`. There is NO try/rescue: a failing read
+  `EvoGit.Store.Schemas.VctLinkRow`. There is NO try/rescue: a failing read
   raises out of `EvoGit.Repo.*` and the facade turns it into the read's
   documented degraded value (`offload/5`), while a failing write is converted
   by the facade's disk-full choke point (`write_call/2`) or crashes it.
@@ -22,12 +22,12 @@ defmodule EvoGit.Store.Operations.VctMounts do
   `list/1` returns entries shaped `%{"point" =>, "path" =>, "name" =>,
   "kind" =>, "last_opened_at" => %DateTime{} | nil, "members" => [map()],
   "description" => String.t() | nil}` — the shape the VCT layer consumes.
-  `save/2` accepts BOTH key spellings (atom-keyed mount maps and the
-  string-keyed maps `EvoGit.VCT.Mount.to_map/1` produces), so a read-modify-write
+  `save/2` accepts BOTH key spellings (atom-keyed link maps and the
+  string-keyed maps `EvoGit.VCT.Link.to_map/1` produces), so a read-modify-write
   round trip needs no reshaping. `last_opened_at` may be a `%DateTime{}`, an
   ISO-8601 binary or `nil`; it is normalized through
   `EvoGit.Store.Types.TaskTimestamp.cast/1` before the insert. `path` may be
-  `nil` (a workspace mount owns no OS path), and so may `description`.
+  `nil` (a workspace link owns no OS path), and so may `description`.
 
   ## `members`: the decoded/encoded boundary
 
@@ -36,12 +36,12 @@ defmodule EvoGit.Store.Operations.VctMounts do
   module is the ONE place that crosses that boundary, in both directions:
 
     * on the way IN (`entry_from_row/1`) the column is DECODED into a list of
-      maps. A `NULL` column — every mount written before workspace mounts
+      maps. A `NULL` column — every link written before workspace links
       existed — is `[]`, and an undecodable or non-list value also degrades to
       `[]` with ONE `Logger.warning` per row (a corrupt column must not take the
-      whole mount list down);
+      whole link list down);
     * on the way OUT (`row_from_entry/1`) the list is encoded with `Jason`. An
-      absent or `nil` key is `"[]"`, so a git mount always round-trips to an
+      absent or `nil` key is `"[]"`, so a git link always round-trips to an
       empty list, and a value that is not a list of maps raises a descriptive
       `ArgumentError` — that is a caller bug (the VCT always writes a member
       list), never a value to silently store.
@@ -74,11 +74,11 @@ defmodule EvoGit.Store.Operations.VctMounts do
 
   alias EvoGit.Repo
   alias EvoGit.Store.RepoScope
-  alias EvoGit.Store.Schemas.VctMountRow
+  alias EvoGit.Store.Schemas.VctLinkRow
   alias EvoGit.Store.Types.TaskTimestamp
 
   @doc """
-  Returns every mount as a STRING-KEYED entry, newest first.
+  Returns every link as a STRING-KEYED entry, newest first.
 
   Ordering: `last_opened_at` DESC with `nil` LAST, then `point` ASC. A failed
   read raises; the facade degrades it to `[]`.
@@ -86,7 +86,7 @@ defmodule EvoGit.Store.Operations.VctMounts do
   @spec list(pid()) :: [map()]
   def list(repo) do
     RepoScope.with_repo(repo, fn ->
-      VctMountRow
+      VctLinkRow
       |> order_by(
         [m],
         asc: fragment("? IS NULL", m.last_opened_at),
@@ -99,17 +99,17 @@ defmodule EvoGit.Store.Operations.VctMounts do
   end
 
   @doc """
-  Reconciles the mount table to the DESIRED state `mounts` — `:ok` on success.
+  Reconciles the link table to the DESIRED state `links` — `:ok` on success.
 
   One immediate transaction performs a DIFF against the stored rows: rows whose
   point is no longer supplied are deleted, and every supplied row is inserted
-  or replaced (`ON CONFLICT (point) DO UPDATE`). An unchanged mount is
+  or replaced (`ON CONFLICT (point) DO UPDATE`). An unchanged link is
   therefore one upsert, not a whole-table rewrite, and an empty list simply
   leaves the table empty. Disk-full is converted by the store facade's write
   choke point; every other error re-raises.
   """
   @spec save(pid(), [map()]) :: :ok
-  def save(repo, mounts) when is_list(mounts) do
+  def save(repo, links) when is_list(links) do
     RepoScope.with_repo(repo, fn ->
       {:ok, :ok} =
         Repo.transaction(
@@ -117,17 +117,17 @@ defmodule EvoGit.Store.Operations.VctMounts do
             # Rows are normalized/validated FIRST, so a bad entry (an unusable
             # `last_opened_at`, a non-list-of-maps `members`) raises before
             # anything is written and the transaction rolls back untouched.
-            rows = desired_rows(mounts)
+            rows = desired_rows(links)
             removed = stored_points() -- Enum.map(rows, & &1.point)
 
-            # Deletes run before the upserts, so a re-pointed mount can claim
+            # Deletes run before the upserts, so a re-pointed link can claim
             # the OS path the previous owner's row held under the UNIQUE index.
             if removed != [] do
-              Repo.delete_all(from(m in VctMountRow, where: m.point in ^removed))
+              Repo.delete_all(from(m in VctLinkRow, where: m.point in ^removed))
             end
 
             if rows != [] do
-              Repo.insert_all(VctMountRow, rows,
+              Repo.insert_all(VctLinkRow, rows,
                 on_conflict: :replace_all,
                 conflict_target: :point
               )
@@ -146,16 +146,16 @@ defmodule EvoGit.Store.Operations.VctMounts do
 
   # One row per POINT: a duplicate point in the input cannot make the upsert
   # ambiguous, and the LAST occurrence wins (the supplied list is ordered, so
-  # the newest spelling of a mount is the one that is kept).
-  defp desired_rows(mounts) do
-    mounts
+  # the newest spelling of a link is the one that is kept).
+  defp desired_rows(links) do
+    links
     |> Enum.map(&row_from_entry/1)
     |> Enum.reduce(%{}, fn row, acc -> Map.put(acc, row.point, row) end)
     |> Map.values()
   end
 
   defp stored_points do
-    Repo.all(from(m in VctMountRow, select: m.point))
+    Repo.all(from(m in VctLinkRow, select: m.point))
   end
 
   ## Private — row ↔ entry
@@ -163,7 +163,7 @@ defmodule EvoGit.Store.Operations.VctMounts do
   # THE row → entry translation. `last_opened_at` already loaded through
   # `Types.TaskTimestamp` (a DateTime or nil); `members` is the JSON TEXT
   # column and is DECODED here, so no caller ever sees the wire format.
-  defp entry_from_row(%VctMountRow{} = row) do
+  defp entry_from_row(%VctLinkRow{} = row) do
     %{
       "point" => row.point,
       "path" => row.path,
@@ -189,10 +189,10 @@ defmodule EvoGit.Store.Operations.VctMounts do
 
   ## Private — the `members` JSON boundary
 
-  # A NULL column is the EMPTY member list: every mount written before
-  # workspace mounts existed has one, and a git mount never has members. A
+  # A NULL column is the EMPTY member list: every link written before
+  # workspace links existed has one, and a git link never has members. A
   # corrupt value degrades to `[]` with ONE warning — one bad row must not take
-  # the whole mount list down (the read is total, like every other store read).
+  # the whole link list down (the read is total, like every other store read).
   defp decode_members(_point, nil), do: []
 
   defp decode_members(point, encoded) when is_binary(encoded) do
@@ -220,9 +220,9 @@ defmodule EvoGit.Store.Operations.VctMounts do
     []
   end
 
-  # An absent/nil key is `"[]"`, so a git mount round-trips to an empty list. A
+  # An absent/nil key is `"[]"`, so a git link round-trips to an empty list. A
   # value that is not a list of maps is a CALLER bug (the VCT always writes
-  # `Mount.to_map/1`'s shape) and raises instead of silently storing NULL.
+  # `Link.to_map/1`'s shape) and raises instead of silently storing NULL.
   defp encode_members(nil), do: "[]"
 
   defp encode_members(members) when is_list(members) do
@@ -230,26 +230,26 @@ defmodule EvoGit.Store.Operations.VctMounts do
       Jason.encode!(members)
     else
       raise ArgumentError,
-            "invalid vct_mounts.members: #{inspect(members)} " <>
+            "invalid vct_links.members: #{inspect(members)} " <>
               "(expected a list of member maps)"
     end
   end
 
   defp encode_members(value) do
     raise ArgumentError,
-          "invalid vct_mounts.members: #{inspect(value)} " <>
+          "invalid vct_links.members: #{inspect(value)} " <>
             "(expected a list of member maps or nil)"
   end
 
   defp warn_members(point, value, reason) do
     Logger.warning(
-      "vct_mounts: unusable members value for #{inspect(point)} (#{inspect(reason)}); " <>
+      "vct_links: unusable members value for #{inspect(point)} (#{inspect(reason)}); " <>
         "reading it as an empty member list: #{inspect(value)}"
     )
   end
 
   # `TaskTimestamp.cast/1` accepts a DateTime, an ISO-8601 binary or nil; a
-  # value it rejects is a caller bug (the VCT always writes `Mount.to_map/1`'s
+  # value it rejects is a caller bug (the VCT always writes `Link.to_map/1`'s
   # shape), so it raises instead of silently writing NULL.
   defp cast_timestamp(nil), do: nil
 
@@ -260,7 +260,7 @@ defmodule EvoGit.Store.Operations.VctMounts do
 
       :error ->
         raise ArgumentError,
-              "invalid vct_mounts.last_opened_at: #{inspect(value)} " <>
+              "invalid vct_links.last_opened_at: #{inspect(value)} " <>
                 "(expected a DateTime, an ISO-8601 string or nil)"
     end
   end

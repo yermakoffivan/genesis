@@ -2,7 +2,7 @@ defmodule EvoGit.Agent.Tools.ListProjects do
   @moduledoc """
   Command handler for the `ListProjects.list_projects` command, invoked by
   `EvoGit.CommandShell` via the `run_command` tool. Lists the Virtual Context
-  Tree project mounts of this node, newest first.
+  Tree project links of this node, newest first.
   """
 
   alias EvoGit.Agent.Tools.Shared
@@ -10,7 +10,7 @@ defmodule EvoGit.Agent.Tools.ListProjects do
   @doc """
   Executes the list_projects handler.
 
-  Reads the project mounts from `EvoGit.VCT` (a live read of its in-memory mount
+  Reads the project links from `EvoGit.VCT` (a live read of its in-memory link
   cache) and formats each project on one line. `EvoGit.VCT.projects/1` is a
   TOTAL read — it answers `[]` when the VCT server is absent or dead — so there
   is no boundary guard here and an empty list is the only degradation.

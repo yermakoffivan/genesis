@@ -2,7 +2,7 @@ defmodule EvoGit.VCT.Call do
   @moduledoc """
   Internal transport for every `EvoGit.VCT` client function.
 
-  This module is an internal helper of `EvoGit.VCT` and carries no mount state.
+  This module is an internal helper of `EvoGit.VCT` and carries no link state.
   `call/3,4` answers the caller's documented DEGRADATION value instead of an
   exit when the VCT server is missing, dead or slow: it owns the `:exit` catch
   and exactly ONE `Logger.warning` per failed call, naming the server, the

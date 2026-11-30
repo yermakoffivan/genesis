@@ -184,18 +184,18 @@ defmodule EvoGit.Application do
           # EvoGit.Store so its first tick always finds the store; every tick is
           # total, so a restarting/absent store is skipped, never a crash.
           {EvoGit.Store.Maintenance, []},
-          # Virtual Context Tree mount store (pure namespace over OS paths).
-          # Starts AFTER EvoGit.Store because its mount table lives in the task
-          # store (`vct_mounts`) and is loaded at init — the store MUST already be
+          # Virtual Context Tree link store (pure namespace over OS paths).
+          # Starts AFTER EvoGit.Store because its link table lives in the task
+          # store (`vct_links`) and is loaded at init — the store MUST already be
           # up — and BEFORE EvoGit.TaskRegistry so every later reader (dashboard,
-          # agents) finds a ready mount table. The host-declared `:system_mounts`
-          # registers the RESERVED `vct:///genesis-source` mount (the
+          # agents) finds a ready link table. The host-declared `:system_links`
+          # registers the RESERVED `vct:///genesis-source` link (the
           # self-reflective agent's Genesis source checkout) idempotently at boot:
           # in `:source` mode (a dev checkout) it points at the checkout this
           # instance was built from, in `:release` mode at the managed clone;
           # a reserved point is never listed as a project, never evicted, and its
           # recorded OS path need not exist yet.
-          {EvoGit.VCT, system_mounts: EvoGit.SelfReflectiveSource.system_mounts()},
+          {EvoGit.VCT, system_links: EvoGit.SelfReflectiveSource.system_links()},
           # Dedicated pool for the TaskRegistry's offloaded READS: a heavy decode
           # (`list_tasks`, `list_tasks_page`, archives, summaries) runs in one of
           # these workers and replies to its caller directly, so the decoded term
@@ -278,7 +278,7 @@ defmodule EvoGit.Application do
     result = Supervisor.start_link(children, opts)
 
     # Release-mode source freshness: once the tree is up (so the VCT child has
-    # already ensured the reserved `vct:///genesis-source` mount), pull the
+    # already ensured the reserved `vct:///genesis-source` link), pull the
     # managed Genesis clone in an UNLINKED background process when its VERSION
     # differs from this release's. Non-blocking and non-fatal: it returns :ok
     # immediately and a failed pull is retried on the next boot. Skipped in

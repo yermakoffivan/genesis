@@ -22,7 +22,7 @@ defmodule EvoGit.VCT.GlobalContext do
   @commit_message "Update global context"
 
   # Any atomic-write temporaries must never enter the global context's git
-  # history. The mount table itself is task-store state, not a file here.
+  # history. The link table itself is task-store state, not a file here.
   @gitignore_entries [
     "# Temporary files, never committed.",
     "*.tmp",

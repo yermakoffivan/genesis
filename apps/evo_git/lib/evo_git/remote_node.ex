@@ -1460,13 +1460,13 @@ defmodule EvoGit.RemoteNode do
   end
 
   @doc """
-  Lists the Virtual Context Tree project mounts of the given node, newest first.
+  Lists the Virtual Context Tree project links of the given node, newest first.
   On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.projects/0`
   directly. On a remote node, routes the call through `:erpc` via `call_remote/4`.
-  Returns `[%EvoGit.VCT.Mount{}]`, degrading to `[]` when the remote call fails
+  Returns `[%EvoGit.VCT.Link{}]`, degrading to `[]` when the remote call fails
   or returns something else.
   """
-  @spec projects(node_ref()) :: [EvoGit.VCT.Mount.t()]
+  @spec projects(node_ref()) :: [EvoGit.VCT.Link.t()]
   def projects(node) do
     if node == node() do
       EvoGit.AgentScheduler.RemoteAPI.projects()
@@ -1480,20 +1480,20 @@ defmodule EvoGit.RemoteNode do
   end
 
   @doc """
-  Mounts an OS project path in the Virtual Context Tree of the given node.
-  On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.mount_project/2`
+  Links an OS project path in the Virtual Context Tree of the given node.
+  On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.link_project/2`
   directly. On a remote node, routes the call through `:erpc` via `call_remote/4`.
-  Returns `{:ok, %EvoGit.VCT.Mount{}}` or `{:error, reason}`; a failed RPC
+  Returns `{:ok, %EvoGit.VCT.Link{}}` or `{:error, reason}`; a failed RPC
   returns `{:error, {kind, reason}}` so the caller can report it.
   """
-  @spec mount_project(node_ref(), String.t(), String.t() | nil) ::
-          {:ok, EvoGit.VCT.Mount.t()} | {:error, error_reason()}
-  def mount_project(node, path, name) do
+  @spec link_project(node_ref(), String.t(), String.t() | nil) ::
+          {:ok, EvoGit.VCT.Link.t()} | {:error, error_reason()}
+  def link_project(node, path, name) do
     if node == node() do
-      EvoGit.AgentScheduler.RemoteAPI.mount_project(path, name)
+      EvoGit.AgentScheduler.RemoteAPI.link_project(path, name)
     else
-      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :mount_project, [path, name]) do
-        {:ok, {:ok, mount}} -> {:ok, mount}
+      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :link_project, [path, name]) do
+        {:ok, {:ok, link}} -> {:ok, link}
         {:ok, {:error, reason}} -> {:error, reason}
         {:error, _reason} = error -> error
       end
@@ -1501,7 +1501,7 @@ defmodule EvoGit.RemoteNode do
   end
 
   @doc """
-  Forgets one project mount on the given node by VCT point or OS path.
+  Forgets one project link on the given node by VCT point or OS path.
   On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.forget_project/1`
   directly. On a remote node, routes the call through `:erpc` via `call_remote/4`.
   Returns `:ok`, `{:error, :not_found}`, `{:error, :invalid_point}` or a failed
@@ -1521,15 +1521,15 @@ defmodule EvoGit.RemoteNode do
   end
 
   @doc """
-  Lists the Virtual Context Tree WORKSPACE mounts of the given node, newest
+  Lists the Virtual Context Tree WORKSPACE links of the given node, newest
   first.
   On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.workspaces/0`
   directly. On a remote node, routes the call through `:erpc` via
   `call_remote/4`.
-  Returns `[%EvoGit.VCT.Mount{}]`, degrading to `[]` when the remote call fails
+  Returns `[%EvoGit.VCT.Link{}]`, degrading to `[]` when the remote call fails
   or returns something else.
   """
-  @spec workspaces(node_ref()) :: [EvoGit.VCT.Mount.t()]
+  @spec workspaces(node_ref()) :: [EvoGit.VCT.Link.t()]
   def workspaces(node) do
     if node == node() do
       EvoGit.AgentScheduler.RemoteAPI.workspaces()
@@ -1547,11 +1547,11 @@ defmodule EvoGit.RemoteNode do
   On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.create_workspace/3`
   directly. On a remote node, routes the call through `:erpc` via
   `call_remote/4`.
-  Returns `{:ok, %EvoGit.VCT.Mount{}}` or `{:error, reason}`; a failed RPC
+  Returns `{:ok, %EvoGit.VCT.Link{}}` or `{:error, reason}`; a failed RPC
   returns `{:error, {kind, reason}}` so the caller can report it.
   """
   @spec create_workspace(node_ref(), term(), term(), keyword()) ::
-          {:ok, EvoGit.VCT.Mount.t()} | {:error, error_reason()}
+          {:ok, EvoGit.VCT.Link.t()} | {:error, error_reason()}
   def create_workspace(node, name, members, opts) do
     if node == node() do
       EvoGit.AgentScheduler.RemoteAPI.create_workspace(name, members, opts)
@@ -1561,7 +1561,7 @@ defmodule EvoGit.RemoteNode do
              members,
              opts
            ]) do
-        {:ok, {:ok, mount}} -> {:ok, mount}
+        {:ok, {:ok, link}} -> {:ok, link}
         {:ok, {:error, reason}} -> {:error, reason}
         {:error, _reason} = error -> error
       end
@@ -1573,7 +1573,7 @@ defmodule EvoGit.RemoteNode do
   On the local node, calls
   `EvoGit.AgentScheduler.RemoteAPI.workspace_members/1` directly. On a remote
   node, routes the call through `:erpc` via `call_remote/4`.
-  Returns `{:ok, %{workspace: mount, members: [...], missing: [...], nested:
+  Returns `{:ok, %{workspace: link, members: [...], missing: [...], nested:
   [...]}}`, `{:error, :not_found | :not_a_workspace | :invalid_point |
   :vct_unavailable}` (`:vct_unavailable` = the node's VCT server is not
   running, never a genuinely absent workspace), or a failed RPC's `{:error,
@@ -1598,15 +1598,15 @@ defmodule EvoGit.RemoteNode do
   end
 
   @doc """
-  Lists the WORKSPACE mounts of the given node that cover `project`, newest
+  Lists the WORKSPACE links of the given node that cover `project`, newest
   first.
   On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.workspaces_for/1`
   directly. On a remote node, routes the call through `:erpc` via
   `call_remote/4`.
-  Returns `[%EvoGit.VCT.Mount{}]`, degrading to `[]` when the remote call fails
+  Returns `[%EvoGit.VCT.Link{}]`, degrading to `[]` when the remote call fails
   or returns something else.
   """
-  @spec workspaces_for(node_ref(), term()) :: [EvoGit.VCT.Mount.t()]
+  @spec workspaces_for(node_ref(), term()) :: [EvoGit.VCT.Link.t()]
   def workspaces_for(node, project) do
     if node == node() do
       EvoGit.AgentScheduler.RemoteAPI.workspaces_for(project)
