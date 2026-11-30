@@ -2,8 +2,8 @@ defmodule EvoDashWeb.AgentsLive do
   @moduledoc """
   Node-aware inspector for agent trees, live activity and commit history.
 
-  `Scope` owns the task and target identity, and `TaskFilter` owns the Recent
-  Tasks chooser. `Loader` handles async snapshots and coalesced push refreshes,
+  `Scope` owns the task and target identity, and `TaskFilter` owns the running
+  task chooser. `Loader` handles async snapshots and coalesced push refreshes,
   `Inspector` owns the selected agent's history and stream, and
   `CommitGraphState` owns the temporal view.
   """
@@ -190,12 +190,6 @@ defmodule EvoDashWeb.AgentsLive do
   def handle_event("select_agents_task", params, socket), do: TaskFilter.select(socket, params)
 
   def handle_event("retry_agents_task_choices", _params, socket), do: TaskFilter.retry(socket)
-
-  def handle_event("toggle_agents_task_search", _params, socket),
-    do: TaskFilter.toggle_search(socket)
-
-  def handle_event("search_agents_tasks", params, socket), do: TaskFilter.search(socket, params)
-  def handle_event("page_agents_tasks", params, socket), do: TaskFilter.page(socket, params)
 
   def handle_event("switch_left_view", params, socket),
     do: {:noreply, CommitGraphState.switch_left_view(socket, params["view"])}
