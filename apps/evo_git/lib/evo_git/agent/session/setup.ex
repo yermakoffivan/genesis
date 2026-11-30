@@ -325,26 +325,30 @@ defmodule EvoGit.Agent.Session.Setup do
   defp workspace_member_path(_workspace, _member_id), do: nil
 
   # The PRIMARY member's worktree (role `"primary"`, else the first member),
-  # falling back to the first tracked worktree.
+  # falling back to the first tracked worktree. TOTAL: an ordinary agent carries
+  # no workspace facts, so a nil/absent workspace simply has no primary member.
   defp primary_member_worktree(workspace_map, member_worktrees) do
-    primary_id =
-      case Map.get(workspace_map, "members") do
-        members when is_list(members) ->
-          members = Enum.filter(members, &is_map/1)
-          primary = Enum.find(members, &(Map.get(&1, "role") == "primary")) || List.first(members)
-
-          case primary do
-            %{"id" => id} when is_binary(id) -> id
-            _none -> nil
-          end
-
-        _absent ->
-          nil
-      end
-
-    Map.get(member_worktrees, primary_id) ||
+    Map.get(member_worktrees, primary_member_id(workspace_map)) ||
       member_worktrees |> Map.values() |> Enum.sort() |> List.first()
   end
+
+  defp primary_member_id(workspace_map) when is_map(workspace_map) do
+    case Map.get(workspace_map, "members") do
+      members when is_list(members) ->
+        members = Enum.filter(members, &is_map/1)
+        primary = Enum.find(members, &(Map.get(&1, "role") == "primary")) || List.first(members)
+
+        case primary do
+          %{"id" => id} when is_binary(id) -> id
+          _none -> nil
+        end
+
+      _absent ->
+        nil
+    end
+  end
+
+  defp primary_member_id(_workspace_map), do: nil
 
   # The `%EvoGit.Core.Workspace{}` facts of a workspace run (from the dispatch
   # ctx's `:workspace` or the spec's own opt), or `nil`. TOTAL.

@@ -197,6 +197,46 @@ defmodule EvoGit.Agent.SessionWorkspacePointTest do
     end
   end
 
+  describe "SessionOpts.build/1 — a workspace point cannot open a session" do
+    test "a workspace point is refused with :workspace_session_unsupported",
+         %{unique: unique, member: member, workspace: workspace} do
+      # A WORKSPACE point is a multi-repo WRITABLE run: one worktree per member
+      # plus a view directory above them, which an interactive session cannot
+      # express. The refusal is the ONE documented reason, raised at build time
+      # (never per message) and NOT the generic `:invalid_session_opts` shape.
+      for path <- [workspace.point, workspace.point <> "/"] do
+        assert {:error, :workspace_session_unsupported} =
+                 EvoGit.AgentScheduler.SessionOpts.build(
+                   agent_module: EvoGit.Agents.SelfReflective,
+                   objective: "workspace session?",
+                   path: path,
+                   node_path: "./"
+                 )
+      end
+
+      # A PROJECT point for that same member's repository still opens an
+      # ordinary repo session, so the refusal is workspace-specific.
+      assert {:ok, %EvoGit.AgentSpec{}} =
+               EvoGit.AgentScheduler.SessionOpts.build(
+                 agent_module: EvoGit.Agents.SelfReflective,
+                 objective: "project session",
+                 path: "vct:///projects/session-ws-member-#{unique}",
+                 node_path: "./",
+                 repo_less: true
+               )
+
+      # And the member directory itself (a plain OS path) stays admissible.
+      assert {:ok, %EvoGit.AgentSpec{}} =
+               EvoGit.AgentScheduler.SessionOpts.build(
+                 agent_module: EvoGit.Agents.SelfReflective,
+                 objective: "plain session",
+                 path: member,
+                 node_path: "./",
+                 repo_less: true
+               )
+    end
+  end
+
   describe "send_message_with_workspace/4 — tagged identity at :running" do
     test "accepts the SAME point in another spelling and queues the message",
          %{agent_id: id, tmp_dir: tmp_dir, workspace: workspace} do
