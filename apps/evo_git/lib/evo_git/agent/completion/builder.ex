@@ -14,7 +14,8 @@ defmodule EvoGit.Agent.Completion.Builder do
     1. commit any pending worktree work
        (`EvoGit.AgentScheduler.Dispatch.commit_pending_in_worktree/0`) so the
        reported sha is reviewable;
-    2. read the POST-commit worktree HEAD (repo-less agents have none → `nil`);
+    2. read the POST-commit worktree HEAD (repo-less agents and VCT virtual
+       nodes have none → `nil`, with NO `git rev-parse`);
     3. refresh that sha against the live worktree HEAD
        (`EvoGit.Agent.Runner.refresh_commit_sha/1`);
     4. build the `%Result{}` and write the completion side effects once.
@@ -79,17 +80,25 @@ defmodule EvoGit.Agent.Completion.Builder do
   # --- steps ---
 
   # Reads the current commit for the completion payload (no ETS write). Repo-less
-  # agents have no worktree and no commit; completion receives a `nil` sha.
+  # agents and VCT virtual nodes have no worktree and no commit of their own;
+  # completion receives a `nil` sha. A virtual node MUST short-circuit here: its
+  # physical directory may live INSIDE the VCT root git repository, so a
+  # `rev-parse` would answer the VCT root's HEAD (and never raise either way).
   defp sync_and_get_current_commit do
-    if Process.get(:repo_less) do
-      nil
-    else
-      repo_path = Process.get(:repo_path) || raise "repo_path not in process dictionary"
+    cond do
+      Process.get(:repo_less) == true ->
+        nil
 
-      case Git.rev_parse(repo_path) do
-        {:ok, sha} -> sha
-        {:error, reason} -> raise_rev_parse_error(reason)
-      end
+      Process.get(:virtual_node) == true ->
+        nil
+
+      true ->
+        repo_path = Process.get(:repo_path) || raise "repo_path not in process dictionary"
+
+        case Git.rev_parse(repo_path) do
+          {:ok, sha} -> sha
+          {:error, reason} -> raise_rev_parse_error(reason)
+        end
     end
   end
 
@@ -147,11 +156,11 @@ defmodule EvoGit.Agent.Completion.Builder do
   # byte-identical. No conversation/loop value is read from ETS here — notably
   # `compression_count` comes from the owned state.
   defp complete(%State{} = state, result_text, commit_sha, agent_state, meta) do
-    # Repo-less agents have no spec phylo node — passing nil base_commit is safe:
-    # Completion.complete/4 guards git-note/archive writes on base_commit being
-    # truthy, so both are skipped for repo-less agents.
+    # Repo-less agents and VCT virtual nodes have no spec phylo node — passing
+    # nil base_commit is safe: Completion.complete/4 guards git-note/archive
+    # writes on base_commit being truthy, so both are skipped for them.
     base_commit =
-      if Process.get(:repo_less),
+      if Process.get(:repo_less) == true or Process.get(:virtual_node) == true,
         do: nil,
         else: meta.spec.phylo_node && meta.spec.phylo_node.base_commit
 

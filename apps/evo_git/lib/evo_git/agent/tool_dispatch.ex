@@ -153,8 +153,11 @@ defmodule EvoGit.Agent.ToolDispatch do
   # (`:evogit_current_commit`), which `continue_after_tools/7` moves onto the
   # owned `%State{}` at the turn checkpoint — no ETS write happens here.
   def sync_current_commit_after_tools(%State{}) do
-    # Repo-less agents have no worktree and no commit — skip git entirely.
-    if Process.get(:repo_less) do
+    # Repo-less agents have no worktree and no commit — skip git entirely. A VCT
+    # VIRTUAL NODE has no repository of its own either: its physical directory
+    # may live INSIDE the VCT root git repository, so a `rev-parse` here would
+    # record the VCT ROOT's HEAD as this agent's commit. Skip git for both.
+    if Process.get(:repo_less) == true or Process.get(:virtual_node) == true do
       :ok
     else
       repo_path = Process.get(:repo_path) || raise "repo_path not in process dictionary"
@@ -1091,7 +1094,10 @@ defmodule EvoGit.Agent.ToolDispatch do
             # The RECEIVING role: the read-delegation nudge names only the
             # subagent tools this role can actually spawn (its
             # `subagent_modules/0`).
-            state.agent_module
+            state.agent_module,
+            # …and the OWNED state, so the VCT virtual-node role markers reach
+            # every tool task explicitly.
+            state
           )
 
         # Sync current_commit after tool execution for dashboard visibility
@@ -1109,13 +1115,30 @@ defmodule EvoGit.Agent.ToolDispatch do
     end
   end
 
+  # One VCT virtual-node role marker: the OWNED state wins (a turn-loop caller),
+  # else this process's dictionary (a direct caller — `execute_batch/2` folds it
+  # in as well, so both channels agree).
+  defp virtual_role_marker(%State{} = state, :virtual_node),
+    do: Map.get(state, :virtual_node) == true
+
+  defp virtual_role_marker(%State{} = state, :vct_point), do: Map.get(state, :vct_point)
+  defp virtual_role_marker(_state, :virtual_node), do: Process.get(:virtual_node) == true
+  defp virtual_role_marker(_state, :vct_point), do: Process.get(:vct_point)
+
   @doc false
+  # `role_state` is the caller's OWNED `%EvoGit.Agent.State{}` when there is one
+  # (the turn loop always passes it): the VCT virtual-node role markers are then
+  # taken from the struct instead of this process's dictionary, so a tool task
+  # inherits the read-only node even if the caller's process context was rebuilt.
+  # Direct/unit callers pass nothing and keep the process-dictionary value, which
+  # `EvoGit.ToolRuntime.execute_batch/2` folds in anyway.
   def batch_execute_tools(
         indexed_calls,
         max_timeout,
         repo_root,
         delegation_level,
-        agent_module \\ nil
+        agent_module \\ nil,
+        role_state \\ nil
       ) do
     agent_id = AgentScheduler.current_agent_id()
     repo_path = Process.get(:repo_path) || raise "repo_path not in process dictionary"
@@ -1161,11 +1184,16 @@ defmodule EvoGit.Agent.ToolDispatch do
         delegation_level: delegation_level,
         agent_module: agent_module,
         # The ROLE-GUARD inputs `EvoGit.Agent.Tools.execute/5` consults; the
-        # runtime re-installs them in every tool task.
+        # runtime re-installs them in every tool task. The VCT virtual-node
+        # markers are copied from the OWNED state (not only from this process's
+        # dictionary): the role is what a tool task inherits, so a read-only node
+        # stays read-only even if a caller's process context was rebuilt.
         role: %{
           repo_less: Process.get(:repo_less) == true,
           foreign_repos: Process.get(:foreign_repos, []),
-          repo_id: Process.get(:evogit_repo_id)
+          repo_id: Process.get(:evogit_repo_id),
+          virtual_node: virtual_role_marker(role_state, :virtual_node),
+          vct_point: virtual_role_marker(role_state, :vct_point)
         }
       })
 

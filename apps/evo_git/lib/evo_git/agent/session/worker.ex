@@ -120,6 +120,11 @@ defmodule EvoGit.Agent.Session.Worker do
         # (any exit path), commit any pending changes as a best-effort
         # fallback so the worktree is clean before the scheduler processes
         # the result. The scheduler never touches git directly.
+        # A repo-less agent AND a VCT virtual node are `:ok` no-ops inside
+        # `commit_pending_in_worktree/0` (see `Dispatch`): neither has a
+        # repository of its own, and a virtual node's physical directory may
+        # live INSIDE the VCT root repository, which must never receive an
+        # agent-driven commit.
         EvoGit.AgentScheduler.Dispatch.commit_pending_in_worktree()
 
         # After the fallback committed, advance the agent's foreign repo's
