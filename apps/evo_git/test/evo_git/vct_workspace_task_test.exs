@@ -19,7 +19,7 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
   import ExUnit.CaptureIO
 
   alias EvoGit.VCT
-  alias EvoGit.VCT.Mount
+  alias EvoGit.VCT.Link
   alias Mix.Tasks.Vct.Workspace, as: Task
 
   @task "vct.workspace"
@@ -30,7 +30,7 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
     test "two identical runs print identical output and keep ONE ordered workspace",
          %{tmp_dir: tmp} do
       data_dir = Path.join(tmp, "data")
-      app_a = mount_project!(data_dir, Path.join(tmp, "app-a"))
+      app_a = link_project!(data_dir, Path.join(tmp, "app-a"))
       app_b = dir!(Path.join(tmp, "app-b"))
 
       args = [
@@ -54,11 +54,17 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
       assert first =~ "name: foobar"
       assert first =~ "description: Web apps"
 
+      # The header also prints the workspace's materialized path inside the VCT
+      # root, which `create` has really put on disk as a directory.
+      physical = Path.join([data_dir, "vct", "workspaces", "foobar"])
+      assert first =~ "  physical path: #{physical}"
+      assert File.dir?(physical)
+
       # Stored order survives the re-run, in the printed block AND in the row.
       assert first =~
                ~r/members \(stored order\):\n    - #{Regex.escape(app_a.point)}\n    - #{Regex.escape(app_b)}\n/
 
-      assert [%Mount{} = workspace] = workspaces_in!(data_dir)
+      assert [%Link{} = workspace] = workspaces_in!(data_dir)
       assert workspace.point == "vct:///workspaces/foobar"
       assert workspace.name == "foobar"
       assert workspace.description == "Web apps"
@@ -87,7 +93,7 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
   describe "list" do
     test "prints the workspace, its resolved members and its MISSING refs", %{tmp_dir: tmp} do
       data_dir = Path.join(tmp, "data")
-      app_a = mount_project!(data_dir, Path.join(tmp, "app-a"))
+      app_a = link_project!(data_dir, Path.join(tmp, "app-a"))
       create!(data_dir, "foobar", [app_a.point, "vct:///projects/ghost"])
 
       output = run(["list", "--data-dir", data_dir])
@@ -95,6 +101,7 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
       assert output =~ "Workspaces: 1"
       assert output =~ "Workspace: vct:///workspaces/foobar"
       assert output =~ "  name: foobar"
+      assert output =~ "  physical path: #{Path.join([data_dir, "vct", "workspaces", "foobar"])}"
       assert output =~ "    - #{app_a.point}"
       assert output =~ "    MISSING: vct:///projects/ghost"
     end
@@ -107,21 +114,22 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
   describe "show" do
     test "resolves present members and reports an unresolvable ref as MISSING", %{tmp_dir: tmp} do
       data_dir = Path.join(tmp, "data")
-      # Mounted HERE, so the stored PATH ref below resolves to its mount point.
-      app_a = mount_project!(data_dir, Path.join(tmp, "app-a"))
+      # Linked HERE, so the stored PATH ref below resolves to its link point.
+      app_a = link_project!(data_dir, Path.join(tmp, "app-a"))
       create!(data_dir, "foobar", [app_a.path, "vct:///projects/ghost"])
 
       output = run(["show", "foobar", "--data-dir", data_dir])
 
       assert output =~ "Workspace: vct:///workspaces/foobar"
+      assert output =~ "  physical path: #{Path.join([data_dir, "vct", "workspaces", "foobar"])}"
       assert output =~ "    - #{app_a.point}"
       refute output =~ "    - #{app_a.path}"
       assert output =~ "    MISSING: vct:///projects/ghost"
     end
 
-    test "raises for a mount that is not a workspace and for an unknown name", %{tmp_dir: tmp} do
+    test "raises for a link that is not a workspace and for an unknown name", %{tmp_dir: tmp} do
       data_dir = Path.join(tmp, "data")
-      app_a = mount_project!(data_dir, Path.join(tmp, "app-a"))
+      app_a = link_project!(data_dir, Path.join(tmp, "app-a"))
 
       not_a_workspace =
         assert_raise Mix.Error, fn -> run(["show", app_a.point, "--data-dir", data_dir]) end
@@ -172,12 +180,12 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
   # Reads the persisted workspaces back through a fresh, isolated stack.
   defp workspaces_in!(data_dir), do: with_vct(data_dir, fn -> VCT.workspaces() end)
 
-  # Mounts `path` as a PROJECT mount in the task database `data_dir`, so a
-  # stored member ref can resolve (or deliberately not, when no mount exists).
-  defp mount_project!(data_dir, path) do
+  # Links `path` as a PROJECT link in the task database `data_dir`, so a
+  # stored member ref can resolve (or deliberately not, when no link exists).
+  defp link_project!(data_dir, path) do
     File.mkdir_p!(path)
-    {:ok, mount} = with_vct(data_dir, fn -> VCT.mount(path) end)
-    mount
+    {:ok, link} = with_vct(data_dir, fn -> VCT.link(path) end)
+    link
   end
 
   defp dir!(path) do
