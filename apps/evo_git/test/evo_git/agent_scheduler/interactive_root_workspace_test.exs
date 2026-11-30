@@ -14,6 +14,7 @@ defmodule EvoGit.AgentScheduler.InteractiveRootWorkspaceTest do
   use ExUnit.Case, async: true
 
   alias EvoGit.Agent.SubagentSchemas
+  alias EvoGit.Agent.WorkspaceScope
   alias EvoGit.AgentScheduler.AgentState
   alias EvoGit.AgentScheduler.InteractiveRoot
   alias EvoGit.AgentScheduler.SchedMeta
@@ -114,6 +115,58 @@ defmodule EvoGit.AgentScheduler.InteractiveRootWorkspaceTest do
 
       names = Enum.map(SelfReflective.available_tools(), & &1.name)
       refute Enum.any?(names, &String.starts_with?(&1, "subagent_"))
+    end
+  end
+
+  describe "EvoGit.Agent.WorkspaceScope.read_only_workspace/1" do
+    test "reads the workspace facts from a spec, a keyword opts list and a plain map" do
+      workspace = workspace()
+
+      assert %Workspace{point: @point} = WorkspaceScope.read_only_workspace(read_only_spec())
+      assert WorkspaceScope.read_only_session?(read_only_spec())
+
+      opts = [
+        repo_less: true,
+        workspace: Workspace.to_map(workspace),
+        workspace_point: @point
+      ]
+
+      assert %Workspace{point: @point} = WorkspaceScope.read_only_workspace(opts)
+      assert WorkspaceScope.read_only_session?(opts)
+
+      map = %{
+        repo_less: true,
+        workspace: Workspace.to_map(workspace),
+        vct_point: @point
+      }
+
+      assert %Workspace{point: @point} = WorkspaceScope.read_only_workspace(map)
+
+      # A decoded persisted opt may be string-keyed.
+      string_keyed = %{
+        "repo_less" => true,
+        "workspace" => Workspace.to_map(workspace),
+        "vct_point" => @point
+      }
+
+      assert %Workspace{point: @point} = WorkspaceScope.read_only_workspace(string_keyed)
+    end
+
+    test "answers nil for a writable run, a point mismatch and garbage" do
+      refute WorkspaceScope.read_only_session?(writable_spec())
+
+      mismatched =
+        read_only_spec(
+          workspace_point: "vct:///workspaces/other",
+          vct_point: "vct:///workspaces/other"
+        )
+
+      assert WorkspaceScope.read_only_workspace(mismatched) == nil
+
+      assert WorkspaceScope.read_only_workspace(nil) == nil
+      assert WorkspaceScope.read_only_workspace("garbage") == nil
+      assert WorkspaceScope.read_only_workspace(%{}) == nil
+      refute WorkspaceScope.read_only_session?(%{repo_less: true, workspace: %{}})
     end
   end
 
