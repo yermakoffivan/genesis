@@ -46,9 +46,23 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # warranted. `opts[:path]` is the task's PRIMARY repo path — deliberately
   # `Keyword.get/3` so a nil/missing `:path` (repo-less/`:reflect` tasks) does
   # not crash the wrapper and correctly falls back to system mode.
+  #
+  # A VIRTUAL NODE (`vct:///workspaces/<name>`) runs in its physical directory,
+  # which lies INSIDE the VCT root git repository and is READ-ONLY, so with
+  # `[tmp] mode = "per_repo"` the per-repo dir would be created as
+  # `<node>/.genesis/tmp` — an untracked artifact inside the node. Passing `nil`
+  # as the primary path makes `TaskTmpdir` fall back to its system root.
   defp ensure_task_tmpdir(task_id, opts) do
-    _ = EvoGit.TaskTmpdir.ensure(task_id, Keyword.get(opts, :path))
+    _ = EvoGit.TaskTmpdir.ensure(task_id, tmpdir_repo_path(opts))
     :ok
+  end
+
+  # The primary-repo path handed to `EvoGit.TaskTmpdir` (test seam). A virtual
+  # node answers `nil` so `[tmp] mode = "per_repo"` resolves to the system root
+  # instead of `<node>/.genesis/tmp`; every other task type keeps `opts[:path]`.
+  @doc false
+  def tmpdir_repo_path(opts) when is_list(opts) do
+    if virtual_node_task?(opts), do: nil, else: Keyword.get(opts, :path)
   end
 
   defp do_execute_task(:genesis, opts, task_id) do
