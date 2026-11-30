@@ -121,7 +121,7 @@ defmodule EvoGit.SelfReflectiveToolsTest do
              "Drive it: start genesis, evolve and reflect tasks; cancel, force-kill or delete tasks; pause and resume the scheduler"
 
     assert prompt =~
-             "Discover settings and project mounts; change runtime scheduler settings or patch persisted configuration for the user"
+             "Discover settings and project links; change runtime scheduler settings or patch persisted configuration for the user"
 
     assert prompt =~ "Guide the user to the right dashboard page with the guide overlay"
   end
@@ -336,7 +336,7 @@ defmodule EvoGit.SelfReflectiveToolsTest do
     assert recipes =~ "These reads are unredacted"
 
     assert recipes =~
-             "Both omit reserved mounts such as `vct:///genesis-source` and retain mounts whose OS paths are missing"
+             "Both omit reserved links such as `vct:///genesis-source` and retain links whose OS paths are missing"
 
     assert recipes =~
              "use the absolute `path`, not the virtual `point`, for task execution"
@@ -355,7 +355,7 @@ defmodule EvoGit.SelfReflectiveToolsTest do
              "When the user names a project, look it up BEFORE you use any path"
 
     assert prompt =~
-             "Only an absolute path the user gave you, or a `path` a mount actually returned"
+             "Only an absolute path the user gave you, or a `path` a link actually returned"
 
     assert prompt =~ "Several matches or no match mean you ask"
 
@@ -364,7 +364,7 @@ defmodule EvoGit.SelfReflectiveToolsTest do
     assert prompt =~ "a task runs against exactly one repository path"
 
     assert prompt =~
-             "This whole surface is read-only for you: mounts, workspaces and membership take no writes here"
+             "This whole surface is read-only for you: links, workspaces and membership take no writes here"
 
     recipes = recipe_section(prompt)
     assert recipes =~ ~s|EvoGit.VCT.workspace_members("vct:///workspaces/foobar")|
