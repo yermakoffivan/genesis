@@ -18,10 +18,11 @@ defmodule EvoGit.VCT do
   beside it as INTERNAL modules: `EvoGit.VCT.Call` (transport + broadcast),
   `EvoGit.VCT.Links` (loading, validation, listing, resolution, removal and the
   persist-plus-broadcast funnel), `EvoGit.VCT.Workspaces` (workspace reads),
-  `EvoGit.VCT.WorkspaceAdmin` (workspace mutations),
-  `EvoGit.VCT.WorkspaceEntry` (the ONE member pass and the flat entry),
-  `EvoGit.VCT.ExecutableLocation` (point → executable location),
-  `EvoGit.VCT.GlobalContext`, `EvoGit.VCT.Root` and `EvoGit.VCT.Materialize`.
+  `EvoGit.VCT.WorkspaceAdmin` (workspace mutations), `EvoGit.VCT.Backfill` (the
+  boot project→workspace backfill), `EvoGit.VCT.WorkspaceEntry` (the ONE member
+  pass and the flat entry), `EvoGit.VCT.ExecutableLocation` (point → executable
+  location), `EvoGit.VCT.GlobalContext`, `EvoGit.VCT.Root` and
+  `EvoGit.VCT.Materialize`.
 
   ## Project, workspace and reserved (system) links
 
@@ -60,6 +61,7 @@ defmodule EvoGit.VCT do
 
   require Logger
 
+  alias EvoGit.VCT.Backfill
   alias EvoGit.VCT.Call
   alias EvoGit.VCT.ExecutableLocation
   alias EvoGit.VCT.GlobalContext
@@ -211,8 +213,7 @@ defmodule EvoGit.VCT do
   Resolves the VCT server name for the CURRENT process.
 
   Reads the `:evogit_vct_server` process dictionary key at CALL time (an
-  isolated instance started with a custom `:name`), falling back to the
-  registered singleton `__MODULE__`.
+  isolated instance started with a custom `:name`), else `__MODULE__`.
   """
   @spec server() :: term()
   def server, do: Process.get(@server_key) || __MODULE__
@@ -225,28 +226,26 @@ defmodule EvoGit.VCT do
     * `:name` — registered name (default `__MODULE__`)
     * `:data_dir` — data directory holding the `vct/` folder (default
       `Application.get_env(:evo_git, :data_dir, EvoGit.Platform.data_dir())`)
-    * `:store` — the task store owning the `vct_links` table (default
-      `EvoGit.Store`)
-    * `:system_links` — host-declared RESERVED links to ensure at boot: a list
-      of maps or keyword lists with `:point`, `:path` and an optional `:name`
-      (default `[]`)
+    * `:store` — the task store owning the `vct_links` table (default `EvoGit.Store`)
+    * `:system_links` — host-declared RESERVED links to ensure at boot: a list of maps
+      or keyword lists with `:point`, `:path` and an optional `:name` (default `[]`)
     * `:pubsub` — the PubSub instance `"vct"` notifications are broadcast on
       (default `EvoGit.PubSub`); tests pass an ISOLATED instance so their
       `refute_receive` windows observe only this server's broadcasts
 
   Each `:system_links` entry is merged with `EvoGit.VCT.Table.ensure_link/4`
   IN ORDER, so boot is idempotent: an already-linked point/path is a no-op, a
-  changed path re-points, a path moved between points is moved. A malformed
-  entry is skipped with a `Logger.warning` (boot never fails), the merged table
-  is persisted ONLY when it actually changed, and a successful change broadcasts
-  exactly ONE `{:vct_updated, node()}`. A persist failure is logged and leaves
-  the LOADED table in state, so memory and the database never disagree.
+  changed path re-points, a path moved between points is moved; a malformed
+  entry is skipped with a `Logger.warning` (boot never fails). Then
+  `EvoGit.VCT.Backfill.apply_safe/1` turns every project link no workspace
+  references into a single-member workspace. The table is persisted ONLY when
+  one of those steps changed it, a change broadcasts exactly ONE
+  `{:vct_updated, node()}`, and a persist failure is logged and leaves the
+  LOADED table in state, so memory and the database never disagree.
 
-  ONE carve-out, for the path a user also opens as a project: a system link
-  NEVER takes over an OS path owned by a PROJECT link. Such an entry is skipped
-  (logged at info, not a warning — it is expected host state), leaving both the
-  project row and the entry's own point binding exactly as they were; a
-  reserved→reserved move is still performed.
+  ONE carve-out: a system link NEVER takes over an OS path owned by a PROJECT
+  link — such an entry is skipped (logged at info, expected host state), while
+  a reserved→reserved move is still performed.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -259,7 +258,7 @@ defmodule EvoGit.VCT do
 
   `100` by default, overridable through the app env `:vct_max_projects` (a
   non-positive or non-integer value falls back to the default). RESERVED
-  (system) links are always retained and do not count against this cap.
+  (system) links are always retained and never count against this cap.
   """
   @spec max_projects() :: pos_integer()
   def max_projects, do: Links.max_projects()
@@ -269,8 +268,8 @@ defmodule EvoGit.VCT do
 
   This is the root of the materialized tree and its git repository. The
   process-free fallback resolves the `:data_dir` application env (the test
-  seam) through `EvoGit.VCT.Root.default_dir/0`, so an isolated instance with
-  its own `:data_dir` answers its OWN root — never the global default.
+  seam) through `EvoGit.VCT.Root.default_dir/0`, so an isolated instance
+  answers its OWN root, never the global default.
   """
   @spec root_dir() :: String.t()
   def root_dir, do: Call.call(server(), :root_dir, Root.default_dir())
@@ -281,9 +280,8 @@ defmodule EvoGit.VCT do
   `vct:///workspaces/foo` maps to `<root>/workspaces/foo`, and the root point
   `vct:///` maps to the root itself. The path is computed purely by
   `EvoGit.VCT.Path.physical_path/2`, so it NEVER requires the path to exist —
-  it is safe to ask even after a failed materialization. A non-point or
-  unparseable input is `{:error, :invalid_point}`; an unreachable VCT server is
-  `{:error, :vct_unavailable}`.
+  it is safe to ask after a failed materialization. A non-point or unparseable
+  input is `{:error, :invalid_point}`; a dead VCT server `{:error, :vct_unavailable}`.
   """
   @spec physical_path(term()) :: {:ok, String.t()} | {:error, :invalid_point | :vct_unavailable}
   def physical_path(point),
@@ -294,10 +292,10 @@ defmodule EvoGit.VCT do
 
   Accepts a VCT point (`vct:///…` binary or `%EvoGit.VCT.Path{}`) or an exact
   OS path. A WORKSPACE point is `{:error, :not_a_link}` — a workspace owns no OS
-  path. An unparseable `vct:` input is `{:error, :invalid_point}`, a point or
-  path with no row is `{:error, :not_found}`, and an unreachable VCT server is
-  `{:error, :vct_unavailable}` — never `:not_found`, which stays reserved for a
-  genuine absence.
+  path; an unparseable `vct:` input is `{:error, :invalid_point}`, a point or
+  path with no row is `{:error, :not_found}`, and a dead VCT server is
+  `{:error, :vct_unavailable}` — never `:not_found`, reserved for a genuine
+  absence.
   """
   @spec link_target(term()) ::
           {:ok, String.t()}
@@ -364,8 +362,7 @@ defmodule EvoGit.VCT do
   second one — the portability rule for a link table carried across machines.
 
   Returns `{:ok, link}` or `{:error, reason}` (`:relative_path`,
-  `:invalid_path`, `{:invalid_name, term}`, a store error, or
-  `:vct_unavailable`).
+  `:invalid_path`, `{:invalid_name, term}`, a store error, `:vct_unavailable`).
   """
   @spec link(String.t(), keyword()) :: {:ok, t()} | {:error, error_reason()}
   def link(path, opts \\ []) when is_list(opts),
@@ -404,9 +401,9 @@ defmodule EvoGit.VCT do
   owned by a PROJECT link onto a system link's point.
 
   Only a real change persists the whole table and broadcasts
-  `{:vct_updated, node()}`. Returns `{:ok, link}` or `{:error, reason}` (the
-  validation errors above, a store error, or `:vct_unavailable`); a failed
-  persist leaves the table untouched.
+  `{:vct_updated, node()}`, and a failed persist leaves the table untouched.
+  Returns `{:ok, link}` or `{:error, reason}` (the validation errors above, a
+  store error, or `:vct_unavailable`).
   """
   @spec ensure_link(String.t() | VctPath.t(), String.t(), keyword()) ::
           {:ok, t()} | {:error, error_reason()}
@@ -414,23 +411,21 @@ defmodule EvoGit.VCT do
     do: Call.call(server(), {:ensure_link, point, path, opts}, {:error, :vct_unavailable})
 
   @doc """
-  Creates or REPLACES a WORKSPACE link (`vct:///workspaces/<slug>`) over
-  `members`.
+  Creates or REPLACES a WORKSPACE link (`vct:///workspaces/<slug>`) over `members`.
 
-  `name` must be a non-blank binary (`{:error, :invalid_name}`) and its
-  SLUGIFIED form (`EvoGit.VCT.Table.point_segment/1`) becomes the immutable
-  slug unless `opts[:slug]` pins one (`{:error, :invalid_slug}` when that is not
-  a single valid segment). `members` is an ORDERED list of member refs (maps
-  carrying `"point"` and/or `"path"`, see `EvoGit.VCT.Link.member/1`); a
-  non-list or empty value is `{:error, :no_members}`. `description` (or
-  `opts[:description]`) is free-form, blank normalized to `nil`.
+  `name` must be a non-blank binary (`{:error, :invalid_name}`) and its SLUGIFIED form
+  (`EvoGit.VCT.Table.point_segment/1`) becomes the immutable slug unless
+  `opts[:slug]` pins one (`{:error, :invalid_slug}` when that is not a single
+  valid segment). `members` is an ORDERED list of member refs (maps carrying
+  `"point"` and/or `"path"`, see `EvoGit.VCT.Link.member/1`); a non-list or
+  empty value is `{:error, :no_members}`. `description` (or `opts[:description]`) is
+  free-form, blank normalized to `nil`.
 
   IDEMPOTENT UPSERT by point, the seed/dashboard path: the same slug REPLACES
   name, description and members IN PLACE (preserving `last_opened_at`), while an
   unchanged payload is a strict NO-OP. Workspaces are UNCAPPED. Validation
   errors propagate verbatim (`{:member_is_workspace, point}`,
-  `{:invalid_member, ref}`, `:invalid_members`); returns `{:ok, link}` or
-  `{:error, reason}`.
+  `{:invalid_member, ref}`, `:invalid_members`); returns `{:ok, link}` or `{:error, reason}`.
   """
   @spec create_workspace(term(), term()) :: {:ok, t()} | {:error, error_reason()}
   def create_workspace(name, members),
@@ -844,8 +839,8 @@ defmodule EvoGit.VCT do
 
     vct_dir = Path.join(data_dir, "vct")
 
-    # The VCT root (never a link point): a real git repository with the root
-    # `.gitignore`. TOTAL — boot never fails on filesystem or git trouble.
+    # The VCT root (never a link point): a real git repository and root
+    # `.gitignore`; TOTAL, so boot never fails on filesystem or git trouble.
     :ok = Root.ensure(vct_dir)
 
     store = Keyword.get(opts, :store, EvoGit.Store)
@@ -856,6 +851,9 @@ defmodule EvoGit.VCT do
     {links, merged?} =
       Links.merge_system_links(loaded, Keyword.get(opts, :system_links, []))
 
+    # Legacy single-repo projects become single-member workspaces, idempotently.
+    {links, backfilled?} = Backfill.apply_safe(links)
+
     state = %{
       name: name,
       data_dir: data_dir,
@@ -865,35 +863,30 @@ defmodule EvoGit.VCT do
       links: links
     }
 
-    # Host-declared system links are persisted ONLY when the merge changed
-    # something, so a boot over an already-correct table writes (and announces)
-    # nothing. A failed persist reverts the cache to the LOADED table: memory
+    # ONE persist + ONE broadcast per boot, only when the table actually
+    # changed. A failed persist reverts the cache to the LOADED table: memory
     # and the database must never disagree, and boot must never fail.
     state =
-      if merged? do
+      if merged? or backfilled? do
         case Links.persist(state.store, links) do
           :ok ->
             Links.broadcast_link_change(state.pubsub)
             state
 
           {:error, reason} ->
-            Logger.warning("VCT: could not persist system links: #{inspect(reason)}")
+            Logger.warning("VCT: could not persist the link table: #{inspect(reason)}")
             %{state | links: loaded}
         end
       else
         state
       end
 
-    # The link TABLE is authoritative; the materialized tree under the root is
-    # a derived best-effort mirror. A full reconcile after the system-link merge
-    # brings the tree in line with `state.links` (which already reflects a
-    # persist failure reverting to the loaded table). Best effort — never fails
-    # boot.
+    # The link TABLE is authoritative; the tree under the root is a derived
+    # best-effort mirror, so ONE reconcile brings it in line with `state.links`.
     Materialize.reconcile(state.links, vct_dir)
 
-    # A global context restored from a state backup is already on disk but its
-    # lazy git repository may not be: sync it now instead of waiting for the
-    # first `put_global_context/1`. Best effort — a git failure never fails boot.
+    # A global context already on disk (a restored backup) may lack its lazy git
+    # repository: sync it now instead of waiting for `put_global_context/1`.
     GlobalContext.sync_boot(GlobalContext.path_for(vct_dir))
 
     {:ok, state}
