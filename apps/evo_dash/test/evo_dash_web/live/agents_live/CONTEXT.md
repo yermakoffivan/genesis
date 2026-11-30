@@ -13,8 +13,11 @@ Most stateful AgentsLive page integration tests live in `../agents_live_test.exs
 
 - `runtime_stream_test.exs` → pure reducer initialization, call identity, transition and retention contracts.
 - `stream_watch_test.exs` → async transport, atomic snapshot barrier and worker-command boundary contracts.
-- `task_navigation_test.exs` → mounted task filtering on one project, unscoped Agents, pending tasks without agents, and task identity plus exact URLs across local/pending-node switches.
-  The page renders NO in-canvas title (the workbench tab rail owns the page name), so a task-scoped mount pins its identity through the non-scrolling `#agents-task-scope` strip — `#agents-task-scope p` reading `Task: <id>` plus the `#agents-clear-task-scope` "All agents" link — and the strip is absent entirely without a task scope.
+- `task_navigation_test.exs` → mounted task filtering on one project through the real `#agents-task-filter` form (`task=<id>` or empty for All agents), task/objective labels, workbench identity, pending/missing tasks, and exact URLs across local and fake-target switches.
+  The page renders no in-canvas title or standalone task-scope strip; one labelled `#agents-task-select` stays outside the keyed scrolling body in both tree and commit-history views, and task selection preserves that view.
+  The selected option comes from Recent Tasks or, for a deep link outside the list, uses the scoped objective when available and the task id alone otherwise.
+  A pending node disables the chooser and exposes neither the prior node's objective nor its agents; the fake connected target advertises the test VM to exercise node-preserving form changes without SSH or distribution.
+  The arity-two `:agents_task_choices_runner` fixture is process-scoped and pins a choices-only failure and DOM retry; a held retry proves stale sequence and foreign target receipts cannot replace it or reload the roster.
 - `../agents_stream_integration_test.exs`, `../agents_stream_render_test.exs` and `../agents_stream_watch_lifecycle_test.exs` → mounted/render/actual-worker coverage (siblings — read-only, escalate writes to parent).
 
 ## API Surface
