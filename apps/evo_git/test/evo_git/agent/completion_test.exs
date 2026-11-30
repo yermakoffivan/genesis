@@ -22,6 +22,9 @@ defmodule EvoGit.Agent.CompletionTest do
 
   alias EvoGit.Adapters.Git
   alias EvoGit.Agent.Completion
+  alias EvoGit.Agent.Completion.Builder
+  alias EvoGit.Agent.Result
+  alias EvoGit.Agent.State
   alias EvoGit.AgentScheduler.{AgentState, SchedMeta}
   alias EvoGit.AgentSpec
   alias EvoGit.Core.{ContextNode, PhyloGraphNode}
@@ -260,6 +263,51 @@ defmodule EvoGit.Agent.CompletionTest do
     test "returns error for a commit that doesn't exist" do
       assert {:error, {:enoent, _}} =
                Completion.get_agent_metadata("/nonexistent/path", "abc123")
+    end
+  end
+
+  describe "Builder.finalize/2 for a VCT virtual node" do
+    setup do
+      ensure_task_tables!()
+
+      # A temp directory that is NOT a git repository: a `rev-parse`/commit
+      # attempt would raise (or need a repo), so a successful finalize is itself
+      # the proof that neither ran.
+      physical = non_git_dir!("virtual_finalize")
+      agent_id = unique_agent_id()
+      register_agent!(agent_id, "1", 1, 1)
+
+      Process.put(:repo_path, physical)
+      Process.put(:virtual_node, true)
+      Process.put(:vct_point, "vct:///workspaces/demo")
+
+      %{physical: physical, agent_id: agent_id}
+    end
+
+    test "finalizes with commit_sha nil and never touches git", %{
+      physical: physical,
+      agent_id: agent_id
+    } do
+      state = %State{
+        agent_id: agent_id,
+        agent_module: EvoGit.Agents.Investigator,
+        depth: 0,
+        node_path: "./",
+        context: ReqLLM.Context.new([]),
+        objective: "inspect the virtual context-tree node",
+        virtual_node: true,
+        vct_point: "vct:///workspaces/demo"
+      }
+
+      assert {:ok, %Result{} = result} = Builder.finalize(state, "collected report")
+
+      assert result.result == "collected report"
+      # A virtual node owns NO repository: the completion carries no commit.
+      assert result.commit_sha == nil
+      assert result.branch == "evogit-agent-T1-A1"
+
+      # Neither a `.git` directory was created nor did anything raise.
+      refute File.exists?(Path.join(physical, ".git"))
     end
   end
 
@@ -783,6 +831,20 @@ defmodule EvoGit.Agent.CompletionTest do
     File.cp_r!(Map.fetch!(repos, kind), dest)
     on_exit(fn -> File.rm_rf!(dest) end)
     dest
+  end
+
+  # A fresh, empty temp directory that is deliberately NOT a git repository —
+  # the shape a VCT virtual node works in (a workspace point's physical dir).
+  defp non_git_dir!(label) do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "completion_#{label}_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    dir
   end
 
   # A per-test agent id for rows seeded into the app-global scheduler ETS tables:

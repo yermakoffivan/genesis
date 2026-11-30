@@ -35,6 +35,7 @@ defmodule EvoGit.Agent.RunnerAutoCommitTest do
     # accidental carry-over from a helper can never leak into another test.
     Process.delete(:repo_path)
     Process.delete(:repo_less)
+    Process.delete(:virtual_node)
 
     repo = new_repo!()
     on_exit(fn -> File.rm_rf!(repo) end)
@@ -83,6 +84,28 @@ defmodule EvoGit.Agent.RunnerAutoCommitTest do
 
     wrapped = {:ok, result}
     assert Runner.refresh_commit_sha(wrapped) == wrapped
+  end
+
+  # ---------------------------------------------------------------------------
+  # (b2) VCT virtual-node guard
+  # ---------------------------------------------------------------------------
+
+  test "virtual nodes are returned unchanged and never borrow the repo HEAD", %{repo: repo} do
+    # The node's physical directory may live INSIDE the VCT root repository, so a
+    # HEAD read here would answer the WRONG commit. Even with a REAL git repo
+    # (which does have a HEAD) installed as :repo_path, the virtual flag must
+    # short-circuit before any git call.
+    assert {:ok, _head} = Git.rev_parse(repo)
+
+    Process.put(:repo_path, repo)
+    Process.put(:virtual_node, true)
+
+    result = %Result{result: "x", commit_sha: "deadbeef"}
+
+    assert Runner.refresh_commit_sha(result) == result
+    assert Runner.refresh_commit_sha(result).commit_sha == "deadbeef"
+    assert Runner.refresh_commit_sha({:ok, result}) == {:ok, result}
+    assert Runner.current_commit_sha() == :error
   end
 
   # ---------------------------------------------------------------------------

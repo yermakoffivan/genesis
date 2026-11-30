@@ -1404,6 +1404,131 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
   end
 
+  describe "VCT virtual-node parents (collect, never merge)" do
+    alias EvoGit.Agent.State
+    alias EvoGit.Agent.Usage
+
+    @virtual_point "vct:///workspaces/demo"
+
+    @virtual_linked_roots [
+      %EvoGit.Core.LinkedRoot{
+        id: "primary",
+        root: "/tmp/primary",
+        point: "vct:///projects/primary",
+        writable: false,
+        kind: :project
+      }
+    ]
+
+    @virtual_linked_missing ["vct:///projects/gone"]
+
+    test "children inherit the virtual node (physical dir, point, roster, no phylo node)",
+         %{tmp_dir: tmp_dir} do
+      physical = Path.join(tmp_dir, "virtual_physical")
+      File.mkdir_p!(physical)
+      Process.put(:repo_path, physical)
+
+      state = %{virtual_state("virtual_specs") | repo_path: physical}
+
+      call =
+        ReqLLM.ToolCall.new(
+          "call_1",
+          "subagent_investigator",
+          ~s({"path":"./src","objective":"inspect src"})
+        )
+
+      assert [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+
+      assert %AgentSpec{virtual_node: true, phylo_node: nil} = spec
+      # The child works in the SAME physical directory as the parent's context
+      # node — never a worktree and never the VCT root.
+      assert spec.context_node.repo == physical
+      assert spec.context_node.repo == state.repo_path
+      assert spec.repo_id == "primary"
+
+      assert Keyword.fetch!(spec.opts, :virtual_node) == true
+      assert Keyword.fetch!(spec.opts, :vct_point) == @virtual_point
+      assert Keyword.fetch!(spec.opts, :linked_roots) == @virtual_linked_roots
+      assert Keyword.fetch!(spec.opts, :linked_missing) == @virtual_linked_missing
+    end
+
+    test "the result path COLLECTS: no merge, no branch deletion, no commit sync",
+         %{tmp_dir: tmp_dir, merge_fixtures: fixtures} do
+      %{dir: dir, children: children} =
+        merge_repo!(fixtures, :clean, Path.join(tmp_dir, "virtual_no_merge"))
+
+      Process.put(:repo_path, dir)
+      Process.put(:virtual_node, true)
+
+      parent_head = rev_parse!(dir)
+      test_pid = self()
+
+      results =
+        Enum.map(children, fn %{index: index, commit_sha: sha, branch: branch} ->
+          {:ok, %Result{result: "child #{index} done", commit_sha: sha, branch: branch}}
+        end)
+
+      spawn_fun = fn specs, :infinity ->
+        send(test_pid, {:spawned, length(specs)})
+        results
+      end
+
+      calls = [
+        {ReqLLM.ToolCall.new(
+           "call_1",
+           "subagent_investigator",
+           ~s({"path":"./src","objective":"collect src"})
+         ), 0},
+        {ReqLLM.ToolCall.new(
+           "call_2",
+           "subagent_investigator",
+           ~s({"path":"./doc","objective":"collect doc"})
+         ), 1}
+      ]
+
+      assert {indexed_results, note, usage} =
+               SubagentProcessing.process_subagent_calls(
+                 calls,
+                 virtual_state("virtual_results"),
+                 sync_commit_fn: fn _state -> send(test_pid, :sync_called) end,
+                 spawn_sub_agents_fun: spawn_fun
+               )
+
+      assert_received {:spawned, 2}
+      assert length(indexed_results) == 2
+      assert %Usage{} = usage
+
+      # The LLM is told the work was collected, never merged.
+      assert note =~ "COLLECTED, not merged"
+      assert note =~ "2 subagent(s) completed"
+      refute note =~ "Successfully auto-merged"
+
+      # No merge commit and no branch cleanup happened: both child branches and
+      # the parent HEAD are exactly as the fixture left them.
+      refute_received :sync_called
+      assert Git.branch_exists?(dir, "evogit-agent-T1-A0")
+      assert Git.branch_exists?(dir, "evogit-agent-T1-A1")
+      assert rev_parse!(dir) == parent_head
+    end
+
+    defp virtual_state(label) do
+      %State{
+        agent_id: 9_950_000 + :erlang.unique_integer([:positive]),
+        agent_module: EvoGit.Agent.SubagentProcessingTest.DummyAgentModule,
+        depth: 0,
+        node_path: "./",
+        context: ReqLLM.Context.new(),
+        repo_id: "primary",
+        foreign_repos: [],
+        virtual_node: true,
+        vct_point: @virtual_point,
+        linked_roots: @virtual_linked_roots,
+        linked_missing: @virtual_linked_missing
+      }
+      |> Map.put(:task_id, "virtual_#{label}")
+    end
+  end
+
   describe "subagent result merging (ContextMerge wiring)" do
     test "clean multi-child merge: success note and merged branches deleted", %{
       tmp_dir: tmp_dir,
