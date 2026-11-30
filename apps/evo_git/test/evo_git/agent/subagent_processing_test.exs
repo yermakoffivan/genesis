@@ -1417,7 +1417,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       # a valid fixture.
       alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
       beta = member_repo!(template, Path.join(tmp_dir, "beta"), "beta")
-      view = Path.join(tmp_dir, "view")
+      view = outside_repo_dir!("view")
       File.mkdir_p!(view)
       Process.put(:repo_path, view)
       on_exit(fn -> Process.delete(:repo_path) end)
@@ -1462,7 +1462,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       git_template: template
     } do
       alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
-      view = Path.join(tmp_dir, "view")
+      view = outside_repo_dir!("view")
       File.mkdir_p!(view)
       Process.put(:repo_path, view)
       on_exit(fn -> Process.delete(:repo_path) end)
@@ -1486,7 +1486,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
 
       alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
       beta = member_repo!(template, Path.join(tmp_dir, "beta"), "beta")
-      view = Path.join(tmp_dir, "view")
+      view = outside_repo_dir!("view")
       File.mkdir_p!(view)
       Process.put(:repo_path, view)
       on_exit(fn -> Process.delete(:repo_path) end)
@@ -1578,6 +1578,20 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         "path" => view,
         "members" => members
       }
+    end
+
+    # A scratch directory OUTSIDE the project checkout: a plain directory INSIDE
+    # it would make any `git` call walk up to the checkout's own repository.
+    defp outside_repo_dir!(label) do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "evogit_ws_#{label}_#{System.pid()}_#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      dir
     end
 
     # A REAL member repository (one commit) — the shape a workspace member has.

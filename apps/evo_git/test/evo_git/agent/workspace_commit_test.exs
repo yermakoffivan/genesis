@@ -18,7 +18,6 @@ defmodule EvoGit.Agent.WorkspaceCommitTest do
   the facts live on the CALLING process's dictionary.
   """
   use ExUnit.Case, async: true
-  @moduletag :tmp_dir
 
   alias EvoGit.Adapters.Git
   alias EvoGit.Agent.Result
@@ -28,7 +27,8 @@ defmodule EvoGit.Agent.WorkspaceCommitTest do
 
   @branch "evogit-agent-T1-A1"
 
-  test "commits each changed member on the shared branch and reports them", %{tmp_dir: tmp_dir} do
+  test "commits each changed member on the shared branch and reports them" do
+    tmp_dir = scratch_dir!()
     alpha = init_repo!(Path.join(tmp_dir, "alpha"), "alpha")
     beta = init_repo!(Path.join(tmp_dir, "beta"), "beta")
     view = dir!(Path.join(tmp_dir, "view"))
@@ -104,9 +104,8 @@ defmodule EvoGit.Agent.WorkspaceCommitTest do
     assert %{point: "vct:///workspaces/demo"} = report.vct
   end
 
-  test "an unchanged member keeps an entry with a nil branch and its base sha", %{
-    tmp_dir: tmp_dir
-  } do
+  test "an unchanged member keeps an entry with a nil branch and its base sha" do
+    tmp_dir = scratch_dir!()
     alpha = init_repo!(Path.join(tmp_dir, "alpha"), "alpha")
     beta = init_repo!(Path.join(tmp_dir, "beta"), "beta")
     view = dir!(Path.join(tmp_dir, "view"))
@@ -153,7 +152,8 @@ defmodule EvoGit.Agent.WorkspaceCommitTest do
     assert report.branch_name == @branch
   end
 
-  test "a second commit step over clean worktrees creates no commit", %{tmp_dir: tmp_dir} do
+  test "a second commit step over clean worktrees creates no commit" do
+    tmp_dir = scratch_dir!()
     alpha = init_repo!(Path.join(tmp_dir, "alpha"), "alpha")
     view = dir!(Path.join(tmp_dir, "view"))
     alpha_wt = member_worktree!(alpha, "alpha")
@@ -174,6 +174,21 @@ defmodule EvoGit.Agent.WorkspaceCommitTest do
   end
 
   # --- Fixtures ---
+
+  # One per-test scratch directory OUTSIDE the project checkout: a directory
+  # inside it (ExUnit's `:tmp_dir` lives under `apps/evo_git/tmp`) would make any
+  # `git` call walk up to the checkout's own repository.
+  defp scratch_dir! do
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "evogit_workspace_commit_#{System.pid()}_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    dir
+  end
 
   # Installs the process-dictionary facts a workspace agent's process carries:
   # its cwd is the VIEW directory, never a member repository.
