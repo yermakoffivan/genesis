@@ -12,8 +12,8 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   @doc """
   Builds the ordered member refs submitted with a new workspace.
 
-  Every chosen POINT resolves to the currently loaded project mount, so the
-  stored ref carries that mount's OS path as this node knows it. A project that
+  Every chosen POINT resolves to the currently loaded project link, so the
+  stored ref carries that link's OS path as this node knows it. A project that
   vanished from the registry since it was picked is skipped instead of being
   stored as a dangling ref.
   """

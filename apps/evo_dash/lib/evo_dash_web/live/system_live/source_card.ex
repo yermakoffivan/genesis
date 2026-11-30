@@ -25,12 +25,12 @@ defmodule EvoDashWeb.SystemLive.SourceCard do
 
   - `:source_status_runner` — returns the raw status map (backend `status/0`
     shape: `%{dir:, exists:, is_git_repo:, valid:, commit:, branch:, version:,
-    remote_url:, reference:, is_reference:, point:, mounted:, source_mode:,
+    remote_url:, reference:, is_reference:, point:, linked:, source_mode:,
     running_version:, managed_dir:}`) or `{:unavailable, reason}`.
-    `point` is the reserved VCT mount point (`"vct:///genesis-source"`) and
-    `mounted` says whether that point currently binds the checkout dir. Both
+    `point` is the reserved link point (`"vct:///genesis-source"`) and
+    `linked` says whether that point currently binds the checkout dir. Both
     are OPTIONAL: an older backend (or a test stub) may omit them, so the card
-    reads `point` defensively and simply renders no VCT row then.
+    reads `point` defensively and simply renders no link-point row then.
     `source_mode` (`:source` | `:release`), `running_version` (string | `nil`)
     and `managed_dir` (the state-dir clone path) are OPTIONAL too: an older
     backend or a test stub that omits them renders the clone/update buttons
@@ -50,7 +50,7 @@ defmodule EvoDashWeb.SystemLive.SourceCard do
   Tools / Sandbox / Nix / LLM Connection cards, with the same
   `rounded-lg border border-base-300 bg-base-100` container, tinted icon box,
   and `font-semibold text-sm` title. It shows only the minimal useful info:
-  the checkout directory (`dir`), the reserved VCT mount point (`point`, when
+  the checkout directory (`dir`), the reserved link point (`point`, when
   the backend supplies it), the checked-out commit + version when
   cloned, and the clone/update buttons. When the backend reports that this
   instance runs from a source checkout (`running_from_source?/1`) the
@@ -63,7 +63,7 @@ defmodule EvoDashWeb.SystemLive.SourceCard do
   when an explicit override is in effect, a muted note carrying the override
   path.
   An explicit override can come from the `GENESIS_SOURCE_ROOT` env var, app
-  config, or a re-pointed VCT mount at `vct:///genesis-source`.
+  config, or a re-pointed link at `vct:///genesis-source`.
   """
 
   use Phoenix.Component
@@ -81,7 +81,7 @@ defmodule EvoDashWeb.SystemLive.SourceCard do
 
   @doc """
   The Genesis Source card of the System Self-Check check grid: minimal checkout
-  info (directory, reserved VCT mount point, commit + version when cloned) and
+  info (directory, reserved link point, commit + version when cloned) and
   the clone/update buttons.
   The always-constant branch (`main`) and remote-URL displays were deliberately
   dropped when this was merged into the self-check section.
@@ -140,11 +140,11 @@ defmodule EvoDashWeb.SystemLive.SourceCard do
                     {status.dir || ""}
                   </span>
                 </div>
-                <%= if point = mount_point(status) do %>
-                  <!-- Reserved VCT mount point — rendered only when the backend
+                <%= if point = link_point(status) do %>
+                  <!-- Reserved link point — rendered only when the backend
                        supplies it (an older status map has no `point` key) -->
                   <div class="flex items-baseline gap-2 min-w-0">
-                    <span class="text-base-content/70 shrink-0 font-medium w-24">{gettext("VCT")} <% # zh_CN: "VCT" / "虚拟上下文树挂载点" %></span>
+                    <span class="text-base-content/70 shrink-0 font-medium w-24">{gettext("VCT")} <% # zh_CN: "VCT" / "虚拟上下文树链接点" %></span>
                     <span class="font-mono text-xs text-base-content/80 break-all min-w-0">
                       {point}
                     </span>
@@ -175,7 +175,7 @@ defmodule EvoDashWeb.SystemLive.SourceCard do
                      explicit override is in effect the self-reflective agent
                      actually reads `reference`, so carry it here -->
                 <p class="text-xs text-base-content/70 mt-2 flex items-baseline gap-1 flex-wrap">
-                  <span>{gettext("An explicit override is in effect")} <% # zh_CN: "已设置显式覆盖（GENESIS_SOURCE_ROOT 环境变量、应用配置或改指向的 vct:///genesis-source 挂载）" %></span>
+                  <span>{gettext("An explicit override is in effect")} <% # zh_CN: "已设置显式覆盖（GENESIS_SOURCE_ROOT 环境变量、应用配置或改指向的 vct:///genesis-source 链接）" %></span>
                   <span class="font-mono break-all">{status.reference}</span>
                 </p>
               <% end %>
@@ -242,7 +242,7 @@ defmodule EvoDashWeb.SystemLive.SourceCard do
   An explicit reference override (reference != the managed dir) is in effect —
   the card must not imply that clone/update act on what the agent reads.
   Override sources include the `GENESIS_SOURCE_ROOT` env var, app config, and a
-  re-pointed VCT mount at `vct:///genesis-source`.
+  re-pointed link at `vct:///genesis-source`.
   """
   def override_in_effect?(status) do
     status.reference != nil and status.reference != status.dir
@@ -262,11 +262,11 @@ defmodule EvoDashWeb.SystemLive.SourceCard do
 
   def running_from_source?(_status), do: false
 
-  # Reads the reserved VCT mount point DEFENSIVELY: the status map may be
+  # Reads the reserved link point DEFENSIVELY: the status map may be
   # atom- or string-keyed, and an older backend (or a test stub) carries no
   # `point` key at all — HEEx `map.field` would raise on the missing key, so
-  # the VCT row is gated on this helper returning a non-empty binary.
-  defp mount_point(status) do
+  # the link-point row is gated on this helper returning a non-empty binary.
+  defp link_point(status) do
     value = Map.get(status, :point) || Map.get(status, "point")
     if is_binary(value) and value != "", do: value, else: nil
   end

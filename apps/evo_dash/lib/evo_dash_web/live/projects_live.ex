@@ -495,7 +495,7 @@ defmodule EvoDashWeb.ProjectsLive do
           palette_mode: :menu,
           palette_selected_index: 0,
           projects: projects,
-          # VCT WORKSPACE views (`%{workspace: mount, resolved: [mount],
+          # VCT WORKSPACE views (`%{workspace: link, resolved: [link],
           # missing: [ref], nested: [ref]}`) for the palette's Workspaces
           # section, the points whose member list is expanded, and the ORDERED
           # member refs chosen in the New Workspace form. All three are filled
@@ -1069,7 +1069,7 @@ defmodule EvoDashWeb.ProjectsLive do
 
   def handle_event("toggle_workspace", _params, socket), do: {:noreply, socket}
 
-  # Adds/removes ONE project mount in the New Workspace member selection. New
+  # Adds/removes ONE project link in the New Workspace member selection. New
   # members APPEND, so `new_workspace_members` IS the click order (which the
   # workspace stores verbatim). A missing/blank point is accepted and ignored.
   @impl true
@@ -2411,9 +2411,9 @@ defmodule EvoDashWeb.ProjectsLive do
       {:noreply, socket}
     else
       case result do
-        {:ok, mount} when is_map(mount) ->
-          point = Map.get(mount, :point)
-          label = Map.get(mount, :name) || point
+        {:ok, link} when is_map(link) ->
+          point = Map.get(link, :point)
+          label = Map.get(link, :name) || point
 
           expanded =
             case point do
@@ -3189,7 +3189,7 @@ defmodule EvoDashWeb.ProjectsLive do
       active_project: %{
         path: path,
         name: name,
-        point: ProjectFlow.mount_point_for(socket.assigns.projects, path)
+        point: ProjectFlow.link_point_for(socket.assigns.projects, path)
       },
       active_project_path: path,
       task_mode: mode,

@@ -5,15 +5,15 @@ defmodule EvoDashWeb.DraftScope do
   A draft scope is `{node, token}`: the viewed node (an SSH target id or
   `"local"`) plus the selected project's VCT point (`vct:///projects/<name>`),
   a workspace point (`vct:///workspaces/<slug>`) or, for a project that is not
-  mounted yet, the raw absolute OS path. `token/1` derives that token from a
-  `%EvoGit.VCT.Mount{}`, a plain map (atom or string keys) or a bare binary, and
+  linked yet, the raw absolute OS path. `token/1` derives that token from a
+  `%EvoGit.VCT.Link{}`, a plain map (atom or string keys) or a bare binary, and
   `store_key/2` turns it into the exact `sessionStorage` key the browser uses.
 
-  A token is a STORAGE/SCOPE identity only. Task admission, `mount_project` and
+  A token is a STORAGE/SCOPE identity only. Task admission, `link_project` and
   interactive agent-session start always take the absolute OS path
   (`path/1`) — never a token. A workspace token in particular is a grouping
   identity: it has no OS path and must never be handed to `start_task`, which is
-  why `path/1` answers nil for a workspace mount.
+  why `path/1` answers nil for a workspace link.
 
   The token is returned VERBATIM: the core already canonicalizes VCT points, and
   a raw path must survive a round-trip to a remote node unchanged (no
@@ -21,13 +21,13 @@ defmodule EvoDashWeb.DraftScope do
   (nil, `""`, a number, a keyword list) answers nil instead of raising.
   """
 
-  alias EvoGit.VCT.Mount
+  alias EvoGit.VCT.Link
 
   @type token :: String.t()
   @type node_id :: String.t() | atom() | nil
-  @type selection :: Mount.t() | map() | String.t() | term()
+  @type selection :: Link.t() | map() | String.t() | term()
 
-  # Precedence for the VCT point: a Mount's `:point` first, then the string-keyed
+  # Precedence for the VCT point: a Link's `:point` first, then the string-keyed
   # form a JSON/param map carries, then the alternate `vct_path` spelling.
   @point_keys [:point, "point", :vct_path, "vct_path"]
   @path_keys [:path, "path"]
@@ -40,7 +40,7 @@ defmodule EvoDashWeb.DraftScope do
   Returns the scope token: the selection's VCT point, else its absolute path.
 
   A non-empty point wins over the path, so the same repo re-selected through a
-  different path spelling (a symlink, a second mount, a workspace member) keeps
+  different path spelling (a symlink, a second link, a workspace member) keeps
   ONE draft, while two points over the same OS path stay separate. nil when the
   selection carries neither.
   """
@@ -53,7 +53,7 @@ defmodule EvoDashWeb.DraftScope do
   end
 
   @doc """
-  Returns the token for a PROJECT selection (a `kind: "git"` mount or a bare
+  Returns the token for a PROJECT selection (a `kind: "git"` link or a bare
   path); nil for a workspace, whose grouping point is not an execution target.
   """
   @spec project(selection()) :: token() | nil
@@ -69,10 +69,10 @@ defmodule EvoDashWeb.DraftScope do
 
   @doc """
   Returns the absolute OS execution path of a selection — the value a task start,
-  `mount_project` or an agent-session start takes.
+  `link_project` or an agent-session start takes.
 
   Never returns a `vct:` value: a selection that only carries a VCT point (a
-  workspace mount has no path at all) answers nil.
+  workspace link has no path at all) answers nil.
   """
   @spec path(selection()) :: String.t() | nil
   def path(selection) when is_binary(selection), do: os_path(selection)
