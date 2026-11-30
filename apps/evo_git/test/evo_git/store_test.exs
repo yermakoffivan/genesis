@@ -630,8 +630,8 @@ defmodule EvoGit.StoreTest do
     end
   end
 
-  describe "vct mount table round-trip" do
-    test "save_vct_mounts/2 replaces the whole table and list_vct_mounts/1 reads it back" do
+  describe "vct link table round-trip" do
+    test "save_vct_links/2 reconciles the whole table and list_vct_links/1 reads it back" do
       older = %{
         point: "vct:///projects/alpha",
         path: "/tmp/alpha",
@@ -640,48 +640,61 @@ defmodule EvoGit.StoreTest do
         last_opened_at: ~U[2026-06-26 07:19:44Z]
       }
 
-      # String-keyed entries (the shape `EvoGit.VCT.Mount.to_map/1` produces)
+      # String-keyed entries (the shape `EvoGit.VCT.Link.to_map/1` produces)
       # are accepted interchangeably with atom-keyed ones.
       newer = %{
         "point" => "vct:///projects/beta",
         "path" => "/tmp/beta",
         "name" => "Beta",
         "kind" => "git",
-        "last_opened_at" => ~U[2026-07-01 09:00:00Z]
+        "last_opened_at" => ~U[2026-07-01 09:00:00Z],
+        "members" => [],
+        "description" => "beta notes"
       }
 
-      assert :ok = Store.save_vct_mounts(Store, [older, newer])
+      assert :ok = Store.save_vct_links(Store, [older, newer])
 
-      # Newest first, and every entry carries exactly the five mount fields.
+      # Newest first, and every entry carries exactly the seven link fields.
       assert [
                %{
                  "point" => "vct:///projects/beta",
                  "path" => "/tmp/beta",
                  "name" => "Beta",
                  "kind" => "git",
-                 "last_opened_at" => %DateTime{} = beta_opened
-               },
+                 "last_opened_at" => %DateTime{} = beta_opened,
+                 "members" => [],
+                 "description" => "beta notes"
+               } = beta,
                %{
                  "point" => "vct:///projects/alpha",
                  "path" => "/tmp/alpha",
                  "name" => "Alpha",
                  "kind" => "git",
-                 "last_opened_at" => %DateTime{} = alpha_opened
-               }
-             ] = Store.list_vct_mounts(Store)
+                 "last_opened_at" => %DateTime{} = alpha_opened,
+                 "members" => [],
+                 "description" => nil
+               } = alpha
+             ] = Store.list_vct_links(Store)
+
+      assert Enum.sort(Map.keys(beta)) ==
+               Enum.sort(~w(point path name kind last_opened_at members description))
+
+      assert Enum.sort(Map.keys(alpha)) ==
+               Enum.sort(~w(point path name kind last_opened_at members description))
 
       assert DateTime.compare(beta_opened, ~U[2026-07-01 09:00:00Z]) == :eq
       assert DateTime.compare(alpha_opened, ~U[2026-06-26 07:19:44Z]) == :eq
 
-      # REPLACE-ALL: a smaller list drops the rows it no longer carries.
-      assert :ok = Store.save_vct_mounts(Store, [older])
+      # RECONCILE-ALL: a smaller list drops the rows it no longer carries (the
+      # surviving row is upserted in place, never dropped and recreated).
+      assert :ok = Store.save_vct_links(Store, [older])
 
-      assert Enum.map(Store.list_vct_mounts(Store), & &1["point"]) ==
+      assert Enum.map(Store.list_vct_links(Store), & &1["point"]) ==
                ["vct:///projects/alpha"]
 
       # An empty list empties the table.
-      assert :ok = Store.save_vct_mounts(Store, [])
-      assert Store.list_vct_mounts(Store) == []
+      assert :ok = Store.save_vct_links(Store, [])
+      assert Store.list_vct_links(Store) == []
     end
   end
 
@@ -744,9 +757,9 @@ defmodule EvoGit.StoreTest do
   end
 
   describe "select and count" do
-    test "facade read/count helpers (vct mounts, size) and clear_tasks with its archive cascade" do
+    test "facade read/count helpers (vct links, size) and clear_tasks with its archive cascade" do
       :ok =
-        Store.save_vct_mounts(Store, [
+        Store.save_vct_links(Store, [
           %{point: "vct:///projects/p1", path: "/p1", name: "P1", kind: "git"},
           %{point: "vct:///projects/p2", path: "/p2", name: "P2", kind: "git"}
         ])
@@ -763,10 +776,10 @@ defmodule EvoGit.StoreTest do
         :ok = Store.put_task_archive(Store, archive_entry(task_id, 1, 0))
       end
 
-      assert Store.list_vct_mounts(Store) |> Enum.map(& &1["path"]) |> Enum.sort() ==
+      assert Store.list_vct_links(Store) |> Enum.map(& &1["path"]) |> Enum.sort() ==
                ["/p1", "/p2"]
 
-      # size/1 sums ROW COUNTS across the task and mount tables.
+      # size/1 sums ROW COUNTS across the task and link tables.
       assert Store.size(Store) == 4
       assert %{total: 1} = Store.list_task_archives(Store, "clr-arch-1")
 
@@ -776,8 +789,8 @@ defmodule EvoGit.StoreTest do
       assert Store.list_task_archives(Store, "clr-arch-1") == %{entries: [], total: 0}
       assert Store.list_task_archives(Store, "clr-arch-2") == %{entries: [], total: 0}
       assert Store.get_agent_archive(Store, "clr-arch-1", 1) == nil
-      # Mounts are untouched by a task clear.
-      assert Store.list_vct_mounts(Store) |> length() == 2
+      # Links are untouched by a task clear.
+      assert Store.list_vct_links(Store) |> length() == 2
       assert Store.size(Store) == 2
     end
   end

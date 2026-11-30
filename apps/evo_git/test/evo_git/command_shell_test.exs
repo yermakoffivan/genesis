@@ -495,30 +495,30 @@ defmodule EvoGit.CommandShellTest do
   end
 
   describe "execute/1 - ListProjects.list_projects" do
-    test "returns No projects found for an empty mount table" do
+    test "returns No projects found for an empty link table" do
       assert {:ok, output} = CommandShell.execute("ListProjects.list_projects")
       assert output == "No projects found."
     end
 
-    test "lists the mounted projects with point, name, path and last opened time" do
-      # Mounts live in the Virtual Context Tree, which stamps `last_opened_at`
-      # itself — read the mount back and assert the command renders exactly
+    test "lists the linked projects with point, name, path and last opened time" do
+      # Links live in the Virtual Context Tree, which stamps `last_opened_at`
+      # itself — read the link back and assert the command renders exactly
       # that timestamp.
-      assert {:ok, mount} = EvoGit.VCT.mount("/proj/a", name: "Project A")
-      assert %DateTime{} = mount.last_opened_at
-      assert mount.point == "vct:///projects/a"
+      assert {:ok, link} = EvoGit.VCT.link("/proj/a", name: "Project A")
+      assert %DateTime{} = link.last_opened_at
+      assert link.point == "vct:///projects/a"
 
-      # list_projects/0 reads LIVE from the VCT, so a direct mount is visible.
+      # list_projects/0 reads LIVE from the VCT, so a direct link is visible.
       assert {:ok, output} = CommandShell.execute("ListProjects.list_projects")
 
       assert output ==
                "- vct:///projects/a | name: Project A | path: /proj/a | " <>
-                 "last opened: #{DateTime.to_iso8601(mount.last_opened_at)}"
+                 "last opened: #{DateTime.to_iso8601(link.last_opened_at)}"
     end
 
-    test "lists several mounts newest first" do
-      assert {:ok, first} = EvoGit.VCT.mount("/proj/first", name: "First")
-      assert {:ok, second} = EvoGit.VCT.mount("/proj/second", name: "Second")
+    test "lists several links newest first" do
+      assert {:ok, first} = EvoGit.VCT.link("/proj/first", name: "First")
+      assert {:ok, second} = EvoGit.VCT.link("/proj/second", name: "Second")
       assert DateTime.compare(second.last_opened_at, first.last_opened_at) in [:gt, :eq]
 
       assert {:ok, output} = CommandShell.execute("ListProjects.list_projects")
