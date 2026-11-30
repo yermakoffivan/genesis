@@ -85,6 +85,12 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   def error_message(:vct_unavailable),
     do: gettext("The workspace registry is unavailable. Please try again.")
 
+  def error_message(:vct_link_unresolvable),
+    do:
+      gettext(
+        "This workspace no longer resolves — relink it, or open one of its member projects."
+      )
+
   def error_message(reason),
     do: gettext("Could not save the workspace: %{reason}", reason: ref_text(reason))
 

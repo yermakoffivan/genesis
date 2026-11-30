@@ -36,7 +36,6 @@ defmodule EvoDashWeb.ProjectsLive do
   alias EvoDashWeb.ThemeColor
   alias EvoDashWeb.LLMSelection
   alias EvoDash.NodeContext
-  alias EvoGit.ProjectConfig
 
   # Picker id for the objective editor's attach-file button — must match the
   # `data-picker-id` on the FilePicker hook button in
@@ -835,11 +834,10 @@ defmodule EvoDashWeb.ProjectsLive do
         #
         # A WORKSPACE point is the one project param that is NOT a path: it is
         # activated as a read-only VIRTUAL NODE before any remote
-        # normalization/existence RPC runs (see
-        # maybe_activate_virtual_node/2).
+        # normalization/existence RPC runs (VirtualNode.maybe_activate/2).
         cond do
           DraftScope.workspace_point?(project_path) ->
-            maybe_activate_virtual_node(socket, project_path)
+            VirtualNode.maybe_activate(socket, project_path)
 
           connected?(socket) and not ModelSelectionScope.pending_remote?(socket.assigns) and
             not EvoDashWeb.RemoteGateComponents.gate_active?(socket.assigns) and
@@ -876,11 +874,11 @@ defmodule EvoDashWeb.ProjectsLive do
       else
         if is_binary(project_path) do
           # A WORKSPACE point is a read-only VIRTUAL NODE: activated as pure
-          # assigns, never normalized, `File.dir?`-checked or read (see
-          # maybe_activate_virtual_node/2).
+          # assigns, never normalized, `File.dir?`-checked or read
+          # (VirtualNode.maybe_activate/2).
           cond do
             DraftScope.workspace_point?(project_path) ->
-              maybe_activate_virtual_node(socket, project_path)
+              VirtualNode.maybe_activate(socket, project_path)
 
             true ->
               case ProjectFlow.normalize_project_path(project_path) do
@@ -992,12 +990,9 @@ defmodule EvoDashWeb.ProjectsLive do
     # supervised Task). Runs AFTER project restoration above so
     # `active_project_path`/`task_mode` are settled; no-ops when no project
     # is active, the mode is genesis_new, or a status is already present.
-    # A VIRTUAL NODE (a workspace point) owns no checkout, so it never reaches
-    # the GitHub seam with a `vct:` string.
-    socket =
-      if DraftScope.point?(socket.assigns[:active_project_path]),
-        do: socket,
-        else: GitHub.maybe_check(socket)
+    # A VIRTUAL NODE (a workspace point) owns no checkout, so the GitHub seam
+    # skips it inside `maybe_check/1`.
+    socket = GitHub.maybe_check(socket)
 
     socket =
       if socket.assigns.workbench_open_requested, do: open_project_palette(socket), else: socket
@@ -1027,26 +1022,10 @@ defmodule EvoDashWeb.ProjectsLive do
 
   # Workspace member open: the overview's member row points at that member
   # PROJECT, so the page leaves the workspace selection for the member's own
-  # overview/composer. Only an exact path from the loaded member options is
-  # accepted (never `Path.expand`, never an atom conversion of client input).
+  # overview/composer (EvoDashWeb.ProjectsLive.VirtualNode validates the row).
   @impl true
-  def handle_event("overview_open_member", %{"path" => path}, socket) when is_binary(path) do
-    allowed = Overview.member_options(Overview.workspace_scope(socket.assigns))
-
-    if Enum.any?(allowed, &(&1.path == path)) do
-      {:noreply,
-       push_patch(socket,
-         to:
-           EvoDashWeb.WorkbenchComponent.navigation_path(
-             "/projects",
-             socket.assigns[:current_node_id],
-             project: path
-           )
-       )}
-    else
-      {:noreply, socket}
-    end
-  end
+  def handle_event("overview_open_member", %{"path" => path}, socket) when is_binary(path),
+    do: {:noreply, VirtualNode.open_member(socket, path)}
 
   def handle_event("overview_open_member", _params, socket), do: {:noreply, socket}
 
@@ -1126,32 +1105,12 @@ defmodule EvoDashWeb.ProjectsLive do
 
   def handle_event("toggle_workspace", _params, socket), do: {:noreply, socket}
 
-  # Opens ONE workspace point as a READ-ONLY VIRTUAL NODE: `push_patch` to the
-  # overview URL whose `?project=` IS the point, so the resulting `handle_params`
-  # activates it through `VirtualNode.activate/2` and closes the palette. Only a
-  # point that is already in the LOADED workspace list is accepted — client input
-  # is never trusted, never turned into an atom, never expanded into a path.
+  # Opens ONE workspace point as a READ-ONLY VIRTUAL NODE (a `push_patch` whose
+  # `?project=` IS the point); only a point already in the LOADED workspace
+  # list is accepted — see EvoDashWeb.ProjectsLive.VirtualNode.open_workspace/2.
   @impl true
-  def handle_event("open_workspace", %{"point" => point}, socket) when is_binary(point) do
-    loaded = socket.assigns[:workspaces] || []
-
-    if Enum.any?(loaded, fn
-         %{workspace: %{point: ^point}} -> true
-         _ -> false
-       end) do
-      {:noreply,
-       push_patch(socket,
-         to:
-           EvoDashWeb.WorkbenchComponent.navigation_path(
-             "/projects",
-             socket.assigns[:current_node_id],
-             project: point
-           )
-       )}
-    else
-      {:noreply, socket}
-    end
-  end
+  def handle_event("open_workspace", %{"point" => point}, socket) when is_binary(point),
+    do: {:noreply, VirtualNode.open_workspace(socket, point)}
 
   def handle_event("open_workspace", _params, socket), do: {:noreply, socket}
 
@@ -1749,7 +1708,7 @@ defmodule EvoDashWeb.ProjectsLive do
      # OPENING the panel always shows CURRENT settings: a fresh genesis.toml
      # read (and mtime) at this moment, so a hand-edited file is picked up
      # without waiting for the next task broadcast. Collapsing is a pure toggle.
-     |> then(fn s -> if new_show, do: refresh_project_config(s, true), else: s end)
+     |> then(fn s -> if new_show, do: Project.refresh_config(s, true), else: s end)
      # Retain the legacy tab state for callers of this event.
      |> then(fn s ->
        if new_show, do: assign(s, :config_tab, "project_settings"), else: s
@@ -2355,7 +2314,7 @@ defmodule EvoDashWeb.ProjectsLive do
     socket =
       if Map.get(socket.assigns, :show_project_settings, false) and
            Map.get(socket.assigns, :active_project_path) do
-        refresh_project_config(socket)
+        Project.refresh_config(socket)
       else
         socket
       end
@@ -2807,14 +2766,7 @@ defmodule EvoDashWeb.ProjectsLive do
 
         # zh_CN: 工作区链接已失效（成员全部无法解析），任务未启动，提示用户重新链接或打开成员项目。
         {:ok, {:error, :vct_link_unresolvable}} ->
-          {:noreply,
-           put_flash(
-             socket,
-             :error,
-             gettext(
-               "This workspace no longer resolves — relink it, or open one of its member projects."
-             )
-           )}
+          {:noreply, put_flash(socket, :error, Workspace.error_message(:vct_link_unresolvable))}
 
         {:ok, {:error, reason}} ->
           {:noreply,
@@ -2979,7 +2931,7 @@ defmodule EvoDashWeb.ProjectsLive do
               |> assign(:foreign_repos, results.foreign_repos)
               |> assign(:show_add_foreign_repo_form, false)
               |> maybe_flag_resume_foreign_repos()
-              |> maybe_reset_github_state(project_changed?)
+              |> GitHub.maybe_reset(project_changed?)
               |> GitHub.maybe_check()
 
             # The remote activation result carries the project's own link point;
@@ -3250,19 +3202,6 @@ defmodule EvoDashWeb.ProjectsLive do
     )
   end
 
-  # A workspace point is a READ-ONLY VIRTUAL NODE: it is activated as pure
-  # assigns (VirtualNode.activate/2) and never reaches path normalization,
-  # File.dir?, project config reads or GitHub detection.
-  defp maybe_activate_virtual_node(socket, project_path) do
-    if DraftScope.workspace_point?(project_path) do
-      if socket.assigns[:active_project_path] == project_path,
-        do: socket,
-        else: VirtualNode.activate(socket, project_path)
-    else
-      socket
-    end
-  end
-
   # A returning user with a saved draft (or a resume that was restored from the
   # browser instead of the URL) lands in the COMPOSER, not on the overview:
   # existing draft state always skips the overview. It only ever SETS the flag
@@ -3292,117 +3231,15 @@ defmodule EvoDashWeb.ProjectsLive do
     end
   end
 
+  # Activation of an already-validated absolute OS path (the assigns, the
+  # genesis.toml read, the foreign repos and the GitHub re-detection) lives in
+  # `ProjectFlow.activate/2`. A VCT point is DEFENSIVE-rejected here: a
+  # read-only virtual node never describes a checkout, so it may only be
+  # activated as pure assigns.
   defp activate_project(socket, path) do
-    if DraftScope.point?(path) do
-      # Defensive: a VCT point (a read-only virtual node) never describes a
-      # checkout, so it can only be activated as pure assigns — no basename, no
-      # mode detection, no genesis.toml read, no foreign repos, no GitHub call.
-      VirtualNode.activate(socket, path)
-    else
-      name = Path.basename(path)
-      is_project_change = socket.assigns.active_project_path != path
-
-      # Only auto-detect mode when switching to a different project.
-      # Preserve the user's manual mode selection on re-navigation/reconnect.
-      {mode, mode_info} =
-        if is_project_change do
-          detected = Project.detect_mode(path)
-          {detected, mode_info_message(detected)}
-        else
-          current_mode = socket.assigns.task_mode
-          {current_mode, socket.assigns.task_mode_info}
-        end
-
-      # Load project settings eagerly — read genesis.toml once and thread
-      # through all consumers to avoid redundant disk reads.
-      config = ProjectConfig.read(path)
-      {project_config, worktree_script, commands} = Project.load_project_config(path, config)
-      foreign_repos = Project.load_foreign_repos(path, config)
-
-      socket
-      |> assign(
-        # The display-only VCT identity comes from the projects list ALREADY
-        # loaded in assigns (the VCT owns it) — a pure in-memory lookup, so no
-        # VCT/RPC call ever runs here.
-        active_project: %{
-          path: path,
-          name: name,
-          point: ProjectFlow.link_point_for(socket.assigns.projects, path)
-        },
-        active_project_path: path,
-        task_mode: mode,
-        task_mode_info: mode_info,
-        project_palette_open: false,
-        palette_mode: :menu,
-        palette_search: "",
-        palette_selected_index: 0,
-        show_project_settings: false,
-        project_config: project_config,
-        project_config_mtime: Project.project_config_mtime(path),
-        worktree_script: worktree_script,
-        commands: commands,
-        foreign_repos: foreign_repos,
-        show_add_foreign_repo_form: false
-      )
-      |> Project.maybe_put_flash_mode_info(mode_info)
-      # `is_project_change` is computed from the PRE-assign socket above.
-      |> maybe_reset_github_state(is_project_change)
-      |> GitHub.maybe_check()
-    end
-  end
-
-  # Re-reads the active project's genesis.toml (config + worktree script +
-  # commands) and stores the file's mtime beside it.
-  #
-  # `force?` bypasses the change check (the explicit project-settings OPEN must
-  # always show current settings). Otherwise the file is re-parsed ONLY when its
-  # mtime differs from the one captured with the config: the
-  # `:node_aware_reload_tasks` debounce fires on the trailing edge of EVERY task
-  # broadcast — continuously while a task runs — and `File.stat/1` is cheap
-  # where a TOML parse is not.
-  #
-  # A REMOTE project's genesis.toml lives on the other host, so a local read
-  # would clobber the RPC-loaded config with nil; that config arrives with the
-  # activation / AsyncLoad result instead, and this helper leaves it alone.
-  #
-  # A VCT point (a read-only virtual node) owns no genesis.toml at all, so a
-  # point returns the socket untouched — never a File read on a `vct:` string.
-  defp refresh_project_config(socket, force? \\ false) do
-    path = Map.get(socket.assigns, :active_project_path)
-
-    if DraftScope.point?(path) do
-      socket
-    else
-      mtime = Project.project_config_mtime(path)
-
-      if is_binary(path) and not Map.get(socket.assigns, :remote?, false) and
-           (force? or mtime != Map.get(socket.assigns, :project_config_mtime)) do
-        {project_config, worktree_script, commands} = Project.load_project_config(path)
-
-        socket
-        |> assign(:project_config, project_config)
-        |> assign(:project_config_mtime, mtime)
-        |> assign(:worktree_script, worktree_script)
-        |> assign(:commands, commands)
-      else
-        socket
-      end
-    end
-  end
-
-  # Resets the GitHub issue integration state when the active project path
-  # CHANGES (same-path re-activations keep the resolved status/modal). The
-  # async detection re-runs via `GitHub.maybe_check/1` after the reset.
-  defp maybe_reset_github_state(socket, project_changed?) do
-    if project_changed? do
-      socket
-      |> assign(:github_status, nil)
-      |> assign(:github_modal_open, false)
-      |> assign(:github_issues, GitHub.idle_issues())
-      |> assign(:github_fixing, nil)
-    else
-      socket
-    end
+    if DraftScope.point?(path),
+      do: VirtualNode.activate(socket, path),
+      else: ProjectFlow.activate(socket, path)
   end
 
   # Picker transitions are pure and use only the already-loaded node bundle.
@@ -3524,14 +3361,7 @@ defmodule EvoDashWeb.ProjectsLive do
       # resolve cannot run, so the user is asked to relink it or open a member.
       # zh_CN: 工作区链接已失效（成员全部无法解析），任务未启动，提示用户重新链接或打开成员项目。
       {:error, :vct_link_unresolvable} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           gettext(
-             "This workspace no longer resolves — relink it, or open one of its member projects."
-           )
-         )}
+        {:noreply, put_flash(socket, :error, Workspace.error_message(:vct_link_unresolvable))}
 
       {:error, reason} ->
         {:noreply,

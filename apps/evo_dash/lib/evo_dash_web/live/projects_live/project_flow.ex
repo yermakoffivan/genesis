@@ -28,9 +28,11 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   import EvoDashWeb.Helpers, only: [mode_info_message: 1]
 
   alias EvoGit.Core.ForeignRepo
+  alias EvoGit.ProjectConfig
   alias EvoDash.NodeContext
   alias EvoDash.SafeCall
   alias EvoDashWeb.ProjectsLive.AsyncLoad
+  alias EvoDashWeb.ProjectsLive.GitHub
   alias EvoDashWeb.ProjectsLive.Project
   alias EvoDashWeb.WorkbenchComponent
 
@@ -741,5 +743,71 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   """
   def overview_url(node_id, path) do
     WorkbenchComponent.navigation_path("/projects", node_id, project: path)
+  end
+
+  @doc """
+  Activates an ALREADY VALIDATED absolute OS path as the page's project: the
+  display-only VCT identity comes from the projects list already in assigns, the
+  task mode is auto-detected only when the path actually CHANGES (a manual
+  selection survives re-navigation), and `genesis.toml` is read ONCE and
+  threaded through every consumer (project config, worktree script, commands,
+  foreign repos). The GitHub issue state is reset on a project change and
+  re-detected.
+
+  Callers own path validation (`File.dir?`/normalization) — this function never
+  checks the filesystem beyond the bounded config read, and a VCT point (a
+  read-only virtual node) never reaches it.
+  """
+  @spec activate(map(), String.t()) :: map()
+  def activate(socket, path) do
+    name = Path.basename(path)
+    is_project_change = socket.assigns.active_project_path != path
+
+    # Only auto-detect mode when switching to a different project.
+    # Preserve the user's manual mode selection on re-navigation/reconnect.
+    {mode, mode_info} =
+      if is_project_change do
+        detected = Project.detect_mode(path)
+        {detected, mode_info_message(detected)}
+      else
+        current_mode = socket.assigns.task_mode
+        {current_mode, socket.assigns.task_mode_info}
+      end
+
+    # Load project settings eagerly — read genesis.toml once and thread
+    # through all consumers to avoid redundant disk reads.
+    config = ProjectConfig.read(path)
+    {project_config, worktree_script, commands} = Project.load_project_config(path, config)
+    foreign_repos = Project.load_foreign_repos(path, config)
+
+    socket
+    |> assign(
+      # The display-only VCT identity comes from the projects list ALREADY
+      # loaded in assigns (the VCT owns it) — a pure in-memory lookup, so no
+      # VCT/RPC call ever runs here.
+      active_project: %{
+        path: path,
+        name: name,
+        point: link_point_for(socket.assigns.projects, path)
+      },
+      active_project_path: path,
+      task_mode: mode,
+      task_mode_info: mode_info,
+      project_palette_open: false,
+      palette_mode: :menu,
+      palette_search: "",
+      palette_selected_index: 0,
+      show_project_settings: false,
+      project_config: project_config,
+      project_config_mtime: Project.project_config_mtime(path),
+      worktree_script: worktree_script,
+      commands: commands,
+      foreign_repos: foreign_repos,
+      show_add_foreign_repo_form: false
+    )
+    |> Project.maybe_put_flash_mode_info(mode_info)
+    # `is_project_change` is computed from the PRE-assign socket above.
+    |> GitHub.maybe_reset(is_project_change)
+    |> GitHub.maybe_check()
   end
 end

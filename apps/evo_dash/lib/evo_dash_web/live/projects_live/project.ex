@@ -15,6 +15,7 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   alias EvoDashWeb.LLMSelection
   alias EvoDashWeb.ProjectsLive.ProjectFlow
 
+  import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [put_flash: 3]
 
   require Logger
@@ -341,6 +342,48 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   end
 
   def project_config_mtime(_project_root), do: nil
+
+  @doc """
+  Re-reads the active project's `genesis.toml` (config, worktree script and
+  commands) and stores the file's mtime beside it.
+
+  `force?` bypasses the change check (the explicit project-settings OPEN must
+  always show current settings). Otherwise the file is re-parsed ONLY when its
+  mtime differs from the one captured with the config: the
+  `:node_aware_reload_tasks` debounce fires on the trailing edge of EVERY task
+  broadcast — continuously while a task runs — and `File.stat/1` is cheap where
+  a TOML parse is not.
+
+  A REMOTE project's genesis.toml lives on the other host, so a local read would
+  clobber the RPC-loaded config with nil; that config arrives with the
+  activation / AsyncLoad result instead, and this helper leaves it alone. A VCT
+  point (a read-only virtual node) owns no genesis.toml at all, so it returns
+  the socket untouched — never a File read on a `vct:` string.
+  """
+  @spec refresh_config(Phoenix.LiveView.Socket.t(), boolean()) ::
+          Phoenix.LiveView.Socket.t()
+  def refresh_config(socket, force? \\ false) do
+    path = Map.get(socket.assigns, :active_project_path)
+
+    if DraftScope.point?(path) do
+      socket
+    else
+      mtime = project_config_mtime(path)
+
+      if is_binary(path) and not Map.get(socket.assigns, :remote?, false) and
+           (force? or mtime != Map.get(socket.assigns, :project_config_mtime)) do
+        {project_config, worktree_script, commands} = load_project_config(path)
+
+        socket
+        |> assign(:project_config, project_config)
+        |> assign(:project_config_mtime, mtime)
+        |> assign(:worktree_script, worktree_script)
+        |> assign(:commands, commands)
+      else
+        socket
+      end
+    end
+  end
 
   @doc """
   Loads the project configuration from a `genesis.toml` file in the project root.

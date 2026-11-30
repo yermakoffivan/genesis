@@ -32,7 +32,13 @@ defmodule EvoDashWeb.TasksLive.VirtualNodePaths do
   (`maybe_start/2`) and settled by the tagged async result
   (`{:virtual_node_path, point, seq, node}`). A failed entry is NOT retried
   until the page's next node switch.
+
+  `handle_result/2` is the LiveView-side continuation of that tagged result: it
+  applies the same guards and then re-emits the stream rows that point answers,
+  because a stream row is NOT re-rendered by a plain assign change.
   """
+  import Phoenix.LiveView, only: [stream_insert: 3]
+
   alias EvoDashWeb.VirtualNodeFacts
 
   @typedoc """
@@ -99,6 +105,21 @@ defmodule EvoDashWeb.TasksLive.VirtualNodePaths do
     end
   end
 
+  @doc """
+  The LiveView continuation of a `{:virtual_node_path, point, seq, node}`
+  result: applies it under the point/seq/node guards, then re-emits every
+  stream row whose VCT point is `point` so a card whose physical path just
+  landed is patched in place (a stream row is not re-rendered when a plain
+  assign it reads changes). Inert before the first page load created the stream,
+  and a stale/foreign-node result re-emits rows unchanged.
+  """
+  @spec handle_result(map(), {{:virtual_node_path, term(), term(), term()}, term()}) :: map()
+  def handle_result(socket, {{:virtual_node_path, point, seq, node}, result}) do
+    socket
+    |> apply_result(point, seq, node, result)
+    |> refresh_rows(point)
+  end
+
   # --- seeding --------------------------------------------------------------
 
   defp start(socket, point) do
@@ -158,6 +179,17 @@ defmodule EvoDashWeb.TasksLive.VirtualNodePaths do
   end
 
   # --- applying -------------------------------------------------------------
+
+  defp refresh_rows(socket, point) do
+    if Map.has_key?(Map.get(assigns(socket), :streams, %{}), :tasks) do
+      assigns(socket)
+      |> Map.get(:tasks, [])
+      |> Enum.filter(&(VirtualNodeFacts.vct_point(&1) == point))
+      |> Enum.reduce(socket, fn row, socket -> stream_insert(socket, :tasks, row) end)
+    else
+      socket
+    end
+  end
 
   # A missing / non-map / garbage-named entry means "nothing is awaited here".
   defp cached_entry(socket, point) when is_binary(point) do
