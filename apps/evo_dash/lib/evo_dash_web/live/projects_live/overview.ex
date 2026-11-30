@@ -237,11 +237,11 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   defp project_point(project, assigns, path) do
     case project do
       %{point: point} when is_binary(point) and point != "" -> point
-      _ -> ProjectFlow.mount_point_for(Map.get(assigns, :projects) || [], path)
+      _ -> ProjectFlow.link_point_for(Map.get(assigns, :projects) || [], path)
     end
   end
 
-  # A workspace's display name: its mount name, else the slug its point encodes.
+  # A workspace's display name: its link name, else the slug its point encodes.
   defp workspace_name(workspace, point) do
     case binary(Map.get(workspace, :name)) do
       nil -> workspace_slug(point)

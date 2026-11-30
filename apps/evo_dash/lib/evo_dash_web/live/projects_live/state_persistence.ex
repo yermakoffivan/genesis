@@ -30,7 +30,7 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   (`maybe_persist_state/1`): the URL/reconnect `"project"` param, else the
   active project path. The point lookup is PURE over already-loaded data — the
   active project's own point when it belongs to that path, else
-  `ProjectFlow.mount_point_for/2` over `@projects`, which arrives through the
+  `ProjectFlow.link_point_for/2` over `@projects`, which arrives through the
   page's async batch loader. No store/RPC read ever happens here, so the first
   frame may still carry the raw-path token; the JS hook migrates that path-keyed
   draft when the point lands (no server-side re-key needed).
@@ -51,7 +51,7 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   defp draft_point(assigns, path) do
     case assigns[:active_project] do
       %{path: ^path, point: point} when is_binary(point) -> point
-      _ -> ProjectFlow.mount_point_for(assigns[:projects] || [], path)
+      _ -> ProjectFlow.link_point_for(assigns[:projects] || [], path)
     end
   end
 

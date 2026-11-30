@@ -226,7 +226,7 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   @doc """
   Returns path suggestions for the file-system picker based on the input value.
 
-  When `projects` (a list of `%EvoGit.VCT.Mount{}` structs from the VCT project
+  When `projects` (a list of `%EvoGit.VCT.Link{}` structs from the VCT project
   registry) is given, registered projects whose path matches the typed value
   are listed FIRST, followed by filesystem suggestions. A path that appears
   both in the project list and on disk is only listed once (projects win).

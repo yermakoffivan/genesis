@@ -361,10 +361,10 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   end
 
   @doc """
-  The node's project registry (Virtual Context Tree project mounts, newest
+  The node's project registry (Virtual Context Tree project links, newest
   opened first): connected remote → RPC + node-aware filter; pending/error
   remote context → `[]` (local projects must never leak into a remote view);
-  local → the local node's mounts.
+  local → the local node's links.
 
   Callers must run this OUTSIDE the LiveView process (it is used by the async
   load batch here and by `ProjectsLive`'s `{:vct_updated, node}` handler task).
@@ -379,7 +379,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
 
   @doc """
   The node's VCT WORKSPACE view maps, newest first — one
-  `%{workspace: mount, resolved: [member], missing: [ref], nested: [ref]}`
+  `%{workspace: workspace, resolved: [member], missing: [ref], nested: [ref]}`
   entry per workspace (see `EvoGit.VCT.workspace_entries/1` for the
   resolution contract; each resolved member is a flat
   `%{point: point, name: name, path: path}` map).
@@ -416,7 +416,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   `last_opened_at` instead of adding a second row.
 
   `members` is the ORDERED list of `%{"point" => point, "path" => path}` refs.
-  Returns `{:ok, %EvoGit.VCT.Mount{}}` or `{:error, reason}`; the core's
+  Returns `{:ok, %EvoGit.VCT.Link{}}` or `{:error, reason}`; the core's
   validation errors (`{:member_is_workspace, point}`, `{:invalid_member, ref}`,
   `:invalid_members`, `:invalid_name`, `:vct_unavailable`) pass through
   verbatim so the caller can map them to a message.
