@@ -670,6 +670,7 @@ defmodule EvoGit.Runtime.Helpers do
       |> maybe_put_attachments(attachments)
       |> maybe_put_resume_kind(Keyword.get(opts, :resume_kind))
       |> maybe_put_resume_facts(opts)
+      |> maybe_put_virtual_opts(opts)
       |> Kernel.++(agent_opts)
 
     # Priority: explicit/locked task > script > default_model_spec > legacy
@@ -728,6 +729,24 @@ defmodule EvoGit.Runtime.Helpers do
       if Keyword.has_key?(opts, key),
         do: Keyword.put(acc, key, Keyword.get(opts, key)),
         else: acc
+    end)
+  end
+
+  # Virtual-node facts (`EvoGit.Runtime.VirtualNode` is the only producer).
+  # Forwarded PRESENCE-AND-NON-NIL-based so a normal run's `spec.opts` stay
+  # byte-identical; `linked_roots`/`linked_missing` are forwarded even when
+  # empty, because an explicitly empty list is a resolved answer. A VCT point
+  # also reaches a normal project task's spec opts this way (`docs/vct-links.md`
+  # §7 teaching section).
+  @virtual_spec_keys [:virtual_node, :vct_point, :linked_roots, :linked_missing]
+
+  defp maybe_put_virtual_opts(spec_opts, opts) do
+    Enum.reduce(@virtual_spec_keys, spec_opts, fn key, acc ->
+      case Keyword.fetch(opts, key) do
+        {:ok, nil} -> acc
+        {:ok, value} -> Keyword.put(acc, key, value)
+        :error -> acc
+      end
     end)
   end
 end

@@ -1,13 +1,13 @@
 # Runtime
 
 ## Intent
-Execution engine for the runtime phases: **Genesis** (create a new codebase, or analyze an existing one), **Evolution** (iterative modification), repo-less **SelfReflective** (one-shot) and **Assistant** (interactive session), and post-PR **SkillExtraction**.
+Execution engine for the runtime phases: **Genesis** (create a new codebase, or analyze an existing one), **Evolution** (iterative modification), repo-less **SelfReflective** (one-shot) and **Assistant** (interactive session), VCT **VirtualNode** (a workspace point), and post-PR **SkillExtraction**.
 A shared `PullRequest` module offers optional PR creation.
 There is NO centralized `EvoGit.Runtime.Prompts` module — prompt text lives in agent `system_prompt/0` callbacks and inline strings.
 
 ## Routing Table
 None — leaf directory.
-Modules: `../runtime.ex` (`EvoGit.Runtime`), `helpers.ex`, `genesis.ex`, `evolution.ex`, `pull_request.ex`, `worktree_init_script.ex`, `skill_extraction.ex`, `self_reflective.ex`, `assistant.ex`.
+Modules: `../runtime.ex` (`EvoGit.Runtime`), `helpers.ex`, `genesis.ex`, `evolution.ex`, `pull_request.ex`, `worktree_init_script.ex`, `skill_extraction.ex`, `self_reflective.ex`, `assistant.ex`, `virtual_node.ex`.
 
 ## API Surface
 
@@ -24,6 +24,7 @@ Modules: `../runtime.ex` (`EvoGit.Runtime`), `helpers.ex`, `genesis.ex`, `evolut
 | `EvoGit.Runtime.SkillExtraction` | `skill_extraction.ex` | `run/1` | Distills a completed PR's changes into Genesis skills (`.agents/skills/`): takes a PR-context keyword list (title, objective, summary, commit history, base_sha, commit_sha, user_note), builds the objective, spawns a `SkillExtractor` agent. |
 | `EvoGit.Runtime.SelfReflective` | `self_reflective.ex` | `run/1`, `run/2`, `source_root/0`, `build_spec/2` | Repo-less one-shot operator runtime (no repo, no worktree, no git ops, no merge); `source_root/0` IS `EvoGit.SelfReflectiveSource.reference_path/0`, with no launch-directory fallback. Rules below. |
 | `EvoGit.Runtime.Assistant` | `assistant.ex` | `run/1`, `run/2` | Interactive repo-less phase: reuses `SelfReflective.build_spec/2` verbatim plus `session_mode: :interactive`, `AgentScheduler.start_session/1`, awaits the close for the session's lifetime, then reports ONCE. Only entered on an explicit `session_mode: "interactive"`; `"oneshot"` raises `ArgumentError`. Rules below. |
+| `EvoGit.Runtime.VirtualNode` | `virtual_node.ex` | `run/1`, `run/2`, `build_spec/2`, `complete/4`, `commit_context/3` | VCT WORKSPACE-point execution: a real working directory (the workspace physical path), `nil` phylo node, `EvoGit.Agents.Manager` root, NO worktree/branch/merge/PR; result carries `repos: %{}` + `vct: %{point, commit_sha}`, the sha a best-effort VCT-root context commit. Rules below. |
 
 There is NO `%EvoGit.Runtime.Spec{}` (or similarly named) struct here: each phase builds an `%EvoGit.AgentSpec{}` directly, and the only runtime-level container is the plain report map from `Helpers.report_map/5`.
 Repo identity therefore lives entirely on `%EvoGit.AgentSpec{}` — `repo_id` (which repo this agent works in) plus `foreign_repos` (the full task-level list) — not in a runtime-side spec type.
@@ -48,6 +49,17 @@ Finalization runs EXACTLY ONCE, broadcast then report, through the nil-repo `mer
 A start failure (`:llm_not_configured`, `:cancelled`, …) or a session ending without a `%Result{}` returns the error verbatim and performs NO finalization.
 `send_message/3` and `close/1` are NOT duplicated here — they are `AgentScheduler.send_session_message/3` and `AgentScheduler.close_session/1`, called directly by the dashboard.
 Sessions are IN-MEMORY only: a BEAM restart loses the session and fails the task (no transcript persistence, no resume), and boot reconciliation marks the abandoned task failed. If `:interactive` mode is not honored and the session finalizes on its first tool-free reply, the same `await_close/2` still yields one identical report — never a hang, never double finalization.
+
+### `VirtualNode` — VCT Workspace Execution
+`EvoGit.Runtime.VirtualNode` is selected by `../task_registry/task_executor.ex` for an `:evolve` task whose opts carry `:virtual_node` (atom or decoded string key); it skips `merge_from`/`resume_from` entirely because a virtual node is non-pausable and non-persistent.
+`run/1,2` reads `:repo_path` (the workspace PHYSICAL directory, required), `:node_path` (default `"./"`) and `:vct_point`, then builds the root spec via `Helpers.build_root_agent_spec/7` with a `nil` phylo node and `EvoGit.Agents.Manager` as the evolve-simple root; model selection rides `Helpers.normalize_model_selection_opts/1` unchanged.
+The spec opts carry the virtual-node facts the prompt assembly reads — `:virtual_node: true`, `:vct_point`, `:linked_roots`, `:linked_missing` — derived once here by `EvoGit.Core.LinkedRoot.for_task/2` over the task's `:foreign_repos` plus `EvoGit.VCT.workspace_members/1`; the VCT is total, so an unavailable VCT degrades to empty lists rather than an error, and `spec.foreign_repos` stays `[]` (all extra roots reach the spec through `linked_roots`).
+The context node is `ContextNode.load(node_path, repo_path)` with the default `repo_id: "primary"`, so the ordinary context chain renders from the workspace directory.
+No `Runtime.ensure_repo/1`, no `validate_node_path/2`, no `resolve_starting_commit/2`, no `merge_and_report/4`, no PR: the agent runs in the existing directory through the normal scheduler dispatch (the worktree/commit guards no-op for a virtual spec).
+On success `complete/4` first records the VCT commit and then returns `{:ok, %{result:, commit_sha: nil, branch_name: nil, tag: nil, repos: %{}, vct: %{point:, commit_sha:}}}` (usage/agent_count only when the `%Result{}` carries them); top-level `commit_sha` stays the PRIMARY repo's and is always nil here, and no `repos` entry is added for the node.
+The VCT commit is performed from Elixir through `EvoGit.Adapters.Git.commit_paths/3` — never the sandbox, because the agent cannot write `.git`: it stages ONLY the node's path relative to `EvoGit.VCT.root_dir/0` and commits with `vct: update context for <point>`, then records the first 12 chars of the resulting HEAD.
+An empty/no-op commit ("nothing to commit", or an unchanged HEAD) records `vct.commit_sha: nil`, and ANY git failure is logged and never fails the task; a physical directory outside the VCT root and a non-workspace point are skipped the same way.
+`:virtual_node_run_fun` is a `@doc`-less test seam: when a 2-arity fun is installed in the app env, `run/2` delegates to it instead of the scheduler so task selection can be pinned without an LLM.
 
 ### `Genesis.run/2` — Steps
 
@@ -100,7 +112,7 @@ Implementation-phase failure merges the architect's output as partial success, w
 Runtime phases never pass file locations between agents; hand-off is text + a commit SHA only.
 - `:objective` reaches the root agent's FIRST user message **verbatim** (4th positional arg of `AgentSpec.new/5` → scheduler → wrapped in `<objective>…</objective>`); only blank→`""` normalization, no truncation. Any absolute path in an objective comes from the CALLER.
 - Genesis Mode B hand-off is TEXT ONLY: `impl_objective` interpolates the original objective plus `architect_output.result`; the Manager starts from `architect_commit` (a SHA). No scratch/artifact file is written or read.
-- This directory embeds NO absolute path into a prompt; the only interpolations are the objective, the architect report, commit SHAs and RELATIVE gitlink paths (`render_repo_notes/1`). Absolute paths reach prompts from the AGENT layer only — non-primary foreign-repo roots (`ContextBuilder.build_foreign_repos_section/1`) and the agent's own worktree path (`ContextNode.build_context/2`) → `../agent/CONTEXT.md` + `../core/CONTEXT.md`.
+- This directory embeds NO absolute path into a prompt; the only interpolations are the objective, the architect report, commit SHAs and RELATIVE gitlink paths (`render_repo_notes/1`). Absolute paths reach prompts from the AGENT layer only — linked-project roots (`ContextBuilder.build_linked_projects_section/1`), a virtual node's physical path and the agent's own worktree path (`ContextNode.build_context/2`) → `../agent/CONTEXT.md` + `../core/CONTEXT.md`.
 - `PullRequest.generate_title_with_llm/3` embeds the objective + a 2000-char result slice into a PR-TITLE prompt — a post-phase utility, not a hand-off.
 - **Repo notes**: `load_repo_notes/2` renders the git-submodules block (via `render_repo_notes/1` from `Git.ls_tree_gitlinks`; `nil` when there are none or detection fails — graceful, no `try/rescue`); spec builders pass it as `repo_notes:` → `ContextBuilder.build_repo_notes_section/1`, and subagents inherit it.
 
@@ -143,15 +155,16 @@ There is no conflict path in the phases: real branch merging with conflict repor
 - No centralized `prompts.ex` — all prompt text lives in agent modules' `system_prompt/0` callbacks.
 - No `try/rescue` in this directory (spec errors raise; conditions use `with`/`case`/`cond`).
 - PR creation is best-effort and never fails the phase — errors log and return `nil`s.
+- `VirtualNode` has NO worktree, branch, merge or PR: it runs in the workspace's existing physical directory, and its one git write is a best-effort VCT-root context commit made from Elixir through `EvoGit.Adapters.Git` (the agent cannot write `.git`).
 - Evolution `node_path` must be RELATIVE and have a `CONTEXT.md` at the target directory (root `"./"` always passes).
 
 ### Task Lifecycle Boundary — Entry Opts, Finalization Report, Disk Ownership
 
 The runtime phases are pure executors run by `TaskRegistry.TaskExecutor` in a spawned `Task.Supervisor` process; they own NO task-level scratch/directory lifecycle, and every directory belongs either to the repo (`repo_path`) or the AgentScheduler's WorktreeManager.
 
-- **Entry points**: `Genesis.run(objective, opts \\ [])`, `Evolution.run(objective, opts \\ [])`, `SelfReflective.run/1,2`, `Assistant.run/1,2`, `SkillExtraction.run(opts \\ [])`; no `Prompts` module.
+- **Entry points**: `Genesis.run(objective, opts \\ [])`, `Evolution.run(objective, opts \\ [])`, `SelfReflective.run/1,2`, `Assistant.run/1,2`, `VirtualNode.run/1,2`, `SkillExtraction.run(opts \\ [])`; no `Prompts` module.
 - **Genesis/Evolve opts** come from `TaskRegistry.RuntimeOpts.build_common_runtime_opts/3`: `repo_path:` = `Keyword.fetch!(opts, :path)` (ABSOLUTE, resolved pre-enqueue), `mode:` atom, `task_id:`, plus put-if-present `node_path`/`starting_commit`/`foreign_repos`/`archive`/`model_id`/`agent`/`model_id_locked`/`build_system`/`attachments`. `SelfReflective.run/2` gets the RAW task opts + `task_id:` (no `build_common_runtime_opts`, which would `KeyError` without `:path`); `SkillExtraction` gets `[repo_path, task_id]` + PR-context keys. Detail: `../task_registry/CONTEXT.md`.
-- **Return shapes**: Genesis/Evolution/SkillExtraction → `{:ok, report_map}` else `{:error, reason}` (`{:error, message}` for an invalid starting commit; `{:error, {:invalid_node_path, msg}}` for evolution). SelfReflective/Assistant → `{:ok, %{result:, commit_sha: nil, branch_name: nil, tag: nil}}` | `{:error, reason}`, never `repos` (Assistant reaches it via the nil-repo `merge_and_report/4` clause). TaskRegistry maps any non-`{:ok, _}` to `:failed`.
+- **Return shapes**: Genesis/Evolution/SkillExtraction → `{:ok, report_map}` else `{:error, reason}` (`{:error, message}` for an invalid starting commit; `{:error, {:invalid_node_path, msg}}` for evolution). SelfReflective/Assistant → `{:ok, %{result:, commit_sha: nil, branch_name: nil, tag: nil}}` | `{:error, reason}`, never `repos` (Assistant reaches it via the nil-repo `merge_and_report/4` clause). VirtualNode → `{:ok, %{result:, commit_sha: nil, branch_name: nil, tag: nil, repos: %{}, vct: %{point:, commit_sha: short_sha | nil}}}` (usage/agent_count when present) | `{:error, reason}`. TaskRegistry maps any non-`{:ok, _}` to `:failed`.
 - **Finalization report**: private `report_map/5` = `%{commit_sha, result, tag, branch_name, pr_url: nil, pr_title: nil, usage, agent_count, repos: %{...}}` (+ `no_changes: true` when the POST-fallback `final_sha` == repo-root HEAD). PR fields are ALWAYS nil here — PR creation is `PullRequest.try_create/4`, called only from `EvoGit.Review`. The map is returned as `{:ok, report_map}`, so `TaskRegistry.handle_wrapper_result/3` persists the WHOLE tuple as `tasks.result` (Codec `__result_tag__: "ok"`), making `result:` the agent's final reply string verbatim.
 - **`notify_finalizing/1`** (`nil` → `:ok`) fires IMMEDIATELY BEFORE `merge_and_report/4` at every success site: Mode A success, Mode B implementation success, Mode B partial-success error arm, evolution, skill extraction and the interactive `Assistant` (which reads `opts[:task_id]` once before starting the session). No `:finalizing` broadcast on the one-shot reflect path.
 - **Disk ownership**: no task scratch dirs and no `EvoGit.Platform.data_dir/0` or system-tmp use (zero `data_dir`/`System.tmp_dir` references under `runtime/`). The only writes are `ensure_repo/1` (repo dir + `.git` + a `/.genesis` `.gitignore`), `ProjectConfig.write_worktree_script/2` (`genesis.toml` inside the repo) and `Git.create_branch/3` refs inside `.git`. `usage`/`agent_count` are produced by the agents, per-agent archives are persisted by the agents themselves, and worktrees are created/reclaimed ENTIRELY by the WorktreeManager — the runtime hands over only `repo_path` and never sees a worktree path.
@@ -198,7 +211,7 @@ There is no `EvoGit.Runtime.Phase` and no `EvoGit.Runtime.Prompts` module; the o
 It resolves the root module via `resolve_root_agent/2` → `{module, opts}` (unknown ids raise `ArgumentError`) and threads `foreign_repos`, `repo_notes`, `archive`, `task_id`, model selection, `quality_level` (absent → `nil`; subagent builders never carry it), `:persistent_state` and `:attachments` (omit-when-nil), then appends custom-agent identity/canonical defaults and applies the legacy definition fallback without changing the task lock.
 `:persistent_state` is task-wide, defaults to `true` (absent or `nil`), and only an explicit `false` opts out; descendants inherit it from `%EvoGit.Agent.State{}`.
 A pause resume's `:resume_kind` (`:clean_pause | :dirty_pause`) is forwarded verbatim and omitted otherwise, and so are the ROOT run's five resume facts — `:pause_commit`, `:resume_agent_id`, `:resume_current_commit`, `:resume_branch`, `:resume_anchor_ref` — forwarded PRESENCE-based (nil included) from `EvoGit.TaskRegistry.RuntimeOpts.resume_fact_keys/0`, the ONE key list both hops share, so a non-resume spec's opts stay byte-identical.
-`spec_opts` is an explicit ALLOWLIST — any other runtime opt (`:build_system`, `:starting_commit`, `:session_mode`, `:concurrency`, …) is DROPPED, so a new task-wide flag needs its own `Keyword.get(opts, …)` line there, plus `RuntimeOpts` admission and `Store.Codec` `@atomized_opt_keys` membership if it must survive task persistence. `SkillExtraction.run/1` keeps its own smaller allowlist (`foreign_repos`/`archive`/`task_id` + model selection), and only `SelfReflective.build_spec/2` forwards opts wholesale.
+`spec_opts` is an explicit ALLOWLIST — any other runtime opt (`:build_system`, `:starting_commit`, `:session_mode`, `:concurrency`, …) is DROPPED, so a new task-wide flag needs its own `Keyword.get(opts, …)` line there, plus `RuntimeOpts` admission and `Store.Codec` `@atomized_opt_keys` membership if it must survive task persistence. The virtual-node facts `:virtual_node`/`:vct_point`/`:linked_roots`/`:linked_missing` are the exception: they are forwarded presence-and-non-nil-based (an explicitly empty `linked_roots`/`linked_missing` still passes), so a normal run's `spec.opts` stay byte-identical while `VirtualNode` and a VCT-point project task reach the prompt assembly. `SkillExtraction.run/1` keeps its own smaller allowlist (`foreign_repos`/`archive`/`task_id` + model selection), and only `SelfReflective.build_spec/2` forwards opts wholesale.
 
 ### Task Model Selection
 
@@ -231,6 +244,7 @@ Permanent regression tests belong in the parent-owned test tree (never under lib
 ## Phase Transitions
 
 No automatic transition between Genesis and Evolution — each dashboard/shell invocation enqueues its OWN task via `TaskRegistry.start_task/2`, and `TaskExecutor.execute_task/3` runs it: `:genesis` → `Genesis.run/2`, `:evolve` → `Evolution.run/2`, `:reflect` → `SelfReflective.run/1` (raw opts + `task_id`), `:extract_skills` → `SkillExtraction.run/1`.
+An `:evolve` task whose opts carry `:virtual_node` (a VCT workspace point) goes to `VirtualNode.run/2` instead of `Evolution.run/2`; that routing lives in the caller (`../task_registry/task_executor.ex`), never in this directory.
 An interactive `:reflect` task — one whose opts carry `session_mode: "interactive"` — goes to `Assistant.run/1,2` instead; that routing lives in the caller (`../task_registry/task_executor.ex`), never in this directory, and `SelfReflective` stays the default for every non-interactive `:reflect` task.
 
 ## Key Dependencies

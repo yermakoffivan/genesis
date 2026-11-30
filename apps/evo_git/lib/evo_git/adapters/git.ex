@@ -268,6 +268,24 @@ defmodule EvoGit.Adapters.Git do
   end
 
   @doc """
+  Stages ONLY `rel_path` (a repository-relative path) and commits.
+
+  Used by the VCT root's context commit: `git add -- <rel_path>` keeps a
+  leading-dash path from being read as an option switch, then `commit/2`
+  applies the same `-F` message handling and the same "nothing to commit"
+  tolerance (an empty commit still answers `{:ok, _}`). The caller decides
+  whether a commit actually landed by comparing HEAD before and after — this
+  helper deliberately does not try to infer it from the (possibly no-op)
+  result. Returns `{:ok, output}` or `{:error, {tag, output}}`.
+  """
+  def commit_paths(repo_root, rel_path, message)
+      when is_binary(repo_root) and is_binary(rel_path) and is_binary(message) do
+    with {:ok, _output} <- run(["add", "--", rel_path], repo_root) do
+      commit(repo_root, message)
+    end
+  end
+
+  @doc """
   Merges a commit into the current branch.
 
   When the merge CREATES a merge commit and
