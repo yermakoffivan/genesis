@@ -1,9 +1,9 @@
 defmodule EvoGit.Agent.Tools.SharedTest do
   @moduledoc """
   `async: true` — pure `EvoGit.Agent.Tools.Shared` functions plus process-local
-  `:foreign_repos` / `:member_worktrees` / `:workspace_context_root` state (set
-  and cleared within each test); no BEAM-global state or shared ETS. The
-  workspace path-confinement cases use the per-test `:tmp_dir` tag.
+  `:member_worktrees` / `:workspace_context_root` state (set and cleared within
+  each test); no BEAM-global state or shared ETS. The workspace
+  path-confinement cases use the per-test `:tmp_dir` tag.
   """
 
   use ExUnit.Case, async: true
@@ -149,89 +149,6 @@ defmodule EvoGit.Agent.Tools.SharedTest do
       assert Shared.validate_file_scope(expanded, nil, repo_path) == :ok
     end
 
-    test "rejects write path inside a read-only foreign repository" do
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: "/home/user/orig", writable: false}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      result =
-        Shared.validate_file_scope("/home/user/orig/lib/app.ex", "./lib", "/home/user/repo")
-
-      assert {:error, message} = result
-      refute result == :ok
-      assert message =~ "read-only foreign repository"
-      assert message =~ "/home/user/orig"
-    end
-
-    test "rejects write path inside a read-only foreign repository with a multi-byte root" do
-      # Regression: byte-vs-grapheme prefix mismatch made every path under a
-      # non-ASCII root look like "not in any repo" — bypassing this gate.
-      foreign_root = "/home/user/a—b/orig"
-
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: foreign_root, writable: false}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      result =
-        Shared.validate_file_scope(foreign_root <> "/lib/app.ex", "./lib", "/home/user/repo")
-
-      assert {:error, message} = result
-      assert message =~ "read-only foreign repository"
-      assert message =~ foreign_root
-    end
-
-    test "rejects write path nested deep inside a read-only foreign repository" do
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: "/home/user/orig", writable: false}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      result =
-        Shared.validate_file_scope(
-          "/home/user/orig/deep/nested/file.ex",
-          "./lib",
-          "/home/user/repo"
-        )
-
-      assert {:error, message} = result
-      assert message =~ "read-only foreign repository"
-      assert message =~ "/home/user/orig"
-    end
-
-    test "allows write path inside a writable foreign repository" do
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: "/home/user/orig", writable: true}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      assert Shared.validate_file_scope("/home/user/orig/lib/app.ex", "./lib", "/home/user/orig") ==
-               :ok
-    end
-
-    test "allows file in primary repo even when a read-only foreign repo is registered" do
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: "/home/user/orig", writable: false}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      assert Shared.validate_file_scope("/home/user/repo/lib/app.ex", "./lib", "/home/user/repo") ==
-               :ok
-    end
-
-    test "allows file when no foreign repos are registered" do
-      Process.put(:foreign_repos, [])
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      assert Shared.validate_file_scope("/home/user/repo/lib/app.ex", "./lib", "/home/user/repo") ==
-               :ok
-    end
   end
 
   describe "validate_file_scope/4 (custom formatter)" do
@@ -266,26 +183,6 @@ defmodule EvoGit.Agent.Tools.SharedTest do
                :ok
     end
 
-    test "a custom formatter does not bypass the read-only foreign repo path check" do
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: "/home/user/orig", writable: false}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      formatter = fn target, node -> "CUSTOM #{target} #{node}" end
-
-      assert {:error, message} =
-               Shared.validate_file_scope(
-                 "/home/user/orig/src",
-                 "./src",
-                 "/home/user/repo",
-                 formatter
-               )
-
-      assert message =~ "read-only foreign repository"
-      refute message =~ "CUSTOM"
-    end
   end
 
   describe "format_context_scope_error/2" do

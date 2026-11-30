@@ -88,12 +88,10 @@ defmodule EvoGit.Agents.PromptSubagentNamesTest do
   end
 
   test "a SHARED prompt fragment names no concrete subagent tool" do
-    # `writable_foreign_repo_clause/0` is included by Architect AND ContextExtractor,
-    # whose spawnable sets differ — so any concrete tool name in it is a false
-    # capability claim for at least one reader. The workspace clauses are the
-    # same kind of shared fragment (rendered for a root OR a nested agent).
+    # The workspace clauses are SHARED fragments rendered for a root OR a nested
+    # agent, whose spawnable sets differ — so any concrete tool name in one is a
+    # false capability claim for at least one reader.
     for fragment <- [
-          EvoGit.Agents.PromptFragments.writable_foreign_repo_clause(),
           EvoGit.Agents.PromptFragments.workspace_clause(),
           EvoGit.Agents.PromptFragments.workspace_spawn_clause()
         ] do

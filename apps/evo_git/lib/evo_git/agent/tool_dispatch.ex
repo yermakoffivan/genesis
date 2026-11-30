@@ -1307,7 +1307,6 @@ defmodule EvoGit.Agent.ToolDispatch do
         # ordinary agent (nil / %{}), so its tool tasks are unchanged.
         role: %{
           repo_less: Process.get(:repo_less) == true,
-          foreign_repos: Process.get(:foreign_repos, []),
           repo_id: Process.get(:evogit_repo_id),
           vct_point: point_role_marker(role_state, :vct_point),
           workspace: workspace_role_map(role_state),

@@ -109,10 +109,10 @@ defmodule EvoGit.Agent.Tools.ElixirEval.Authorization do
   # `:reflect` task row, so there is nothing to look up in the task registry.
   # Admit exactly the interactive root shape, and no looser one: the checks below
   # stay as strict as the task-backed clause (same process ancestry/liveness, same
-  # single SchedMeta row, same primary/nil-parent/no-foreign-repos summary state
-  # with no cancellation flag), while `valid_task_less_agent?/2` pins the spec
+  # single SchedMeta row, same primary/nil-parent summary state with no
+  # cancellation flag), while `valid_task_less_agent?/2` pins the spec
   # to a depth-zero, parent-less, repo-less SelfReflective root in `:interactive`
-  # mode with no task, foreign-repo or custom-agent identity in its opts. Any
+  # mode with no task or custom-agent identity in its opts. Any
   # other shape still falls through to the catch-all refusal below.
   def revalidate(%{
         agent_id: id,
@@ -160,7 +160,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.Authorization do
            spec: %AgentSpec{
              agent_module: EvoGit.Agents.SelfReflective,
              repo_id: "primary",
-             foreign_repos: [],
              phylo_node: nil,
              opts: opts
            }
@@ -169,9 +168,11 @@ defmodule EvoGit.Agent.Tools.ElixirEval.Authorization do
          task_id
        )
        when is_integer(id) and status in @accepted_agent_statuses and is_list(opts) do
+    # PRIMARY-only identity: no foreign repo exists any more, so `repo_id`
+    # "primary" (the spec pattern above) plus these opts checks are the whole
+    # project-identity requirement.
     Keyword.keyword?(opts) and Keyword.get(opts, :repo_less) == true and
       Keyword.get(opts, :task_id) == task_id and
-      Keyword.get(opts, :foreign_repos, []) == [] and
       Keyword.get(opts, :custom_agent_id) == nil and Keyword.get(opts, :agent) == nil
   end
 
@@ -206,8 +207,8 @@ defmodule EvoGit.Agent.Tools.ElixirEval.Authorization do
   # Everything is required — a depth-zero, parent-less root whose result was not
   # sent, in `:interactive` mode with no task id, owned by this session pid, in
   # an admitted status, running the repo-less SelfReflective agent on the primary
-  # repo with no foreign repo, phylo node or custom-agent identity — and the
-  # forwarded opts must agree (repo-less, interactive, no task/foreign/custom
+  # repo with no phylo node or custom-agent identity — and the
+  # forwarded opts must agree (repo-less, interactive, no task/custom
   # identity), so a forged or half-migrated row cannot borrow this branch.
   defp valid_task_less_agent?(
          %SchedMeta{
@@ -221,7 +222,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.Authorization do
            spec: %AgentSpec{
              agent_module: EvoGit.Agents.SelfReflective,
              repo_id: "primary",
-             foreign_repos: [],
              phylo_node: nil,
              opts: opts
            }
@@ -229,10 +229,10 @@ defmodule EvoGit.Agent.Tools.ElixirEval.Authorization do
          owner
        )
        when status in @accepted_agent_statuses and is_list(opts) do
+    # PRIMARY-only identity, same rule as `valid_agent?/3`.
     Keyword.keyword?(opts) and Keyword.get(opts, :repo_less) == true and
       Keyword.get(opts, :session_mode) == :interactive and
       Keyword.get(opts, :task_id) == nil and
-      Keyword.get(opts, :foreign_repos, []) == [] and
       Keyword.get(opts, :custom_agent_id) == nil and Keyword.get(opts, :agent) == nil
   end
 
@@ -245,13 +245,14 @@ defmodule EvoGit.Agent.Tools.ElixirEval.Authorization do
   # the scheduler's `Store.set_cancel_requested/1`); the summary row does not
   # carry the flag at all.
   defp valid_state?(id) do
+    # PRIMARY-only summary state: `repo_id: "primary"` is the whole project
+    # identity requirement (no foreign repos exist any more).
     pattern =
       {id,
        %{
          __struct__: AgentState,
          parent_id: nil,
-         repo_id: "primary",
-         foreign_repos: []
+         repo_id: "primary"
        }}
 
     match?({[true], _}, :ets.select(:evogit_agent_summary, [{pattern, [], [true]}], 1)) and

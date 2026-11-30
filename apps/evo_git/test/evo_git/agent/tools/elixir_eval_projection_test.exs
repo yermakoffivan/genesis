@@ -46,7 +46,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.ProjectionTest do
         history: [secret],
         generation_params: [api_key: secret],
         credentials: secret,
-        foreign_repos: [%{root: secret}],
         branch_name: secret,
         commit_sha: secret
       }
