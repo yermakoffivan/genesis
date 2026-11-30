@@ -554,4 +554,117 @@ defmodule EvoGit.Core.ContextNodeTest do
       refute output =~ "root ops"
     end
   end
+
+  # `build_context/3` adds the VCT LOCATION facts. The hard requirement is that
+  # the ordinary project task stays byte-identical (every existing prompt's
+  # message #1 is unchanged), so the byte pin is asserted against the 2-arity
+  # call itself rather than a copy of the literal.
+  describe "build_context/3 — VCT location" do
+    @virtual_point "vct:///workspaces/frontend"
+    @project_point "vct:///projects/proj"
+
+    test "no :vct_point renders byte-identically to the 2-arity output", %{tmp_dir: tmp_dir} do
+      start_vct(tmp_dir)
+
+      repo =
+        build_repo!(tmp_dir, [
+          {"CONTEXT.md", "# Root\nroot body\n"},
+          {"lib/CONTEXT.md", "# Lib\nlib body\n"}
+        ])
+
+      assert {:ok, two_arity} = ContextNode.build_context("./lib", repo)
+
+      assert {:ok, three_arity} = ContextNode.build_context("./lib", repo, [])
+      assert three_arity == two_arity
+
+      assert {:ok, explicit_nil} = ContextNode.build_context("./lib", repo, vct_point: nil)
+      assert explicit_nil == two_arity
+
+      assert {:ok, not_virtual} = ContextNode.build_context("./lib", repo, virtual: false)
+      assert not_virtual == two_arity
+
+      # ...and the location block still claims a worktree, with no point line.
+      assert two_arity =~ "Current Repository (worktree): '#{repo}'"
+      refute two_arity =~ "VCT point:"
+      refute two_arity =~ "virtual node"
+    end
+
+    test "a project task with :vct_point gains exactly one point line", %{tmp_dir: tmp_dir} do
+      start_vct(tmp_dir)
+      repo = build_repo!(tmp_dir, [{"CONTEXT.md", "# Root\nroot body\n"}])
+
+      assert {:ok, output} = ContextNode.build_context("./", repo, vct_point: @project_point)
+
+      # The worktree claim survives — a project task still runs in a worktree.
+      assert output =~ "Current Repository (worktree): '#{repo}'"
+      assert output =~ "VCT point: '#{@project_point}'"
+      assert output =~ "Current Assigned Node: './'"
+      assert output =~ "isolated worktree"
+      assert length(String.split(output, "VCT point:")) == 2
+      # The context stages themselves are unchanged.
+      assert String.starts_with?(output, "# Context Tree\nFile: ./CONTEXT.md\n```\n# Root\n")
+    end
+
+    test "virtual: true renders a virtual node with point and physical path", %{
+      tmp_dir: tmp_dir
+    } do
+      start_vct(tmp_dir)
+
+      physical = Path.join(tmp_dir, "vct/workspaces/frontend")
+      File.mkdir_p!(physical)
+      File.write!(Path.join(physical, "CONTEXT.md"), "# Frontend\nlinked read-only\n")
+
+      assert {:ok, output} =
+               ContextNode.build_context("./", physical,
+                 virtual: true,
+                 vct_point: @virtual_point
+               )
+
+      # It SAYS it is a virtual node and never claims a worktree.
+      assert output =~ "VCT virtual node"
+      refute output =~ "Current Repository (worktree)"
+      refute output =~ "isolated worktree"
+
+      # The point AND the physical path are both named.
+      assert output =~ "VCT point: '#{@virtual_point}'"
+      assert output =~ physical
+
+      # The cwd / relative-path / subagent lines stay, with the shared-node
+      # wording instead of a per-agent worktree promise.
+      assert output =~ "The current working directory (cwd)"
+      assert output =~ "Current Assigned Node: './'"
+      assert output =~ "share this SAME virtual node"
+      assert output =~ "Always use relative paths"
+
+      # The `<context>` stages are untouched: the node's own CONTEXT.md renders.
+      assert String.starts_with?(output, "# Context Tree\n")
+      assert output =~ "File: ./CONTEXT.md"
+      assert output =~ "linked read-only"
+
+      # No `vct:///` URL ever appears as a CONTEXT.md file label.
+      assert [stages, _location] = String.split(output, "VCT virtual node", parts: 2)
+      refute stages =~ "vct:///"
+    end
+
+    test "virtual: true without a point still names the physical path", %{tmp_dir: tmp_dir} do
+      start_vct(tmp_dir)
+      physical = Path.join(tmp_dir, "vct/workspaces/bare")
+      File.mkdir_p!(physical)
+
+      assert {:ok, output} = ContextNode.build_context("./", physical, virtual: true)
+
+      assert output =~ "VCT virtual node"
+      assert output =~ physical
+      refute output =~ "VCT point:"
+      refute output =~ "Current Repository (worktree)"
+    end
+
+    test "an invalid path still errors through /3", %{tmp_dir: tmp_dir} do
+      start_vct(tmp_dir)
+      repo = build_repo!(tmp_dir, [{"CONTEXT.md", "# Root\nroot body\n"}])
+
+      assert ContextNode.build_context("/abs", repo, virtual: true) ==
+               {:error, :invalid_path}
+    end
+  end
 end

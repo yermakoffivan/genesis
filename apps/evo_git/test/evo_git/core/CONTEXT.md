@@ -2,17 +2,18 @@
 
 ## Intent
 
-ExUnit suites for the `:evo_git` core domain: `EvoGit.Core.ContextNode` (spatial), `EvoGit.Core.ContextScope` (Shared/Local `CONTEXT.md` divider), `EvoGit.Core.PhyloGraphNode` (temporal), and `EvoGit.Core.ForeignRepo` (multi-repo descriptor).
+ExUnit suites for the `:evo_git` core domain: `EvoGit.Core.ContextNode` (spatial), `EvoGit.Core.ContextScope` (Shared/Local `CONTEXT.md` divider), `EvoGit.Core.PhyloGraphNode` (temporal), `EvoGit.Core.ForeignRepo` (legacy multi-repo descriptor) and `EvoGit.Core.LinkedRoot` (the ONE extra-root funnel).
 Per-file detail lives one level up in `../CONTEXT.md`.
 
 ## Async-Safety Map
 
-All four modules are `async: true` (verified to mutate no BEAM-global observable state):
+All five modules are `async: true` (verified to mutate no BEAM-global observable state):
 
 - **`context_node_test.exs`** — pure helpers (`normalize_relpath/1`, `load/2,3`, `hierarchy_nodes/2,3`) plus `@moduletag :tmp_dir` fixtures and the `build_context/2` render assertions (stage order, labels, skipping, sharing AND the two-scope Shared/Local rules). No git, no app env; every `build_context/2` case starts its OWN uniquely-named `EvoGit.VCT` (`start_vct/2`, isolated `:store` + `data_dir: tmp_dir`) and points the calling process at it through the `:evogit_vct_server` pdict seam, so the app-global VCT is never read or mutated.
 - **`context_scope_test.exs`** — PURE: every case drives `split/1`, `scope_content/2`, `splice/3`, `has_local?/1`, `marker/0` and `parse_scope/1` on in-memory binaries. No filesystem, git, env, `:persistent_term` or app-env write.
 - **`phylo_graph_node_test.exs`** — real `git` in a per-test `@moduletag :tmp_dir` repo through `EvoGit.Adapters.Git`. Its only caching is the deterministic `:persistent_term` identity memoization in `EvoGit.GitEnv` (keyed by the unique repo path) and `EvoGit.Config`'s mtime/size-validated file cache — both reflect immutable external state, so no reader ever observes a differing value.
 - **`foreign_repo_test.exs`** — in-memory data only (constructors/normalizers/resolvers); no filesystem, git, env, or `:persistent_term` writes.
+- **`linked_root_test.exs`** — every VCT-backed case starts its OWN isolated stack through `EvoGit.VCTTest.Helpers.start_stack/2` (unique store, unique VCT, unique PubSub, `:evogit_vct_server` pdict seam) under `@moduletag :tmp_dir`, so the app-global singletons are never read or mutated.
 
 ## Coverage Map — Two-scope `CONTEXT.md` (`context_scope_test.exs` + `context_node_test.exs`)
 
@@ -29,6 +30,16 @@ The divider primitive (`EvoGit.Core.ContextScope`) is pinned by `EvoGit.Core.Con
 - an all-Local ASSIGNED node still renders exactly ONE stage;
 - `build_context("./", repo)` renders the root's FULL file (both scopes, because the root IS the assigned node);
 - front matter belongs to the Shared part (scope selection runs on RAW content first) and is stripped from it.
+
+## Coverage Map — `build_context/3` VCT location (`context_node_test.exs`)
+
+`"build_context/3 — VCT location"` (5 tests) pins the location contract: no `:vct_point` (absent, explicitly `nil`, or `virtual: false`) renders BYTE-IDENTICALLY to the 2-arity call and still claims a worktree; a project task WITH `:vct_point` keeps the worktree line and gains exactly ONE `VCT point: '<point>'` line; `virtual: true` names the VCT virtual node, the point and the physical path (the `repo_path` argument), renders the node's own CONTEXT.md stage, never says `worktree` and never promises an isolated worktree per subagent; `virtual: true` with no point still names the physical path; an invalid path still answers `{:error, :invalid_path}`.
+
+## Coverage Map — `linked_root_test.exs` (8 tests, `async: true`)
+
+`EvoGit.Core.LinkedRootTest` — `from_foreign_repos/1` drops the primary repo and un-normalizable entries while preserving order (ids, roots, kinds, `writable`, description, no point when unlinked) and reads the CONTAINING point for a linked root and a sub-directory root; a non-list degrades to `[]`.
+`from_workspace_members/1` splits a real `EvoGit.VCT.workspace_members/1` resolution into roots (paths, points, ids, `kind: :workspace_member`, never writable) plus the missing points of an unresolvable member, answers identically for the `{:ok, resolution}` tuple, falls back to `EvoGit.VCT.physical_path/1` when no link row holds the point, and degrades `[]`/`:nope`/`nil`/`{:error, _}` to `{[], []}`.
+`for_task/2` dedupes by normalized root (a foreign repo and a workspace member naming the SAME project — even with a trailing separator — yield one root, foreign first), keeps the funnel order, and accepts `[]` members.
 
 ## Coverage Map — `foreign_repo_test.exs` (53 tests, `async: true`)
 
@@ -53,6 +64,6 @@ The divider primitive (`EvoGit.Core.ContextScope`) is pinned by `EvoGit.Core.Con
 ## Notes for Agents
 
 - Keep these `async: true` unless a future change makes one touch shared app singletons (`EvoGit.AgentScheduler`, `EvoGit.Store`/`TaskRegistry`, `EvoGit.SystemSampler`), global ETS, or `System`/`Application` env — then revert that file to `async: false` and name the forcing global in its `@moduledoc`.
-- A new `build_context/2` case MUST call `start_vct/2` first and use the per-test `build_repo!/2` tree: without an isolated VCT instance the render reads the APP-GLOBAL `EvoGit.VCT` (and the developer's real global context), and a shared fixture repo would be rewritten by a concurrent case.
+- A new `build_context/2,3` case MUST call `start_vct/2` first and use the per-test `build_repo!/2` tree: without an isolated VCT instance the render reads the APP-GLOBAL `EvoGit.VCT` (and the developer's real global context), and a shared fixture repo would be rewritten by a concurrent case.
 - The divider literal in a test is spelled through a module attribute (`@local_marker` / `@marker`) so a suite-wide grep for `<!-- genesis:local -->` finds the production literal and every pin together.
 - `strip_front_matter/1` TRIMS its parsed body, which is why the byte-identical render pin expects the body text followed by exactly one newline before the closing fence, never a doubled one.

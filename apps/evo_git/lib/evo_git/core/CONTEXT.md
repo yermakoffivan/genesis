@@ -2,13 +2,14 @@
 
 ## Intent
 
-Foundational domain models: **Spatial Dimension** (ContextNode — directory/file tree with CONTEXT.md contracts), **Temporal Dimension** (PhyloGraphNode — evolutionary git operations), and **multi-repo references** (ForeignRepo — cross-repository path resolution). All git operations delegate to `EvoGit.Adapters.Git`.
+Foundational domain models: **Spatial Dimension** (ContextNode — directory/file tree with CONTEXT.md contracts), **Temporal Dimension** (PhyloGraphNode — evolutionary git operations), **multi-repo references** (ForeignRepo — legacy cross-repository reference, kept as an input adapter) and the ONE extra-root funnel (**LinkedRoot** — foreign repos and VCT workspace members converge on one read-only-root list).
+All git operations delegate to `EvoGit.Adapters.Git`.
 
 ## Routing Table
 
-None — leaf directory (modules: `context_node.ex`, `context_scope.ex`, `phylo_graph_node.ex`, `foreign_repo.ex`).
+None — leaf directory (modules: `context_node.ex`, `context_scope.ex`, `phylo_graph_node.ex`, `foreign_repo.ex`, `linked_root.ex`).
 The persisted task struct is NOT here: `EvoGit.TaskInfo` is `lib/evo_git/task_info.ex` (owning detail: `lib/evo_git/CONTEXT.md` + `store/`).
-Of this directory's three structs, only `ForeignRepo` is persisted (as JSON nested in `TaskInfo.opts[:foreign_repos]`, so it round-trips string-keyed); `ContextNode` and `PhyloGraphNode` are runtime-only and never touch the store.
+Of this directory's four structs, only `ForeignRepo` is persisted (as JSON nested in `TaskInfo.opts[:foreign_repos]`, so it round-trips string-keyed); `ContextNode`, `PhyloGraphNode` and `LinkedRoot` are runtime-only and never touch the store.
 
 ## API Surface
 
@@ -27,7 +28,12 @@ A VCT point is a namespace address, never a prompt path: its physical path (`<da
 | `normalize_relpath/1` | Normalizes a relative path to canonical `"./foo/bar"`; raises on absolute paths; `""`/`"."` → `"./"`; only trims/normalizes separators + prepends `"./"` (it does NOT collapse interior `..`/`.` segments; UNCHANGED by the VCT). ⚠️ `EvoGit.Agent.Tools.Shared.normalize_relpath/1` is a DIFFERENT function with the same name and returns `{:error, msg}` for absolute paths instead of raising |
 | `load/2,3` | Creates ONE ContextNode from a filesystem path (`repo_id` for multi-repo); sets `vct_path` via the single-node read `EvoGit.VCT.vct_path_for(repo_path, normalized_path)` — `nil` when the repo has no VCT link or the server is down |
 | `hierarchy_nodes/2,3` | Full chain of ContextNodes from repo root to given path (`{:ok, nodes} \| {:error, :invalid_path}`); the chain is built syntactically and its `vct_path`s come from ONE batched `EvoGit.VCT.vct_paths_for/2` read for the WHOLE chain (never one VCT call per level), one node per path with `vct_path` alone degrading to `nil` |
-| `build_context/2` | Assembles full AI-ready context string by traversing hierarchy (directories only; scoped per `EvoGit.Core.ContextScope`, then YAML frontmatter stripped via `EvoGit.Skills.strip_front_matter/1` + per-stage truncation) |
+| `build_context/2,3` | Assembles full AI-ready context string by traversing hierarchy (directories only; scoped per `EvoGit.Core.ContextScope`, then YAML frontmatter stripped via `EvoGit.Skills.strip_front_matter/1` + per-stage truncation); `build_context/2` is `build_context/3` with `[]` and stays BYTE-IDENTICAL |
+
+`build_context/3` takes `opts`: `:virtual` (boolean, default `false` — the task runs in a VCT VIRTUAL NODE, a workspace point, not a worktree) and `:vct_point` (`"vct:///…"` | `nil`, default `nil`).
+`virtual: false` with no `:vct_point` renders the location block BYTE-IDENTICALLY to the 2-arity form (hard requirement: message #1 of every existing prompt is unchanged); a project task WITH a point only GAINS one `VCT point: '<point>'` line after its worktree line.
+`virtual: true` claims NO worktree: it says the run is a VCT virtual node, names the point AND the physical path (the `repo_path` argument), keeps the cwd/relative-path subagent lines with shared-virtual-node wording, and leaves the `<context>` header/stages untouched.
+The point comes from `opts` ONLY — `ContextNode` never asks the VCT server for it, so a degraded VCT costs no location line.
 
 > The agent loop calls `build_context/2` and `EvoGit.Skills.hierarchical_skill_names/2` separately — there is no combined context+skills load function. `hierarchical_skill_names/2` has live callers in the session setup path — `EvoGit.Agent.Session.Setup.build_initial_state/3` (`agent/session/setup.ex`, skill loading at agent startup) — and `agent/tools/skill/skill_list.ex`.
 
@@ -84,7 +90,7 @@ Struct: `repo`, `base_commit`, `current_commit`.
 
 `base_commit`/`current_commit`/`repo` NEVER reach prompt text: the SHAs live only in registration metadata (`spec.phylo_node`) and the summary row's `current_commit` (published by the agent's session), and are consumed by git operations + the worktree checkout (`Worktrees.create_worktree` uses `spec.phylo_node.current_commit`); `PhyloGraphNode.new/2` (`phylo_graph_node.ex:23-24`) is the only constructor and `repo` is a repo/worktree path used solely for git calls (`Git.merge_base`/`status`/`rev_parse`/`run`). No SHA is ever interpolated into prompt text.
 
-### `EvoGit.Core.ForeignRepo` (`foreign_repo.ex`)
+### `EvoGit.Core.ForeignRepo` (`foreign_repo.ex`) — LEGACY
 
 Struct: `id` (string), `root` (absolute path), `description` (string | nil),
 `writable` (boolean, default `false`), `base_sha` (string | nil, default `nil` = HEAD).
@@ -108,6 +114,7 @@ Struct: `id` (string), `root` (absolute path), `description` (string | nil),
 
 - All git operations must go through `EvoGit.Adapters.Git` — no direct `System.cmd` or shell calls.
 - `ContextNode.build_context/2` truncates CONTEXT.md content at `context_max_bytes` (default 64 KB, resolved via `EvoGit.Config.resolve([:truncation, :context_max_bytes])`), appending `"\n... [Content Truncated] ..."`. Truncation is UTF-8-safe via `String.byte_slice/3` (works on bytes, adjusts to eliminate truncated codepoints — never splits a multi-byte char). **Any truncation site must use `String.byte_slice/3` — never raw `binary_part/3` on potentially-multibyte content** (same approach in `EvoGit.Sandbox.Helpers.truncate_output/2` and `read_truncated/3`).
+- No third way to express an extra root: new code goes through `EvoGit.Core.LinkedRoot.for_task/2` instead of reading `foreign_repos` directly.
 - `PhyloGraphNode`: `base_commit` is immutable after creation; only `current_commit` advances.
 - All `ContextNode` paths use `"./"` convention; `hierarchy_nodes/3` rejects absolute and raw `..`-prefixed inputs (`normalize_relpath/1` raises on absolute, `load/2,3` does neither).
 - File names mirror module names (`context_node.ex` → `ContextNode`).
@@ -120,7 +127,7 @@ Struct: `id` (string), `root` (absolute path), `description` (string | nil),
 <!-- genesis:local -->
 
 ### Context-Tree Render Format (what reaches the agent prompt)
-`build_context/2` (`context_node.ex:245-284`) is the ONLY function that turns the context tree into prompt text.
+`build_context/2,3` (`context_node.ex`) is the ONLY function that turns the context tree into prompt text; the 2-arity form delegates to `build_context/3` with `[]`.
 Its caller is `EvoGit.Agent.ContextBuilder.build_dynamic_context/1` (`agent/context_builder.ex:45`, reached from `build_context_block/1`), which `EvoGit.Agent.Session.Setup.build_initial_state/3` invokes from the session's `:start` event via `ContextBuilder.build_initial_messages/4` — injecting the string into the agent's first-user `<context>` block.
 Output = `"# Context Tree\n" <> <rendered stages joined by "\n\n"> <> "\n\n" <> <location_info>`, or just `location_info` when NO stage renders (`context_node.ex:275-281`).
 Stages are, in order, the VCT GLOBAL context first (`global_stage/1`) and then the in-repo directory chain (`in_repo_stage/3`).
@@ -128,7 +135,9 @@ The global stage is read from `EvoGit.VCT.global_context()` (`<data_dir>/vct/CON
 In-repo stages use RELATIVE paths ONLY: header is the literal `File: ./CONTEXT.md` for the root node, else `File: #{Path.join(node.path, "CONTEXT.md")}` (e.g. `File: ./lib/CONTEXT.md`); `node.repo` and `node.vct_path` are NEVER rendered here — no absolute OS path and no `vct:///` URL ever appears as a CONTEXT.md file label.
 A stage whose selected text is absent or blank is SKIPPED (`render_stage/4` → `nil`, `List.wrap(nil)` → `[]`), so no empty fenced code block is ever emitted — blankness is judged AFTER scope selection AND after `EvoGit.Skills.strip_front_matter/1` (so a front-matter-only stage still never renders).
 `build_context/2` calls `hierarchy_nodes/2`, never `/3`, so every node it builds carries `repo_id: "primary"` — the multi-repo repo_id plays no part in prompt rendering.
-`location_info` (`context_node.ex:253-261`) is where the ABSOLUTE path appears: `Current Repository (worktree): '#{repo_path}'` interpolates the raw 2nd argument, plus `Current Assigned Node: '#{relative_path}'` (relative, raw 1st argument).
+`location_info/4` is where the ABSOLUTE path appears: for a NON-virtual task with no `:vct_point` it emits the four original lines byte-for-byte (`Current Repository (worktree): '#{repo_path}'` interpolating the raw 2nd argument, `Current Assigned Node: '#{relative_path}'` with the raw 1st argument, then the fixed-path and isolated-worktree lines), and it renders as ONE `location_info` list of lines joined by `"\n"` so that identity holds.
+A `:vct_point` on a non-virtual task inserts ONE `VCT point: '<point>'` line after the worktree line; `virtual: true` instead replaces the worktree claim with a `Current Repository (VCT virtual node)` line naming the node's physical path, a `VCT point: '<point>'. The bytes live at the physical path …` line (omitted when the point is `nil`), and shared-virtual-node wording for the subagent line.
+No stage label and no location line ever renders a `vct:///` URL as a CONTEXT.md file path.
 So the agent's first prompt ALWAYS carries the absolute repo/worktree path; the assigned node is rendered as the caller's relative `./...` path in the success path, and a contextless tree still yields that location block (no `# Context Tree` header).
 `repo_path` at this call site = `Process.get(:repo_path)` = the agent's WORKTREE path (installed by `EvoGit.Agent.Session.Setup.bind_worktree/2` + `install_process_context/3` in `agent/session/setup.ex`, read at `agent/tool_dispatch.ex:916`), NOT the repo root.
 On the `{:error, _}` path `build_dynamic_context/1` returns `"Current Path: '#{state.node_path}'."` (no repo path at all).
