@@ -943,11 +943,36 @@ defmodule EvoDashWeb.ProjectComponents do
   attr(:new_repo_base_sha, :string, default: "")
   attr(:editing_foreign_repo_id, :string, default: nil)
   attr(:foreign_repo_edit_form, :map, default: nil)
+  attr(:virtual_node?, :boolean, default: false)
 
   def project_settings_tab(assigns) do
     ~H"""
-    <div class="space-y-4">
-      <.project_settings_body {assigns} />
+    <%= if @virtual_node? do %>
+      <.project_settings_virtual_node_note />
+    <% else %>
+      <div class="space-y-4">
+        <.project_settings_body {assigns} />
+      </div>
+    <% end %>
+    """
+  end
+
+  # The one honest degrade for a virtual (`vct:///workspaces/<slug>`) node: it
+  # owns no repository, so no genesis.toml fields, foreign-repo editor or
+  # git/branch card apply — it only hosts context (CONTEXT.md).
+  attr(:class, :string, default: nil)
+
+  def project_settings_virtual_node_note(assigns) do
+    ~H"""
+    <div
+      id="project-settings-virtual-node"
+      role="status"
+      class={["text-sm text-base-content/70", @class]}
+    >
+      <%!-- zh_CN: 虚拟节点（vct:///workspaces/…）只承载上下文（CONTEXT.md），没有仓库。 --%>
+      {gettext(
+        "Project settings, foreign repositories and the branch/git card are not available for a virtual node: a vct:/// node owns no repository, it only hosts context (CONTEXT.md)."
+      )}
     </div>
     """
   end
@@ -1021,16 +1046,17 @@ defmodule EvoDashWeb.ProjectComponents do
 
     <!-- Foreign Repos -->
     <div class="border-t border-base-200 pt-3">
-      <h3 class="text-base font-semibold flex items-center gap-2 mb-2">
+      <h3 class="text-sm font-medium flex items-center gap-2 mb-1">
         <.icon name="hero-server-stack" class="size-4 text-secondary" /> {gettext(
           "Foreign Repositories"
         )}
-        <.tip text={
-          gettext(
-            "Foreign repos are additional codebases accessible to agents during task execution. Useful for referencing original code or related projects."
-          )
-        } />
       </h3>
+      <%!-- zh_CN: 旧机制（legacy）：外来仓库仍受支持，但已被 VCT 链接和工作区成员取代。 --%>
+      <p class="text-xs text-base-content/70 mb-2">
+        {gettext(
+          "Legacy: foreign repos are additional codebases accessible to agents during task execution, useful for referencing original code or related projects. Superseded by VCT links and workspace members, but still supported."
+        )}
+      </p>
 
       <%= if @foreign_repos == [] do %>
         <div class="border-2 border-dashed border-base-300 rounded-lg p-4 text-center text-base-content/60">
