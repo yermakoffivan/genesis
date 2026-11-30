@@ -24,7 +24,8 @@ defmodule EvoGit.Store.BootMigrationLockTest do
       through, so the two lock-taking paths cannot diverge
     * the seam is DEFAULT-INERT: with the key unset the very same path
       migrates a fresh database normally and `migration_source/0` still answers
-      its `[{version, module}]` list
+      its `[{version, module}]` list, whose stamps end on the CURRENT VCT table
+      name (`vct_links` present, the historical `vct_mounts` absent)
 
   `async: false` — every test mutates the BEAM-GLOBAL app env
   `:evo_git, :store_boot_lock_fun` (`Application.put_env/3`), which a
@@ -51,8 +52,23 @@ defmodule EvoGit.Store.BootMigrationLockTest do
   # passes to `:global.trans/2` (only the requester half is per-caller).
   @lock_name :evo_git_store_migrations
 
-  # Every shipped migration version: 1–9 and 11 (version 10 is RETIRED).
-  @migration_count 10
+  # Every shipped migration version, ascending: 1–9, 11 and 12 (version 10 is
+  # RETIRED, so no future migration may reuse it).
+  @migration_versions [
+    20_260_815_000_001,
+    20_260_815_000_002,
+    20_260_815_000_003,
+    20_260_815_000_004,
+    20_260_815_000_005,
+    20_260_815_000_006,
+    20_260_815_000_007,
+    20_260_815_000_008,
+    20_260_815_000_009,
+    20_260_815_000_011,
+    20_260_815_000_012
+  ]
+
+  @migration_count length(@migration_versions)
 
   setup do
     # Same per-test tmp root discipline as the sibling boot suites: pid +
@@ -108,7 +124,7 @@ defmodule EvoGit.Store.BootMigrationLockTest do
       assert Application.fetch_env(:evo_git, @seam) == :error
 
       assert %{versions: versions} = boot_ok!(path)
-      assert length(versions) == @migration_count
+      assert versions == @migration_versions
     end
 
     test "run_migrations/1 raises the ONE documented lock message", %{root: root} do
@@ -147,11 +163,19 @@ defmodule EvoGit.Store.BootMigrationLockTest do
       # be absent here, i.e. `Boot` uses `&:global.trans/2` exactly as before.
       assert Application.fetch_env(:evo_git, @seam) == :error
 
-      assert %{pid: pid, versions: versions} = boot_ok!(db_path(root, "default"))
+      path = db_path(root, "default")
 
+      assert %{pid: pid, versions: versions} = boot_ok!(path)
+
+      assert versions == @migration_versions
       assert length(versions) == @migration_count
-      assert versions == Enum.sort(versions)
       assert RepoScope.with_repo(pid, fn -> Repo.query!("SELECT 1").rows end) == [[1]]
+
+      # The booted file's VCT inventory: the chain ends on the CURRENT name, so
+      # `vct_links` exists and the historical `vct_mounts` is gone (the rename
+      # is the last VCT step, `20260815000012_vct_links`).
+      assert raw_table?(path, "vct_links")
+      refute raw_table?(path, "vct_mounts")
 
       source = Boot.migration_source()
       assert is_list(source)

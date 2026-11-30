@@ -13,15 +13,19 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
   composites).
 
   Those three versions are STAMPED, so a real v0.13.8 database never re-runs
-  them: this suite proves the PENDING set only — the six migrations HEAD
+  them: this suite proves the PENDING set only — the eight migrations HEAD
   ships on top of them, `…00004_covering_indexes`,
   `…00005_task_agent_archives` (table + legacy fan-out + `archive_metadata`
   drop), `…00006_prune_redundant_indexes`, `…00007_vct_mounts` (the VCT
-  mount table, which also retires the legacy `projects` table),
-  `…00008_session_mode` (the probe-guarded `tasks.session_mode` adoption,
-  which ALTERs the column in at the tail) and `…00009_task_pause_kind` (the
-  same probe-guarded pattern for `tasks.pause_kind`, appended after it).
-  HEAD's nine migrations are versions 1..9 with no gaps.
+  link table under its historical name, which also retires the legacy
+  `projects` table), `…00008_session_mode` (the probe-guarded
+  `tasks.session_mode` adoption, which ALTERs the column in at the tail),
+  `…00009_task_pause_kind` (the same probe-guarded pattern for
+  `tasks.pause_kind`, appended after it), `…00011_vct_workspace_mounts` (the
+  workspace columns rebuild of that frozen table) and `…00012_vct_links` (the
+  in-place rename that brings the history to the current `vct_links` name).
+  HEAD's eleven migrations are versions 1–9, 11 and 12 (version 10 is RETIRED
+  and never reused).
 
   This suite crafts that file with RAW xqlite — never through the migration
   modules, so the fixture stays independent of HEAD's code — seeds v0.13.8-shaped
@@ -45,8 +49,10 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
   # `schema_migrations` carries exactly these rows.
   @v0138_versions [20_260_815_000_001, 20_260_815_000_002, 20_260_815_000_003]
 
-  # The six migrations HEAD ships ON TOP of the v0.13.8 three: contiguous
-  # versions, so the shipped set is `1..9` with no gaps.
+  # The eight migrations HEAD ships ON TOP of the v0.13.8 three: the five
+  # versions 4..9 (version 10 is RETIRED and never reused), the workspace
+  # columns rebuild of the frozen `vct_mounts` table at 11 and the rename that
+  # brings it to `vct_links` at 12.
   @pending_versions [
     20_260_815_000_004,
     20_260_815_000_005,
@@ -54,7 +60,8 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
     20_260_815_000_007,
     20_260_815_000_008,
     20_260_815_000_009,
-    20_260_815_000_011
+    20_260_815_000_011,
+    20_260_815_000_012
   ]
 
   @shipped_versions @v0138_versions ++ @pending_versions
@@ -156,7 +163,7 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
   # ── The chain ─────────────────────────────────────────────────────────────
 
   describe "released v0.13.8 database → HEAD" do
-    test "applies exactly the six pending migrations and stamps the nine shipped versions",
+    test "applies exactly the eight pending migrations and stamps the eleven shipped versions",
          %{path: path} do
       build_v0138_db!(path)
 
@@ -170,11 +177,14 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
 
       assert migration_versions!(path) == @shipped_versions
 
-      # `…00007_vct_mounts` created the VCT mount table AND retired the legacy
-      # `projects` table, carrying its one seeded row over as a VCT mount.
-      assert table_names!(path) |> Enum.member?("vct_mounts")
+      # `…00007_vct_mounts` created the VCT link table AND retired the legacy
+      # `projects` table, carrying its one seeded row over as a VCT link;
+      # `…00012_vct_links` then renamed that table to the current name, so the
+      # historical `vct_mounts` name survives nowhere.
+      assert table_names!(path) |> Enum.member?("vct_links")
+      refute table_names!(path) |> Enum.member?("vct_mounts")
       refute table_names!(path) |> Enum.member?("projects")
-      assert vct_mount_points!(path) == ["vct:///projects/demo"]
+      assert vct_link_points!(path) == ["vct:///projects/demo"]
     end
 
     test "ends at HEAD's 21-column tasks shape with the four redundant indexes pruned",
@@ -674,15 +684,15 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
     |> List.flatten()
   end
 
-  # The whole table inventory, and the derived VCT mount points, of a migrated
+  # The whole table inventory, and the derived VCT link points, of a migrated
   # file — raw xqlite, independent of the VCT application code.
   defp table_names!(path) do
     query_rows!(path, "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
     |> List.flatten()
   end
 
-  defp vct_mount_points!(path) do
-    query_rows!(path, "SELECT point FROM vct_mounts ORDER BY point")
+  defp vct_link_points!(path) do
+    query_rows!(path, "SELECT point FROM vct_links ORDER BY point")
     |> List.flatten()
   end
 

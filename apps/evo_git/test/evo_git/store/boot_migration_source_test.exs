@@ -31,9 +31,10 @@ defmodule EvoGit.Store.BootMigrationSourceTest do
   stderr: named-device capture goes through ONE shared `StringIO` per device,
   handed to every capturer with per-capturer offsets, so bytes written by a
   CONCURRENT test (another async module compiling a module, for example) can
-  appear inside this window. The refutes below are therefore SCOPED to the nine
-  migration module NAMES — the only redefinitions that can be a regression of
-  the property this suite owns — instead of a bare `"redefining module"`.
+  appear inside this window. The refutes below are therefore SCOPED to the
+  eleven migration module NAMES — the only redefinitions that can be a
+  regression of the property this suite owns — instead of a bare `"redefining
+  module"`.
   `Boot` compiles in the calling process, so this test's own compiles are always
   observed.
   """
@@ -46,10 +47,10 @@ defmodule EvoGit.Store.BootMigrationSourceTest do
   alias EvoGit.Store.Boot
   alias EvoGit.Store.RepoScope
 
-  # The shipped migration versions — the leading integers of the ten
+  # The shipped migration versions — the leading integers of the eleven
   # `priv/repo/migrations/` files (`20260815000001_baseline_adoption.exs` …
-  # `20260815000011_vct_workspace_mounts.exs`; version 10 is RETIRED and must
-  # never be reused), as the sibling boot suites pin them;
+  # `20260815000012_vct_links.exs`; version 10 is RETIRED and must never be
+  # reused), as the sibling boot suites pin them;
   # `migration_file_versions/0` re-derives them from disk.
   @baseline_version 20_260_815_000_001
   @normalization_version 20_260_815_000_002
@@ -61,6 +62,8 @@ defmodule EvoGit.Store.BootMigrationSourceTest do
   @session_mode_version 20_260_815_000_008
   @pause_kind_version 20_260_815_000_009
   @workspace_mounts_version 20_260_815_000_011
+  # The in-place rename of the frozen `vct_mounts` history to `vct_links`.
+  @vct_links_version 20_260_815_000_012
 
   @baseline_module EvoGit.Repo.Migrations.BaselineAdoption
   @normalization_module EvoGit.Repo.Migrations.DataNormalization
@@ -72,6 +75,7 @@ defmodule EvoGit.Store.BootMigrationSourceTest do
   @session_mode_module EvoGit.Repo.Migrations.SessionMode
   @pause_kind_module EvoGit.Repo.Migrations.TaskPauseKind
   @workspace_mounts_module EvoGit.Repo.Migrations.VctWorkspaceMounts
+  @vct_links_module EvoGit.Repo.Migrations.VctLinks
 
   # Every shipped migration version, ascending — the list the seam must return
   # and the list a fresh boot stamps.
@@ -85,7 +89,8 @@ defmodule EvoGit.Store.BootMigrationSourceTest do
     @vct_mounts_version,
     @session_mode_version,
     @pause_kind_version,
-    @workspace_mounts_version
+    @workspace_mounts_version,
+    @vct_links_version
   ]
 
   # The `:persistent_term` memo slot `EvoGit.Store.Boot` fills with the
@@ -127,7 +132,8 @@ defmodule EvoGit.Store.BootMigrationSourceTest do
                {@vct_mounts_version, @vct_mounts_module},
                {@session_mode_version, @session_mode_module},
                {@pause_kind_version, @pause_kind_module},
-               {@workspace_mounts_version, @workspace_mounts_module}
+               {@workspace_mounts_version, @workspace_mounts_module},
+               {@vct_links_version, @vct_links_module}
              ]
 
       versions = Enum.map(source, &elem(&1, 0))
@@ -190,7 +196,8 @@ defmodule EvoGit.Store.BootMigrationSourceTest do
                {@vct_mounts_version, @vct_mounts_module},
                {@session_mode_version, @session_mode_module},
                {@pause_kind_version, @pause_kind_module},
-               {@workspace_mounts_version, @workspace_mounts_module}
+               {@workspace_mounts_version, @workspace_mounts_module},
+               {@vct_links_version, @vct_links_module}
              ]
 
       assert Code.ensure_loaded?(@baseline_module)
@@ -203,6 +210,7 @@ defmodule EvoGit.Store.BootMigrationSourceTest do
       assert Code.ensure_loaded?(@session_mode_module)
       assert Code.ensure_loaded?(@pause_kind_module)
       assert Code.ensure_loaded?(@workspace_mounts_module)
+      assert Code.ensure_loaded?(@vct_links_module)
 
       output =
         capture_io(:stderr, fn ->
@@ -224,7 +232,7 @@ defmodule EvoGit.Store.BootMigrationSourceTest do
   # emitted by a concurrent async test shares the named-device stderr capture,
   # so a bare `"redefining module"` match would be flaky. Every migration module
   # is still checked individually, so a regression to a directory source (which
-  # recompiles all ten on every boot) is caught.
+  # recompiles all eleven on every boot) is caught.
   defp refute_migration_redefinition(output) do
     for module <- [
           @baseline_module,
@@ -236,7 +244,8 @@ defmodule EvoGit.Store.BootMigrationSourceTest do
           @vct_mounts_module,
           @session_mode_module,
           @pause_kind_module,
-          @workspace_mounts_module
+          @workspace_mounts_module,
+          @vct_links_module
         ] do
       refute output =~ "redefining module #{inspect(module)}"
     end
