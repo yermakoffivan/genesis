@@ -1,5 +1,5 @@
 defmodule EvoDashWeb.AgentsLive.TaskFilter do
-  @moduledoc "Owns the node-scoped, bounded Recent Tasks chooser, independent of the agent roster."
+  @moduledoc "Owns the node-scoped Recent Tasks chooser and bounded older-task search."
 
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [connected?: 1, push_patch: 2]
@@ -11,15 +11,12 @@ defmodule EvoDashWeb.AgentsLive.TaskFilter do
 
   @limit 25
   @objective_bytes 96
+  @query_bytes 256
+  @recent {"", 0}
 
   @doc "Load once per available node context; task/agent URL changes reuse the same choices."
   def start(socket) do
-    socket = sync(socket)
-    state = socket.assigns.task_filter
-
-    if connected?(socket) and not is_nil(state.scope) and state.status == :idle,
-      do: spawn_load(socket, state),
-      else: socket
+    socket |> sync() |> maybe_load()
   end
 
   @doc "Clear choices and invalidate outstanding receipts on node or availability changes."
@@ -41,25 +38,75 @@ defmodule EvoDashWeb.AgentsLive.TaskFilter do
     state = socket.assigns[:task_filter]
 
     case state do
-      %{dirty: true, status: :loading} -> put(socket, %{state | dirty: false, queued: true})
-      %{dirty: true} -> refresh(socket)
-      _ -> socket
+      %{dirty: true} ->
+        state = %{state | dirty: false, reload: true}
+        state = if state.page == @recent, do: state, else: %{state | recent: nil}
+        socket |> put(state) |> maybe_load()
+
+      _ ->
+        socket
     end
   end
 
-  @doc "Explicit retry of a failed choices read, independent of Retry agents."
+  @doc "Retry the current failed page without reloading the agent roster."
   def retry(socket) do
-    if presentation(socket.assigns).status == :error,
-      do: {:noreply, refresh(socket)},
-      else: {:noreply, socket}
+    change_filter(socket, fn
+      %{status: :error} = state -> %{state | status: :idle}
+      state -> state
+    end)
   end
+
+  @doc "Open search without requerying Recent Tasks, or close it and restore that page."
+  def toggle_search(socket) do
+    change_filter(socket, fn
+      %{search_open?: true} = state -> %{change_page(state, @recent) | search_open?: false}
+      state -> %{state | search_open?: true}
+    end)
+  end
+
+  @doc "Search the current node; a changed query always starts at the first page."
+  def search(socket, %{"query" => query}) when is_binary(query) do
+    change_filter(socket, fn
+      %{search_open?: true, page: {previous, _}} = state ->
+        query = normalize_query(query)
+        if query == previous, do: state, else: change_page(state, {query, 0})
+
+      state ->
+        state
+    end)
+  end
+
+  def search(socket, _params), do: {:noreply, socket}
+
+  @doc "Move one page in the given direction; the browser never supplies an offset."
+  def page(socket, %{"direction" => direction}) do
+    change_filter(socket, fn
+      %{search_open?: true, page: {query, offset}} = state ->
+        case direction do
+          "previous" ->
+            if previous?(state), do: change_page(state, {query, offset - @limit}), else: state
+
+          "next" ->
+            if more?(state), do: change_page(state, {query, offset + @limit}), else: state
+
+          _ ->
+            state
+        end
+
+      state ->
+        state
+    end)
+  end
+
+  def page(socket, _params), do: {:noreply, socket}
 
   def loaded(socket, scope, seq, result) do
     case socket.assigns[:task_filter] do
-      %{scope: ^scope, seq: ^seq, status: :loading} = state when not is_nil(scope) ->
+      %{scope: ^scope, seq: ^seq, request: page} = state
+      when not is_nil(scope) and not is_nil(page) ->
         if scope == scope(socket.assigns) do
-          socket = put(socket, apply_result(state, result))
-          {:noreply, if(state.queued, do: refresh(socket), else: socket)}
+          state = apply_result(%{state | request: nil}, page, result)
+          {:noreply, socket |> put(state) |> maybe_load()}
         else
           {:noreply, socket}
         end
@@ -104,13 +151,32 @@ defmodule EvoDashWeb.AgentsLive.TaskFilter do
       selected_id: id,
       fallback: fallback,
       choices: state.choices,
+      search_open?: state.search_open?,
+      query: elem(state.page, 0),
+      recent?: state.page == @recent,
+      page_number: div(elem(state.page, 1), @limit) + 1,
+      previous?: previous?(state),
+      next?: more?(state),
       disabled?: is_nil(node_scope),
       status: if(is_nil(node_scope), do: :unavailable, else: state.status)
     }
   end
 
-  defp new(scope, seq),
-    do: %{scope: scope, seq: seq, choices: [], status: :idle, dirty: false, queued: false}
+  defp new(scope, seq) do
+    %{
+      scope: scope,
+      seq: seq,
+      search_open?: false,
+      page: @recent,
+      choices: [],
+      total: nil,
+      recent: nil,
+      request: nil,
+      status: :idle,
+      dirty: false,
+      reload: false
+    }
+  end
 
   defp scope(assigns) do
     {target, beam, _task} = Scope.identity(assigns)
@@ -119,39 +185,108 @@ defmodule EvoDashWeb.AgentsLive.TaskFilter do
 
   defp put(socket, state), do: assign(socket, :task_filter, state)
 
-  defp refresh(socket) do
+  defp change_filter(socket, fun) do
     socket = sync(socket)
     state = socket.assigns.task_filter
 
-    if connected?(socket) and not is_nil(state.scope) and state.status != :loading,
-      do: spawn_load(socket, state),
-      else: socket
+    if connected?(socket) and not is_nil(state.scope),
+      do: {:noreply, socket |> put(fun.(state)) |> maybe_load()},
+      else: {:noreply, socket}
   end
 
-  defp spawn_load(socket, %{scope: {_target, beam}} = state) do
-    state = %{state | seq: state.seq + 1, status: :loading, dirty: false, queued: false}
-    tag = {:agents_task_choices_loaded, state.scope, state.seq}
+  defp change_page(%{page: page} = state, page), do: state
 
-    case SafeCall.start(self(), tag, fn -> fetch(beam) end) do
-      {:ok, _pid} -> put(socket, state)
-      {:error, _reason} -> put(socket, %{state | status: :error})
+  defp change_page(state, page) do
+    state = %{state | page: page, choices: [], total: nil, status: :idle, reload: false}
+
+    case {page, state.recent, state.request} do
+      {@recent, {choices, total}, _} -> %{state | choices: choices, total: total, status: :ready}
+      {^page, _, ^page} -> %{state | status: :loading}
+      _ -> state
     end
   end
 
-  defp apply_result(state, {:ok, {:ok, choices}}),
-    do: %{state | choices: choices, status: :ready}
+  defp previous?(%{page: {_, offset}, status: status}),
+    do: offset > 0 and status in [:ready, :error]
 
-  defp apply_result(state, _result), do: %{state | status: :error}
+  defp more?(%{status: :ready, page: {_, offset}, total: total}) when is_integer(total),
+    do: offset + @limit < total
 
-  defp fetch(beam) do
+  defp more?(_state), do: false
+
+  defp normalize_query(query) do
+    %{text: prefix} = Helpers.blob_preview(query, @query_bytes)
+    if String.valid?(prefix), do: String.trim(prefix), else: ""
+  end
+
+  # Keep one worker per scope. Page changes clear the offered options immediately;
+  # the admitted receipt starts only the latest requested page.
+  defp maybe_load(socket) do
+    state = socket.assigns.task_filter
+
+    if connected?(socket) and not is_nil(state.scope) and is_nil(state.request) and
+         (state.status == :idle or state.reload),
+       do: spawn_load(socket, state),
+       else: socket
+  end
+
+  defp spawn_load(socket, %{scope: {_target, beam}, page: page} = state) do
+    state = if state.dirty and page != @recent, do: %{state | recent: nil}, else: state
+
+    state = %{
+      state
+      | seq: state.seq + 1,
+        status: :loading,
+        request: page,
+        dirty: false,
+        reload: false
+    }
+
+    tag = {:agents_task_choices_loaded, state.scope, state.seq}
+
+    case SafeCall.start(self(), tag, fn -> fetch(beam, page) end) do
+      {:ok, _pid} -> put(socket, state)
+      {:error, _reason} -> put(socket, %{state | status: :error, request: nil})
+    end
+  end
+
+  defp apply_result(state, page, {:ok, {:ok, {choices, total} = data}}) do
+    state =
+      if page == @recent and (state.page == @recent or not state.reload),
+        do: %{state | recent: data},
+        else: state
+
+    if state.page == page do
+      {query, offset} = page
+      offset = if is_integer(total), do: min(offset, last_offset(total)), else: offset
+      %{state | page: {query, offset}, choices: choices, total: total, status: :ready}
+    else
+      state
+    end
+  end
+
+  defp apply_result(%{page: page} = state, page, _result), do: %{state | status: :error}
+  defp apply_result(state, _page, _result), do: state
+
+  defp last_offset(total), do: div(max(total - 1, 0), @limit) * @limit
+
+  defp fetch(beam, {query, offset}) do
     runner = Seam.get(:agents_task_choices_runner, &default_fetch/2)
+    opts = [limit: @limit, offset: offset]
+    opts = if query == "", do: opts, else: opts ++ [search: query]
 
-    case runner.(beam, limit: @limit, offset: 0) do
-      {:ok, %{rows: rows}} when is_list(rows) -> {:ok, project_rows(rows)}
-      %{rows: rows} when is_list(rows) -> {:ok, project_rows(rows)}
+    case runner.(beam, opts) do
+      {:ok, %{rows: rows} = page} when is_list(rows) -> project_page(rows, page)
+      %{rows: rows} = page when is_list(rows) -> project_page(rows, page)
       {:error, _reason} = error -> error
       _ -> {:error, :invalid_task_choices}
     end
+  end
+
+  defp project_page(rows, page) do
+    total = page[:total]
+    total = if is_integer(total) and total >= 0, do: total
+    {:ok, {project_rows(rows), total}}
   end
 
   defp default_fetch(beam, opts),

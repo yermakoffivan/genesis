@@ -88,17 +88,22 @@ Only current timer tokens can drain (`{:flush_agent_events, token}` → `Loader.
 The atom `:flush_agent_events` maps to `Loader.flush(socket, :manual)` and the atom `:commit_graph_tick` to `CommitGraphState.tick/1` for manually driven legacy tests; production timers are always tagged.
 During a scoped snapshot read, matching pushes wait in the buffer, and the admitted response re-arms one flush so the snapshot cannot overwrite an already-applied event batch.
 
-## Recent Tasks Filter
+## Recent Tasks and Older-Task Search
 
-`TreePanel` renders one labelled native `#agents-task-select` (`name="task"`) inside `#agents-task-filter`, after the view switch and outside the scrollable, view-keyed body, so the controls stay in place in both views through loading, empty and error states.
-`TaskFilter.presentation(assigns)` provides the `task_filter` attr: `All agents`, a selected fallback for any focused id absent from the recent page (using the matching `@scoped_task` objective when available), and a `Recent Tasks` optgroup.
-Options put a whitespace-normalized, UTF-8-safe 96-byte objective preview before the id; selection always uses the original id, not the label.
-`TaskFilter.select/2` handles `select_agents_task`, accepts the blank All agents value or an offered id, and patches through `Scope.path/2` preserving the target and the existing `left_view` while omitting the previous `agent_id`.
-`TaskFilter.start/1` runs after `Scope.prepare/2` and `Loader.start_page_load/1`; this independent connected-only read fetches one newest-first summary page (limit 25, offset 0) through `NodeContext.call_remote/4` and `RemoteAPI.select_tasks_page/1`, regardless of which tasks have agents.
-The supervised worker resolves `:agents_task_choices_runner` through `EvoDash.Seam` at call time (arity two: BEAM node and page opts; returns `%{rows: rows}`, `{:ok, %{rows: rows}}` or `{:error, reason}`) and sends `{{:agents_task_choices_loaded, {target_id, beam_node}, seq}, result}` to `TaskFilter.loaded/4`.
-Receipts require the same available target and BEAM, the exact outstanding sequence and a loading request; pending remote targets never read or show the local Recent Tasks list, while same-context task patches and failed refreshes retain the last good choices.
-`Scope.connection_status/2` invalidates disconnected choices before re-patching; `Scope.reload_tasks/1` handles `:node_aware_reload_tasks`, refreshing choices only for task broadcasts admitted by `Scope.task_event/2` without adding polling or a second debounce timer.
-At most one read is active for the current context, and a debounced refresh during a read queues one follow-up; `retry_agents_task_choices` delegates to `TaskFilter.retry/1` without reloading the agent roster.
+`TreePanel` renders the labelled native `#agents-task-select` (`name="task"`) inside `#agents-task-filter`, inline with the view switch at normal widths and outside the scrollable, view-keyed body.
+`TaskFilter.presentation/1` provides `All agents`, a selected fallback for the focused id when absent from the current page (with its verified scoped objective when available), and a `Recent Tasks`, `Older tasks` or `Matching tasks` optgroup.
+Options put a whitespace-normalized, UTF-8-safe 96-byte objective preview before the opaque id; `select_agents_task` delegates to `TaskFilter.select/2`, which accepts blank for All agents or an offered id (the current id is a no-op), preserves the target and view, and omits the previous `agent_id`.
+The `#agents-task-search-toggle` disclosure opens a compact native search form and Previous/Next controls, reusing the same select without JS.
+Route `toggle_agents_task_search` to `TaskFilter.toggle_search/1`, `search_agents_tasks` (`%{"query" => query}`, debounced change and submit) to `TaskFilter.search/2`, and `page_agents_tasks` (`%{"direction" => "previous" | "next"}`) to `TaskFilter.page/2`.
+Opening the disclosure does not requery; nonempty search resets to offset zero, and blank search can browse older unfiltered tasks starting from the cached Recent Tasks page.
+Closing the disclosure resets search and returns to Recent Tasks; same-context task patches preserve the active search, while unavailable or changed targets discard it.
+`TaskFilter.start/1` runs after `Scope.prepare/2` and `Loader.start_page_load/1`; it independently fetches `[limit: 25, offset: 0]` through `NodeContext.call_remote/4` and `RemoteAPI.select_tasks_page/1`, regardless of which tasks have agents.
+All pages use that same projection and its server-side `:search` option (only for a nonblank query, capped at 256 UTF-8 bytes); the server derives offsets in steps of 25, keeps one active page plus the Recent Tasks cache, and only enables Next when the reported total allows it.
+The worker resolves `:agents_task_choices_runner` through `EvoDash.Seam` (arity two: BEAM node and opts, returning `%{rows: rows, total: count}`, `{:ok, page}` or `{:error, reason}`; a missing total disables forward paging) and sends `{{:agents_task_choices_loaded, {target_id, beam_node}, seq}, result}` to `TaskFilter.loaded/4`.
+Receipts require the same available target and BEAM and exact outstanding sequence; pending targets cannot access local choices, and superseded query/page results cannot replace the currently offered ids.
+At most one read runs per available scope; repeated unchanged queries do not fetch again, changed queries replace the pending intent, and same-page refresh failures retain the last good choices.
+`Scope.connection_status/2` invalidates disconnected choices before re-patching; `Scope.reload_tasks/1` uses the existing task-event debounce to refresh the active page and coalesces refreshes during reads without polling.
+`retry_agents_task_choices` delegates to `TaskFilter.retry/1` for the current failed page, without reloading the agent roster.
 
 ## Left-Panel View Switcher & Commit-History (Temporal) View
 
