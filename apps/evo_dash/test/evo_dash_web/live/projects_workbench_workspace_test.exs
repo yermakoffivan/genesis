@@ -104,25 +104,37 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
        %{conn: conn, workspace: workspace} do
     {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
 
+    # The workspace kind renders from the selection itself; the RESOLVED roster
+    # (`projects`) lands in a later frame (the async node-aware batch), so the
+    # member rows are the deterministic "roster applied" witness.
     wait_for(view, fn ->
-      has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]")
+      has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]") and
+        length(Floki.find(parse!(render(view)), "li[data-overview-member]")) == 2
     end)
 
-    # Identity: the workspace point is the selection; a workspace owns no OS
-    # path of its own, so no path row renders.
+    # Identity: the workspace name and point are the selection; a workspace owns
+    # no OS path of its own, so no path row renders.
     assert has_element?(view, "#overview-title[data-overview-name=\"#{workspace.name}\"]")
+    assert has_element?(view, "#overview-title", workspace.name)
     assert has_element?(view, "[data-overview-point]", workspace.point)
     refute has_element?(view, "[data-overview-path]")
     assert has_element?(view, "[data-overview-head]", "Managed per member repository")
 
-    # Both members are listed, in the workspace's own order.
-    members = Floki.find(render(view), "li[data-overview-member]")
+    # Both members are listed, in the workspace's own order. Each row carries a
+    # role badge plus the member's label and resolved OS path as child nodes (the
+    # `li` itself holds no text), so the row facts are read per child.
+    members =
+      Floki.find(parse!(render(view)), "#workbench-project-overview li[data-overview-member]")
 
-    assert Enum.map(members, &Floki.text(&1)) |> Enum.join("\n") =~
-             Path.basename(Enum.at(workspace.paths, 0))
+    assert length(members) == 2
 
-    assert Enum.map(members, &Floki.text(&1)) |> Enum.join("\n") =~
-             Path.basename(Enum.at(workspace.paths, 1))
+    [first_path, second_path] = workspace.paths
+    [first, second] = Enum.map(workspace.paths, &Path.basename/1)
+
+    assert [first_row, second_row] = Enum.map(members, &member_row/1)
+
+    assert first_row == %{role: "Primary", label: first, path: first_path}
+    assert second_row == %{role: "Member", label: second, path: second_path}
 
     refute has_element?(view, "#overview-no-members")
 
@@ -136,9 +148,15 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     # The scoped Assistant draft keeps the workspace identity.
     chat = "#workbench-project-overview a#overview-chat-assistant[href]"
     assert has_element?(view, chat)
-    [href] = view |> element(chat) |> render() |> Floki.attribute("href") |> then(&[&1])
 
-    assert %URI{path: "/assistant", query: query} = URI.parse(List.first(List.wrap(href)))
+    [href] =
+      view
+      |> element(chat)
+      |> render()
+      |> parse!()
+      |> Floki.attribute("href")
+
+    assert %URI{path: "/assistant", query: query} = URI.parse(href)
 
     assert URI.decode_query(query)["wb_project"] == workspace.point
   end
@@ -179,16 +197,40 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
     render_patch(view, ~p"/projects?#{%{project: workspace.point, wb_home: "1"}}")
 
-    # The URL keeps the workspace identity, and the tab rail names it.
+    # The URL keeps the workspace identity, and the tab rail names the route:
+    # an empty workbench renders no project/workspace view, so the server-owned
+    # context title falls back to the page label (never the idle draft scope).
     assert_patch(view, ~p"/projects?#{%{project: workspace.point, wb_home: "1"}}")
 
     assert has_element?(
              view,
-             ".workbench-tab-rail > .workbench-context-title[title=\"#{workspace.name}\"]"
+             ".workbench-tab-rail > .workbench-context-title[title=\"Projects\"]",
+             "Projects"
            )
 
-    assert has_element?(view, "#workbench-idle [data-workbench-idle-window]:not([hidden])")
+    # The page's draft scope still carries the workspace point.
+    assert has_element?(view, "[data-task-draft-scope=\"#{workspace.point}\"]")
+
+    # A workspace owns no OS path, so the idle surface has no "window" to name.
+    assert has_element?(view, "#workbench-idle")
+    assert has_element?(view, "#workbench-idle [data-workbench-idle-projects]:not([hidden])")
+    assert has_element?(view, "#workbench-idle [data-workbench-idle-window][hidden]")
     refute has_element?(view, "#workbench-project-overview")
     refute has_element?(view, "#task-form")
+  end
+
+  # Floki 0.38 only searches PARSED trees (`Floki.find/2` on a binary answers
+  # `[]`), so every rendered-markup read goes through `parse!/1` first.
+  defp parse!(html), do: Floki.parse_document!(html)
+
+  # One rendered member row: the role badge, label and resolved path are CHILD
+  # spans (the `li` itself holds no text).
+  defp member_row(member) do
+    [role, label, path] =
+      member
+      |> Floki.find("span")
+      |> Enum.map(&(&1 |> Floki.text() |> String.trim()))
+
+    %{role: role, label: label, path: path}
   end
 end

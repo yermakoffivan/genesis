@@ -9,14 +9,17 @@
 # published into the central canvas through the portal that declares the
 # shell's unique diff host.
 #
+# The pane's open/closed state is CLIENT-owned (the `Workbench` hook toggles it
+# and `#workbench-git-toggle` carries no `phx-click`), so the server markup is
+# driven through the pane's own server-side controls: the Changes file rows
+# (`git_file`) and the Commits section button (`git_section`).
+#
 # `LiveViewTest` pins SERVER markup: the portal template is asserted where the
 # server renders it, not after the browser moves it into the host container.
 defmodule EvoDashWeb.ProjectsWorkbenchGitTest do
   use EvoDashWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
-
-  alias EvoGit.Git
 
   @poll_ms 2
   @async_wait_budget_ms 30_000
@@ -36,19 +39,18 @@ defmodule EvoDashWeb.ProjectsWorkbenchGitTest do
     File.mkdir_p!(dir)
     on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(dir) end)
 
-    assert {:ok, _} = Git.run(~w(init --template= -b main), dir)
+    git!(dir, ~w(init --template= -b main))
 
     File.write!(Path.join(dir, "notes.txt"), "committed source note\n")
+    git!(dir, ~w(add notes.txt))
 
-    assert {:ok, _} =
-             Git.run(
-               ~w(-c user.name=Workbench -c user.email=workbench@example.invalid
-                  -c core.hooksPath=.git/hooks commit --no-gpg-sign -m first),
-               dir
-             )
+    git!(
+      dir,
+      ~w(-c user.name=Workbench -c user.email=workbench@example.invalid
+         -c core.hooksPath=.git/hooks commit --no-gpg-sign -m first)
+    )
 
-    assert {:ok, sha} = Git.run(~w(rev-parse HEAD), dir)
-    sha = String.trim(sha)
+    sha = dir |> git!(~w(rev-parse HEAD)) |> String.trim()
     # The working-tree edit the Changes view must render.
     File.write!(Path.join(dir, "notes.txt"), "edited source note\n")
 
@@ -63,29 +65,56 @@ defmodule EvoDashWeb.ProjectsWorkbenchGitTest do
       has_element?(view, "#workbench-project-overview[data-overview-kind=project]")
     end)
 
-    # The pane exists only for a real OS-path project.
+    # The pane exists only for a real OS-path project (its open state is the
+    # browser's, so the server markup is present either way).
     assert has_element?(view, "#workbench-git-toggle")
+    assert has_element?(view, "#workbench-git-diff-host")
 
-    view |> element("#workbench-git-toggle") |> render_click()
-
-    # The real commit of the fixture repository is listed.
-    wait_for(view, fn -> has_element?(view, "[phx-value-sha=\"#{sha}\"]") end)
-
-    # The working-tree diff of the uncommitted edit is fetched and published
-    # through the portal that declares the shell's ONE diff host.
+    # The real working-tree change of the fixture repository is listed.
     wait_for(view, fn ->
       has_element?(
         view,
-        "template#workbench-git-diff-portal[data-phx-portal='#workbench-git-diff-host']"
+        "#workbench-git-changes [data-workbench-git-file][title=\"notes.txt\"]"
       )
     end)
 
-    html = render(view)
-    assert html =~ "#workbench-git-diff-host"
-    assert html =~ ~s(data-diff-type="deletion")
+    # Opening the file row fetches its diff through `ProjectGit.diff/3` and
+    # publishes it through the portal that declares the shell's ONE diff host.
+    view |> element("#workbench-git-changes [data-workbench-git-file]") |> render_click()
+
+    wait_for(view, fn -> has_element?(view, "#workbench-git-diff code[data-diff-type]") end)
+
+    html = view |> element("#workbench-git-diff") |> render()
+
     assert html =~ "committed source note"
-    assert html =~ ~s(data-diff-type="addition")
     assert html =~ "edited source note"
+    assert html =~ ~s(data-diff-type="deletion")
+    assert html =~ ~s(data-diff-type="addition")
+
+    assert has_element?(
+             view,
+             "template#workbench-git-diff-portal[data-phx-portal='#workbench-git-diff-host']"
+           )
+
+    # The Commits section fetches the real commit history.
+    view |> element("#workbench-git button[phx-value-section='commits']") |> render_click()
+
+    wait_for(view, fn -> has_element?(view, "[phx-value-sha=\"#{sha}\"]") end)
+
+    assert has_element?(view, "#workbench-git-history [phx-value-sha=\"#{sha}\"]")
+  end
+
+  # `System.cmd/3` under the resolved Git executable: asserts a zero exit status
+  # and returns the captured stdout (the repo fixture convention used by
+  # `review_test_helper.exs`).
+  defp git!(dir, args) do
+    {output, status} =
+      System.cmd(EvoGit.Executable.resolve("git"), args, cd: dir, stderr_to_stdout: true)
+
+    assert status == 0,
+           "git #{inspect(args)} in #{inspect(dir)} failed with exit status #{status}:\n#{output}"
+
+    output
   end
 
   defp wait_for(view, fun, budget \\ @async_wait_budget_ms) do
