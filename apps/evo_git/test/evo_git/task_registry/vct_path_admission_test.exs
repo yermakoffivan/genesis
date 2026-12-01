@@ -163,6 +163,103 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
     end
   end
 
+  describe "RuntimeOpts.admit_task_path/2 — a GENESIS task on a workspace point" do
+    test "admits the PRIMARY member's OS path with NO workspace markers", %{data_dir: data_dir} do
+      # A genesis task is single-repository by construction: it runs in the
+      # workspace's PRIMARY member (the executor's `genesis_repo_opts!/1` is the
+      # safety net), so admission must persist an ORDINARY repo row — otherwise
+      # `Pause` classifies it as a non-pausable workspace run.
+      assert {:ok, _workspace} = create_workspace!(data_dir)
+      member_path = Path.join(data_dir, "member-scratch")
+
+      assert {:ok, admitted} =
+               RuntimeOpts.admit_task_path(
+                 [path: @workspace, mode: "new", objective: "genesis on a workspace"],
+                 :genesis
+               )
+
+      assert admitted[:path] == member_path
+      refute Keyword.has_key?(admitted, :workspace)
+      refute Keyword.has_key?(admitted, :workspace_point)
+      refute Keyword.has_key?(admitted, :vct_point)
+      # Normal persistent handling: NOT forced off, and an explicit `true`
+      # survives so `admit_persistent_state/1` behaves like any repo task.
+      refute Keyword.has_key?(admitted, :persistent_state)
+
+      assert {:ok, explicit} =
+               RuntimeOpts.admit_task_path([path: @workspace, persistent_state: true], :genesis)
+
+      assert explicit[:persistent_state] == true
+      assert explicit[:path] == member_path
+      # Unrelated opts survive the rewrite.
+      assert admitted[:mode] == "new"
+      assert admitted[:objective] == "genesis on a workspace"
+    end
+
+    test "an explicit 'genesis' MODE is detected without the task type", %{data_dir: data_dir} do
+      assert {:ok, _workspace} = create_workspace!(data_dir)
+      member_path = Path.join(data_dir, "member-scratch")
+
+      for mode <- ["genesis", :genesis] do
+        assert {:ok, admitted} = RuntimeOpts.admit_task_path(path: @workspace, mode: mode)
+        assert admitted[:path] == member_path
+        refute Keyword.has_key?(admitted, :workspace)
+        refute Keyword.has_key?(admitted, :workspace_point)
+      end
+
+      # A garbage mode is NEVER a crash: it simply is not genesis, so the point
+      # keeps today's workspace-run admission.
+      assert {:ok, not_genesis} = RuntimeOpts.admit_task_path(path: @workspace, mode: :bogus)
+      assert not_genesis[:workspace_point] == @workspace
+      assert not_genesis[:persistent_state] == false
+    end
+
+    test "drops workspace markers an incoming opts list already carries", %{data_dir: data_dir} do
+      # Defensive: a caller (or a partially decoded row) handing back the
+      # workspace facts must still be admitted as an ordinary repository task.
+      assert {:ok, _workspace} = create_workspace!(data_dir)
+      member_path = Path.join(data_dir, "member-scratch")
+
+      opts = [
+        path: @workspace,
+        workspace: workspace_map(@workspace),
+        workspace_point: @workspace,
+        vct_point: @workspace,
+        workspace_bases: %{"alpha" => "abc123"}
+      ]
+
+      assert {:ok, admitted} = RuntimeOpts.admit_task_path(opts, :genesis)
+      assert admitted[:path] == member_path
+      assert Enum.map(admitted, &elem(&1, 0)) |> Enum.sort() == [:path]
+    end
+
+    test "a workspace with NO resolvable primary member is refused", %{} do
+      assert {:ok, _workspace} =
+               EvoGit.VCT.create_workspace(@workspace_slug, [
+                 %{"point" => "vct:///projects/ghost"}
+               ])
+
+      assert RuntimeOpts.admit_task_path([path: @workspace, mode: "new"], :genesis) ==
+               {:error, :vct_link_unresolvable}
+    end
+
+    test "every non-genesis task KEEPS the writable workspace-run admission", %{
+      data_dir: data_dir
+    } do
+      assert {:ok, _workspace} = create_workspace!(data_dir)
+      assert {:ok, physical} = EvoGit.VCT.physical_path(@workspace)
+
+      assert {:ok, admitted} =
+               RuntimeOpts.admit_task_path([path: @workspace, mode: "simple"], :evolve)
+
+      assert admitted[:path] == physical
+      assert admitted[:vct_point] == @workspace
+      assert admitted[:workspace_point] == @workspace
+      assert %{"point" => @workspace} = admitted[:workspace]
+      assert admitted[:persistent_state] == false
+    end
+  end
+
   describe "RuntimeOpts.admit_task_path/1 — a project/reserved LINK point" do
     test "rewrites :path to the link target and sets ONLY :vct_point", %{data_dir: data_dir} do
       target = Path.join(data_dir, "linked-project")
