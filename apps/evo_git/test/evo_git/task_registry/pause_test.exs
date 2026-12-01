@@ -104,6 +104,26 @@ defmodule EvoGit.TaskRegistry.PauseTest do
     })
   end
 
+  # A resolvable workspace point in this test's OWN isolated VCT, admitted the
+  # way `TaskRegistry.start_task/2` admits a GENESIS task started on it: the
+  # returned opts carry the PRIMARY member's OS `:path` and NO workspace
+  # markers — the admission rule this pin protects.
+  defp admit_genesis_on_workspace!(data_dir) do
+    member_dir = Path.join(data_dir, "member-scratch")
+    File.mkdir_p!(member_dir)
+    assert {:ok, link} = EvoGit.VCT.link(member_dir)
+
+    assert {:ok, workspace} =
+             EvoGit.VCT.create_workspace("foo", [
+               %{"path" => member_dir, "point" => link.point}
+             ])
+
+    assert {:ok, admitted} =
+             RuntimeOpts.admit_task_path([path: workspace.point, mode: "existing"], :genesis)
+
+    {member_dir, admitted}
+  end
+
   # Writes one durable run for the task through the app-booted default
   # agent-state server (the one the REGISTRY resolves), flushes, and schedules
   # its removal. `parent_id` is left absent, so the row IS a ROOT run — the
@@ -508,6 +528,34 @@ defmodule EvoGit.TaskRegistry.PauseTest do
       assert {:error, :not_found} = TaskRegistry.pause_task(missing)
 
       refute_receive {:task_updated, ^missing, _, _}, 0
+    end
+  end
+
+  describe "pause_task/1 — a GENESIS task started on a workspace point" do
+    test "is ADMITTED, not refused as a workspace run", %{data_dir: data_dir} do
+      # A genesis task on a workspace point runs in the PRIMARY member as an
+      # ordinary repository task, so admission persists THAT row: pausing must
+      # be admitted (`:ok`), never `{:error, :not_pausable}`.
+      unique = System.unique_integer([:positive])
+      task_id = "pause_genesis_workspace_#{unique}"
+      {member_path, admitted} = admit_genesis_on_workspace!(data_dir)
+
+      assert admitted[:path] == member_path
+      refute Keyword.has_key?(admitted, :workspace)
+      refute Keyword.has_key?(admitted, :workspace_point)
+      refute Keyword.has_key?(admitted, :vct_point)
+      refute Keyword.has_key?(admitted, :persistent_state)
+
+      seed_task!(task_id, :running, opts: admitted)
+      clear_pause_marker!(task_id)
+      subscribe_tasks!()
+
+      assert :ok = TaskRegistry.pause_task(task_id)
+
+      assert reload(task_id).status == :pausing
+      assert_receive {:task_updated, ^task_id, :pausing, _node}, 1_000
+      refute_receive {:task_updated, ^task_id, _, _}, 0
+      assert ControlPlane.task_pausing?(task_id)
     end
   end
 

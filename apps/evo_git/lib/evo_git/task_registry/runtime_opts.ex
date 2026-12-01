@@ -222,10 +222,17 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
     no path, and that must stay valid);
   - a binary starting with `"vct:"` → resolved through
     `EvoGit.VCT.executable_location/1` (the ONE shared point resolution):
-    - a WORKSPACE point → `{:ok, opts}` with `:path` rewritten to the
-      workspace's physical directory, `:vct_point` and `:workspace_point` set to
-      the canonical point, `:workspace` set to the STRING-keyed workspace map
-      (`EvoGit.Core.Workspace.to_map/1`, read through
+    - a WORKSPACE point of a GENESIS task (`task_type == :genesis`, or an
+      explicit `:mode` of `"genesis"` / `:genesis`) → `{:ok, opts}` with
+      `:path` rewritten to the workspace's PRIMARY member repository and every
+      workspace marker dropped: a genesis task is an ordinary single-repository
+      run in that member (`EvoGit.TaskRegistry.TaskExecutor.genesis_repo_opts!/1`
+      still rewrites it at execution), so it stays persistent/pausable and its
+      PERSISTED row carries no `:workspace` / `:workspace_point` / `:vct_point`;
+    - any other task on a WORKSPACE point → `{:ok, opts}` with `:path`
+      rewritten to the workspace's physical directory, `:vct_point` and
+      `:workspace_point` set to the canonical point, `:workspace` set to the
+      STRING-keyed workspace map (`EvoGit.Core.Workspace.to_map/1`, read through
       `EvoGit.VCT.workspace_entries/2` with `workspace_for_path/1` as the
       fallback) and `:persistent_state` FORCED to `false` (a workspace run is
       non-persistent and non-pausable — there is no restorable one-repo run);
@@ -242,10 +249,19 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
     workspace keys, if a resumed row carries them, are preserved).
     Absoluteness and existence are deliberately NOT validated here: this gate
     only resolves VCT points, so no existing caller's path handling changes.
+
+  `task_type` is the OPTIONAL second argument: only `:genesis` changes the
+  verdict (a genesis task on a workspace point is a single-repository run in the
+  PRIMARY member, see above). An explicit `:mode` of `"genesis"` / `:genesis`
+  is accepted for the same detection; any other mode — including garbage that
+  the raising `mode_atom/2` would reject — is simply "not genesis", never a
+  crash. `admit_task_path/1` (no task type) therefore keeps today's behaviour
+  for every caller that does not know the task type, such as resume
+  re-admission of an already-admitted OS path.
   """
-  @spec admit_task_path(keyword()) ::
+  @spec admit_task_path(keyword(), term()) ::
           {:ok, keyword()} | {:error, :vct_link_unresolvable | :invalid_path}
-  def admit_task_path(opts) do
+  def admit_task_path(opts, task_type \\ nil) do
     case Keyword.fetch(opts, :path) do
       :error ->
         {:ok, opts}
@@ -254,7 +270,7 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
         {:ok, opts}
 
       {:ok, path} when is_binary(path) ->
-        if vct_point?(path), do: admit_vct_point(opts, path), else: {:ok, opts}
+        if vct_point?(path), do: admit_vct_point(opts, path, task_type), else: {:ok, opts}
 
       {:ok, _other} ->
         {:error, :invalid_path}
@@ -272,12 +288,61 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   # refusal, because a point that cannot name an executable location is one
   # fact from the caller's point of view. The resolution itself lives in
   # `EvoGit.VCT.executable_location/1`, shared with interactive-session start.
-  defp admit_vct_point(opts, point) do
-    if EvoGit.Core.Workspace.point?(point) do
-      admit_workspace_point(opts, point)
-    else
-      admit_link_point(opts, point)
+  defp admit_vct_point(opts, point, task_type) do
+    cond do
+      EvoGit.Core.Workspace.point?(point) and genesis_task?(opts, task_type) ->
+        admit_genesis_workspace_point(opts, point)
+
+      EvoGit.Core.Workspace.point?(point) ->
+        admit_workspace_point(opts, point)
+
+      true ->
+        admit_link_point(opts, point)
     end
+  end
+
+  # `true` for a GENESIS task: the task type `start_task/2` already knows, or an
+  # explicit `"genesis"` mode opt (atom included). Read DEFENSIVELY — admission
+  # must never crash on a garbage `:mode` (the raising `mode_atom/2` is the
+  # executor's, not this gate's), so anything else is simply "not genesis".
+  defp genesis_task?(opts, task_type) do
+    task_type == :genesis or point_opt(opts, :mode) in ["genesis", :genesis]
+  end
+
+  # A GENESIS task on a WORKSPACE point is NOT a workspace run: it executes in
+  # the workspace's PRIMARY member repository as an ordinary single-repository
+  # task (`EvoGit.TaskRegistry.TaskExecutor.genesis_repo_opts!/1` rewrites the
+  # run the same way at execution time). Admitting it here means the ENQUEUED,
+  # SPAWNED and PERSISTED opts already carry that member's OS `:path` and no
+  # workspace marker — so the row stays persistent/pausable like any other repo
+  # task instead of being classified as a non-pausable workspace run.
+  defp admit_genesis_workspace_point(opts, point) do
+    case workspace_entry(point) do
+      {:ok, entry} ->
+        case entry |> EvoGit.Core.Workspace.from_entry() |> EvoGit.Core.Workspace.primary() do
+          %EvoGit.Core.Workspace.Member{path: path} when is_binary(path) and path != "" ->
+            {:ok, opts |> Keyword.put(:path, path) |> drop_workspace_run_keys()}
+
+          # A PRIMARY member with no usable path has nowhere to execute: the same
+          # refusal an unresolvable point answers.
+          _no_usable_primary ->
+            {:error, :vct_link_unresolvable}
+        end
+
+      {:error, _reason} ->
+        {:error, :vct_link_unresolvable}
+    end
+  end
+
+  # The workspace markers a genesis admission drops (both spellings, because a
+  # caller may hand back a partially decoded row): the task must look like —
+  # and pause — an ordinary repository run.
+  @genesis_dropped_keys [:workspace, :workspace_point, :vct_point, :workspace_bases]
+
+  defp drop_workspace_run_keys(opts) do
+    Enum.reduce(@genesis_dropped_keys, opts, fn key, acc ->
+      acc |> List.keydelete(key, 0) |> List.keydelete(Atom.to_string(key), 0)
+    end)
   end
 
   # A project / reserved system point: an ordinary repository task in the OS
