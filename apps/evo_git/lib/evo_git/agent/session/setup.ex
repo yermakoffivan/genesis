@@ -511,8 +511,9 @@ defmodule EvoGit.Agent.Session.Setup do
     #   * `:per_repo` depends on the TASK's PRIMARY repo. The root agent computes
     #     it rooted at the primary repo and threads it down via
     #     `spec.opts[:task_tmpdir]` (see `SubagentProcessing.build_subagent_specs/3`),
-    #     so foreign-repo subagents inherit the SAME dir instead of rooting it at
-    #     their own repo.
+    #     so a subagent — including one working in a workspace member
+    #     repository — inherits the SAME dir instead of rooting it at its own
+    #     repo.
     #
     # `:genesis_repo_root` is the agent's ORIGINAL repo root (for the root agent
     # it is the task's primary repo) — NOT `:repo_path`, which is the transient
@@ -702,13 +703,14 @@ defmodule EvoGit.Agent.Session.Setup do
       # via `ContextCompression.compress_if_needed/2`), so the two can never
       # drift. The helper reads the current CONTEXT.md chain from disk plus:
       #
-      #   * the delegation-authority statement — authoritatively tells THIS
-      #     agent whether it is the ROOT agent (parent_id nil == depth 0) or a
-      #     NESTED agent and which foreign-repo spawn authority that role
-      #     carries (never the process-dict depth, which may not be populated
-      #     at assembly time; skipped for repo-less agents and single-repo
-      #     tasks);
-      #   * the foreign-repos markdown section ("" when no non-primary repos);
+      #   * the ONE `# Workspace` section (`""` for every non-workspace run):
+      #     the workspace facts, the per-member git/write rule and the ROLE
+      #     AUTHORITY statement — authoritatively tells THIS agent whether it is
+      #     the ROOT agent (parent_id nil == depth 0) or a NESTED agent of the
+      #     task, and which member scope that role carries (never the
+      #     process-dict depth, which may not be populated at assembly time;
+      #     absent when a run carries no workspace facts, e.g. a repo-less
+      #     Assistant or a single-repo task);
       #   * the rendered repo-notes block (git-submodules awareness — "" when
       #     the repo has no gitlinks / detection failed);
       #   * the quality-level guidance (a SPEED ↔ QUALITY block for the ROOT

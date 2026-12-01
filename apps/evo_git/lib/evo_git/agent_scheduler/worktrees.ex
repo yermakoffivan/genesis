@@ -131,9 +131,12 @@ defmodule EvoGit.AgentScheduler.Worktrees do
          # nil), while the base of THIS worktree is decided by `spec`.
          {:ok, _commit_sha} <-
            assign_and_prepare_worktree(agent_id, worktree_path, repo_root, spec) do
-      # Run the worktree init script only for the primary repo (foreign
-      # repos are independent and should not inherit the primary repo's
-      # init script).
+      # Run the worktree init script only for the primary repo: a WORKSPACE
+      # member repository is independent and must not inherit the primary
+      # repo's init script. The destructive init/prune is PRIMARY-only for the
+      # same reason — a member repo may already hold real `evogit-agent-*` task
+      # branches, so it gets only the non-destructive prune + workers-dir
+      # ensure + init marker (`WorktreeManager`).
       if spec.repo_id == "primary" do
         run_init_script(repo_root, worktree_path, source_worktree_path: source_path)
       end
@@ -329,11 +332,12 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   # Ordering is deliberate (main-HEAD-leak safety): `Git.prune_worktrees` must
   # run only AFTER the dir is actually gone. A dir that survives rm_rf WITH its
   # `.git` file + registration is a SAFE registered worktree; pruning it away
-  # would turn it into a PLAIN unregistered dir — the foreign-repo main-HEAD
-  # leak precondition. So on rm_rf failure we skip the prune, keep the
-  # dir+registration pair consistent, and escalate. Transient failures are
-  # retried via WorktreeRetry; never raises (runs inside the offloaded create
-  # task).
+  # would turn it into a PLAIN unregistered dir — the main-HEAD leak
+  # precondition (git against a plain dir acts on the repository's MAIN working
+  # copy, for the primary repo and for a workspace member repo alike). So on
+  # rm_rf failure we skip the prune, keep the dir+registration pair consistent,
+  # and escalate. Transient failures are retried via WorktreeRetry; never raises
+  # (runs inside the offloaded create task).
   defp destroy_leftovers(worktree_path, repo_root, branch_name) do
     case WorktreeRetry.rm_rf_retry(worktree_path) do
       {:ok, _} ->
@@ -384,9 +388,10 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   Ordering is deliberate: `Git.prune_worktrees/1` runs ONLY after the directory
   is actually gone. A directory that survives `rm_rf` WITH its `.git` file +
   registration is a SAFE registered worktree; pruning it away would turn it
-  into a PLAIN unregistered directory — the foreign-repo main-HEAD leak
-  precondition. So an `rm_rf` failure logs at ERROR level and skips BOTH the
-  prune and the branch delete.
+  into a PLAIN unregistered directory — the main-HEAD leak precondition (git
+  against a plain dir acts on the repository's MAIN working copy, for the
+  primary repo and for a workspace member repo alike). So an `rm_rf` failure
+  logs at ERROR level and skips BOTH the prune and the branch delete.
 
   `repo_root` may be `nil` (a caller that only knows the worktree path): it is
   then derived from the path's `.genesis/workers/` shape. A `nil`/blank
@@ -542,10 +547,10 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   Asserts `wt` is a REGISTERED linked worktree of the repo rooted at
   `repo_root` BEFORE running any git against it (see `ensure_linked_worktree/2`)
   — `Git.clean`/`Git.checkout` against a plain unregistered dir would act on
-  the repo's MAIN working copy, moving its HEAD onto the agent branch (the
-  foreign-repo main-HEAD leak). Then cleans the worktree, checks out the
-  agent's branch, and records the worktree-bound commit on the agent's summary
-  row.
+  the repository's MAIN working copy, moving its HEAD onto the agent branch (the
+  main-HEAD leak, for the primary repo and for a workspace member repo alike).
+  Then cleans the worktree, checks out the agent's branch, and records the
+  worktree-bound commit on the agent's summary row.
 
   Returns `{:ok, commit_sha}` or `{:error, {:worktree_prepare_failed, ...}}`
   (the guard failure shape is `{:error, {:worktree_prepare_failed,

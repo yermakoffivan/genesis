@@ -228,8 +228,7 @@ defmodule EvoGit.AgentScheduler.Subagents do
 
   A **WORKSPACE** child (`spec.opts[:workspace]`, `docs/workspace-model.md` §3)
   is scoped BY MEMBER, never by repo ownership: its member ids must be a SUBSET
-  of the parent's, and no other repo rule applies at all (a workspace member is
-  not a foreign repo).
+  of the parent's, and no other repo rule applies at all.
 
   The 3-arity form treats the parent as the ROOT agent (depth 0) — it
   exists for backward compatibility; the full validation runs through
@@ -258,8 +257,7 @@ defmodule EvoGit.AgentScheduler.Subagents do
       ) do
     if workspace_spec?(spec) do
       # A WORKSPACE child is scoped by MEMBER, not by repo ownership: it may only
-      # reach members its parent already holds, and a member is never a foreign
-      # repo.
+      # reach members its parent already holds.
       validate_workspace_member_scope(parent_agent_state, spec)
     else
       # Same-repo delegation: enforce spatial hierarchy for read-write agents

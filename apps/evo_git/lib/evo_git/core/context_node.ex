@@ -9,8 +9,10 @@ defmodule EvoGit.Core.ContextNode do
 
   The `repo_id` field identifies which repository this node belongs to in a
   multi-repo setup.  It defaults to `"primary"` for single-repo usage and is
-  threaded through `load/3` and `hierarchy_nodes/3` when working with foreign
-  repositories.
+  threaded through `load/3` and `hierarchy_nodes/3` when the node belongs to
+  another repository than the agent's own — a WORKSPACE member's node carries
+  that member's worktree as its `repo` and the member `id` as its `repo_id`
+  (§ Workspace runs below).
 
   ## VCT path
 

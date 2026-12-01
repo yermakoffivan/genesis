@@ -168,9 +168,9 @@ defmodule EvoGit.Agent.Tools.ElixirEval.Authorization do
          task_id
        )
        when is_integer(id) and status in @accepted_agent_statuses and is_list(opts) do
-    # PRIMARY-only identity: no foreign repo exists any more, so `repo_id`
-    # "primary" (the spec pattern above) plus these opts checks are the whole
-    # project-identity requirement.
+    # PRIMARY-only identity: `repo_id` "primary" (the spec pattern above) plus
+    # these opts checks are the whole project-identity requirement — a repo-less
+    # agent owns no member worktree, so every accepted agent is the primary one.
     Keyword.keyword?(opts) and Keyword.get(opts, :repo_less) == true and
       Keyword.get(opts, :task_id) == task_id and
       Keyword.get(opts, :custom_agent_id) == nil and Keyword.get(opts, :agent) == nil
@@ -246,7 +246,8 @@ defmodule EvoGit.Agent.Tools.ElixirEval.Authorization do
   # carry the flag at all.
   defp valid_state?(id) do
     # PRIMARY-only summary state: `repo_id: "primary"` is the whole project
-    # identity requirement (no foreign repos exist any more).
+    # identity requirement (the accepted agent is the repo-less SelfReflective,
+    # which runs in no member worktree).
     pattern =
       {id,
        %{

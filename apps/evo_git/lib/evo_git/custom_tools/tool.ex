@@ -82,9 +82,9 @@ defmodule EvoGit.CustomTools.Tool do
   `read_only?/0` classifies the tool for the dispatch write gate. It **defaults
   to `false`**, which classifies the tool as a **WRITE tool** — a deliberately
   conservative/safe default: a tool that forgets to declare itself read-only is
-  blocked for repo-less agents and for agents operating inside a read-only
-  foreign repository, exactly like the built-in write tools. Only an explicit
-  `true` marks a tool as read-only.
+  blocked for a repo-less agent (the read-only Assistant), whose only permitted
+  write is the workspace's own `CONTEXT.md`, exactly like the built-in write
+  tools. Only an explicit `true` marks a tool as read-only.
 
   The classification only matters for the write gate; both read-only and write
   custom tools are advertised to the LLM through the same schema list.
