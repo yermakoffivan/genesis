@@ -1496,7 +1496,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       end
     end
 
-    test "a project row carries its location and the create actions are in the top bar", %{
+    test "a project row carries its location and the create actions sit in the recents header", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
@@ -1520,43 +1520,55 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute has_element?(view, "#workbench-projects [data-workbench-new-task]")
       refute has_element?(view, "#workbench-projects [data-workbench-new-conversation]")
 
-      # The create menu is scoped by the workbench PROJECT (an OS checkout). A
-      # workspace selection has none, so its menu offers the project window's
-      # Create/Open actions and NOTHING that would start a task on a path — the
-      # retired `data-workbench-new-task` / `data-workbench-new-conversation`
-      # entries are a project-scope affordance (pinned by the workbench suites,
-      # which mount a real repository).
+      # The create actions now live in the workbench-projects component — the
+      # recents header's action row — not in the tab rail's plus menu: the same
+      # project-window Create/Open entries, and NOTHING that would start a task
+      # on a path (`data-workbench-new-task` / `-new-conversation` are keyed by
+      # the shell's project scope).
+      actions = "#workbench-projects .workbench-project-actions"
+
       assert has_element?(
                view,
-               "#workbench-create [data-workbench-project-window='create']",
-               "Create New Project"
+               "#{actions} #workbench-new-project[data-workbench-project-window='create'][title='Create New Project']"
              )
 
-      refute has_element?(view, "#workbench-create [data-workbench-new-task]")
-      refute has_element?(view, "#workbench-create [data-workbench-new-conversation]")
+      assert has_element?(
+               view,
+               "#{actions} #workbench-open-directory[data-workbench-project-window='open'][title='Open Existing Project']"
+             )
 
-      # RETIRED SURFACES for this selection: a workspace owns no OS checkout, so
-      # the shell advertises no `data-workbench-project` scope, renders no
-      # History toggle (its two affordances need a project path) and no Source
-      # Control pane. The History/Source Control panel contracts stay pinned by
-      # the workbench suites, which mount them against a real repository.
-      assert has_element?(view, "#app-layout[data-workbench-project='']")
-      refute has_element?(view, "#workbench-history-toggle")
-      refute has_element?(view, "#workbench-git")
+      refute has_element?(view, "#{actions} [data-workbench-new-task]")
+      refute has_element?(view, "#{actions} [data-workbench-new-conversation]")
+      # The rail's plus menu is keyed by the SAME workspace point now, so it
+      # offers the task entry points INSTEAD of a second copy of the project
+      # window's Create/Open actions.
+      assert has_element?(view, "#workbench-create [data-workbench-new-task]", "New task")
+      refute has_element?(view, "#workbench-create [data-workbench-project-window]")
+
+      # TWO identities, never mixed: the shell's `data-workbench-project` scope
+      # is the workspace POINT (the workbench is keyed by it end to end), while
+      # the Source Control pane needs a REAL OS checkout and keeps NO project
+      # scope for this selection — a workspace owns no checkout, so
+      # `workbench_git_project` is nil, the pane mounts `project: nil` and no
+      # `#workbench-git-toggle` can open it. Those panel contracts stay pinned
+      # by the workbench suites, which mount them against a real repository.
+      assert has_element?(view, "#app-layout[data-workbench-project='#{entry.point}']")
+      assert has_element?(view, "#dashboard-root[data-project='#{entry.point}']")
+      assert has_element?(view, "#workbench-history-toggle")
+      refute has_element?(view, "#workbench-git-toggle")
+      refute has_element?(view, "#workbench-git-content[data-workbench-git-scope]")
       refute has_element?(view, "#dashboard-root[data-workbench-compose=true]")
 
-      # The idle sliver's grouping: under the workspace-as-project model a
-      # workspace owns no OS checkout, so `workbench_project` (the shell's
-      # project scope) is nil and the idle panel groups itself as "No
-      # projects" — a selected workspace is described by the overview, and the
-      # window half of the sliver belongs to a scoped OS checkout.
+      # The idle sliver groups itself by that scope: the selected WORKSPACE is
+      # the shell's project, so the window half is the visible one and the
+      # "No projects" half is hidden.
+      refute has_element?(view, "#workbench-idle [data-workbench-idle-projects]:not([hidden])")
+
       assert has_element?(
                view,
-               "#workbench-idle [data-workbench-idle-projects]:not([hidden])",
-               "No projects"
+               "#workbench-idle [data-workbench-idle-window]:not([hidden])",
+               "No window selected"
              )
-
-      refute has_element?(view, "#workbench-idle [data-workbench-idle-window]:not([hidden])")
 
       refute has_element?(view, "#task-form")
       refute has_element?(view, "#app-layout[data-workbench-default-draft]")
@@ -2522,10 +2534,20 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute html =~ ~s(id="palette-search-input")
       assert html =~ entry.name
 
+      # The shell carries this workspace identity as its project SCOPE — the
+      # POINT, never an OS path — on `#app-layout[data-workbench-project]` (the
+      # top bar and the whole workbench key off it) and on its
+      # `#dashboard-root[data-project]` mirror. ONE element each, the
+      # single-occurrence pin the retired `[data-workspace-point]` block held.
       assert [_] =
                html
                |> Floki.parse_fragment!()
-               |> Floki.find(~s([data-workspace-point="#{entry.point}"]))
+               |> Floki.find(~s(#app-layout[data-workbench-project="#{entry.point}"]))
+
+      assert [_] =
+               html
+               |> Floki.parse_fragment!()
+               |> Floki.find(~s(#dashboard-root[data-project="#{entry.point}"]))
 
       # The draft scope of a workspace selection is its point (the slug never
       # changes, so a rename cannot re-key the draft).
@@ -3046,16 +3068,22 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert render(view) =~ "Original label"
       refute render(view) =~ "Renamed label"
 
-      # Rename through the REAL workspace-editor events (the Project Settings
-      # form's own inputs + save). `save_workspace_details` runs the rename
-      # OFF-PROCESS; its `{:workspace_saved, …}` continuation reloads the
-      # authoritative VCT roster.
-      render_change(view, "workspace_details_input", %{
+      # Rename through the REAL inline editor: the composer's Project Settings
+      # disclosure now hosts ONE `WorkspaceSettingsComponent`
+      # (`#workspace-settings-inline`) whose body is the shared workspace form,
+      # so the inputs + save are driven ON THE COMPONENT, exactly as a user
+      # types (change) and submits. The component's `save_details` runs the
+      # rename OFF-PROCESS and its `{:workspace_settings_saved, node, point}`
+      # notify makes the page reload the authoritative VCT roster (there is no
+      # page-wide reload).
+      form = element(view, "#workspace-settings-inline #workspace-details-form")
+
+      render_change(form, %{
         "name" => "Renamed label",
         "description" => "renamed description"
       })
 
-      render_click(view, "save_workspace_details", %{})
+      render_submit(form)
 
       wait_assigns(view, fn assigns ->
         Enum.any?(assigns[:projects] || [], fn e ->
@@ -5712,14 +5740,27 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # The page carries the resolved upstream as the Git pane's ONLY GitHub
       # input — the `owner/repo` binaries `ProjectGit` renders its footer from.
       assert assigns(view)[:github_status] == %{state: :ok, owner: "acme", repo: "widgets"}
-      # The retired task-form toolbar button is gone everywhere.
-      refute html =~ "open_github_issues"
-      # A workspace POINT owns no checkout, so the projects shell renders no
-      # Source Control pane at all; the footer markup itself (`#workbench-git-
-      # content [phx-click=open_github_issues]`, the `owner/repo` slug) belongs
-      # to the `EvoDashWeb.ProjectGit` component contract, which renders it
-      # only for a real repository scope.
-      refute has_element?(view, "#workbench-git-content")
+      # The retired task-form toolbar button is gone: the ONE GitHub entry point
+      # left on the page is `ProjectGit`'s OWN Issues row, rendered from the
+      # resolved `@github_status`. The shell mounts that component even for a
+      # workspace selection (its project scope is the POINT), but with
+      # `project: nil` — no checkout, no `data-workbench-git-scope`, and no
+      # `#workbench-git-toggle` that could open the pane.
+      pane = html |> Floki.parse_fragment!() |> Floki.find("#workbench-git-content")
+      assert [_pane] = pane
+      assert [issues] = Floki.find(pane, ~s([phx-click="open_github_issues"]))
+      assert Floki.text(issues) =~ "Issues"
+
+      assert [^issues] =
+               html
+               |> Floki.parse_fragment!()
+               |> Floki.find(~s([phx-click="open_github_issues"]))
+
+      # The `owner/repo` slug the footer renders from the resolved upstream.
+      assert [slug] = Floki.find(pane, ".workbench-git-github-slug")
+      assert Floki.text(slug) =~ "acme/widgets"
+      refute has_element?(view, "#workbench-git-content[data-workbench-git-scope]")
+      refute has_element?(view, "#workbench-git-toggle")
     end
 
     test "opens the issues modal and renders the issue list", %{conn: conn, tmp_dir: tmp_dir} do
