@@ -918,8 +918,8 @@ defmodule EvoDashWeb.WorkbenchComponent do
     }
   end
 
-  # A workspace point is a VIRTUAL NODE that owns no repository of its own
-  # (`path: nil`) — it executes through its point, never as a checkout, so it is
+  # A workspace point has no repository path of its own (`path: nil`) — it
+  # executes through its member repositories, never as one checkout, so it is
   # not a project shortcut/recents row.
   defp project_entry(_entry), do: nil
 

@@ -443,7 +443,7 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
           end
 
         # Post-merge/reject case: branch gone but SHAs persisted. Primary uses
-        # task.base_sha (existing behavior); foreign repos use their per-repo
+        # task.base_sha (existing behavior); the other members use their per-repo
         # base_sha (skipped when nil — no starting commit was persisted).
         not branch_exists && repo_path && fallback_base_sha && commit_sha ->
           case EvoDash.NodeContext.load_review_metadata_from_shas(

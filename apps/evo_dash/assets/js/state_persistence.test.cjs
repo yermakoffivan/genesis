@@ -59,7 +59,7 @@ function mount({state, node = 'local', project = '/repo', taskDraftProject, task
 const spec = {provider_profile_id: 'provider-one', model: 'model-one', reasoning_effort: 'high'};
 
 test('matching-node picker update merges only selection and preserves saved prompt/fields', () => {
-  const state = {node: 'remote-a', task_prompt: 'saved draft', foreign_repos: [{id: 'other'}]};
+  const state = {node: 'remote-a', task_prompt: 'saved draft', task_archive: true};
   const page = mount({node: 'remote-a', state});
   page.prompt.value = 'new unsaved typing';
   page.events.persist_model_selection({node: 'remote-a', model_spec: spec});

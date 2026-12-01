@@ -269,7 +269,7 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
       assert html =~ "/review/"
     end
 
-    test "a completed multi-repo task that changed only a foreign repo renders the Review button" do
+    test "a completed multi-repo task that changed only a secondary repo renders the Review button" do
       html =
         render_component(&TaskCardComponents.task_card/1,
           task:

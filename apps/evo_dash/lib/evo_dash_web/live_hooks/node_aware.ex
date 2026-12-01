@@ -849,7 +849,7 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   Returns `true` when the finished task has a review route.
 
   Deliberately does NOT inspect the task result for changes (a task whose
-  primary repo is unchanged but whose writable foreign repos changed is still
+  primary repo is unchanged but whose other member repositories changed is
   reviewable). Every FINISHED status — `:completed`, `:cancelled` and `:failed` —
   qualifies, EXCEPT repo-less `:reflect` tasks, which have no code review and are
   excluded explicitly.
