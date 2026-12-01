@@ -118,19 +118,10 @@ Chart assertions therefore scope to ONE card through `chart_card_html/2` (on `Ev
 Every `await_*` call in `system_live_test.exs` uses the helper's `@async_wait_budget_ms` (30 s) default — never a small literal budget.
 Per-suite detail for the suites at this node — the ReviewLive suite, the Agents commit-history view, the inspector stream and the Home chat suite — lives in this file's Local scope.
 
-## Known Issues
-`projects_live_test.exs` → the "GitHub issue integration" tests intermittently time out in `await_github_button/1` (measured 5/23 runs on an isolated copy, and 5/6 while the host was loaded) with an EMPTY `#workbench-github-owner`; the cause is PRODUCTION, not the test.
-CONFIRMED cause — the `detect_key` latch in `EvoDashWeb.WorkbenchGitHub` (`apps/evo_dash/lib/evo_dash_web/components/workbench_github.ex`): `maybe_check/2` sets `detect_key` when a check STARTS (`:270`), and it is cleared only by an APPLIED result (`handle_status_result/4`, `:305`) or by `reset_state/1` (`:585`), never by `put_github_status(socket, nil)` (`:257`, `:593`).
-A `detection_path` bounce `P -> nil -> P` under an unchanged identity (any top-bar reset: `refresh: true` or a `{:vct_updated}` re-read nulls `result`, then the read repopulates it) therefore leaves `github_status: nil` beside `detect_key == {identity, P}`, and every later `maybe_check/2` for that key is refused — `force: true` cannot clear it either.
-The pre-bounce in-flight result is dropped by the `match?(%{state: :checking}, ...)` gate (`:291`), which is what lets the latch survive.
-Fingerprint: owner `detection_path` set, `github_status: nil`, `detect_key` equal to the current key, top bar healthy (`pending: []`, `result` holding the workspace entry).
-Minimal lib fix (out of this node's write scope; validated 10/10 green on its own): in `put_github_status/2`, assign `detect_key: nil, github_status_request: nil` whenever the status being published is `nil`, BEFORE the unchanged-status fast path so a nil-over-nil publish still clears the latch.
-Second, independent production stall (captured earlier, distinct fingerprint `detection_path: nil`, `result: %{nil => []}`): `EvoDashWeb.WorkbenchTopBar.read/2` (`apps/evo_dash/lib/evo_dash_web/components/workbench_topbar.ex:290-294`) seeds `result` from the transport-scoped `:project_registry` cache and then SKIPS `start_reads/1` whenever that entry exists, so an identity-change render can adopt a stale empty roster and `detection_path` never resolves.
-Its lib fix: make the seed provisional — `seed/1` returns `{socket, seeded?}` and `read/2` starts the reads when `seeded? or is_nil(result)`; green in 23/23 runs alongside the latch fix, but NOT load-bearing for this test (this fix alone still failed 2 of 10).
-Latent third lib bug: the owner identity is `{current_node_id, active_project_path}` only, so a `current_node` that becomes usable later never re-triggers `maybe_check/2`.
-Do NOT mask any of this test-side (re-opening the project, forcing a refresh, widening the budget): it is a user-visible permanent "no GitHub affordance" state.
-`wait_for_github_dom/3`'s timeout message prints the owner `github_status`/`detect_key`/`detection_path` plus the top-bar `result`/`seq`, so a recurrence names the stalled half.
-The `"vct"` PubSub topic is SHARED by every `EvoDash.Test.IsolatedVCT`, so a concurrent async module's workspace mutation forces a top-bar refresh on this page — the amplifier that makes the window reachable under load, not the root cause.
+## Notes for Agents — GitHub surface timeouts
+An empty `#workbench-github-owner` behind `await_github_button/1` or `wait_for_github_dom/3` is a user-visible "no GitHub affordance" state, so never mask it test-side (no re-opening the project, no forced refresh, no widened budget).
+`github_dom_diagnostics/1`, printed by `wait_for_github_dom/3`'s timeout message, names the stalled half: it dumps the owner's `github_status`/`detect_key`/`detection_path` plus the top-bar `result`/`seq`, so a `detection_path` set beside a nil `github_status` is the owner's own detection while `detection_path: nil` means the top bar resolved no repository entry.
+The `"vct"` PubSub topic is SHARED by every `EvoDash.Test.IsolatedVCT`, so a concurrent async module's workspace mutation forces a top-bar refresh on this page — a load amplifier that widens the window for any GitHub-surface race.
 
 <!-- genesis:local -->
 
