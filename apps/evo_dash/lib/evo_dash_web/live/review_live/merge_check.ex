@@ -7,10 +7,10 @@ defmodule EvoDashWeb.ReviewLive.MergeCheck do
   return a LiveView socket; `auto_resolve_payload/1` is PURE (it builds the
   payload the LiveView's off-process action layer executes).
 
-  Multi-repo aware: operates on `socket.assigns.review_repos` (a list of repo
-  maps, primary first), never on the flat per-repo assigns. Each async check
-  is spawned per repo and results are routed back tagged with the repo's
-  `repo_id`.
+  Multi-repo aware: operates on `socket.assigns.review_repos` (one repo map per
+  workspace member, primary first, or the single entry of a legacy task), never
+  on the flat per-repo assigns. Each async check is spawned per repo and
+  results are routed back tagged with the repo's `repo_id`.
 
   Also hosts `repo_available?/2` — the shared repo-existence gate the review
   page uses for merge, resume, and branch checks.
@@ -21,7 +21,7 @@ defmodule EvoDashWeb.ReviewLive.MergeCheck do
   import Phoenix.Component, only: [assign: 3]
 
   alias EvoDashWeb.Helpers
-  alias EvoDashWeb.ReviewLive.State
+  alias EvoDashWeb.ReviewLive.Aggregates
 
   @doc """
   Whether the reviewed repo at `repo_path` is accessible on the socket's node.
@@ -46,15 +46,9 @@ defmodule EvoDashWeb.ReviewLive.MergeCheck do
   each repo's `repo_id`.
   """
   def maybe_start(socket) do
-    if State.virtual_node?(socket) do
-      # A virtual node has no branch, worktree or merge target, so there is no
-      # dry-run merge to perform: never issue the check RPC.
-      socket
-    else
-      Enum.reduce(socket.assigns.review_repos, socket, fn repo, socket ->
-        maybe_start_repo(socket, repo)
-      end)
-    end
+    Enum.reduce(socket.assigns.review_repos, socket, fn repo, socket ->
+      maybe_start_repo(socket, repo)
+    end)
   end
 
   @doc """
@@ -63,15 +57,6 @@ defmodule EvoDashWeb.ReviewLive.MergeCheck do
   and re-runs the async merge check against the new target.
   """
   def handle_target_change(socket, params) do
-    if State.virtual_node?(socket) do
-      # A virtual node has no merge target to change: no state mutation, no RPC.
-      socket
-    else
-      do_handle_target_change(socket, params)
-    end
-  end
-
-  defp do_handle_target_change(socket, params) do
     target = params["target_branch"]
     repo_id = repo_id_param(params)
 
@@ -103,18 +88,21 @@ defmodule EvoDashWeb.ReviewLive.MergeCheck do
   Pure: it performs no I/O and mutates nothing, so `EvoDashWeb.ReviewLive`
   spawns the actual work (mark the task continued, start the `:evolve` task)
   off-process through `EvoDashWeb.ReviewLive.Actions.auto_resolve/3`.
-  Primary-repo scoped — reads the `"primary"` entry from `@review_repos`.
+  PRIMARY-repo scoped — reads the PRIMARY entry of `@review_repos`
+  (`Aggregates.primary/1`: the `member_role == "primary"` member of a workspace
+  run, the `"primary"` entry of a legacy task) — and requires a usable repo
+  path AND commit, so a missing member can never launch a task.
   """
   def auto_resolve_payload(socket) do
     %{task_id: task_id} = socket.assigns
 
-    case find_repo(socket.assigns.review_repos, "primary") do
+    case Aggregates.primary(socket.assigns.review_repos) do
       %{
         merge_status: %{state: :conflict, target: target},
         repo_path: repo_path,
         commit_sha: commit_sha
       }
-      when is_binary(target) ->
+      when is_binary(target) and is_binary(repo_path) and is_binary(commit_sha) ->
         opts = [
           path: repo_path,
           mode: "simple",
