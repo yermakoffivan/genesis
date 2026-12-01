@@ -3,21 +3,19 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   Task configuration shared by local and remote projects, and connection states
   for remote projects.
 
-  The configuration panel is split in two, and a VIRTUAL NODE only changes the
-  second half:
+  A PROJECT is a workspace (`docs/workspace-model.md`), so this panel does not
+  split by target kind any more:
 
     * Task Options (archive, persist agent state, Starting Node for the evolve
-      mode, build system) are per-RUN choices, so they render for every target —
-      a `vct:///workspaces/<slug>` virtual node included.
-    * The Project Settings disclosure body is repository-bound: for a virtual
-      node it is replaced by the single honest
-      `project_settings_virtual_node_note/1`, because a `vct:` point owns no
-      repository. No `genesis.toml` field, foreign-repository editor, path
-      picker, or File/git/RPC read is rendered against the point string.
+      mode, build system) are per-RUN choices and always render.
+    * The Project Settings disclosure body is the workspace editor
+      (`EvoDashWeb.ProjectComponents.project_settings_tab/1`): the project name
+      and description, the ORDERED member repositories (the first one is the
+      primary), its unresolved refs and its resolved `genesis.toml`. No
+      repository editor is keyed off the selection string itself, and no
+      `vct:` value is ever treated as an OS path.
   """
-
   use EvoDashWeb, :html
-
   attr(:active_project_path, :string, required: true)
   attr(:tauri_detected, :boolean, default: false)
   attr(:platform, :string, default: "linux")
@@ -34,15 +32,6 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   attr(:project_config, :map, default: nil)
   attr(:worktree_script, :string, default: nil)
   attr(:commands, :map, default: %{})
-  attr(:foreign_repos, :list, default: [])
-  attr(:foreign_repo_path_suggestions, :list, default: [])
-  attr(:show_add_foreign_repo_form, :boolean, default: false)
-  attr(:new_repo_id, :string, default: "")
-  attr(:new_repo_path, :string, default: "")
-  attr(:new_repo_description, :string, default: "")
-  attr(:new_repo_base_sha, :string, default: "")
-  attr(:editing_foreign_repo_id, :string, default: nil)
-  attr(:foreign_repo_edit_form, :map, default: nil)
   attr(:remote, :boolean, default: false)
   attr(:point, :string, default: nil, doc: "The selection's VCT link point, when known.")
 
@@ -53,18 +42,33 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
 
   attr(:inline, :boolean, default: false, doc: "Use the surrounding composer's section spacing.")
 
-  attr(:virtual_node?, :boolean,
-    default: false,
-    doc:
-      "A `vct:///workspaces/<slug>` target owns no repository, so the Project Settings body degrades to `project_settings_virtual_node_note/1`; Task Options still render."
+  # ── Workspace (project) state ────────────────────────────────────────────
+  attr(:workspace, :map,
+    default: nil,
+    doc: "The loaded `EvoGit.VCT.workspace_entry()` for the selection, or nil."
+  )
+
+  attr(:workspace_name_input, :string,
+    default: nil,
+    doc: "The editable project name draft; nil means \"not edited yet\"."
+  )
+
+  attr(:workspace_description_input, :string, default: nil)
+  attr(:workspace_member_input, :string, default: "")
+
+  attr(:workspace_saving, :atom,
+    default: nil,
+    doc: ":details | :add_member | :remove_member | :reorder while a mutation runs."
+  )
+
+  attr(:project_root, :string,
+    default: nil,
+    doc: "The primary member's resolved OS path (the genesis.toml root), or nil."
   )
 
   @doc """
   Renders visible Task Options and a collapsed Project Settings disclosure.
-
-  Task Options always render. The disclosure's BODY is `project_settings_tab/1`
-  for a repository-backed target and the virtual-node note for a
-  `vct:///workspaces/<slug>` point.
+  Both always render: the disclosure's body is the workspace editor.
   """
   def task_configuration(assigns) do
     ~H"""
@@ -90,36 +94,25 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
         <.icon name="hero-chevron-right" class="size-4 shrink-0 group-open:rotate-90" />
         {gettext("Project Settings")}
       </summary>
-      <%= if @virtual_node? do %>
-        <EvoDashWeb.ProjectComponents.project_link_identity
+      <div class="pb-4">
+        <EvoDashWeb.ProjectComponents.project_settings_tab
+          active_project={@active_project_path}
+          workspace={@workspace}
+          workspace_name_input={@workspace_name_input}
+          workspace_description_input={@workspace_description_input}
+          workspace_member_input={@workspace_member_input}
+          workspace_saving={@workspace_saving}
+          project_root={@project_root}
           point={@point}
           physical_path={@physical_path}
+          project_config={@project_config}
+          worktree_script={@worktree_script}
+          commands={@commands}
+          tauri_detected={@tauri_detected}
+          platform={@platform}
+          remote={@remote}
         />
-        <EvoDashWeb.ProjectComponents.project_settings_virtual_node_note class="pb-4" />
-      <% else %>
-        <div class="pb-4">
-          <EvoDashWeb.ProjectComponents.project_settings_tab
-            active_project={@active_project_path}
-            point={@point}
-            physical_path={@physical_path}
-            project_config={@project_config}
-            worktree_script={@worktree_script}
-            commands={@commands}
-            foreign_repos={@foreign_repos}
-            foreign_repo_path_suggestions={@foreign_repo_path_suggestions}
-            show_add_foreign_repo={@show_add_foreign_repo_form}
-            new_repo_id={@new_repo_id}
-            new_repo_path={@new_repo_path}
-            new_repo_description={@new_repo_description}
-            new_repo_base_sha={@new_repo_base_sha}
-            editing_foreign_repo_id={@editing_foreign_repo_id}
-            foreign_repo_edit_form={@foreign_repo_edit_form}
-            tauri_detected={@tauri_detected}
-            platform={@platform}
-            remote={@remote}
-          />
-        </div>
-      <% end %>
+      </div>
     </details>
     """
   end

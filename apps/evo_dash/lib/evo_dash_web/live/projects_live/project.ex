@@ -3,22 +3,25 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   Project-related helpers for the dashboard LiveView.
 
   Functions for loading model profiles, detecting task mode, path suggestions,
-  project configuration, foreign repos, flash messages, and task notifications.
+  project configuration, flash messages and task notifications.
+
+  A PROJECT is a workspace (`docs/workspace-model.md`), so the only filesystem
+  identity a project has is its PRIMARY member's resolved repository path: a
+  workspace point (`vct:///workspaces/<slug>`) itself owns no directory and must
+  never reach `File`, `Path`, `EvoGit.ProjectConfig` or a mode detection.
   """
 
   alias EvoGit.Config
   alias EvoGit.Config.Schema
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.ProjectConfig
   alias EvoDash.NodeContext
   alias EvoDashWeb.DraftScope
   alias EvoDashWeb.LLMSelection
   alias EvoDashWeb.ProjectsLive.ProjectFlow
+  alias EvoDashWeb.ProjectsLive.Workspace
 
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [put_flash: 3]
-
-  require Logger
 
   @doc """
   Loads the task model picker from the executing node, never from the local
@@ -236,10 +239,10 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   @doc """
   Returns path suggestions for the file-system picker based on the input value.
 
-  When `projects` (a list of `%EvoGit.VCT.Link{}` structs from the VCT project
-  registry) is given, registered projects whose path matches the typed value
-  are listed FIRST, followed by filesystem suggestions. A path that appears
-  both in the project list and on disk is only listed once (projects win).
+  When `projects` (the loaded workspace entries, `EvoGit.VCT.workspace_entry()`
+  maps) is given, the resolved repository paths of their MEMBERS that match the
+  typed value are listed FIRST, followed by filesystem suggestions. A path that
+  appears both in a workspace and on disk is only listed once (workspaces win).
   """
   def path_suggestions(value, projects \\ [])
 
@@ -256,24 +259,23 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   the same module the remote daemon runs — so local and remote autocomplete
   behave identically.
 
-  The project filter is also node-aware: a registered project must pass
+  The member filter is also node-aware: a member path must pass
   `ProjectFlow.absolute_path_for_node?/2`, which keeps the local
   `EvoGit.Platform.absolute_path?/1` semantics for the local node and accepts
-  POSIX- or Windows-absolute paths for remote nodes (so remote projects are
-  not dropped when the dashboard runs on a different OS). Registered projects
+  POSIX- or Windows-absolute paths for remote nodes (so remote repositories are
+  not dropped when the dashboard runs on a different OS). Member paths
   additionally match the typed value as a case-insensitive SUBSTRING of the
   full path (covers the basename and multi-segment queries like `src/proj`) —
   filesystem entries keep prefix-match semantics.
   """
   def path_suggestions(node, value, projects) do
-    project_paths =
+    member_paths =
       projects
-      |> Enum.map(& &1.path)
+      |> workspace_member_paths()
       |> Enum.filter(
-        &(is_binary(&1) and
-            EvoDashWeb.ProjectsLive.ProjectFlow.absolute_path_for_node?(node, &1) and
-            matches_substring?(&1, value))
+        &(ProjectFlow.absolute_path_for_node?(node, &1) and matches_substring?(&1, value))
       )
+      |> Enum.uniq()
       |> Enum.take(8)
 
     suggestions =
@@ -283,7 +285,20 @@ defmodule EvoDashWeb.ProjectsLive.Project do
         EvoDash.NodeContext.list_path_suggestions(node, value)
       end
 
-    Enum.uniq(project_paths ++ suggestions)
+    Enum.uniq(member_paths ++ suggestions)
+  end
+
+  # Every resolved member path of the loaded workspace entries (string paths
+  # only — an unresolved ref has no path and is reported in the overview).
+  defp workspace_member_paths(projects) do
+    projects
+    |> List.wrap()
+    |> Enum.flat_map(fn entry ->
+      entry
+      |> Workspace.resolved_members()
+      |> Enum.map(&Map.get(&1, :path))
+    end)
+    |> Enum.filter(&is_binary/1)
   end
 
   # Registered projects match the typed value as a case-insensitive SUBSTRING
@@ -354,16 +369,20 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   broadcast — continuously while a task runs — and `File.stat/1` is cheap where
   a TOML parse is not.
 
+  The config root is the PRIMARY MEMBER's resolved repository path
+  (`Workspace.primary_path(Workspace.selected(assigns))`) — a workspace point
+  owns no `genesis.toml` of its own. Only when no member resolves is the raw
+  selection path considered, and only while it is a real OS path: a `vct:`
+  value never reaches `File`.
+
   A REMOTE project's genesis.toml lives on the other host, so a local read would
   clobber the RPC-loaded config with nil; that config arrives with the
-  activation / AsyncLoad result instead, and this helper leaves it alone. A VCT
-  point (a read-only virtual node) owns no genesis.toml at all, so it returns
-  the socket untouched — never a File read on a `vct:` string.
+  activation / AsyncLoad result instead, and this helper leaves it alone.
   """
   @spec refresh_config(Phoenix.LiveView.Socket.t(), boolean()) ::
           Phoenix.LiveView.Socket.t()
   def refresh_config(socket, force? \\ false) do
-    path = Map.get(socket.assigns, :active_project_path)
+    path = config_root(socket.assigns)
 
     if DraftScope.point?(path) do
       socket
@@ -382,6 +401,16 @@ defmodule EvoDashWeb.ProjectsLive.Project do
       else
         socket
       end
+    end
+  end
+
+  # The directory a project's genesis.toml lives in: the selected workspace's
+  # primary member path, else the raw selection path (which may be a plain OS
+  # path while a path is being resolved, or a `vct:` value that callers guard).
+  defp config_root(assigns) do
+    case Workspace.primary_path(Workspace.selected(assigns)) do
+      path when is_binary(path) -> path
+      _ -> Map.get(assigns, :active_project_path)
     end
   end
 
@@ -468,63 +497,6 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   end
 
   @doc """
-  Loads foreign repos from the project's genesis.toml configuration.
-  Returns a sorted list of `ForeignRepo` structs.
-
-  A VCT point is a virtual node: no local config read exists, so it answers
-  `[]`.
-  """
-  def load_foreign_repos(repo_path) do
-    if DraftScope.point?(repo_path) do
-      []
-    else
-      config = ProjectConfig.read(repo_path)
-      load_foreign_repos(repo_path, config)
-    end
-  end
-
-  @doc """
-  Same as `load_foreign_repos/1` but accepts an already-parsed config map
-  (from `ProjectConfig.read/1`) to avoid re-reading the file from disk.
-
-  A VCT point is a virtual node: no local config read exists, so it answers
-  `[]`.
-  """
-  def load_foreign_repos(repo_path, config) do
-    if DraftScope.point?(repo_path) do
-      []
-    else
-      repos = extract_foreign_repos(config)
-
-      Enum.sort_by(repos, fn repo ->
-        {if(ForeignRepo.primary?(repo.id), do: 0, else: 1), repo.id}
-      end)
-    end
-  end
-
-  @doc """
-  Node-aware variant of `load_foreign_repos/2`. When `node == node()`, delegates to
-  the local variant. When remote, extracts foreign repos from the already-parsed
-  config as RAW structs (no local `Path.expand` — remote POSIX/Windows roots
-  must not be rewritten by the dashboard's OS).
-  """
-  def load_foreign_repos(node, repo_path, config) do
-    if node == node() do
-      load_foreign_repos(repo_path, config)
-    else
-      # Remote: extract from the already-parsed config (same logic as the
-      # local /2 variant) but construct RAW structs — `ForeignRepo.new/3`
-      # runs `Path.expand/1` against the DASHBOARD's OS and would mangle
-      # remote POSIX/Windows paths.
-      repos = extract_foreign_repos(node, config)
-
-      Enum.sort_by(repos, fn repo ->
-        {if(ForeignRepo.primary?(repo.id), do: 0, else: 1), repo.id}
-      end)
-    end
-  end
-
-  @doc """
   Validates a project name for new project creation.
   Returns `{:ok, trimmed}` or `{:error, :invalid_name}`.
   """
@@ -578,52 +550,5 @@ defmodule EvoDashWeb.ProjectsLive.Project do
       _ ->
         {"Task finished", objective}
     end
-  end
-
-  # ── Private helpers ──────────────────────────────────────────────────────
-
-  defp extract_foreign_repos(config) do
-    extract_foreign_repos(node(), config)
-  end
-
-  defp extract_foreign_repos(_node, nil), do: []
-
-  defp extract_foreign_repos(node, config) when is_map(config) do
-    case config do
-      %{"foreign_repos" => repos} when is_map(repos) ->
-        repos
-        |> Enum.flat_map(fn {id_str, cfg} ->
-          case build_foreign_repo(node, id_str, cfg) do
-            {:ok, repo} ->
-              [repo]
-
-            {:error, reason} ->
-              Logger.warning("Failed to parse foreign_repos '#{id_str}': #{reason}")
-              []
-          end
-        end)
-
-      _ ->
-        []
-    end
-  end
-
-  # Node-aware foreign-repo builder: the LOCAL node keeps `ForeignRepo.new/3`
-  # (exact current semantics, incl. its internal `Path.expand/1`); a REMOTE
-  # node builds a RAW struct via `ProjectFlow.build_foreign_repo/4` so remote
-  # POSIX/Windows roots are never expanded against the dashboard's OS.
-  defp build_foreign_repo(node, id_str, config) when is_map(config) do
-    case Map.fetch(config, "path") do
-      {:ok, path} ->
-        description = Map.get(config, "description")
-        {:ok, ProjectFlow.build_foreign_repo(node, id_str, path, description: description)}
-
-      :error ->
-        {:error, "missing required 'path' key"}
-    end
-  end
-
-  defp build_foreign_repo(_node, _id_str, _config) do
-    {:error, "invalid config (expected a TOML table)"}
   end
 end
