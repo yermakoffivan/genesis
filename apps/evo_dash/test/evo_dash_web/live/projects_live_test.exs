@@ -5944,11 +5944,15 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute html =~ "Issue for open"
     end
 
-    test "Fix failure flashes the surfaced error and keeps the modal open", %{
+    test "Fix failure surfaces the error inline and keeps the modal open", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
       make_evolve_project(tmp_dir)
+
+      # A gh-level failure: `error_message/1` shows the CLI's own trimmed
+      # output, so the asserted text is the REAL reason, never a generic one.
+      reason = {:gh, 1, "HTTP 401: Bad credentials"}
 
       put_github_seams(
         github_runner: ok_upstream_runner(),
@@ -5966,7 +5970,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
              }
            ]}
         end,
-        github_issue_markdown_runner: fn _node, _path, _number -> {:error, :gh_not_available} end
+        github_issue_markdown_runner: fn _node, _path, _number -> {:error, reason} end
       )
 
       {:ok, view, _html} = live(conn, ~p"/projects")
@@ -5980,11 +5984,22 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       |> element("#github-issues-modal button[phx-value-number='7']")
       |> render_click()
 
-      # :gh_not_available falls back to the generic error message, flashed by the
-      # owner's`{:github_fix_result, ...}` continuation.
-      html = wait_for_flash(view, :error, "Could not load GitHub issues")
+      # The refusal is rendered by the modal's owner as an inline alert INSIDE
+      # the modal — a component-owned assign, never a page flash.
+      html =
+        wait_for_github_dom(view, fn ->
+          has_element?(view, "#github-issues-modal #github-fix-error[role='alert']")
+        end)
 
-      assert html =~ "Could not load GitHub issues"
+      assert has_element?(
+               view,
+               "#github-issues-modal #github-fix-error[role='alert']",
+               "HTTP 401: Bad credentials"
+             )
+
+      assert EvoDashWeb.GitHubComponents.error_message(reason) == "HTTP 401: Bad credentials"
+      # The real reason is surfaced, not the generic message.
+      refute html =~ "Could not load GitHub issues"
       # The modal stays open so the user can retry.
       assert has_element?(view, "#github-issues-modal")
     end
