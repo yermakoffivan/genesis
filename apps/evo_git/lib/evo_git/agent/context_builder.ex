@@ -13,8 +13,8 @@ defmodule EvoGit.Agent.ContextBuilder do
   A WORKSPACE run (the `%EvoGit.Agent.State{}` carries a non-empty
   `:workspace` map, `:workspace_view` and `:member_worktrees`) renders ONE
   `# Workspace` section
-  (`build_workspace_section/1`) in the SAME slot as the retired linked-projects
-  table: the workspace display name, its VCT point, its physical path, the
+  (`build_workspace_section/1`) as the run's only extra-root prompt section:
+  the workspace display name, its VCT point, its physical path, the
   ordered member table (`id`, role, repo path, cwd-relative path), the
   per-member git rule, the role authority statement and the delegation clause
   (wording lives in `EvoGit.Agents.PromptFragments.workspace_clause/0` and

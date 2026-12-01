@@ -810,7 +810,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
     Fixture.update_meta(fixture, &%{&1 | spec: %{&1.spec | phylo_node: phylo}})
   end
 
-
   defp mutate(fixture, :repo_less_missing),
     do: update_opts(fixture, &Keyword.delete(&1, :repo_less))
 
@@ -832,7 +831,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
   defp mutate(fixture, :opts_task_id),
     do: update_opts(fixture, &Keyword.put(&1, :task_id, "smuggled_task"))
 
-
   defp mutate(fixture, :state_parent_id),
     do: Fixture.update_state(fixture, &%{&1 | parent_id: 123})
 
@@ -850,7 +848,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.AuthorizationTest do
       %{meta | spec: %{meta.spec | opts: transform.(meta.spec.opts)}}
     end)
   end
-
 
   defp identity_keys do
     [:evogit_agent_id, :evogit_task_id, :evogit_agent_pid, :evogit_task_registry_server]
