@@ -104,7 +104,7 @@ No new CSS, keyframes or hooks; all inner DOM ids/classes are unchanged, and the
 
 ## Workbench metadata
 
-The workbench uses the loaded task's raw PRIMARY member repo path (also the Git pane path), objective as the task label, and the route task id; changing the active diff repo or opening a commit does not rescope it.
+The workbench project scope is the task's own stored `project_path` — the workspace directory for a workspace run, falling back to the primary member's repository when that value is absent — while the `repo_path` assign behind Source Control and the diff scope stays the PRIMARY member's repository, so the shell's History filter and open-in-workbench links scope to the workspace the task was stored against; the objective is the task label and the route task id is the task key, and changing the active diff repo or opening a commit does not rescope it.
 `LoadRequest` stamps a successful load with `{task_id, target_id, beam_node, blocked?}`; the page keeps its metadata during a same-scope refresh or show/commit/repo change, but withholds it on a mismatch, a load error, an active remote gate, or a remote request resolved to the local BEAM.
 `LoadRequest.history_scope_pending?/1` is true only after a connected, ungated, task-scoped request actually started and while its current generation is still resolving workbench metadata; a known project or a successfully resolved repo-less task stays settled during refresh.
 The History-only flag is passed to `Layouts.app/1` as `workbench_history_scope_pending?` and does not advertise a project path or enable Git.

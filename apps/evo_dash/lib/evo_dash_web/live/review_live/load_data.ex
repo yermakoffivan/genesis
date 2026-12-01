@@ -194,6 +194,20 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
       EvoDash.NodeContext.set_review_metadata(node, task_id, primary.base_sha, primary.commit_sha)
     end
 
+    # The workbench scope is the task's OWN stored project path: a WORKSPACE
+    # run stores the workspace directory (`<vct_dir>/workspaces/<slug>`), never
+    # the primary member's checkout, and the shell's right-dock History filters
+    # tasks by comparing that scope with the stored `project_path` — scoping it
+    # to the primary member would list no task at all (and point the shell's
+    # "open in workbench" links at the member). A legacy task keeps the primary
+    # repo's path; `repo_path` below stays the primary member either way.
+    workbench_project =
+      if workspace? do
+        Map.get(task, :project_path) || (primary && primary.repo_path)
+      else
+        primary && primary.repo_path
+      end
+
     # The workspace point (opts `:workspace`/`:workspace_point`/`:vct_point`
     # first, the result's `vct` entry as the fallback) and the workspace-context
     # commit the result recorded in the VCT ROOT repository.
@@ -219,7 +233,7 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
       file_context_levels: %{},
       selected_file: nil,
       repo_path: primary && primary.repo_path,
-      workbench_project: primary && primary.repo_path,
+      workbench_project: workbench_project,
       objective: objective,
       commits: (primary && primary.commits) || [],
       task_usage: task.usage,
