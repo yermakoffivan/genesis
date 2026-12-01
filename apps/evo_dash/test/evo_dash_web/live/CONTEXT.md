@@ -126,6 +126,12 @@ Mounting `?project=<raw OS path>` makes `WorkspaceEdit.resolve_open` link the pr
 `wait_for_github_dom/3`'s timeout message prints the owner `github_status`/`detect_key`/`detection_path` plus the top-bar `result`/`seq`; that state is the fingerprint (`detection_path: nil`, `result: %{nil => []}`).
 Minimal fix (lib, out of this node's write scope): make a cache SEED provisional — have `seed/1` return `{socket, seeded?}` and `read/2` do `if seeded? or is_nil(result), do: start_reads(socket), else: socket`.
 Do NOT "fix" it in the test (re-opening the project, forcing a refresh, widening the budget): it is a user-visible permanent stall.
+A SECOND independent production wedge has the same empty-owner signature but a healthy top bar (`detection_path` set, `result` populated): `WorkbenchGitHub.maybe_check/2`'s `detect_key` latch (`workbench_github.ex:265-266`, set at `:270`) is cleared only by an APPLIED result (`:305`) or `reset_state/1` (`:585`), never by `put_github_status(socket, nil)` (`:257` and `:136`).
+A `detection_path` bounce `P -> nil -> P` under an unchanged identity (the top bar's `reset()` nulls `result` on any `refresh: true`/`{:vct_updated}` re-read, then the read repopulates it) therefore nulls the status while keeping the latch, and the next `maybe_check/2` for the SAME `{identity, P}` is refused forever — even `refresh: true` (`force`) cannot clear it.
+The in-flight result of the pre-bounce check is dropped by the `match?(%{state: :checking}, ...)` gate (`:291-292`; `current_request?/5` does not compare the path), which is what lets the latch survive.
+Minimal fix (lib): clear `detect_key` and `github_status_request` inside `put_github_status/2` whenever the published status is `nil` (or delete the redundant latch entirely — the `:checking` status guard already refuses a duplicate check).
+Second latent lib bug: the owner identity is `{current_node_id, active_project_path}` only, so a `current_node` that becomes usable later (remote target pending -> connected) never re-triggers `maybe_check/2`.
+The `"vct"` PubSub topic is SHARED by every `EvoDash.Test.IsolatedVCT`, so a concurrent async module's workspace mutation forces a top-bar refresh on this page (the handler filters by node only) — the amplifier that makes both windows reachable under load, not the root cause.
 
 <!-- genesis:local -->
 
