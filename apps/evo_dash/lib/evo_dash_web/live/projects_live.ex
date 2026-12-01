@@ -291,7 +291,10 @@ defmodule EvoDashWeb.ProjectsLive do
                     provider_profiles={@provider_profiles}
                     model_selections={@model_selections}
                     model_spec={@selected_model_spec}
-                    launch_disabled={!@model_selection_ready? || @model_selections == []}
+                    launch_disabled={
+                      !@model_selection_ready? || @model_selections == [] ||
+                        Workspace.launch_blocked?(Workspace.selected(assigns))
+                    }
                     custom_agents={@custom_agents}
                     selected_agent_id={@selected_agent_id}
                     quality_level={@quality_level}
@@ -299,6 +302,7 @@ defmodule EvoDashWeb.ProjectsLive do
                     build_systems={@build_systems}
                     selected_build_system={@task_build_system}
                     staged_attachments={@staged_attachments}
+                    workspace_entry={Workspace.selected(assigns)}
                   >
                     <:controls>
                       <button

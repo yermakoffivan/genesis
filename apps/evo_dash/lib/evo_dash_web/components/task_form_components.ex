@@ -67,6 +67,7 @@ defmodule EvoDashWeb.TaskFormComponents do
   use EvoDashWeb, :html
 
   import EvoDashWeb.ComposerComponents, only: [composer: 1, composer_surface: 1]
+  alias EvoDashWeb.ProjectsLive.Workspace
   alias EvoDashWeb.TaskOptionsComponents
 
   @short_objective_threshold 1200
@@ -142,6 +143,12 @@ defmodule EvoDashWeb.TaskFormComponents do
   attr(:staged_attachments, :list, default: [])
   attr(:quality_level, :string, default: "balanced")
 
+  attr(:workspace_entry, :map,
+    default: nil,
+    doc:
+      "The selected workspace entry (flat `EvoGit.VCT.workspace_entry/0` map); nil for a non-workspace selection."
+  )
+
   slot(:controls)
 
   def task_form(assigns) do
@@ -160,7 +167,93 @@ defmodule EvoDashWeb.TaskFormComponents do
         build_systems={@build_systems}
         selected_build_system={@selected_build_system}
       />
+      {if is_map(@workspace_entry), do: workspace_member_roster(assigns)}
     </.composer>
+    """
+  end
+
+  # ---------------------------------------------------------------------------
+  # workspace_member_roster/1 — COMPACT READ-ONLY member-repository roster for a
+  # workspace-as-project selection: every stored member in order with its role
+  # badge, name/id and resolved absolute path, plus the entry's unresolved refs.
+  # Nothing here is mutable (add/remove/reorder and the writable/base-commit
+  # fields live in Project Settings). A workspace with no resolved member shows
+  # `#task-form-no-members` (its button opens Project Settings through
+  # `toggle_project_settings`) and keeps the roster hidden; a nil entry (every
+  # non-workspace selection) renders nothing at all.
+  # ---------------------------------------------------------------------------
+  defp workspace_member_roster(assigns) do
+    assigns =
+      assign(assigns,
+        workspace_member_rows: List.wrap(Map.get(assigns.workspace_entry, :members)),
+        workspace_unresolved: Workspace.missing_refs(assigns.workspace_entry),
+        workspace_empty?: Workspace.resolved_members(assigns.workspace_entry) == []
+      )
+
+    ~H"""
+    <div class="mx-auto mt-3 w-full max-w-3xl shrink-0 px-4">
+      <div
+        id="task-form-workspace-members"
+        hidden={@workspace_empty?}
+        class="rounded-lg border border-base-300 bg-base-200/40 p-4"
+      >
+        <%!-- zh_CN: Repositories → "仓库"（工作区/项目的成员仓库列表） --%>
+        <p class="text-2xs font-semibold uppercase tracking-wide text-base-content/60">
+          {gettext("Repositories")}
+        </p>
+        <ul class="mt-2 flex flex-col gap-1">
+          <li
+            :for={member <- @workspace_member_rows}
+            data-workspace-member-id={member_field(member, :id)}
+            data-workspace-missing={if is_nil(Workspace.member_path(member)), do: "true"}
+            class="flex min-w-0 items-center gap-2"
+          >
+            <span class="badge badge-outline badge-xs shrink-0 border-base-content/25 text-base-content/80">
+              {member_role_label(Workspace.member_role(member))}
+            </span>
+            <span class="min-w-0 truncate text-xs font-medium text-base-content/80">
+              {Workspace.member_label(member) || gettext("Unnamed repository")}
+            </span>
+            <span
+              class="ml-auto min-w-0 max-w-[55%] truncate text-2xs text-base-content/60"
+              title={Workspace.member_path(member)}
+            >
+              {Workspace.member_path(member) || gettext("Path not resolved")}
+            </span>
+          </li>
+        </ul>
+        <p
+          :if={@workspace_unresolved != []}
+          data-workspace-unresolved
+          class="mt-2 text-2xs text-base-content/50"
+          title={Enum.join(@workspace_unresolved, ", ")}
+        >
+          <%!-- zh_CN: Unresolved → "未解析"（工作区里找不到对应仓库的成员引用） --%>
+          {gettext("Unresolved: %{refs}", refs: Enum.join(@workspace_unresolved, ", "))}
+        </p>
+      </div>
+      <div
+        :if={@workspace_empty?}
+        id="task-form-no-members"
+        class="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-base-300 bg-base-200/40 p-4"
+      >
+        <.icon name="hero-folder-plus" class="size-4 shrink-0 text-base-content/50" />
+        <p class="min-w-0 flex-1 text-xs text-base-content/70">
+          <%!-- zh_CN: workspace 即项目；空工作区不能启动任务，先去项目设置添加仓库。 --%>
+          {gettext(
+            "This workspace has no repository yet — add one in Project Settings before launching."
+          )}
+        </p>
+        <button
+          id="task-form-add-repository"
+          type="button"
+          phx-click="toggle_project_settings"
+          class="btn btn-sm btn-outline shrink-0"
+        >
+          {gettext("Add a repository")}
+        </button>
+      </div>
+    </div>
     """
   end
 
@@ -854,6 +947,23 @@ defmodule EvoDashWeb.TaskFormComponents do
   defp attachment_attr(att, key) do
     Map.get(att, key) || Map.get(att, Atom.to_string(key))
   end
+
+  # Defensive accessor for a workspace member entry: the core's flat
+  # `EvoGit.VCT.workspace_entry/0` members are atom-keyed, a JSON-restored one
+  # may be string-keyed. Only a non-blank binary survives (nil otherwise).
+  defp member_field(member, key) when is_map(member) do
+    case Map.get(member, key) || Map.get(member, Atom.to_string(key)) do
+      value when is_binary(value) and value != "" -> value
+      _ -> nil
+    end
+  end
+
+  defp member_field(_member, _key), do: nil
+
+  # Role badge label for a workspace member: the first stored member is the
+  # primary, every other one a plain member (`Workspace.member_role/1`).
+  defp member_role_label("primary"), do: gettext("Primary")
+  defp member_role_label(_role), do: gettext("Member")
 
   # Kind label for a staged-attachment chip: "image"/"audio" map to gettext
   # labels (same msgids as the attach dropdown menu items); anything unknown

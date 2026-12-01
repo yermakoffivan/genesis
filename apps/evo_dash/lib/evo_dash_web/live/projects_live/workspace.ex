@@ -81,6 +81,20 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   def resolved_members(entry), do: Enum.filter(members(entry), &(member_path(&1) != nil))
 
   @doc """
+  True when a workspace selection cannot launch a task: a workspace entry map
+  whose `members` hold no member with a resolved (binary, non-empty) `path`.
+
+  Everything else — `nil`, a non-map, a plain map that is not a workspace entry
+  (`%{}`) — is NOT blocked, so a non-workspace selection keeps its own gating.
+  """
+  @spec launch_blocked?(term()) :: boolean()
+  def launch_blocked?(entry) when is_map(entry) do
+    Map.has_key?(entry, :members) and resolved_members(entry) == []
+  end
+
+  def launch_blocked?(_entry), do: false
+
+  @doc """
   The stored refs that resolve to nothing (`missing`) or name another workspace
   (`nested`), rendered as text, deduped, blanks dropped.
   """
