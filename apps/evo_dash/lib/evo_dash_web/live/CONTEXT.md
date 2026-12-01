@@ -114,7 +114,7 @@ Per-page spawn sites, message shapes, NESTED/flat tag forms and stale guards (Pr
 - Auto-refresh intervals must be gated behind `connected?/1` to avoid leaking timers.
 - Naming: `<name>_live.ex` for modules, `<name>_live.html.heex` for companion templates.
 - **No `try/rescue` around config/core-value loading.** LiveViews must NOT wrap `EvoGit.Config.*`, `EvoGit.AgentScheduler.*` or `EvoGit.SystemCheck.*` calls: if these crash the LiveView SHOULD crash truthfully — a wrong default (`false`, `%{}`, `100_000`) is worse than a visible crash, and the supervision tree handles recovery.
-- **`try/rescue` for external boundaries requires a justification comment.** The only accepted use is around genuinely untrusted external execution (e.g. `System.cmd` running project-config-defined shell commands in `ProjectsLive`'s `run_command`), where a friendly error flash beats a crash.
+- **`try/rescue` for external boundaries requires a justification comment.** The only accepted use is around genuinely untrusted external execution (e.g. `System.cmd` running project-config-defined shell commands in `ProjectsLive.Commands.run/2`, reached from the workspace settings component's dev-command buttons), where a friendly error flash beats a crash.
 - **Atom conversion from untrusted input uses whitelist lookups, not `try/rescue`.** For user-supplied strings (URL params, form POST data) use explicit `Map` lookups (`Map.get/2`, `Map.fetch/2`) or a `case` against a known whitelist — never `String.to_existing_atom/1` in a rescue, and never `String.to_atom/1` (atom-table exhaustion DoS).
 
 <!-- genesis:local -->
