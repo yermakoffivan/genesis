@@ -6107,6 +6107,41 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
   setup [:setup_temp_dir, :set_onboarding_completed, :reset_active_tasks_hub]
   setup_all [:install_git_template]
 
+  # A real task launch runs inside the CORE (`EvoGit.TaskRegistry.start_task/2`),
+  # which resolves a workspace point against the RUN-WIDE `EvoGit.VCT` singleton
+  # — NOT the per-test instance `set_onboarding_completed/1` designates
+  # (`EvoDash.Test.IsolatedVCT`). A task submitted on a private workspace point
+  # would therefore be refused by the core with `:vct_link_unresolvable`, even
+  # though the mounted page resolved it fine. This module is `async: false`
+  # (ExUnit runs it alone, see the moduledoc above), so it drops that
+  # designation and drives the GLOBAL registry exactly as production does: the
+  # mounted page and the core then resolve the SAME workspace rows.
+  #
+  # Rows this test created are removed in `on_exit`, which ExUnit runs outside
+  # the test process — with no designation it also resolves the global instance
+  # — keeping later sync suites' registries clean. `forget/1` only answers for
+  # project links (a workspace owns no OS path), so the owning workspace is
+  # deleted explicitly first.
+  setup %{tmp_dir: tmp_dir} do
+    Process.delete(:evogit_vct_server)
+
+    on_exit(fn ->
+      # Teardown-only rescue: a cleanup failure must not mask the real result.
+      try do
+        case EvoGit.VCT.workspace_for_path(tmp_dir) do
+          {:ok, entry} -> EvoGit.VCT.delete_workspace(entry.point)
+          _ -> :ok
+        end
+
+        EvoGit.VCT.forget(tmp_dir)
+      rescue
+        _ -> :ok
+      end
+    end)
+
+    :ok
+  end
+
   # Retry must start a fresh batch even when the original is still running.
   test "the loading state offers a retry that re-runs the batch", %{conn: conn, tmp_dir: tmp_dir} do
     test_pid = self()
@@ -6560,21 +6595,36 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
       assert opt(task, :mode) == "simple"
       assert opt(task, :objective) == "build me a thing"
       assert opt(task, :node_path) == "./nonexistent-dir"
-      assert opt(task, :path) == tmp_dir
+
+      # A PROJECT is a workspace: the submitted `:path` IS the workspace point,
+      # which the core ADMITS by rewriting `:path` to the workspace's
+      # materialized directory and stamping the point/workspace markers on the
+      # persisted opts (never the member repo path this fixture seeded).
+      point = workspace_point_for(tmp_dir)
+      assert opt(task, :vct_point) == point
+      assert opt(task, :workspace_point) == point
+      assert is_map(opt(task, :workspace))
+      assert opt(task, :path) != tmp_dir
+      assert is_binary(opt(task, :path))
     end
   end
 
   # Persist agent state reaches the task opts through `LaunchOptions`, which
   # always puts `:persistent_state` EXPLICITLY (never omits it) so the opt stays
-  # self-describing: `true` by default, `false` after the Task Options toggle is
-  # switched off. Both directions are proven by a real launch.
+  # self-describing. A PROJECT is a workspace, so a real launch is a WORKSPACE
+  # run: the core FORCES the admitted `:persistent_state` to `false` (there is no
+  # restorable one-repo run), so the persisted opt is `false` in both directions.
+  # The dashboard half (the Task Options toggle flipping its assign and always
+  # threading an explicit boolean) is what these tests pin, plus the key staying
+  # present and self-describing.
   describe "persist agent state opt threading" do
     setup do
       clear_projects()
       :ok
     end
 
-    test "an untouched submit carries persistent_state: true", %{conn: conn, tmp_dir: tmp_dir} do
+    test "an untouched submit threads the toggle and a workspace run forces persistent_state: false",
+         %{conn: conn, tmp_dir: tmp_dir} do
       write_provider_profile_config()
       point_registry_at_test_config!()
 
@@ -6584,6 +6634,9 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
       # A real git repo so the doomed wrapper dies at node-path validation
       # rather than spawning an agent (see make_git_repo!/1).
       make_git_repo!(tmp_dir)
+
+      # The toggle is ON by default (the dashboard threads `true`).
+      assert assigns(view)[:persist_agent_state?] == true
 
       _html =
         view
@@ -6597,8 +6650,10 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
       html = await_task_launch(view)
       assert html =~ "task started with ID:"
       task = EvoGit.TaskRegistry.get_task(cleanup_launched_task(html))
+      # The dashboard put an explicit boolean (self-describing) and the core
+      # forced the admitted workspace run to non-persistent.
       assert has_persistent_state_opt?(task)
-      assert persistent_state_opt(task) == true
+      assert persistent_state_opt(task) == false
     end
 
     test "toggling the control off before submitting carries persistent_state: false", %{
