@@ -142,12 +142,6 @@ defmodule EvoDashWeb.TaskFormComponents do
   attr(:staged_attachments, :list, default: [])
   attr(:quality_level, :string, default: "balanced")
 
-  attr(:virtual_node?, :boolean,
-    default: false,
-    doc:
-      "A `vct:///workspaces/<slug>` target owns no repository, so genesis modes are unavailable: only evolution applies."
-  )
-
   slot(:controls)
 
   def task_form(assigns) do
@@ -177,14 +171,6 @@ defmodule EvoDashWeb.TaskFormComponents do
         :use_llm_selection?,
         assigns.provider_profiles != [] or assigns.model_selections != [] or
           assigns.model_spec not in [nil, %{}]
-      )
-
-    assigns =
-      assign(
-        assigns,
-        :virtual_node_hint,
-        # zh_CN: 虚拟节点（vct:///workspaces/…）没有可搭建的仓库，因此只能演进。
-        gettext("This virtual node has no repository to scaffold — only evolution applies.")
       )
 
     ~H"""
@@ -623,25 +609,15 @@ defmodule EvoDashWeb.TaskFormComponents do
                       role="listbox"
                       aria-label={gettext("Mode")}
                     >
-                      <p
-                        :if={@virtual_node?}
-                        id="mode-capsule-virtual-node-hint"
-                        class="px-2 py-1 text-xs text-base-content/60"
-                      >
-                        {@virtual_node_hint}
-                      </p>
                       <button
                         type="button"
                         id="mode-option-genesis_existing"
                         phx-click="task_change"
                         phx-value-mode="genesis_existing"
-                        disabled={@disabled or @virtual_node?}
-                        aria-disabled={@virtual_node? && "true"}
-                        title={@virtual_node? && @virtual_node_hint}
+                        disabled={@disabled}
                         class={[
                           "capsule-item flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-left",
-                          @mode == "genesis_existing" && "capsule-item-active",
-                          @virtual_node? && "opacity-50 cursor-not-allowed"
+                          @mode == "genesis_existing" && "capsule-item-active"
                         ]}
                       >
                         <span class="capsule-item-label min-w-0 flex-1 truncate">
@@ -661,13 +637,10 @@ defmodule EvoDashWeb.TaskFormComponents do
                         id="mode-option-genesis_new"
                         phx-click="task_change"
                         phx-value-mode="genesis_new"
-                        disabled={@disabled or @virtual_node?}
-                        aria-disabled={@virtual_node? && "true"}
-                        title={@virtual_node? && @virtual_node_hint}
+                        disabled={@disabled}
                         class={[
                           "capsule-item flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-left",
-                          @mode == "genesis_new" && "capsule-item-active",
-                          @virtual_node? && "opacity-50 cursor-not-allowed"
+                          @mode == "genesis_new" && "capsule-item-active"
                         ]}
                       >
                         <span class="capsule-item-label min-w-0 flex-1 truncate">
@@ -964,35 +937,4 @@ defmodule EvoDashWeb.TaskFormComponents do
   # No name or form association: the launch path reads the server assign.
   def persist_agent_state_toggle(assigns),
     do: TaskOptionsComponents.persist_agent_state_toggle(assigns)
-
-  @doc """
-  Read-only note for a WORKSPACE VCT point — an executable but read-only
-  VIRTUAL NODE: nothing is cloned, there is no worktree and no branch, and
-  the agent works inside the VCT tree where linked member projects are
-  symlinks. Neutral/informational styling (never error or warning); the
-  point renders on its own line when present.
-  """
-  attr(:point, :string, default: nil)
-
-  def virtual_node_note(assigns) do
-    ~H"""
-    <div
-      id="virtual-node-read-only-note"
-      class="rounded-lg border border-base-300 bg-base-200 p-4 text-sm text-base-content/70"
-    >
-      <span class="badge badge-ghost badge-sm">{gettext("Read-only")}</span>
-      <%!-- zh_CN: 这是虚拟节点：智能体可以读取所有已链接成员，但只能修改本节点的 CONTEXT.md，不会写入任何代码。 --%>
-      <p class="mt-2">
-        {gettext(
-          "This is a virtual node: the agent can read every linked member, but it can only evolve this node's context (CONTEXT.md) — no code is written here."
-        )}
-      </p>
-      <%= if @point do %>
-        <p data-virtual-node-point class="mt-1 break-all font-mono text-xs text-base-content/60">
-          {@point}
-        </p>
-      <% end %>
-    </div>
-    """
-  end
 end
