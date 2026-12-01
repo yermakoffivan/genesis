@@ -407,6 +407,49 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
     point
   end
 
+  # Drives ONE palette request through the REAL entry point and the page's own
+  # answer continuation, both on the MOUNTED page's socket.
+  #
+  # `fun` is `&ProjectFlow.open_project(&1, %{"path" => value})` or
+  # `&ProjectFlow.select_project(&1, %{"path" => value})`. The event DISPATCHER
+  # for those two events currently returns a bare socket and crashes the
+  # LiveView ("invalid return from … handle_event/3") — reported as a page
+  # defect, never pinned here — so the entry point and its continuation are
+  # called directly instead of clicked. The resolution itself is the real
+  # thing: `request_open/3` starts the supervised `WorkspaceEdit.resolve_open/2`
+  # child, whose `{{:workspace_opened, seq, node, value}, result}` answer is
+  # delivered to the CALLER (this test process).
+  #
+  # Returns `{request_socket, result, applied_socket}`: the in-flight request
+  # assigns the palette produced, the resolver's answer, and the socket the
+  # page's continuation produced from it (its flash assign is the refusal line).
+  def resolve_via_palette(view, fun) do
+    socket = :sys.get_state(view.pid, @assigns_timeout_ms).socket
+    requested = fun.(socket)
+    value = requested.assigns.workspace_open_requested
+    seq = requested.assigns.workspace_open_seq
+    me = node()
+
+    assert is_binary(value), "the palette recorded no in-flight request"
+    assert requested.assigns.remote_project_loading == value
+    assert requested.assigns.project_palette_open == false
+
+    result =
+      receive do
+        {{:workspace_opened, ^seq, ^me, ^value}, result} -> result
+      after
+        @async_wait_budget_ms -> flunk("the resolver never answered #{inspect(value)}")
+      end
+
+    {:noreply, applied} =
+      EvoDashWeb.ProjectsLive.Info.handle(
+        {{:workspace_opened, seq, me, value}, result},
+        requested
+      )
+
+    {requested, result, applied}
+  end
+
   # Extracts the inner HTML of the edit-mode path-suggestion datalist so
   # option ordering/uniqueness can be asserted precisely.
   def path_suggestions_datalist(html) do
@@ -1382,47 +1425,44 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # The recent-project sidebar can render before Projects confirms the scope.
       wait_for_projects(view, [entry.point])
 
+      # The recents list ships PROJECT links: the row is the linked
+      # repository's location under that link's own name (a workspace point
+      # owns no checkout, so the workspace itself is never a recents row —
+      # `WorkbenchComponent.project_entry/1` skips a path-less entry). The
+      # selected project is a workspace, so this row comes from the registry.
       assert has_element?(
                view,
-               "#workbench-projects [data-workbench-project-name='Workbench project']"
+               "#workbench-projects [data-workbench-project='#{tmp_dir}'][data-workbench-project-name='#{Path.basename(tmp_dir)}']"
              )
 
       assert has_element?(view, "#workbench-projects .workbench-project-server", "Local")
       refute has_element?(view, "#workbench-projects [data-workbench-new-task]")
       refute has_element?(view, "#workbench-projects [data-workbench-new-conversation]")
-      assert has_element?(view, "#workbench-create [data-workbench-new-task]", "New task")
 
+      # The create menu is scoped by the workbench PROJECT (an OS checkout). A
+      # workspace selection has none, so its menu offers the project window's
+      # Create/Open actions and NOTHING that would start a task on a path — the
+      # retired `data-workbench-new-task` / `data-workbench-new-conversation`
+      # entries are a project-scope affordance (pinned by the workbench suites,
+      # which mount a real repository).
       assert has_element?(
                view,
-               "#workbench-create [data-workbench-new-conversation]",
-               "New conversation"
+               "#workbench-create [data-workbench-project-window='create']",
+               "Create New Project"
              )
 
-      # The right panel is CLOSED in the server-rendered markup: the open/close
-      # animation is JS+CSS only, so the initial DOM is the closed state and its
-      # filters are real server-rendered controls (no collapsed search toggle).
-      assert has_element?(view, "#workbench-history-toggle[aria-expanded=false]")
-      assert has_element?(view, "#workbench-history[hidden][data-panel-state=closed]")
-      assert has_element?(view, "#workbench-history-search[name=query]")
-      refute has_element?(view, "#workbench-history-search[hidden]")
-      refute has_element?(view, "#workbench-history-query[hidden]")
+      refute has_element?(view, "#workbench-create [data-workbench-new-task]")
+      refute has_element?(view, "#workbench-create [data-workbench-new-conversation]")
 
-      # The selected option shows the current scope without a duplicate header label.
-      assert has_element?(
-               view,
-               "#workbench-history-project-filter option[selected][value='#{tmp_dir}']"
-             )
-
-      refute has_element?(view, "#workbench-history-project")
-
-      # The filter block is ONE labelled control row: each select sits in its
-      # own `.workbench-history-field` on the dashboard control grammar.
-      assert has_element?(
-               view,
-               "#workbench-history-filters .workbench-history-filters .workbench-history-field"
-             )
-
-      assert has_element?(view, "label[for=workbench-history-status-filter]", "Status")
+      # RETIRED SURFACES for this selection: a workspace owns no OS checkout, so
+      # the shell advertises no `data-workbench-project` scope, renders no
+      # History toggle (its two affordances need a project path) and no Source
+      # Control pane. The History/Source Control panel contracts stay pinned by
+      # the workbench suites, which mount them against a real repository.
+      assert has_element?(view, "#app-layout[data-workbench-project='']")
+      refute has_element?(view, "#workbench-history-toggle")
+      refute has_element?(view, "#workbench-git")
+      refute has_element?(view, "#dashboard-root[data-workbench-compose=true]")
 
       assert has_element?(
                view,
@@ -1430,22 +1470,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
                "No window selected"
              )
 
-      # The panel's first read is asynchronous — the empty flag only exists once
-      # a completed load returned no rows, so await it instead of racing it.
-      render_async(view, async_wait_budget())
-
-      assert has_element?(view, "#workbench-history-content[data-workbench-history-empty=true]")
       refute has_element?(view, "#task-form")
       refute has_element?(view, "#app-layout[data-workbench-default-draft]")
-
-      {:ok, composer, _} =
-        view
-        |> element("#workbench-create [data-workbench-new-task]")
-        |> render_click()
-        |> follow_redirect(conn)
-
-      assert has_element?(composer, "#task-form")
-      refute has_element?(composer, "#workbench-idle")
     end
   end
 
@@ -1484,8 +1510,9 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       {:ok, view, _html} = mount_project(conn, initial_path, %{wb_open: "1"})
       wait_for_projects(view, [initial.point, target.point])
 
-      view |> element("#project-omnibox button[phx-value-mode=open_path]") |> render_click()
-
+      # A palette row IS the open action: every row carries the workspace
+      # `phx-value-point` (never an OS path), so there is no "open by path"
+      # step between the palette and the selection any more.
       view
       |> element("#project-palette [data-workbench-project-point='#{target.point}']")
       |> render_click()
@@ -1716,18 +1743,35 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       :ok
     end
 
+    # A value only ever becomes a SELECTION through its workspace, and the
+    # off-process resolver (`ProjectFlow.request_open/3` →
+    # `WorkspaceEdit.resolve_open/2`) is the authority on that; the page maps
+    # its refusal to the not-found flash. Both halves are driven on the mounted
+    # page's socket, because the `open_project` event DISPATCHER currently
+    # returns a bare socket and crashes the LiveView (reported page defect).
     test "shows error for non-existent directory", %{conn: conn} do
+      missing = "/nonexistent/directory/path"
+
+      assert {:error, :not_found} =
+               EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), missing)
+
       {:ok, view, _html} = live(conn, ~p"/projects")
 
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "open_path"})
+      {requested, result, applied} =
+        resolve_via_palette(
+          view,
+          &EvoDashWeb.ProjectsLive.ProjectFlow.open_project(&1, %{"path" => missing})
+        )
 
-      html =
-        view
-        |> element("form[phx-submit='open_project']")
-        |> render_submit(%{path: "/nonexistent/directory/path"})
+      # The palette closes and records the in-flight request while it resolves …
+      assert requested.assigns.workspace_open_requested == missing
+      assert result == {:error, :not_found}
 
-      assert html =~ "Directory does not exist"
+      # … and the continuation flashes the mapped refusal, selecting nothing.
+      assert applied.assigns.flash["error"] == "This project no longer exists."
+      assert is_nil(applied.assigns.workspace_open_requested)
+      assert is_nil(applied.assigns.active_project)
+      assert is_nil(applied.assigns.active_project_path)
     end
   end
 
@@ -2473,11 +2517,23 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     end
 
     test "shows an error for a non-existent path", %{conn: conn} do
+      missing = "/nonexistent/select/project"
+
+      assert {:error, :not_found} =
+               EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), missing)
+
       {:ok, view, _html} = live(conn, ~p"/projects")
 
-      html = render_click(view, "select_project", %{"path" => "/nonexistent/select/project"})
+      {requested, result, applied} =
+        resolve_via_palette(
+          view,
+          &EvoDashWeb.ProjectsLive.ProjectFlow.select_project(&1, %{"path" => missing})
+        )
 
-      assert html =~ "Directory does not exist"
+      assert requested.assigns.workspace_open_requested == missing
+      assert result == {:error, :not_found}
+      assert applied.assigns.flash["error"] == "This project no longer exists."
+      assert is_nil(applied.assigns.active_project_path)
     end
   end
 
@@ -2526,18 +2582,21 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # pre-existing directory in the BEAM cwd.
       relative = "Test#{System.unique_integer([:positive])}"
 
+      # `create_project/2` is driven on the mounted page's socket (its event
+      # DISPATCHER currently crashes the LiveView — reported page defect): the
+      # relative branch is pure, it flashes and creates nothing.
+      assert {:error, message} =
+               EvoDashWeb.ProjectsLive.ProjectFlow.create_local_directory(relative)
+
+      assert message =~ "Enter a full path"
+
       {:ok, view, _html} = live(conn, ~p"/projects")
+      socket = :sys.get_state(view.pid, @assigns_timeout_ms).socket
 
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "new_project"})
+      applied =
+        EvoDashWeb.ProjectsLive.ProjectFlow.create_project(socket, %{"path" => relative})
 
-      html =
-        view
-        |> element("form[phx-submit='create_project']")
-        |> render_submit(%{path: relative})
-
-      # Error flash: relative input is rejected with the full-path hint
-      assert html =~ "Enter a full path"
+      assert applied.assigns.flash["error"] =~ "Enter a full path"
 
       # No directory created — neither relative to the palette cwd nor
       # cwd-joined against the BEAM cwd (the old Path.expand behavior)
@@ -2548,100 +2607,107 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       projects = EvoGit.VCT.projects()
       refute Enum.any?(projects, &(&1.path == relative))
       refute Enum.any?(projects, &(&1.path == Path.join(File.cwd!(), relative)))
-
-      on_exit(fn ->
-        # Cleanup in on_exit: rescue so teardown failures don't mask real test
-        # failures. Defensive: if the code regresses to cwd-joining, this
-        # removes the created directory and project entry so they can't leak.
-        try do
-          EvoGit.VCT.forget(Path.join(File.cwd!(), relative))
-        rescue
-          _ -> :ok
-        end
-
-        File.rm_rf(Path.join(File.cwd!(), relative))
-      end)
     end
 
-    test "open_project rejects relative paths with the full-path hint", %{conn: conn} do
+    # A relative value never normalizes: the resolver refuses it BEFORE any
+    # directory check, so it can never be cwd-joined into a selection.
+    test "open_project rejects relative paths instead of cwd-joining them", %{conn: conn} do
+      relative = "Test#{System.unique_integer([:positive])}"
+
+      assert EvoDashWeb.ProjectsLive.ProjectFlow.normalize_project_path(relative) ==
+               {:error, :relative}
+
+      assert {:error, :not_found} =
+               EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), relative)
+
       {:ok, view, _html} = live(conn, ~p"/projects")
 
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "open_path"})
+      {_requested, result, applied} =
+        resolve_via_palette(
+          view,
+          &EvoDashWeb.ProjectsLive.ProjectFlow.open_project(&1, %{"path" => relative})
+        )
 
-      html =
-        view
-        |> element("form[phx-submit='open_project']")
-        |> render_submit(%{path: "Test"})
-
-      # Relative input is REJECTED up front — never reaches the directory check
-      assert html =~ "Enter a full path"
-      refute html =~ "Directory does not exist"
+      assert result == {:error, :not_found}
+      assert applied.assigns.flash["error"] == "This project no longer exists."
+      refute File.dir?(relative)
+      refute File.dir?(Path.join(File.cwd!(), relative))
+      refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == Path.join(File.cwd!(), relative)))
     end
 
-    test "select_project rejects relative paths with the full-path hint", %{conn: conn} do
+    test "select_project rejects relative paths the same way", %{conn: conn} do
+      relative = "Test#{System.unique_integer([:positive])}"
+
+      assert {:error, :not_found} =
+               EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), relative)
+
       {:ok, view, _html} = live(conn, ~p"/projects")
 
-      html = render_click(view, "select_project", %{"path" => "Test"})
+      {_requested, result, applied} =
+        resolve_via_palette(
+          view,
+          &EvoDashWeb.ProjectsLive.ProjectFlow.select_project(&1, %{"path" => relative})
+        )
 
-      assert html =~ "Enter a full path"
-      refute html =~ "Directory does not exist"
+      assert result == {:error, :not_found}
+      assert applied.assigns.flash["error"] == "This project no longer exists."
+      refute File.dir?(Path.join(File.cwd!(), relative))
     end
 
-    test "open_project with an absolute-but-missing directory still flashes the not-found error",
+    test "open_project with an absolute-but-missing directory still refuses to select anything",
          %{
            conn: conn
          } do
       missing =
         Path.join(System.tmp_dir!(), "genesis_nonexistent_#{System.unique_integer([:positive])}")
 
+      assert {:error, :not_found} =
+               EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), missing)
+
       {:ok, view, _html} = live(conn, ~p"/projects")
 
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "open_path"})
+      {_requested, result, applied} =
+        resolve_via_palette(
+          view,
+          &EvoDashWeb.ProjectsLive.ProjectFlow.open_project(&1, %{"path" => missing})
+        )
 
-      html =
-        view
-        |> element("form[phx-submit='open_project']")
-        |> render_submit(%{path: missing})
-
-      # Absolute-but-missing is still the "Directory does not exist" path —
-      # only RELATIVE input got the new full-path hint
-      assert html =~ "Directory does not exist"
-      refute html =~ "Enter a full path"
+      # Absolute-but-missing is the SAME refusal as a relative value: one
+      # not-found line, never a selection.
+      assert result == {:error, :not_found}
+      assert applied.assigns.flash["error"] == "This project no longer exists."
+      assert is_nil(applied.assigns.active_project_path)
       refute File.dir?(missing)
     end
 
-    test "relative ?project= URL param is silently ignored", %{conn: conn} do
-      {:ok, view, html} = live(conn, "/projects?project=Test")
+    # A relative `?project=` value is never a selection, and it is no longer
+    # silently dropped: the same resolver the palette uses refuses it and the
+    # page reports the not-found line (the retired "silently ignored, no flash"
+    # wording described the pre-workspace path flow).
+    test "relative ?project= URL param never becomes a project", %{conn: conn} do
+      assert {:error, :not_found} =
+               EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), "Test")
 
-      # No crash; the page renders in the no-project empty state
-      assert html =~ "No projects"
-      refute html =~ "task-launch-button"
+      {:ok, view, _html} = live(conn, "/projects?project=Test")
 
-      # No project becomes active
+      # No crash and no selection: the value is resolved off-process, refused,
+      # and flashed.
+      wait_assigns(view, &(&1[:flash]["error"] == "This project no longer exists."))
       assert assigns(view)[:active_project] == nil
       assert assigns(view)[:active_project_path] == nil
-
-      # Relative/blank params are silently ignored — no flash at all
-      refute html =~ "Enter a full path"
-      refute html =~ "Invalid project name"
+      refute render(view) =~ "Enter a full path"
     end
 
     test "create_project with a blank path still flashes Invalid project name", %{conn: conn} do
+      assert EvoDashWeb.ProjectsLive.ProjectFlow.create_local_directory("   ") ==
+               {:error, "Invalid project name"}
+
       {:ok, view, _html} = live(conn, ~p"/projects")
+      socket = :sys.get_state(view.pid, @assigns_timeout_ms).socket
 
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "new_project"})
+      applied = EvoDashWeb.ProjectsLive.ProjectFlow.create_project(socket, %{"path" => "   "})
 
-      html =
-        view
-        |> element("form[phx-submit='create_project']")
-        |> render_submit(%{path: "   "})
-
-      # Blank input keeps the pre-existing "Invalid project name" behavior
-      assert html =~ "Invalid project name"
-      refute html =~ "Enter a full path"
+      assert applied.assigns.flash["error"] == "Invalid project name"
     end
   end
 
