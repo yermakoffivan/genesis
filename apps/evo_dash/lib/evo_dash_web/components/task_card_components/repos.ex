@@ -14,8 +14,10 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
       member in MEMBER ORDER (primary first, never alphabetical), each
       `%{id, name, role, commit_sha, branch_name, changed?}`;
     * `task_repos/2` — the COLLAPSED card's indicator: the roster from the task
-      SUMMARY enriched by the lazily-fetched `detail` result, and `nil` for a
-      legacy task (or a workspace run whose result has not landed);
+      SUMMARY enriched by the lazily-fetched `detail` result for a workspace
+      run, and the RESULT's `repos` map (primary from the summary) for a
+      legacy task — `nil` until that lazily-fetched detail reports a
+      repository beyond the primary;
     * `result_repos/1` — the legacy result normalization (`repos` map with no
       roster around it): the `"primary"` entry first, then the rest sorted by
       id, so a task created before the workspace model renders unchanged.
@@ -85,10 +87,11 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
   task instead).
 
   For a LEGACY task (created before the workspace model): the primary entry
-  comes from the summary's `commit_sha`/`branch_name`, the extra repository ids
-  from the summary's persisted legacy `opts[:foreign_repos]` list, and both are
-  enriched by the lazily-fetched detail result's `repos` map (a non-nil detail
-  value wins). `nil` — so the caller renders nothing — for a single-repo task.
+  comes from the summary's `commit_sha`/`branch_name` (filled in from the
+  result's `primary` entry when the summary lacks them) and the remaining
+  repository ids from the lazily-fetched detail result's `repos` map, ordered
+  primary first. `nil` — so the caller renders nothing — before that detail has
+  landed and for a result reporting no repository besides `"primary"`.
 
   TOTAL: `task` may be odd, `opts` nil, entries non-maps, `detail` nil or
   `:loading`/`:error` — none of it raises.
@@ -107,31 +110,31 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
   end
 
   # `detail.task`'s result — nil while the detail is missing, still loading or
-  # errored out (all treated identically: no enrichment).
+  # errored out (all treated identically: no repositories reported).
   defp detail_result(%{state: :ok, task: lite}) when is_map(lite), do: Map.get(lite, :result)
   defp detail_result(_detail), do: nil
 
-  # A legacy multi-repo task (created before the workspace model): the primary
-  # repo comes from the SUMMARY, the remaining repos from the summary's
-  # persisted legacy `opts[:foreign_repos]` list, and both are enriched by the
-  # detail result's `repos` map once it has landed. A single-repo task renders
-  # no indicator at all.
+  # A legacy task (created before the workspace model) reports its repositories
+  # from the RESULT alone: the primary entry comes from the SUMMARY (its
+  # `commit_sha`/`branch_name`, filled in from the result's `primary` entry when
+  # the summary lacks them) and every other repository id from the detail
+  # result's `repos` map (`docs/workspace-model.md` §4 — a stored
+  # `opts[:foreign_repos]` is never read). Nothing renders before the lazily
+  # fetched detail lands, and a result reporting only `"primary"` is a
+  # single-repo run.
   defp legacy_task_repos(task, detail_result) do
-    task = if is_map(task), do: task, else: %{}
-
-    summary_primary = %{
-      id: "primary",
-      commit_sha: Map.get(task, :commit_sha),
-      branch_name: Map.get(task, :branch_name)
-    }
-
-    summary_foreign = foreign_repo_entries(Map.get(task, :opts))
     detail_repos = result_repos(detail_result)
 
-    if summary_foreign == [] and not multi_repo_result?(detail_repos) do
-      nil
-    else
-      [summary_primary | summary_foreign]
+    if multi_repo_result?(detail_repos) do
+      task = if is_map(task), do: task, else: %{}
+
+      summary_primary = %{
+        id: "primary",
+        commit_sha: Map.get(task, :commit_sha),
+        branch_name: Map.get(task, :branch_name)
+      }
+
+      [summary_primary | Enum.reject(detail_repos, &(&1.id == "primary"))]
       |> merge_detail_repos(detail_repos)
       |> primary_first()
     end
@@ -146,52 +149,8 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
 
   defp multi_repo_result?(_repos), do: false
 
-  # LEGACY compatibility shim: a task created before the workspace model
-  # persists its extra repositories as a legacy `opts[:foreign_repos]` list of
-  # structs or maps. Only the stable `id` is used — the card never reports a
-  # foreign repo's path, description or writability — and the opt is read
-  # STRUCTURALLY, so there is no dependency on `EvoGit.Core.ForeignRepo`.
-  # Decoded opts keep an unknown key in its STORED spelling, so both
-  # `:foreign_repos` and `"foreign_repos"` are accepted. Entries without a
-  # usable string id, and any entry whose id is `"primary"`, are skipped.
-  defp foreign_repo_entries(opts) do
-    opts
-    |> foreign_repo_list()
-    |> Enum.flat_map(fn entry ->
-      case foreign_repo_id(entry) do
-        nil -> []
-        id -> [%{id: id, commit_sha: nil, branch_name: nil}]
-      end
-    end)
-  end
-
-  defp foreign_repo_list(opts) when is_list(opts) do
-    Enum.find_value(opts, [], fn
-      {key, repos} when key in [:foreign_repos, "foreign_repos"] and is_list(repos) -> repos
-      _other -> nil
-    end)
-  end
-
-  defp foreign_repo_list(opts) when is_map(opts) do
-    case Map.get(opts, :foreign_repos) || Map.get(opts, "foreign_repos") do
-      repos when is_list(repos) -> repos
-      _absent -> []
-    end
-  end
-
-  defp foreign_repo_list(_opts), do: []
-
-  defp foreign_repo_id(entry) when is_map(entry) do
-    case Map.get(entry, :id) || Map.get(entry, "id") do
-      id when is_binary(id) and id != "" and id != "primary" -> id
-      _absent -> nil
-    end
-  end
-
-  defp foreign_repo_id(_entry), do: nil
-
   # A non-nil detail value wins over the summary value, a nil one keeps it.
-  defp merge_detail_repos(entries, detail_repos) when is_list(detail_repos) do
+  defp merge_detail_repos(entries, detail_repos) do
     Enum.reduce(detail_repos, entries, fn %{id: id} = detail_entry, acc ->
       case Enum.find_index(acc, &(&1.id == id)) do
         nil ->
@@ -208,8 +167,6 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
       end
     end)
   end
-
-  defp merge_detail_repos(entries, _detail_repos), do: entries
 
   # ---------------------------------------------------------------------------
   # Public helpers — result_repos/1 (legacy result normalization)
