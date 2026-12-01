@@ -26,6 +26,10 @@ forces serialization — keep it accurate when the forcing state changes. Do NOT
 - **`workspace_e2e_test.exs`** — the scripted engine seam `:agent_exchange_llm_call` plus the live
   app-global scheduler's `model_profiles`/`llm_model` and the app-global `EvoGit.VCT`; each case uses
   per-test temp member repos, a per-test unique workspace slug and a per-test unique agent id.
+- **`assistant_test.exs`** — the `:agent_exchange_llm_call` engine seam, the app-global
+  `EvoGit.AgentScheduler` (`model_profiles`/`llm_model` set for a resolvable selection and restored in
+  `on_exit`), the shared `:evogit_sched_meta`/`:evogit_agent_summary` ETS rows and the app-global
+  `"tasks"` finalization broadcast its close case asserts on.
 
 Genuinely `async: true` (verified to mutate no BEAM-global state):
 
@@ -68,37 +72,21 @@ The `guarded_run/2` helper catches every exit rather than specifically matching 
 
 ### `:persistent_state` Threading
 Pinned by `root_agent_helpers_test.exs` (the root path) and `self_reflective_test.exs` (the repo-less path).
-`Runtime.Helpers.build_root_agent_spec/7` ALWAYS emits a boolean `spec.opts[:persistent_state]`: absent/`nil`/`true` → `true`, an explicit `false` → `false`, and the key is always PRESENT (asserted with `Keyword.fetch/2 == {:ok, _}`).
+`Runtime.Helpers.build_root_agent_spec/6` ALWAYS emits a boolean `spec.opts[:persistent_state]`: absent/`nil`/`true` → `true`, an explicit `false` → `false`, and the key is always PRESENT (asserted with `Keyword.fetch/2 == {:ok, _}`).
 `SelfReflective.build_spec/2` forwards the key VERBATIM instead: an absent key stays OMITTED (`refute Keyword.has_key?/2`), `nil` stays present-as-`nil`, `true` stays `true`, and only an explicit `false` opts out.
 Both are asserted through the dispatch-effective `Keyword.get(spec.opts, :persistent_state, true) != false`.
 
 ### Pause-Resume Facts (`root_agent_helpers_test.exs`)
 
-`root_agent_helpers_test.exs` pins that `Runtime.Helpers.build_root_agent_spec/7` forwards the five durable ROOT-run facts — `:pause_commit`, `:resume_agent_id`, `:resume_current_commit`, `:resume_branch`, `:resume_anchor_ref` — for the default (simple-evolve) root AND the custom root (`agent: <id>` → `EvoGit.Agents.Custom`).
+`root_agent_helpers_test.exs` pins that `Runtime.Helpers.build_root_agent_spec/6` forwards the five durable ROOT-run facts — `:pause_commit`, `:resume_agent_id`, `:resume_current_commit`, `:resume_branch`, `:resume_anchor_ref` — for the default (simple-evolve) root AND the custom root (`agent: <id>` → `EvoGit.Agents.Custom`).
 Forwarding is PRESENCE-based: a fact resolved to `nil` is still PRESENT (`Keyword.fetch/2` answers `{:ok, nil}`), while a spec built WITHOUT the keys has NONE of them (`Keyword.has_key?/2` false for every `RuntimeOpts.resume_fact_keys/0` entry), so a normal run's `spec.opts` stay byte-identical.
 
-## Foreign-Repo Test Coverage (`helpers_test.exs`)
-
-All writable-foreign-repo coverage in this node lives in `helpers_test.exs` (`async: true`).
-`evolution_test.exs` never passes `:foreign_repos` (covers only `mode_atom/1`, custom-mode agent requirement, simple-mode error path, invalid starting commit); `genesis_test.exs` only touches the empty `foreign_repos: []` default (line 100).
-Helper `make_git_repo!/1` (lines 31–48) makes a fresh git repo with one commit at HEAD; `setup_primary_with_changes!/1` (lines 53–68) makes a primary whose HEAD is reset one commit back.
-
-- `describe "load_foreign_repos/2"` (lines 695–929, 10 tests): task-opt-only (696) / TOML-only (705) / merge-no-conflict (728) / task-opt precedence (755) / string-keyed-map normalization (780) / missing-path raise (805) / non-git-dir raise (827) / UNC-root raise (852) / unresolvable-base_sha raise (868) / writable+base_sha struct round-trip (895) + TOML parse (912).
-- `describe "resolve_foreign_repo_starting_commit/2"` (lines 934–965, 3 tests): base_sha set → base_sha (935); base_sha nil → foreign HEAD (944); non-resolving base_sha → `{:error, {:invalid_starting_commit, ref, root, output}}` (953).
-- `describe "merge_and_report/3"` (lines 331–413, 3 tests): nil commit_sha → `no_changes: true` + nil branch (332); commit_sha == base → `no_changes: true` (352); commit_sha != base → `genesis/agent_*` branch (374).
-- `describe "merge_and_report/4"` (lines 418–647, 6 tests): ONE shared branch across primary + ONE writable foreign repo, `repos` map asserted exactly (419); foreign branch create does not move the foreign main working-copy HEAD (459); read-only foreign repo → no entry/no branch (526); primary-no-changes-but-foreign-commit → foreign branch + primary `branch_name: nil` (554); 3-arity reports primary only (594); `repos` survives `Store.Codec` round-trip with string keys (613).
-- `describe "merge_foreign_repos/2"` (lines 970–1040, 6 tests): struct/atom-map/string-map/mixed shapes, dedupe by id with task-opt precedence, unparseable-entry drop.
-
-### Known coverage gaps (writable foreign repos)
-
-- `resolve_foreign_repo_starting_commit/2` base_sha-precedence test (935) sets `base_sha` to the repo's OWN HEAD, so it cannot distinguish base_sha from HEAD — no test with a base_sha ≠ HEAD (older/off-tip commit) proving precedence.
-- `load_foreign_repos/2` "validates and returns structs" (895) also uses `Git.rev_parse(root)` (= HEAD) as base_sha — no valid-but-off-tip base_sha fixture, and no test that a FULL 40-hex nonexistent base_sha passes load validation while failing the later `^{commit}` peel at resolve time (that asymmetry is only noted in a comment at lines 873–875).
-- `merge_and_report/4` is exercised with at most ONE writable foreign repo — no multi-foreign-repo (2+) case despite the plural `repos` contract.
-- No test of a writable foreign repo present in `foreign_repos` but ABSENT from `foreign_repo_commits` (should yield no `repos` entry), nor of a tracked commit for an id NOT in the `foreign_repos` list (should be ignored).
-- No test of branch-creation-failure tolerance (`create_foreign_branch` / primary `Git.create_branch` error → entry kept with `branch_name: nil`, helpers.ex:162–181).
-- No test of the rev_parse-error outer arm of `merge_and_report/4` (`helpers.ex:87–96`).
-- No test of a writable-foreign-repo RUNTIME path (simple/custom evolve advancing a foreign repo's commit and rolling it into `repos`) — the roll-up is covered only in sibling nodes (`agent_scheduler/lifecycle_test.exs`), not end-to-end here.
-
+## `merge_and_report` Coverage (`helpers_test.exs`)
+`helpers_test.exs` (`async: true`) is the home of the ONE report builder, `Runtime.Helpers.merge_and_report/3`.
+`describe "merge_and_report/3"` (5 tests) pins: a nil `commit_sha` answers `no_changes: true` with a nil `branch_name`; a `commit_sha` equal to the base answers `no_changes: true`; a differing commit yields a `genesis/agent_*` branch name; the report's `repos` map carries exactly the `"primary"` entry; and that `repos` survives the `Store.Codec` round-trip with string keys.
+A sibling `describe` pins the repo-less (nil repo path) report shape and that it performs no git call.
+Helpers `make_git_repo!/1` and `setup_primary_with_changes!/1` build the fresh repo and the one-commit-back primary the merge cases run on.
+`evolution_test.exs` and `genesis_test.exs` never build a multi-repo run: evolution covers `mode_atom/1`, the custom-mode agent requirement, the simple-mode error path, an invalid starting commit, the UNC repo-path guard, genesis custom-mode rejection and the `deliver_agent_result/4` task-pause pass-through; genesis covers `new_codebase?/1` detection, the pre-I/O UNC `ArgumentError` guard and `model_id` threading through `AgentSpec.new/5`.
 ## Workspace Runtime Coverage (`workspace_test.exs`, `workspace_e2e_test.exs`)
 `workspace_test.exs` (`async: false`) never runs an LLM: workspace TASK SELECTION is proved through the
 `:workspace_run_fun` app-env seam, which `EvoGit.Runtime.Workspace.run/2` consults before the scheduler.
