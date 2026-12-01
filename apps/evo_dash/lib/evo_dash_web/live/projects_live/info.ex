@@ -23,7 +23,6 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     Assigns,
     AsyncLoad,
     Attachments,
-    GitHub,
     ModelSelectionScope,
     Notifications,
     Overview,
@@ -320,6 +319,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     if node != (socket.assigns[:current_node] || node()) or pending_remote? do
       {:noreply, socket}
     else
+      send_update(EvoDashWeb.WorkbenchTopBar, id: "workbench-top-actions", refresh: true)
       {:noreply, reload_vct(socket)}
     end
   end
@@ -455,25 +455,6 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     end
   end
 
-  # --- GitHub Issues async results ---
-  #
-  # Messages from EvoDashWeb.ProjectsLive.GitHub's supervised Tasks. The
-  # handlers are stale-guarded on project path + node (+ filter state for the
-  # issue list) so a result for a previous project/node never lands on the
-  # current view.
-
-  def handle({:github_status_result, path, node, result}, socket) do
-    {:noreply, GitHub.handle_status_result(socket, path, node, result)}
-  end
-
-  def handle({:github_issues_result, path, node, state, result}, socket) do
-    {:noreply, GitHub.handle_issues_result(socket, path, node, state, result)}
-  end
-
-  def handle({:github_fix_result, path, node, number, result}, socket) do
-    {:noreply, GitHub.handle_fix_result(socket, path, node, number, result)}
-  end
-
   # Physical path of the active VCT point — the continuation of
   # PhysicalPath.maybe_spawn/1's supervised `SafeCall.start/4` read. The tag is
   # NESTED, and the result is accepted only for the CURRENT generation, the
@@ -519,10 +500,6 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   #     no-`?project=` local run (maybe_auto_activate_project/1 — this
   #     replaces the old synchronous mount seed, so the project opens one frame
   #     later with the same end state);
-  #   * re-runs GitHub.maybe_check/1: the remote task_mode now arrives via this
-  #     continuation, so the remote upstream-detection needs this second kick —
-  #     maybe_check is self-guarding (no-ops once a status is present), so the
-  #     extra call is harmless on every other path.
   def handle({:async_project_load, node, prev_node_id, path, results}, socket) do
     {socket, applied?} = AsyncLoad.handle_result(socket, node, prev_node_id, path, results)
 
@@ -538,8 +515,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
         socket
       end
 
-    {:noreply,
-     socket |> GitHub.maybe_check() |> Overview.maybe_spawn() |> PhysicalPath.maybe_spawn()}
+    {:noreply, socket |> Overview.maybe_spawn() |> PhysicalPath.maybe_spawn()}
   end
 
   def handle({{:workspace_opened, seq, node, value}, result}, socket) do

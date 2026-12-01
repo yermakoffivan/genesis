@@ -31,7 +31,6 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   alias EvoDash.NodeContext
   alias EvoDash.SafeCall
   alias EvoDashWeb.DraftScope
-  alias EvoDashWeb.ProjectsLive.GitHub
   alias EvoDashWeb.ProjectsLive.ModelSelectionScope
   alias EvoDashWeb.ProjectsLive.Project
   alias EvoDashWeb.ProjectsLive.TaskSubmit
@@ -509,7 +508,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   flight) becomes the page's selection: `active_project_path` is the value,
   `active_project` is `%{name:, point:, path: nil}` (a workspace owns no OS path
   of its own), the workspace edit drafts reset and every per-checkout fact
-  (project settings, GitHub state) is cleared.
+  (project settings) is cleared.
 
   The task mode is settled by the ACTIVATION INTENT:
 
@@ -523,9 +522,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
       genesis is not a default (it is a create-project choice, and the page's
       pre-project default mode is `"genesis_new"`): a leftover genesis mode
       settles to `"evolve_simple"` through the conservative settle
-      (`TaskSubmit.settle_ui_mode/2`, no entry), which is what lets the async
-      GitHub-upstream detection run at all (`GitHub.maybe_check/1` skips a
-      `"genesis_new"` mode).
+      (`TaskSubmit.settle_ui_mode/2`, no entry).
 
   An explicitly CHOSEN genesis mode in the task form is not touched here — that
   path settles through `TaskSubmit.settle_ui_mode/3` in its own event handler.
@@ -553,10 +550,6 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
         palette_selected_index: 0,
         show_project_settings: false
       })
-      # Every per-checkout GitHub fact AND its request/scope keys reset through
-      # the module's ONE reset, so a request spawned for the PREVIOUS selection
-      # can never make a later async answer look current.
-      |> GitHub.maybe_reset(true)
       |> settle_task_mode()
 
     if socket.assigns[:current_node] == node() and is_binary(Workspace.primary_path(entry)) do

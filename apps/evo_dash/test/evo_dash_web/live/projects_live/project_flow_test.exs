@@ -451,16 +451,26 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
                path: nil
              }
 
-      # Every per-checkout fact is reset.
+      # Every per-checkout fact is reset, and the workspace-edit drafts are no
+      # longer page state: the editor owns them (`WorkspaceSettingsComponent`).
+      for key <- [
+            :workspace_saving,
+            :workspace_name_input,
+            :workspace_description_input,
+            :workspace_member_input
+          ] do
+        refute Map.has_key?(activated.assigns, key)
+      end
+
       assert activated.assigns.project_palette_open == false
       assert activated.assigns.palette_mode == :menu
       assert activated.assigns.palette_search == ""
       assert activated.assigns.palette_selected_index == 0
       assert activated.assigns.show_project_settings == false
-      assert activated.assigns.github_status == nil
-      assert activated.assigns.github_modal_open == false
-      assert activated.assigns.github_fixing == nil
-      assert activated.assigns.github_issues == EvoDashWeb.ProjectsLive.GitHub.idle_issues()
+      # GitHub state is owned by EvoDashWeb.WorkbenchGitHub, not the page.
+      for key <- [:github_status, :github_modal_open, :github_fixing, :github_issues] do
+        refute Map.has_key?(activated.assigns, key)
+      end
     end
 
     test "an entry absent from the roster falls back to the point's slug" do

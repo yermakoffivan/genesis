@@ -475,6 +475,18 @@ defmodule EvoDashWeb.LayoutsTest do
       assert element_children(list) == []
 
       assert element_children(rail) == [heading, tabs, create, overflow]
+
+      # The rail rendered by `EvoDashWeb.WorkbenchTabRail` keeps exactly that
+      # child list, and the top bar is the rail plus the actions cluster — the
+      # cluster is its LAST child, holding the recent-projects switcher and the
+      # ONE GitHub owner (never separate top-bar buttons).
+      assert [top] = Floki.find(tree, "header.workbench-top")
+      assert Floki.attribute(top, "class") == ["workbench-top"]
+      actions = top |> element_children() |> List.last()
+      assert has_id?(actions, "workbench-top-actions")
+      assert_classes(actions, ["workbench-top-actions"])
+      assert [_recent] = Floki.find(actions, "details#workbench-recent")
+      assert [_owner] = Floki.find(actions, "div#workbench-github-owner")
     end
 
     test "a scoped project uses its display name and falls back to the path basename" do
@@ -555,13 +567,10 @@ defmodule EvoDashWeb.LayoutsTest do
     test "the Git panel starts closed and its portal host is a sibling of the main scroll region" do
       path = "/repos/active"
 
-      tree =
-        render_app(
-          workbench_project: path,
-          workbench_git_project: path,
-          github_status: %{state: :ok, owner: "acme", repo: "active"}
-        )
-        |> parse()
+      # The layout feeds the pane no GitHub status: `EvoDashWeb.WorkbenchGitHub`
+      # (the top bar's ONE owner) pushes it on a connected socket, so a dead
+      # render may only show the pane's own shell.
+      tree = render_app(workbench_project: path, workbench_git_project: path) |> parse()
 
       assert [_] =
                Floki.find(
@@ -574,7 +583,30 @@ defmodule EvoDashWeb.LayoutsTest do
       assert [content] = Floki.find(pane, "#workbench-git-content[phx-hook=WorkbenchSection]")
       assert Floki.attribute(content, "data-workbench-git-target") == [Atom.to_string(node())]
       assert Floki.attribute(content, "h2", "title") == [path]
-      assert [_] = Floki.find(content, ".workbench-git-github [phx-click=open_github_issues]")
+      # The pane's GitHub footer is a PUSH-ONLY entry point: `WorkbenchGitHub`'s
+      # hook forwards the click to the ONE owner in the top bar
+      # (`#workbench-github-owner`), so the footer carries no `phx-click` for
+      # that action. The status reaches the footer from that owner only on a
+      # connected socket, so it is rendered directly here.
+      footer =
+        render_component(
+          EvoDashWeb.ProjectGit,
+          id: "workbench-git-content",
+          node_id: nil,
+          target: node(),
+          project: path,
+          github_status: %{state: :ok, owner: "acme", repo: "active"}
+        )
+        |> parse()
+
+      assert [github] = Floki.find(footer, ".workbench-git-github")
+      assert [issues] = Floki.find(github, "#workbench-git-github-issues")
+      assert Floki.attribute(issues, "phx-hook") == ["WorkbenchGitHub"]
+
+      assert Floki.attribute(issues, "data-github-push-target") ==
+               ["#workbench-github-owner"]
+
+      assert Floki.find(github, "[phx-click=open_github_issues]") == []
 
       assert [_] =
                Floki.find(

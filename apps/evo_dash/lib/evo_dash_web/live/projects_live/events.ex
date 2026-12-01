@@ -8,8 +8,8 @@ defmodule EvoDashWeb.ProjectsLive.Events do
       path/directory picker, `copied`/`tauri_detected`/`platform_info` and
       `restore_state`.
     * `Events.Task` — task form (mode/quality/agent/model selection), the task
-      launch, task management (cancel / clear history / delete) and the GitHub
-      issue flows, plus the overview → composer bridge (`compose_task`).
+      launch, task management (cancel / clear history / delete), plus the
+      overview → composer bridge (`compose_task`).
   The workspace editor's events are NOT routed here: they belong to
   `EvoDashWeb.WorkspaceSettingsComponent`, which receives them itself through
   `phx-target`.
@@ -57,10 +57,6 @@ defmodule EvoDashWeb.ProjectsLive.Events do
     select_agent
     select_quality_level
     toggle_persist_agent_state
-    open_github_issues
-    close_github_modal
-    github_filter_state
-    github_fix_issue
     task_submit
     cancel_task
     clear_task_history

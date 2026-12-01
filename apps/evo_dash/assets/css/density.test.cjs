@@ -662,6 +662,7 @@ test("a coarse pointer gets 16px inputs and a 44px row floor", () => {
     ".workbench-row",
     ".workbench-history-row > a",
     ".workbench-tab",
+    ".workbench-top-menu-item",
     ".project-picker-list .workbench-row",
     ".assistant-menu-item",
     "#chat-session-list > a"

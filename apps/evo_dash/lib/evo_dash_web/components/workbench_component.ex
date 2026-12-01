@@ -811,7 +811,10 @@ defmodule EvoDashWeb.WorkbenchComponent do
     end
   end
 
-  defp hosts(targets, statuses) do
+  @doc """
+  The ONE host list of the workbench (the local host plus every connected target).
+  """
+  def hosts(targets, statuses) do
     local = %{id: nil, name: gettext("Local"), node: node()}
     [local | Enum.map(targets, &%{id: &1.id, name: &1.name, node: target(&1.id, statuses)})]
   end

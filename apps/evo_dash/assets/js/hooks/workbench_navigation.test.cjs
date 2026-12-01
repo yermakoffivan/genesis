@@ -223,11 +223,29 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     const entries = options.rows ? putRows(options.rows) : {};
     const rail = addRail(), control = addOverflow(), left = addHandle('left'), right = addHandle('right');
     activeLayout = layout;
-    const live = Object.assign(Object.create(api.Workbench), {el: layout, handleEvent() {}});
+    // LiveView always hands a hook the server-push surface; the harness supplies
+    // the same shape the sibling hook tests use so `mounted()` runs unmodified.
+    const pushed = [], events = [];
+    const handlers = new Map();
+    const copy = value => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
+    const live = Object.assign(Object.create(api.Workbench), {
+      el: layout,
+      pushEvent(name, payload) { pushed.push({name, payload: copy(payload)}); },
+      pushEventTo(target, name, payload) { pushed.push({target, name, payload: copy(payload)}); },
+      handleEvent(name, fn) {
+        if (!handlers.has(name)) handlers.set(name, new Set());
+        handlers.get(name).add(fn);
+        const ref = {name, fn};
+        events.push(ref);
+        return ref;
+      },
+      removeHandleEvent(ref) { handlers.get(ref.name)?.delete(ref.fn); },
+    });
     live.mounted();
     return {live, layout, rail, control, left, right, panel, center, inline, addOverflow, addHandle, addRail,
       historyContent, toggle, historyClose, fallback, overlay: nodes.get('#workbench-history-overlay'),
-      putRows, clearRows, ...entries, ...gitUI, captured,
+      putRows, clearRows, ...entries, ...gitUI, captured, pushed, events,
+      dispatchPush(name, payload) { for (const fn of handlers.get(name) || []) fn(payload); },
       event(type, target, fields) { captured.get(type)?.({type, target, ...fields}); }};
   }
 
@@ -593,6 +611,10 @@ test('blank default goes through navigation once after restoration, without any 
 const widthPreference = {left: 410, right: 520};
 const widthPixels = ['410px', '520px'];
 const resizerAria = (min, max, now) => ({'aria-valuemin': min, 'aria-valuemax': max, 'aria-valuenow': now});
+test('mount registers the project window close push handler exactly once', () => {
+  const {events} = fixture().mount('dashboard');
+  assert.deepEqual(events.map(ref => ref.name), ['workbench_project_window_close']);
+});
 
 test('mount and replace-root navigation restore widths before preview, dock, tab scroll and overflow', () => {
   const tasks = '/tasks?task=task-1';

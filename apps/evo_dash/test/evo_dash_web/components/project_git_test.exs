@@ -368,10 +368,18 @@ defmodule EvoDashWeb.ProjectGitTest do
              )
 
     assert text(footer, ".workbench-git-github-slug > span.font-mono") == "acme/launch"
-    assert [issues] = Floki.find(footer, "button[type=button][phx-click=open_github_issues]")
+
+    assert [issues] =
+             Floki.find(footer, "button#workbench-git-github-issues[type=button]")
+
     assert String.trim(Floki.text(issues)) == "Issues"
     assert Floki.attribute(issues, "title") == ["Open GitHub Issues · acme/launch"]
-    # The parent page handles the event, not the Git LiveComponent.
+
+    # The Issues row is a push-only trigger for the ONE owner component; the Git
+    # LiveComponent handles no GitHub event of its own.
+    assert Floki.attribute(issues, "phx-hook") == ["WorkbenchGitHub"]
+    assert Floki.attribute(issues, "data-github-push-target") == ["#workbench-github-owner"]
+    assert Floki.attribute(issues, "phx-click") == []
     assert Floki.attribute(issues, "phx-target") == []
 
     for status <- [
@@ -379,11 +387,64 @@ defmodule EvoDashWeb.ProjectGitTest do
           %{state: :loading, owner: "acme", repo: "launch"},
           %{state: :ok, owner: "acme", repo: ""}
         ] do
-      assert Floki.find(
-               render_git(github_status: status),
-               ".workbench-git-github, [phx-click=open_github_issues]"
-             ) == []
+      tree = render_git(github_status: status)
+      assert Floki.find(tree, ".workbench-git-github") == []
+      assert Floki.find(tree, "#workbench-git-github-issues") == []
     end
+  end
+
+  test "a status-only send_update keeps the pane and its mount-seeded defaults" do
+    {:ok, socket} = ProjectGit.mount(%Phoenix.LiveView.Socket{})
+    status = %{state: :ok, owner: "acme", repo: "launch"}
+
+    # The fresh mount seeds the pane; a partial `send_update/2` map must neither
+    # raise on the missing project keys nor blank those defaults.
+    assert socket.assigns.snapshot == nil
+    assert socket.assigns.error == nil
+    assert socket.assigns.scope == nil
+
+    assert {:ok, updated} =
+             ProjectGit.update(
+               %{id: "workbench-git-content", github_status: status},
+               socket
+             )
+
+    assert updated.assigns.github_status == status
+    assert updated.assigns.snapshot == nil
+    assert updated.assigns.error == nil
+    # The first update legitimately initializes the scope from the mounted
+    # (nil) project keys; it must not leak any other project into the pane.
+    assert {{nil, nil, nil}, _ref} = updated.assigns.scope
+
+    tree =
+      render_component(
+        &ProjectGit.render/1,
+        Map.merge(updated.assigns, %{
+          myself: @cid,
+          node_id: nil,
+          target: node(),
+          project: @project,
+          head: nil
+        })
+      )
+      |> Floki.parse_document!()
+
+    assert [_] = Floki.find(tree, "#workbench-git-content")
+
+    assert [footer] =
+             Floki.find(
+               tree,
+               "#workbench-git-content > .workbench-git-body + section.workbench-git-github[aria-label=GitHub]"
+             )
+
+    assert text(footer, ".workbench-git-github-slug > span.font-mono") == "acme/launch"
+
+    assert [issues] =
+             Floki.find(footer, "button#workbench-git-github-issues[type=button]")
+
+    assert String.trim(Floki.text(issues)) == "Issues"
+    assert Floki.attribute(issues, "phx-hook") == ["WorkbenchGitHub"]
+    assert Floki.attribute(issues, "data-github-push-target") == ["#workbench-github-owner"]
   end
 
   # Render the real callback with mounted defaults and data in the same shape as

@@ -9,6 +9,8 @@ defmodule EvoDashWeb.Layouts do
   use EvoDashWeb, :html
 
   alias EvoDashWeb.WorkbenchContextTitle
+  import EvoDashWeb.WorkbenchTabRail, only: [tab_rail: 1]
+  import EvoDashWeb.WorkbenchSettingsWindow, only: [settings_window: 1]
 
   # Embed all files in layouts/* within this module.
   # The default root.html.heex file contains the HTML
@@ -41,6 +43,19 @@ defmodule EvoDashWeb.Layouts do
 
   attr(:workbench_window, :boolean, default: false)
   attr(:workbench_project, :string, default: nil)
+
+  attr(:active_project_path, :string,
+    default: nil,
+    doc:
+      "the active project/workspace selection (a workspace point for a workspace); the top bar resolves the GitHub upstream from its primary member repository"
+  )
+
+  attr(:workbench_launch, :map,
+    default: %{},
+    doc:
+      "the page's LaunchOptions picker bundle (model selection + selected agent/quality) forwarded to the GitHub fix path; empty on pages without a task form"
+  )
+
   attr(:workbench_history_scope_pending?, :boolean, default: false)
 
   attr(:workbench_context_name, :string,
@@ -65,7 +80,6 @@ defmodule EvoDashWeb.Layouts do
   )
 
   attr(:workbench_git_project, :string, default: nil)
-  attr(:github_status, :map, default: nil, doc: "the active project's GitHub upstream status")
   attr(:workbench_git_branch, :string, default: nil)
   attr(:workbench_starting_commit, :string, default: nil)
 
@@ -407,89 +421,13 @@ defmodule EvoDashWeb.Layouts do
         <div class="workbench-main">
           <div class="workbench-center">
             <header :if={!@simple_nav} class="workbench-top">
-              <div class="workbench-tab-rail">
-                <span
-                  :if={@workbench_context_title}
-                  class="workbench-context-title min-w-0 max-w-1/3 truncate text-sm font-semibold"
-                  title={@workbench_context_title}
-                >{@workbench_context_title}</span>
-                <div
-                  id="workbench-tabs"
-                  class="workbench-tabs"
-                  phx-update="ignore"
-                  role="navigation"
-                  aria-label={gettext("Open tabs — Alt+Left / Alt+Right cycles tabs")}
-                >
-                </div>
-                <details
-                  id="workbench-create"
-                  class="workbench-create"
-                  phx-mounted={JS.ignore_attributes("open")}
-                >
-                  <summary
-                    id="workbench-create-toggle"
-                    class="workbench-icon-button"
-                    aria-label={gettext("Create")}
-                    title={gettext("Create")}
-                  >
-                    <.icon name="hero-plus" class="size-5" />
-                  </summary>
-                  <div class="workbench-create-menu">
-                    <%= if @workbench_project && @workbench_target do %>
-                      <.link
-                        navigate={
-                          EvoDashWeb.WorkbenchComponent.navigation_path("/projects", @current_node_id,
-                            project: @workbench_project,
-                            wb_task: "1"
-                          )
-                        }
-                        class="workbench-row"
-                        data-workbench-new-task
-                      >
-                        <.icon name="hero-clipboard-document" class="size-4 shrink-0" />
-                        {gettext("New task")}
-                      </.link>
-                      <button
-                        :if={@workbench_new_conversation?}
-                        type="button"
-                        class="workbench-row"
-                        data-workbench-new-conversation
-                      >
-                        <.icon name="hero-chat-bubble-left" class="size-4 shrink-0" />
-                        {gettext("New conversation")}
-                      </button>
-                    <% else %>
-                      <button
-                        type="button"
-                        class="workbench-row"
-                        data-workbench-project-window="create"
-                      >
-                        <.icon name="hero-plus" class="size-4 shrink-0" />
-                        {gettext("Create New Project")}
-                      </button>
-                      <button type="button" class="workbench-row" data-workbench-project-window="open">
-                        <.icon name="hero-folder-open" class="size-4 shrink-0" />
-                        {gettext("Open Existing Project")}
-                      </button>
-                    <% end %>
-                  </div>
-                </details>
-                <details
-                  id="workbench-tabs-overflow"
-                  class="workbench-tab-overflow"
-                  phx-update="ignore"
-                  hidden
-                >
-                  <summary
-                    class="workbench-icon-button"
-                    aria-label={gettext("All open tabs")}
-                    title={gettext("All open tabs")}
-                  >
-                    <.icon name="hero-ellipsis-horizontal" class="size-5" />
-                  </summary>
-                  <div id="workbench-tabs-overflow-list" class="workbench-create-menu"></div>
-                </details>
-              </div>
+              <.tab_rail
+                context_title={@workbench_context_title}
+                project={@workbench_project}
+                target={@workbench_target}
+                node_id={@current_node_id}
+                new_conversation?={@workbench_new_conversation?}
+              />
               <button
                 :if={@workbench_git_available?}
                 id="workbench-git-toggle"
@@ -516,6 +454,18 @@ defmodule EvoDashWeb.Layouts do
               >
                 <.icon name="hero-clock" class="size-5" />
               </button>
+              <.live_component
+                module={EvoDashWeb.WorkbenchTopBar}
+                id="workbench-top-actions"
+                project={@workbench_project}
+                active_project_path={@active_project_path}
+                node_id={@current_node_id}
+                current_node={@workbench_target}
+                targets={@remote_targets}
+                statuses={@connection_statuses}
+                git_project={@workbench_git_project}
+                launch={@workbench_launch}
+              />
             </header>
             <%!-- Main Content Area --%>
             <div class="workbench-content-stack">
@@ -621,7 +571,6 @@ defmodule EvoDashWeb.Layouts do
               target={@workbench_target}
               project={@workbench_git_project}
               server={workbench_git_server(assigns)}
-              github_status={@github_status}
             />
           </aside>
         </div>
@@ -645,30 +594,7 @@ defmodule EvoDashWeb.Layouts do
         node_id={@current_node_id}
       />
 
-      <dialog
-        :if={!@simple_nav}
-        id="workbench-settings-window"
-        class="workbench-window workbench-settings-window"
-        aria-labelledby="workbench-settings-window-title"
-        phx-mounted={JS.ignore_attributes("open")}
-      >
-        <h2 id="workbench-settings-window-title" class="sr-only">{gettext("Settings")}</h2>
-        <button
-          type="button"
-          class="workbench-icon-button workbench-settings-close"
-          data-workbench-close-window
-          aria-label={gettext("Close")}
-        >
-          <.icon name="hero-x-mark" class="size-5" />
-        </button>
-        <div id="workbench-settings-window-panel" phx-update="ignore">
-          <iframe
-            id="workbench-settings-frame"
-            title={gettext("Settings")}
-            referrerpolicy="same-origin"
-          ></iframe>
-        </div>
-      </dialog>
+      <.settings_window simple_nav={@simple_nav} />
 
       <%!-- Onboarding configuration warning. The workbench uses the settings indicator. --%>
       <%= if @config_status && not @config_status.ok? do %>
