@@ -275,7 +275,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
     |> Workspace.resolved_members()
     |> Enum.flat_map(fn member ->
       path = Workspace.member_path(member)
-      key = binary(Map.get(member, :point)) || path
+      key = Workspace.member_point(member) || path
 
       if is_binary(key) do
         [
@@ -538,6 +538,14 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
     loaded_for_scope? = not is_nil(key) and Map.get(page, :overview_loaded_for) == key
     assistant_path = assistant_path(page, scope)
 
+    # A workspace is BLOCKED only once its loaded entry proves it has no
+    # resolved member: the overview is rendered from the POINT alone before the
+    # async roster batch lands, and an unloaded roster must not disable the
+    # entry point (that would flash a disabled "New task" on every deep link).
+    blocked? =
+      scope.kind == :workspace and not is_nil(entry) and
+        Map.get(scope, :available?, true) == false
+
     assigns =
       assign(assigns,
         scope: scope,
@@ -547,11 +555,12 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
         git: if(loaded_for_scope?, do: git_snapshot_assign(page)),
         tasks: if(loaded_for_scope?, do: task_rows(page), else: []),
         assistant_path: assistant_path,
+        blocked?: blocked?,
         needs_project_picker?:
           scope.kind == :project and not is_nil(key) and is_nil(assistant_path),
         kind_label: kind_label(scope.kind),
         workspace?: scope.kind == :workspace,
-        runnable?: is_binary(scope.exec_path)
+        runnable?: is_binary(scope.exec_path) and not blocked?
       )
 
     ~H"""
@@ -650,7 +659,10 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
         </dl>
 
         <div :if={@workspace?} class="space-y-3">
-          <ol :if={@member_options != []} class="space-y-1 text-sm">
+          <ol
+            :if={@member_options != [] or @missing_refs != []}
+            class="space-y-1 text-sm"
+          >
             <li
               :for={member <- @member_options}
               class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
@@ -685,10 +697,16 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
             class="rounded-lg border border-base-300 bg-base-200 p-4 text-sm"
             id="overview-no-members"
           >
-            <p class="font-medium">{gettext("This project has no repository yet.")}</p>
-            <p class="mt-1 text-base-content/70">
-              {gettext("Add a repository in Project Settings to start using it.")}
-            </p>
+            <p class="font-medium">{Workspace.launch_error_message(:no_resolved_members)}</p>
+            <button
+              :if={@blocked?}
+              id="overview-add-repository"
+              type="button"
+              phx-click="toggle_project_settings"
+              class="btn btn-sm btn-outline mt-2"
+            >
+              {gettext("Add a repository")}
+            </button>
           </div>
         </div>
 
@@ -747,8 +765,8 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   # A workspace's description (nil for a raw-path project scope, which carries
   # none): read from the loaded entry, never from the derived scope map.
   defp entry_description(entry) do
-    case Map.get(entry || %{}, :description) do
-      text when is_binary(text) -> if present?(text), do: String.trim(text)
+    case Workspace.description(entry) do
+      text when is_binary(text) -> String.trim(text)
       _ -> nil
     end
   end

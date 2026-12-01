@@ -713,11 +713,14 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowWorkspaceTest do
     end
 
     @tag :tmp_dir
-    test "a path that is not a directory on the node is a :not_found refusal",
+    test "a path that is not a directory on the node is an invalid-member refusal",
          %{tmp_dir: tmp_dir} do
       path = Path.join([tmp_dir, "missing-#{unique()}", "repo"])
 
-      assert {:error, :not_found} = WorkspaceEdit.resolve_open(node(), path)
+      # An UNUSABLE non-point value is an invalid selection, never a vanished
+      # project: `:not_found` is reserved for a workspace POINT that no loaded
+      # entry covers.
+      assert {:error, {:invalid_member, ^path}} = WorkspaceEdit.resolve_open(node(), path)
 
       # A refusal links nothing.
       assert EvoGit.VCT.projects() == []
@@ -726,11 +729,35 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowWorkspaceTest do
   end
 
   describe "WorkspaceEdit.resolve_open/2 — unusable input" do
-    test "blank and non-binary values are :not_found refusals" do
+    test "blank and non-binary values are invalid-member refusals" do
       for value <- ["", "   ", nil, 42, %{path: "/tmp"}] do
-        assert {:error, :not_found} = WorkspaceEdit.resolve_open(node(), value),
+        assert {:error, {:invalid_member, ^value}} = WorkspaceEdit.resolve_open(node(), value),
                "expected #{inspect(value)} to be refused"
       end
+    end
+  end
+
+  describe "WorkspaceEdit.save_details/5 — a blank name" do
+    @tag :tmp_dir
+    test "refuses with :invalid_name and writes neither the name nor the description",
+         %{tmp_dir: tmp_dir} do
+      path = repo_dir!(tmp_dir, "save-details-#{unique()}")
+      workspace = create_workspace!("ws-save-#{unique()}", [path])
+      before = persisted_entry(workspace.point)
+
+      for blank <- ["", "   ", "\t\n ", nil, 42] do
+        assert {:error, :invalid_name} =
+                 WorkspaceEdit.save_details(node(), workspace.point, blank, "nope", before.name),
+               "expected #{inspect(blank)} to be refused"
+      end
+
+      # The refusal happens BEFORE any core write, so the description of the
+      # same submit never lands either and the identity is untouched.
+      entry = persisted_entry(workspace.point)
+      assert entry == before
+      assert entry.point == workspace.point
+      assert entry.name == workspace.name
+      assert is_nil(entry.description)
     end
   end
 
@@ -759,9 +786,10 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowWorkspaceTest do
 
       # `SafeCall.run/1` wraps whatever the child returned, and
       # `WorkspaceEdit.resolve_open/2` answers its OWN `{:ok, entry}` — so the
-      # message payload is double-wrapped. Pinned as-is: the page's continuation
-      # (`ProjectsLive.Info.handle/2`) matches the OUTER `{:ok, entry}`, so the
-      # nested value is what it inspects (reported, not fixed here).
+      # message payload is double-wrapped. The page's continuation
+      # (`ProjectsLive.Info.handle/2`) unwraps exactly ONE level through
+      # `Info.workspace_result/1` (`{:ok, {:ok, entry}}` → `{:ok, entry}`), so
+      # the nested answer below is what it reads.
       assert {:ok, {:ok, entry}} = result
       assert entry.point == "vct:///workspaces/#{Path.basename(path)}"
     end
@@ -807,6 +835,92 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowWorkspaceTest do
       assert refused.assigns.flash["error"] == "MISSING NIL"
       refute Map.has_key?(refused.assigns, :workspace_open_requested)
     end
+
+    # ─── The CONNECTION GATE ─────────────────────────────────────────────────
+    # `request_open/3` is reached by every open/select flow, so it carries the
+    # page's own gate: a disconnected render or a connecting/pending remote
+    # target must never resolve (or link) anything against the wrong node.
+
+    @tag :tmp_dir
+    test "a DISCONNECTED render returns the socket unchanged and links nothing",
+         %{tmp_dir: tmp_dir} do
+      path = repo_dir!(tmp_dir, "request-disconnected-#{unique()}")
+      base = disconnected_socket()
+
+      refused = ProjectFlow.request_open(base, path, "MISSING")
+
+      # Byte-identical: no in-flight marker, no seq bump, no palette change.
+      assert refused == base
+      assert Map.get(refused.assigns, :workspace_open_requested) == nil
+      assert Map.get(refused.assigns, :remote_project_loading) == nil
+      assert Map.get(refused.assigns, :workspace_open_seq) == nil
+      assert_nothing_opened(refused, path)
+
+      # … and the SAME value IS resolvable here, so the silence above is the
+      # gate and not an unresolvable fixture.
+      assert {:ok, entry} = WorkspaceEdit.resolve_open(node(), path)
+      assert entry.point == "vct:///workspaces/#{Path.basename(path)}"
+    end
+
+    @tag :tmp_dir
+    test "a PENDING remote target returns the socket unchanged and links nothing",
+         %{tmp_dir: tmp_dir} do
+      path = repo_dir!(tmp_dir, "request-pending-remote-#{unique()}")
+
+      # `ModelSelectionScope.pending_remote?/1`: a target id is selected while
+      # the viewed node is still the local BEAM. The remote status is
+      # `:connected`, so ONLY the pending-target gate can refuse here.
+      base =
+        socket(%{
+          current_node_id: "target-#{unique()}",
+          current_node: node(),
+          remote_status: %{phase: :connected},
+          workspace_open_seq: 7,
+          workspace_open_requested: nil,
+          remote_project_loading: nil
+        })
+
+      refused = ProjectFlow.request_open(base, path, "MISSING")
+
+      assert refused == base
+      assert refused.assigns.workspace_open_requested == nil
+      assert refused.assigns.remote_project_loading == nil
+      assert refused.assigns.workspace_open_seq == 7
+      assert_nothing_opened(refused, path)
+    end
+
+    @tag :tmp_dir
+    test "an ACTIVE remote gate returns the socket unchanged and links nothing",
+         %{tmp_dir: tmp_dir} do
+      path = repo_dir!(tmp_dir, "request-gated-#{unique()}")
+
+      # `RemoteGateComponents.gate_active?/1`: the target is mid-connect.
+      base =
+        socket(%{
+          current_node_id: "target-#{unique()}",
+          remote_status: %{phase: :connecting},
+          workspace_open_seq: 3,
+          workspace_open_requested: nil,
+          remote_project_loading: nil
+        })
+
+      refused = ProjectFlow.request_open(base, path, "MISSING")
+
+      assert refused == base
+      assert refused.assigns.workspace_open_requested == nil
+      assert refused.assigns.remote_project_loading == nil
+      assert refused.assigns.workspace_open_seq == 3
+      assert_nothing_opened(refused, path)
+    end
+  end
+
+  # A gated open leaves NO trace: the palette stays as it was, no supervised
+  # child reports back, and the private registry/roster of this test is empty.
+  defp assert_nothing_opened(socket, path) do
+    refute Map.has_key?(socket.assigns, :project_palette_open)
+    refute_receive {{:workspace_opened, _seq, _node, ^path}, _result}, 50
+    assert EvoGit.VCT.projects() == []
+    assert EvoDash.NodeContext.workspace_entries(node()) == []
   end
 
   # A real repository directory inside this test's own tmp tree.
@@ -814,6 +928,14 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowWorkspaceTest do
     path = Path.join(tmp_dir, name)
     File.mkdir_p!(path)
     path
+  end
+
+  # The requested workspace entry, read back from the node's registry.
+  defp persisted_entry(point) do
+    EvoDashWeb.ProjectsLive.Workspace.entry(
+      EvoDash.NodeContext.workspace_entries(node()),
+      point
+    )
   end
 
   # Links every path as a project link and creates the workspace over them IN
@@ -834,18 +956,31 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowWorkspaceTest do
   defp unique, do: System.unique_integer([:positive, :monotonic])
 
   # The minimal hand-built LiveView socket `request_open/3` reads: the viewed
-  # node, the roster and a flash map (`put_flash/3` reads it).
-  defp socket do
+  # node, the roster, a flash map (`put_flash/3` reads it) and — because
+  # `request_open/3` carries the page's connection gate — a live transport
+  # (`transport_pid`), i.e. the CONNECTED half of a mounted page.
+  defp socket(overrides \\ %{}) when is_map(overrides) do
     %Phoenix.LiveView.Socket{
-      assigns: %{
-        __changed__: nil,
-        flash: %{},
-        projects: [],
-        current_node: node(),
-        current_node_id: nil,
-        remote?: false
-      }
+      transport_pid: self(),
+      assigns:
+        Map.merge(
+          %{
+            __changed__: nil,
+            flash: %{},
+            projects: [],
+            current_node: node(),
+            current_node_id: nil,
+            remote?: false
+          },
+          Map.new(overrides)
+        )
     }
+  end
+
+  # The DISCONNECTED static render: `transport_pid` nil, which the gate reads
+  # through `Phoenix.LiveView.connected?/1`.
+  defp disconnected_socket(overrides \\ %{}) do
+    %{socket(overrides) | transport_pid: nil}
   end
 end
 

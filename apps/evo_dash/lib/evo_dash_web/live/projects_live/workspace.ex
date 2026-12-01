@@ -38,7 +38,7 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   @spec entry([map()] | term(), term()) :: map() | nil
   def entry(entries, point) when is_list(entries) and is_binary(point) do
     Enum.find(entries, fn
-      %{} = candidate -> Map.get(candidate, :point) == point
+      %{} = candidate -> field(candidate, :point) == point
       _ -> false
     end)
   end
@@ -64,7 +64,7 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   def primary_member(entry) do
     members = members(entry)
 
-    Enum.find(members, &(Map.get(&1, :role) == "primary")) || List.first(members)
+    Enum.find(members, &(field(&1, :role) == "primary")) || List.first(members)
   end
 
   @doc """
@@ -81,18 +81,40 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   def resolved_members(entry), do: Enum.filter(members(entry), &(member_path(&1) != nil))
 
   @doc """
-  True when a workspace selection cannot launch a task: a workspace entry map
+  True when a workspace selection cannot launch a task: a workspace-shaped entry
   whose `members` hold no member with a resolved (binary, non-empty) `path`.
 
-  Everything else — `nil`, a non-map, a plain map that is not a workspace entry
-  (`%{}`) — is NOT blocked, so a non-workspace selection keeps its own gating.
+  An entry is workspace-shaped when it is a map carrying a `members` key
+  (atom- or string-keyed) and is not a git-link-shaped entry
+  (`kind: "git"`). Everything else — `nil`, a non-map, a plain project map
+  without `members`, a `%EvoGit.VCT.Link{kind: "git"}` — is NOT blocked, so a
+  non-workspace selection keeps its own gating.
   """
   @spec launch_blocked?(term()) :: boolean()
   def launch_blocked?(entry) when is_map(entry) do
-    Map.has_key?(entry, :members) and resolved_members(entry) == []
+    workspace_shaped?(entry) and resolved_members(entry) == []
   end
 
   def launch_blocked?(_entry), do: false
+
+  defp workspace_shaped?(entry) do
+    field(entry, :kind) != "git" and
+      (Map.has_key?(entry, :members) or Map.has_key?(entry, "members"))
+  end
+
+  @doc """
+  The entry's stored refs that resolve to nothing (`missing`), tolerant of the
+  atom/string key shape.
+  """
+  @spec missing(map() | nil) :: [term()]
+  def missing(entry), do: list(field(entry, :missing))
+
+  @doc """
+  The entry's stored refs that name another workspace (`nested`), tolerant of
+  the atom/string key shape.
+  """
+  @spec nested(map() | nil) :: [term()]
+  def nested(entry), do: list(field(entry, :nested))
 
   @doc """
   The stored refs that resolve to nothing (`missing`) or name another workspace
@@ -100,11 +122,7 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   """
   @spec missing_refs(map() | nil) :: [String.t()]
   def missing_refs(entry) do
-    refs =
-      case entry do
-        %{} = map -> List.wrap(Map.get(map, :missing)) ++ List.wrap(Map.get(map, :nested))
-        _ -> []
-      end
+    refs = missing(entry) ++ nested(entry)
 
     refs
     |> Enum.map(&ref_text/1)
@@ -113,17 +131,21 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   end
 
   @doc """
-  The resolved members' display labels (`name`, else `id`, else `path`).
+  The resolved members' display labels (`name`, else `id`, else `point`).
   """
   @spec member_names(map() | nil) :: [String.t()]
   def member_names(entry) do
     entry
     |> resolved_members()
-    |> Enum.map(fn member ->
-      first_present([Map.get(member, :name), Map.get(member, :id), Map.get(member, :path)])
-    end)
+    |> Enum.map(&member_label/1)
     |> Enum.reject(&is_nil/1)
   end
+
+  @doc """
+  The workspace's description, or nil when absent/blank.
+  """
+  @spec description(map() | nil) :: String.t() | nil
+  def description(entry), do: blank_to_nil(field(entry, :description))
 
   @doc """
   The one-line secondary label under the project name: the description when
@@ -131,22 +153,11 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   """
   @spec secondary_line(map() | nil) :: String.t() | nil
   def secondary_line(entry) do
-    description =
-      case entry do
-        %{} = map -> Map.get(map, :description)
-        _ -> nil
+    description(entry) ||
+      case member_names(entry) do
+        [] -> nil
+        names -> Enum.join(names, " · ")
       end
-
-    cond do
-      is_binary(description) and not blank?(description) ->
-        String.trim(description)
-
-      true ->
-        case member_names(entry) do
-          [] -> nil
-          names -> Enum.join(names, " · ")
-        end
-    end
   end
 
   @doc """
@@ -155,15 +166,9 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   """
   @spec display_name(map() | nil, term()) :: String.t()
   def display_name(entry, point) do
-    case entry do
-      %{} = map ->
-        case Map.get(map, :name) do
-          name when is_binary(name) and name != "" -> name
-          _ -> slug(point)
-        end
-
-      _ ->
-        slug(point)
+    case blank_to_nil(field(entry, :name)) do
+      nil -> slug(point)
+      name -> name
     end
   end
 
@@ -193,8 +198,8 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   def ordered_member_ids(entry) do
     entry
     |> members()
-    |> Enum.map(&Map.get(&1, :id))
-    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.map(&member_id/1)
+    |> Enum.reject(&is_nil/1)
   end
 
   @doc """
@@ -281,6 +286,15 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   def error_message(:not_found),
     do: gettext("This project no longer exists.")
 
+  def error_message(:repository_not_found),
+    do: gettext("That repository folder does not exist.")
+
+  def error_message(:invalid_member),
+    do: gettext("Invalid repository.")
+
+  def error_message(:member_is_workspace),
+    do: gettext("A project cannot contain another project.")
+
   def error_message(:not_a_workspace),
     do: gettext("This project is not a workspace.")
 
@@ -346,36 +360,81 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   A member's resolved absolute OS path, or nil.
   """
   @spec member_path(term()) :: String.t() | nil
-  def member_path(member) when is_map(member), do: blank_to_nil(Map.get(member, :path))
-  def member_path(_member), do: nil
+  def member_path(member), do: blank_to_nil(field(member, :path))
+
+  @doc """
+  A member's VCT point, or nil.
+  """
+  @spec member_point(term()) :: String.t() | nil
+  def member_point(member), do: blank_to_nil(field(member, :point))
+
+  @doc """
+  A member's dense one-line secondary fact: its resolved OS path and its VCT
+  point joined with " · " when both exist (the point alone when the path is
+  unresolved), or nil when the member carries neither.
+  """
+  @spec member_detail(term()) :: String.t() | nil
+  def member_detail(member) do
+    case Enum.filter([member_path(member), member_point(member)], &is_binary/1) do
+      [] -> nil
+      parts -> Enum.join(parts, " · ")
+    end
+  end
+
+  @doc """
+  A member's stable id, or nil.
+  """
+  @spec member_id(term()) :: String.t() | nil
+  def member_id(member), do: blank_to_nil(field(member, :id))
 
   @doc """
   A member's role (`"primary"` | `"member"`), defaulting to `"member"`.
   """
   @spec member_role(term()) :: String.t()
-  def member_role(member) when is_map(member) do
-    case Map.get(member, :role) do
+  def member_role(member) do
+    case field(member, :role) do
       "primary" -> "primary"
       _ -> "member"
     end
   end
 
-  def member_role(_member), do: "member"
-
   @doc """
-  A member's display label: its resolved link name, else its id, else nil.
+  A member's display label: its resolved link name, else its stable id, else
+  its VCT point, else nil.
   """
   @spec member_label(term()) :: String.t() | nil
-  def member_label(member) when is_map(member) do
-    blank_to_nil(Map.get(member, :name)) || blank_to_nil(Map.get(member, :id))
+  def member_label(member) do
+    blank_to_nil(field(member, :name)) || member_id(member) || member_point(member)
   end
 
-  def member_label(_member), do: nil
+  @doc """
+  The entry's members in STORED order (first = primary), tolerant of atom- and
+  string-keyed entries/members; `[]` for any other shape.
+  """
+  @spec members(term()) :: [map()]
+  def members(entry) do
+    entry
+    |> field(:members)
+    |> list()
+    |> Enum.filter(&is_map/1)
+  end
 
   ## Helpers
 
-  defp members(entry) when is_map(entry), do: List.wrap(Map.get(entry, :members))
-  defp members(_entry), do: []
+  # TOTAL field reader: the atom key wins, the string-key form is the fallback
+  # (a JSON-restored entry is string-keyed). Also reads structs
+  # (`%EvoGit.VCT.Link{}` carries atom keys only).
+  defp field(map, key) when is_map(map) do
+    case Map.fetch(map, key) do
+      {:ok, value} -> value
+      :error -> Map.get(map, Atom.to_string(key))
+    end
+  end
+
+  defp field(_map, _key), do: nil
+
+  defp list(list) when is_list(list), do: list
+  defp list(_other), do: []
 
   defp swap(list, i, j) do
     a = Enum.at(list, i)
@@ -384,13 +443,6 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
     list
     |> List.replace_at(i, b)
     |> List.replace_at(j, a)
-  end
-
-  defp first_present(values) do
-    Enum.find(values, fn
-      value when is_binary(value) -> not blank?(value)
-      _ -> false
-    end)
   end
 
   defp blank?(value) when is_binary(value), do: String.trim(value) == ""

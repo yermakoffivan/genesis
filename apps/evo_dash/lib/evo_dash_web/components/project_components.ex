@@ -86,9 +86,9 @@ defmodule EvoDashWeb.ProjectComponents do
           <span class="project-palette-name text-base font-bold text-base-content truncate leading-tight">
             {active_project_name(@active_project)}
           </span>
-          <%= if secondary = active_project_secondary(@active_project) do %>
+          <%= if secondary = active_project_secondary(@active_project, @projects) do %>
             <span
-              class="project-palette-path text-sm text-base-content/80 font-mono truncate hidden md:inline"
+              class="project-palette-path text-sm text-base-content/80 truncate hidden md:inline"
               title={secondary}
             >
               {secondary}
@@ -149,22 +149,39 @@ defmodule EvoDashWeb.ProjectComponents do
     """
   end
 
-  # The trigger's primary label: the workspace display name, falling back to
-  # the raw OS path / point only when the entry carries neither.
+  # The trigger's primary label: the workspace display name (never a path or a
+  # point).
   defp active_project_name(project) do
-    Workspace.name(project) || Map.get(project, :path) || Map.get(project, :point)
+    Workspace.name(project) || Map.get(project, :name) || Map.get(project, "name")
   end
 
-  # The trigger's secondary line: the workspace's materialized directory,
-  # else its point. Never invented when the entry carries neither.
-  defp active_project_secondary(project) do
-    path = Map.get(project, :path)
-    point = Map.get(project, :point)
+  # The trigger's secondary line: the SAME identity a palette row shows — the
+  # description, else the ordered member names/ids — resolved from the loaded
+  # entry the `projects` list holds for this selection's point. Never a
+  # repository path and never a point, and never invented when the entry
+  # carries neither description nor members.
+  defp active_project_secondary(active_project, projects) do
+    entry = matching_project(projects, active_project) || active_project
 
-    cond do
-      is_binary(path) and path != "" -> path
-      is_binary(point) and point != "" -> point
-      true -> nil
+    Workspace.secondary(entry)
+  end
+
+  defp matching_project(projects, active_project) when is_list(projects) do
+    point = project_point(active_project)
+
+    if is_binary(point) do
+      Enum.find(projects, fn
+        %{} = candidate -> project_point(candidate) == point
+        _ -> false
+      end)
     end
   end
+
+  defp matching_project(_projects, _active_project), do: nil
+
+  defp project_point(project) when is_map(project) do
+    Map.get(project, :point) || Map.get(project, "point")
+  end
+
+  defp project_point(_project), do: nil
 end

@@ -870,7 +870,7 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       assert panel |> Floki.attribute("hidden") == ["hidden"]
 
       [empty] = Floki.find(doc, "#task-form-no-members")
-      assert text(empty) =~ "This workspace has no repository yet"
+      assert text(empty) =~ "This project has no repository yet"
       assert text(empty) =~ "Project Settings"
 
       # The one affordance is the Project Settings entry point, never a
@@ -977,11 +977,13 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       assert Floki.attribute(resolved_row, "data-workspace-missing") == []
       assert Floki.attribute(unresolved_row, "data-workspace-missing") == ["true"]
 
-      # The unresolved row still shows its role and falls back to its id as the
-      # label and to the "not resolved" path text (never a blank row).
+      # The unresolved row still shows its role, falls back to its id as the
+      # label and renders its VCT POINT (never a bare "Path not resolved").
       assert text(Floki.find(unresolved_row, ".badge") |> List.first()) == "Member"
       assert text(unresolved_row) =~ "gone"
-      assert text(unresolved_row) =~ "Path not resolved"
+      assert text(unresolved_row) =~ "vct:///projects/gone"
+      refute text(unresolved_row) =~ "Path not resolved"
+      refute text(unresolved_row) =~ "Unnamed repository"
 
       # The stored unresolved ref is reported once, deduped, with the full text
       # also in the title attribute.
@@ -990,6 +992,134 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       assert Floki.attribute(line, "title") == ["vct:///projects/gone"]
 
       assert Floki.find(doc, "#task-form-no-members") == []
+    end
+
+    test "a string-keyed workspace entry renders its member labels, paths and points" do
+      entry = %{
+        "slug" => "stringly",
+        "name" => "Stringly",
+        "description" => nil,
+        "point" => "vct:///workspaces/stringly",
+        "path" => "/tmp/genesis/vct/workspaces/stringly",
+        "members" => [
+          %{
+            "id" => "core",
+            "role" => "primary",
+            "name" => "Core Repo",
+            "path" => "/tmp/ws/core",
+            "point" => "vct:///projects/core"
+          },
+          %{
+            "id" => "docs",
+            "role" => "member",
+            "name" => nil,
+            "path" => "/tmp/ws/docs",
+            "point" => "vct:///projects/docs"
+          }
+        ],
+        "missing" => [],
+        "nested" => []
+      }
+
+      refute Workspace.launch_blocked?(entry)
+
+      html =
+        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+          prompt: "",
+          mode: "evolve_simple",
+          workspace_entry: entry
+        )
+
+      doc = parse(html)
+
+      assert [core_row, docs_row] =
+               Floki.find(doc, "#task-form-workspace-members li[data-workspace-member-id]")
+
+      assert Floki.attribute(core_row, "data-workspace-member-id") == ["core"]
+      assert text(core_row) =~ "Primary"
+      assert text(core_row) =~ "Core Repo"
+      assert text(core_row) =~ "/tmp/ws/core"
+      assert text(core_row) =~ "vct:///projects/core"
+
+      # An unnamed member falls back to its STRING id, never "Unnamed repository".
+      assert Floki.attribute(docs_row, "data-workspace-member-id") == ["docs"]
+      assert text(docs_row) =~ "Member"
+      assert text(docs_row) =~ "docs"
+      assert text(docs_row) =~ "/tmp/ws/docs"
+      assert text(docs_row) =~ "vct:///projects/docs"
+      refute text(docs_row) =~ "Unnamed repository"
+      refute text(core_row) =~ "Unnamed repository"
+
+      # Every row resolved → no missing marker and no empty state.
+      assert Enum.all?(
+               [core_row, docs_row],
+               &(Floki.attribute(&1, "data-workspace-missing") == [])
+             )
+
+      assert Floki.find(doc, "#task-form-no-members") == []
+    end
+
+    test "a member carrying a point but a blank path is labelled from its name or id" do
+      entry =
+        workspace_entry(
+          members: [
+            member("alpha", "primary", "alpha-repo", "/tmp/ws/alpha", "vct:///projects/alpha"),
+            %{
+              id: "pointed",
+              role: "member",
+              name: nil,
+              path: nil,
+              point: "vct:///projects/pointed"
+            }
+          ]
+        )
+
+      # A member WITHOUT a resolved path is an unresolved ref, yet it is still
+      # a proper roster row: one resolved member keeps the launch open.
+      refute Workspace.launch_blocked?(entry)
+
+      html =
+        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+          prompt: "",
+          mode: "evolve_simple",
+          workspace_entry: entry
+        )
+
+      doc = parse(html)
+
+      assert [_resolved_row, pointed_row] =
+               Floki.find(doc, "#task-form-workspace-members li[data-workspace-member-id]")
+
+      assert Floki.attribute(pointed_row, "data-workspace-missing") == ["true"]
+      assert text(pointed_row) =~ "pointed"
+      assert text(pointed_row) =~ "vct:///projects/pointed"
+      refute text(pointed_row) =~ "Unnamed repository"
+      refute text(pointed_row) =~ "Path not resolved"
+    end
+
+    test "each member row renders its VCT point beside the resolved path" do
+      entry =
+        workspace_entry(
+          members: [
+            member("alpha", "primary", "alpha-repo", "/tmp/ws/alpha", "vct:///projects/alpha")
+          ]
+        )
+
+      html =
+        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+          prompt: "",
+          mode: "evolve_simple",
+          workspace_entry: entry
+        )
+
+      [row] = Floki.find(parse(html), "#task-form-workspace-members li[data-workspace-member-id]")
+
+      assert text(row) =~ "/tmp/ws/alpha"
+      assert text(row) =~ "vct:///projects/alpha"
+
+      # The dense line keeps the same joined text as its `title`.
+      [detail] = Floki.find(row, "span[title]")
+      assert Floki.attribute(detail, "title") == ["/tmp/ws/alpha · vct:///projects/alpha"]
     end
 
     test "genesis is settled to evolution on a workspace target" do

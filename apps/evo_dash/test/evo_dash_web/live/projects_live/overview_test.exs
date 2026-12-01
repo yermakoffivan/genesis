@@ -25,8 +25,11 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
 
   use ExUnit.Case, async: true
 
+  import Phoenix.LiveViewTest
+
   alias EvoDash.ProjectGit
   alias EvoDashWeb.ProjectsLive.Overview
+  alias EvoDashWeb.ProjectsLive.Workspace
   alias EvoGit.TaskInfo
 
   # The transport seam for `EvoDash.NodeContext.physical_path/2`
@@ -178,7 +181,135 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
     end
   end
 
+  # `overview/1` renders the surface from ONE `page` assigns map: the resolved
+  # member rows, the honest unresolved-ref rows and the neutral empty-state box
+  # that carries the canonical launch refusal + the add-a-repository CTA.
+  describe "overview/1 — member list and launch gating" do
+    test "every member unresolved renders the missing refs AND blocks New task" do
+      point = "vct:///workspaces/all-missing"
+
+      entry = %{
+        slug: "all-missing",
+        name: "All Missing",
+        description: nil,
+        point: point,
+        path: nil,
+        members: [
+          %{id: "gone", role: "primary", name: nil, path: nil, point: "vct:///projects/gone"}
+        ],
+        missing: [%{"point" => "vct:///projects/gone"}, %{"path" => "/repos/gone"}],
+        nested: []
+      }
+
+      doc = entry |> overview_doc(point)
+
+      # The list is NOT hidden: both stored refs render as honest (non-error)
+      # missing rows — resolved rows first, then the missing refs.
+      missing_rows = Floki.find(doc, "[data-overview-missing]")
+      assert length(missing_rows) == 2
+      assert Floki.text(missing_rows) =~ "vct:///projects/gone"
+      assert Floki.text(missing_rows) =~ "/repos/gone"
+      assert Floki.find(doc, "[data-overview-member]") == []
+
+      # The neutral empty state carries the SAME canonical sentence the launch
+      # refusal flashes — "project", never "workspace".
+      [box] = Floki.find(doc, "#overview-no-members")
+      refusal = Workspace.launch_error_message(:no_resolved_members)
+      assert Floki.text(box) =~ refusal
+      assert refusal =~ "project"
+      refute Floki.text(box) =~ "workspace"
+
+      # The box offers the add-a-repository CTA (Project Settings) …
+      [add] = Floki.find(doc, "#overview-add-repository")
+      assert {"phx-click", "toggle_project_settings"} in elem(add, 1)
+      assert {"type", "button"} in elem(add, 1)
+
+      # … and New task is DISABLED for this blocked project.
+      assert Floki.attribute(doc, "button#overview-new-task", "disabled") == ["disabled"]
+    end
+
+    test "one resolved + one unresolved member renders both rows and keeps New task enabled" do
+      point = "vct:///workspaces/mixed"
+
+      entry = %{
+        slug: "mixed",
+        name: "Mixed",
+        description: nil,
+        point: point,
+        path: nil,
+        members: [
+          %{
+            id: "core",
+            role: "primary",
+            name: "Core Repo",
+            path: "/repos/core",
+            point: "vct:///projects/core"
+          },
+          %{id: "gone", role: "member", name: nil, path: nil, point: "vct:///projects/gone"}
+        ],
+        missing: [%{"point" => "vct:///projects/gone"}],
+        nested: []
+      }
+
+      doc = entry |> overview_doc(point)
+
+      [member_row] = Floki.find(doc, "[data-overview-member]")
+      assert Floki.text(member_row) =~ "Core Repo"
+      assert Floki.text(member_row) =~ "/repos/core"
+
+      [missing_row] = Floki.find(doc, "[data-overview-missing]")
+      assert Floki.text(missing_row) =~ "vct:///projects/gone"
+
+      assert Floki.find(doc, "#overview-no-members") == []
+      assert Floki.attribute(doc, "button#overview-new-task", "disabled") == []
+    end
+
+    test "a resolved workspace renders no empty state and keeps New task enabled" do
+      point = "vct:///workspaces/resolved"
+
+      entry = %{
+        slug: "resolved",
+        name: "Resolved",
+        description: nil,
+        point: point,
+        path: nil,
+        members: [
+          %{
+            id: "core",
+            role: "primary",
+            name: "Core Repo",
+            path: "/repos/core",
+            point: "vct:///projects/core"
+          }
+        ],
+        missing: [],
+        nested: []
+      }
+
+      doc = entry |> overview_doc(point)
+
+      assert [_member_row] = Floki.find(doc, "[data-overview-member]")
+      assert Floki.find(doc, "[data-overview-missing]") == []
+      assert Floki.find(doc, "#overview-no-members") == []
+      assert Floki.find(doc, "#overview-add-repository") == []
+      assert Floki.attribute(doc, "button#overview-new-task", "disabled") == []
+    end
+  end
+
   # ── fixtures ────────────────────────────────────────────────────────────────
+
+  # Renders the overview from ONE `page` assigns map and parses the result
+  # (`render_component/2` answers a binary; Floki needs a parsed document).
+  defp overview_doc(entry, point) do
+    page = %{
+      active_project_path: point,
+      active_project: entry,
+      projects: [entry],
+      current_node_name: "Local"
+    }
+
+    render_component(&Overview.overview/1, page: page) |> Floki.parse_document!()
+  end
 
   defp tmp_dir! do
     dir =

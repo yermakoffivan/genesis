@@ -25,16 +25,18 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
   use Gettext, backend: EvoDashWeb.Gettext
   import Phoenix.Component, only: [assign: 2, assign: 3]
-  import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2]
+  import Phoenix.LiveView, only: [connected?: 1, put_flash: 3, push_patch: 2]
   import EvoDashWeb.Helpers, only: [mode_info_message: 1]
 
   alias EvoDash.NodeContext
   alias EvoDash.SafeCall
   alias EvoDashWeb.DraftScope
   alias EvoDashWeb.ProjectsLive.GitHub
+  alias EvoDashWeb.ProjectsLive.ModelSelectionScope
   alias EvoDashWeb.ProjectsLive.Project
   alias EvoDashWeb.ProjectsLive.Workspace
   alias EvoDashWeb.ProjectsLive.WorkspaceEdit
+  alias EvoDashWeb.RemoteGateComponents
   alias EvoDashWeb.WorkbenchComponent
 
   # ───────────────────────────────────────────────────────────────────────────
@@ -350,6 +352,17 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   `EvoDash.SafeCall` child answers `{{:workspace_opened, seq, node, value},
   result}`. The palette closes immediately while the current selection stays
   until the result lands.
+
+  CONNECTION GATE: the same gate the page's `maybe_request_open/2` applies
+  lives here too, because this function is reached by every open/select flow
+  (the palette's "Open by path", `create_project/2`, `open_project/2`,
+  `select_project/2`). When the page is not connected (the disconnected static
+  render) or the viewed target is still connecting / gated
+  (`ModelSelectionScope.pending_remote?/1`,
+  `RemoteGateComponents.gate_active?/1`) the socket is returned UNCHANGED — no
+  spawn, no `:workspace_open_requested` / `:remote_project_loading` and no seq
+  bump — so a workspace can never be resolved or linked against the wrong node
+  while a remote target is mid-connect.
   """
   @spec request_open(Phoenix.LiveView.Socket.t(), term(), String.t()) ::
           Phoenix.LiveView.Socket.t()
@@ -359,6 +372,17 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
     cond do
       trimmed == "" ->
         put_flash(socket, :error, missing_message)
+
+      # Connection gate (see the @doc above): a disconnected render or a
+      # connecting/gated target must not spawn a resolution at all.
+      not connected?(socket) ->
+        socket
+
+      ModelSelectionScope.pending_remote?(socket.assigns) ->
+        socket
+
+      RemoteGateComponents.gate_active?(socket.assigns) ->
+        socket
 
       Map.get(socket.assigns, :workspace_open_requested) == trimmed ->
         socket

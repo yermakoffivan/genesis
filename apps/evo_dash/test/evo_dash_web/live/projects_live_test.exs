@@ -410,18 +410,17 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # answer continuation, both on the MOUNTED page's socket.
   #
   # `fun` is `&ProjectFlow.open_project(&1, %{"path" => value})` or
-  # `&ProjectFlow.select_project(&1, %{"path" => value})`. The event DISPATCHER
-  # for those two events currently returns a bare socket and crashes the
-  # LiveView ("invalid return from … handle_event/3") — reported as a page
-  # defect, never pinned here — so the entry point and its continuation are
-  # called directly instead of clicked. The resolution itself is the real
-  # thing: `request_open/3` starts the supervised `WorkspaceEdit.resolve_open/2`
-  # child, whose `{{:workspace_opened, seq, node, value}, result}` answer is
-  # delivered to the CALLER (this test process).
+  # `&ProjectFlow.select_project(&1, %{"path" => value})`. The resolution is the
+  # real thing: `request_open/3` starts the supervised
+  # `WorkspaceEdit.resolve_open/2` child, whose
+  # `{{:workspace_opened, seq, node, value}, result}` answer is delivered to the
+  # CALLER (this test process).
   #
-  # Returns `{request_socket, result, applied_socket}`: the in-flight request
-  # assigns the palette produced, the resolver's answer, and the socket the
-  # page's continuation produced from it (its flash assign is the refusal line).
+  # Returns `{request_socket, answer, applied_socket}`: the in-flight request
+  # assigns the palette produced, the resolver's SEMANTIC answer
+  # (`{:ok, entry | nil} | {:error, reason}`), and the socket the page's
+  # continuation produced from the transport envelope (its flash assign is the
+  # refusal line).
   def resolve_via_palette(view, fun) do
     socket = :sys.get_state(view.pid, @assigns_timeout_ms).socket
     requested = fun.(socket)
@@ -433,40 +432,42 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
     assert requested.assigns.remote_project_loading == value
     assert requested.assigns.project_palette_open == false
 
-    result =
+    envelope =
       receive do
         {{:workspace_opened, ^seq, ^me, ^value}, result} -> result
       after
         @async_wait_budget_ms -> flunk("the resolver never answered #{inspect(value)}")
       end
 
-    # `SafeCall.start/4` delivers `{tag, run(fun)}`, i.e. `{:ok, resolver_answer}`
-    # on a clean answer — that transport envelope is NOT the resolver's semantic
-    # result. Unwrap it so `Info.handle/2` receives what `resolve_open/2` actually
-    # answered (a transport failure stays an `{:error, reason}`). The page's OWN
-    # continuation currently mishandles that envelope in production (reported page
-    # defect) — which is exactly why the flow is driven on the mounted socket
-    # here instead of clicked.
-    result =
-      case result do
+    # `EvoDash.SafeCall.start/4` delivers `{tag, run(fun)}`, i.e.
+    # `{:ok, resolver_answer}` on a clean answer (a transport failure stays a
+    # bare `{:error, reason}`), and `Info.handle/2` unwraps exactly ONE layer of
+    # that envelope. `answer` below is the resolver's own semantic result.
+    {:noreply, applied} =
+      EvoDashWeb.ProjectsLive.Info.handle(
+        {{:workspace_opened, seq, me, value}, envelope},
+        requested
+      )
+
+    answer =
+      case envelope do
         {:ok, answer} -> answer
         {:error, _reason} = transport_error -> transport_error
       end
 
-    {:noreply, applied} =
-      EvoDashWeb.ProjectsLive.Info.handle(
-        {{:workspace_opened, seq, me, value}, result},
-        requested
-      )
-
-    {requested, result, applied}
+    {requested, answer, applied}
   end
 
   # A hand-built `%Phoenix.LiveView.Socket{}` in the state `handle_params/3`
-  # leaves behind, for driving `ProjectFlow`/`Info` at the page boundary when a
-  # mounted page would spin (a raw-path `?project=` re-requests itself — see the
-  # reported defect in the tests that use this). `overrides` carries the node
-  # context of the case under test (`current_node`, `current_node_id`, `remote?`).
+  # leaves behind, for driving `ProjectFlow`/`Info` at the page boundary.
+  # `overrides` carries the node context of the case under test
+  # (`current_node`, `current_node_id`, `remote?`).
+  #
+  # `transport_pid` is the test process, so `connected?/1` answers true exactly
+  # as it does on a mounted page: `ProjectFlow.request_open/3` refuses to start
+  # a resolution on a DISCONNECTED socket, and the explicit gate cases below
+  # drive that refusal through the node context instead of through a dead
+  # transport.
   #
   # The assigns are seeded DIRECTLY on the struct (never through
   # `Phoenix.Component.assign/3`): `:flash` is a reserved LiveView assign, so
@@ -499,18 +500,22 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
 
     %Phoenix.LiveView.Socket{
       assigns: base |> Map.merge(overrides) |> Map.put(:__changed__, %{}),
-      redirected: nil
+      redirected: nil,
+      transport_pid: self()
     }
   end
 
   # Applies the page's `{{:workspace_opened, seq, node, value}, result}`
   # continuation to `requested` (the socket the request turn produced), exactly
-  # as the LiveView's `handle_info/2` would.
-  def apply_workspace_opened(requested, answer) do
+  # as the LiveView's `handle_info/2` would. `result` is the TRANSPORT payload
+  # `EvoDash.SafeCall.start/4` delivers — `{:ok, resolver_answer}` on a clean
+  # answer, a bare `{:error, reason}` on a transport failure — which the page
+  # unwraps one layer before deciding between activation and the refusal flash.
+  def apply_workspace_opened(requested, result) do
     {:noreply, applied} =
       EvoDashWeb.ProjectsLive.Info.handle(
         {{:workspace_opened, requested.assigns.workspace_open_seq, requested.assigns.current_node,
-          requested.assigns.workspace_open_requested}, answer},
+          requested.assigns.workspace_open_requested}, result},
         requested
       )
 
@@ -1383,6 +1388,15 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
     assert task.model_id == nil
   end
 
+  # Waits for the page's SETTLED upstream-detection state.
+  #
+  # The check runs off-process and its own `{:github_status_result, path, node,
+  # {:github_request, scope, answer}}` continuation applies it: `GitHub` scopes a
+  # request by `{ref, current_node_id, active_project_path}` and compares THAT
+  # stored scope (never the repo path the answer names), so a workspace's answer
+  # for its primary member path lands on the page by itself. No result has to be
+  # hand-injected — `:ok`/`:error` are the terminal states, `:checking` only the
+  # in-flight one.
   def github_status(view, state) do
     wait_until(view, fn a -> a[:github_status] && a[:github_status].state == state end)
   end
@@ -1400,34 +1414,6 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
       },
       overrides
     )
-  end
-
-  # Delivers a GitHub UPSTREAM-DETECTION answer the way the page's own
-  # `{:github_status_result, path, node, result}` continuation receives it: for
-  # the path the page actually holds (`assigns.active_project_path`, which for
-  # a workspace IS its point) and carrying the in-flight request's scope.
-  #
-  # This is the documented event-contract idiom (hand-injected result message),
-  # and it is REQUIRED here: `GitHub.maybe_check/1` dispatches the check with the
-  # selected workspace's PRIMARY MEMBER OS path while
-  # `GitHub.current_request?/5` accepts only `path == assigns.active_project_path`,
-  # so the page's own answer is always dropped and `github_status` stays
-  # `%{state: :checking}` (reported production defect, pinned by "a workspace's
-  # upstream result names the primary member path while the guard compares the
-  # selection").
-  def apply_github_status(view, result) do
-    assigns = assigns(view)
-    path = assigns[:active_project_path]
-    scope = assigns[:github_status_request]
-
-    assert is_binary(path)
-
-    assert match?({ref, _} when is_reference(ref), scope),
-           "no GitHub status request in flight: #{inspect(scope)}"
-
-    send(view.pid, {:github_status_result, path, node(), {:github_request, scope, result}})
-
-    view
   end
 end
 
@@ -1559,13 +1545,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute has_element?(view, "#workbench-git")
       refute has_element?(view, "#dashboard-root[data-workbench-compose=true]")
 
-      # The idle sliver's CURRENT grouping: under the workspace-as-project
-      # model a workspace owns no OS checkout, so `workbench_project` (the
-      # shell's project scope) is nil and the idle panel groups itself as
-      # "No projects" — a selected workspace is described by the overview, and
-      # the window half of the sliver belongs to a scoped OS checkout. Pinned
-      # as rendered (reported: the panel says "No projects" although a
-      # workspace IS selected).
+      # The idle sliver's grouping: under the workspace-as-project model a
+      # workspace owns no OS checkout, so `workbench_project` (the shell's
+      # project scope) is nil and the idle panel groups itself as "No
+      # projects" — a selected workspace is described by the overview, and the
+      # window half of the sliver belongs to a scoped OS checkout.
       assert has_element?(
                view,
                "#workbench-idle [data-workbench-idle-projects]:not([hidden])",
@@ -1719,23 +1703,12 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
     # A LOCAL `?project=<absolute path>` is only a TRANSIENT selection: the
     # page activates it and asks `ProjectFlow.request_open/3` to resolve it to
-    # the workspace that owns it. The resolver's answer is DOUBLE-wrapped by
-    # `EvoDash.SafeCall.start/4` (`{:ok, {:ok, entry}}`), but
-    # `Info.handle({{:workspace_opened, …}, result})` matches the transport
-    # envelope as if it were the resolver's own answer: `entry` becomes
-    # `{:ok, entry}`, the `%{point: p}` clause does not match, so `point` falls
-    # back to the raw PATH, and the continuation patches `?project=<raw path>`
-    # straight back into `handle_params/3` — which sees the same
-    # `active_project_path` (activation is a no-op) and re-requests.
-    #
-    # Observed: the page never settles (every answer mints a new
-    # `workspace_open_seq` and `remote_project_loading` stays on the raw path);
-    # expected: one request, then a `push_patch` to the resolved
-    # `vct:///workspaces/<slug>` point with `remote_project_loading` cleared.
-    # This is a reported page defect, so the test pins the REQUEST and the
-    # never-clearing marker instead of a settled mount (a settled mount would
-    # hang), and proves the re-request by the sequence advancing.
-    test "a raw-path ?project= mount requests its own resolution and never settles (defect)", %{
+    # the workspace that owns it. The resolver's answer arrives inside the
+    # `EvoDash.SafeCall.start/4` transport envelope (`{:ok, {:ok, entry}}`),
+    # which `Info.handle/2` unwraps for the continuation, so exactly one
+    # `push_patch` lands on the resolved `vct:///workspaces/<slug>` point with
+    # `remote_project_loading` cleared — never the raw path again.
+    test "a raw-path ?project= mount resolves ONCE to its workspace point", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
@@ -1745,20 +1718,40 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       {:ok, view, _html} =
         live(conn, "/projects?" <> URI.encode_query(%{"project" => project}))
 
-      assigns = assigns(view)
-      # The raw path IS the transient selection, and the open request records it
-      # in the loading marker while the resolver runs.
-      assert assigns[:active_project_path] == project
-      assert assigns[:workspace_open_requested] == project
-      assert assigns[:remote_project_loading] == project
-      first_seq = assigns[:workspace_open_seq]
-      assert is_integer(first_seq) and first_seq >= 1
+      # The raw-path selection is transient: the resolver may already have
+      # settled by the time `live/2` returns, so await the settled point instead
+      # of asserting the pre-settle assign.
+      wait_assigns(view, fn a ->
+        is_binary(a[:active_project_path]) and
+          String.starts_with?(a[:active_project_path], "vct:///workspaces/")
+      end)
 
-      # The mishandled continuation re-requests instead of settling: the seq is
-      # monotonic, so a bump proves handle_params/3 ran again for this URL.
-      wait_assigns(view, fn a -> a[:workspace_open_seq] > first_seq end)
-      assert assigns(view)[:remote_project_loading] == project
-      assert assigns(view)[:active_project_path] == project
+      settled = assigns(view)
+      point = settled[:active_project_path]
+
+      assert String.starts_with?(point, "vct:///workspaces/")
+      assert point != project
+      # EXACTLY ONE resolution request: capture the settled sequence, then prove
+      # it never advances again, so the settled page is not re-requesting its own
+      # URL.
+      first_seq = settled[:workspace_open_seq]
+      assert is_integer(first_seq) and first_seq == 1
+      assert settled[:workspace_open_seq] == first_seq
+      assert settled[:remote_project_loading] == nil
+      assert settled[:workspace_open_requested] == nil
+      # The mount registered the workspace that owns the raw path under the SAME
+      # point the page is now showing.
+      assert {:ok, %{point: ^point}} = EvoDash.NodeContext.workspace_for_path(node(), project)
+      # ...and the URL was patched to the point, never back to the raw path.
+      assert_patch(
+        view,
+        "/projects?" <> URI.encode_query(%{"project" => point}),
+        async_wait_budget()
+      )
+
+      # Nothing re-requests the raw path after the settle either.
+      refute_receive {{:workspace_opened, _, _, ^project}, _}, 0
+      assert assigns(view)[:active_project_path] == point
     end
   end
 
@@ -1769,9 +1762,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
   # stays OS-only (nil for a workspace) and `exec_path/1` answers the point.
   # A repository the registry does not know yet still has a raw-OS-path token,
   # keyed byte-identically to the legacy path entry the hook adopts. Both the
-  # raw-path fallback and the legacy adoption are pinned on the PURE functions —
-  # a raw-path MOUNT cannot settle (reported page defect: the
-  # `{:workspace_opened, …}` continuation mishandles the `SafeCall` envelope).
+  # raw-path fallback and the legacy adoption are pinned on the PURE functions;
+  # the raw-path MOUNT settling on its workspace point is covered above.
   describe "task form draft scope" do
     test "renders the VCT point as the draft scope for a linked project", %{
       conn: conn,
@@ -1952,13 +1944,15 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     # A value only ever becomes a SELECTION through its workspace, and the
     # off-process resolver (`ProjectFlow.request_open/3` →
     # `WorkspaceEdit.resolve_open/2`) is the authority on that; the page maps
-    # its refusal to the not-found flash. Both halves are driven on the mounted
-    # page's socket, because the `open_project` event DISPATCHER currently
-    # returns a bare socket and crashes the LiveView (reported page defect).
+    # its refusal to the invalid-repository flash. Both halves are driven on
+    # the mounted page's socket, through the same continuation the event
+    # dispatcher ends in.
     test "shows error for non-existent directory", %{conn: conn} do
       missing = "/nonexistent/directory/path"
 
-      assert {:error, :not_found} =
+      # A non-point value that is not a directory on the node is an INVALID
+      # REPOSITORY — only a workspace-point lookup miss answers `:not_found`.
+      assert {:error, {:invalid_member, ^missing}} =
                EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), missing)
 
       {:ok, view, _html} = live(conn, ~p"/projects")
@@ -1971,10 +1965,10 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       # The palette closes and records the in-flight request while it resolves …
       assert requested.assigns.workspace_open_requested == missing
-      assert result == {:error, :not_found}
+      assert result == {:error, {:invalid_member, missing}}
 
       # … and the continuation flashes the mapped refusal, selecting nothing.
-      assert applied.assigns.flash["error"] == "This project no longer exists."
+      assert applied.assigns.flash["error"] == "Invalid repository: #{missing}"
       assert is_nil(applied.assigns.workspace_open_requested)
       assert is_nil(applied.assigns.active_project)
       assert is_nil(applied.assigns.active_project_path)
@@ -2102,9 +2096,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     # becomes the local node), but it cannot resolve anything: the raw path is
     # only RECORDED as the pending selection — `active_project.point` is nil and
     # no repository is activated — while the remote gate blocks any resolution
-    # from starting (`remote_project_loading` stays nil). Reported page defect:
-    # the `{:workspace_opened, …}` continuation mishandles the `SafeCall`
-    # envelope, so nothing here ever patches the URL to a workspace point.
+    # from starting (`remote_project_loading` stays nil), so nothing here
+    # patches the URL to a workspace point.
     assert assigns(view)[:current_node_id] == target
     assert assigns(view)[:active_project_path] == tmp_dir
     assert assigns(view)[:active_project][:point] == nil
@@ -2756,7 +2749,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     test "shows an error for a non-existent path", %{conn: conn} do
       missing = "/nonexistent/select/project"
 
-      assert {:error, :not_found} =
+      assert {:error, {:invalid_member, ^missing}} =
                EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), missing)
 
       {:ok, view, _html} = live(conn, ~p"/projects")
@@ -2768,8 +2761,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
         )
 
       assert requested.assigns.workspace_open_requested == missing
-      assert result == {:error, :not_found}
-      assert applied.assigns.flash["error"] == "This project no longer exists."
+      assert result == {:error, {:invalid_member, missing}}
+      assert applied.assigns.flash["error"] == "Invalid repository: #{missing}"
       assert is_nil(applied.assigns.active_project_path)
     end
   end
@@ -2805,33 +2798,24 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     end
 
     # The create → open happy path, driven at the `Events`/`ProjectFlow`
-    # boundary. REPORTED PRODUCTION DEFECT (never faked here):
-    # `Events.Project.handle("create_project", …)` returns the BARE socket from
-    # `ProjectFlow.create_project/2` while the page's `handle_event/3` forwards
-    # that value straight back to LiveView — a real palette form submit raises
-    # `ArgumentError: invalid return from handle_event/3` and the LiveView
-    # crashes. So this test drives the handler directly and pins what it DOES
-    # produce: the directory is created, the workspace is linked (with the new
-    # repo as its primary member) by the off-process resolver, and the
-    # workspace POINT is the resolved selection. A future fix that returns
-    # `{:noreply, socket}` (and lets the envelope arm activate the point) will
-    # change the FIRST assertion deliberately.
-    test "create_project creates + links the workspace and requests its open (bare-socket defect)",
+    # boundary: `Events.Project.handle/3` answers the LiveView tuple, the
+    # directory is created, and the off-process resolver links the workspace
+    # (with the new repo as its primary member). The resolver's answer is the
+    # real transport envelope (`{:ok, {:ok, entry}}`), which the page's
+    # continuation unwraps to activate the workspace POINT.
+    test "create_project creates + links the workspace and requests its open",
          %{tmp_dir: tmp_dir} do
       full_path = Path.join(tmp_dir, "created-via-palette-#{System.unique_integer([:positive])}")
 
       assert File.dir?(full_path) == false
 
-      created =
-        EvoDashWeb.ProjectsLive.Events.Project.handle(
-          "create_project",
-          %{"path" => full_path},
-          project_socket()
-        )
+      assert {:noreply, %Phoenix.LiveView.Socket{} = created} =
+               EvoDashWeb.ProjectsLive.Events.Project.handle(
+                 "create_project",
+                 %{"path" => full_path},
+                 project_socket()
+               )
 
-      # AS OBSERVED: a bare `%Phoenix.LiveView.Socket{}` — NOT the
-      # `{:noreply, socket}` a LiveView callback must return (the defect above).
-      assert %Phoenix.LiveView.Socket{} = created
       assert created.assigns.flash["info"] =~ "Project created"
       assert File.dir?(full_path) == true
 
@@ -2855,11 +2839,52 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert primary.role == "primary"
       assert primary.path == full_path
       assert {:ok, ^entry} = EvoDash.NodeContext.workspace_for_path(node(), full_path)
+
+      # The continuation unwraps the transport envelope and activates the point.
+      applied = apply_workspace_opened(created, answer)
+      assert applied.assigns[:active_project_path] == entry.point
+      assert is_nil(applied.assigns[:remote_project_loading])
+
+      assert applied.redirected ==
+               {:live, :patch,
+                %{to: "/projects?project=#{URI.encode_www_form(entry.point)}", kind: :push}}
+    end
+
+    # The REAL event dispatch on a mounted, connected page: a handler that
+    # returned a bare socket would raise "invalid return from handle_event/3"
+    # and take the LiveView down before the click returns. Each entry point
+    # records one open request and its off-process resolution completes it.
+    test "create_project, open_project and select_project dispatch without crashing the page",
+         %{conn: conn, tmp_dir: tmp_dir} do
+      created = Path.join(tmp_dir, "dispatch-create-#{System.unique_integer([:positive])}")
+      opened = Path.join(tmp_dir, "dispatch-open-#{System.unique_integer([:positive])}")
+      selected = Path.join(tmp_dir, "dispatch-select-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(opened)
+      File.mkdir_p!(selected)
+      {:ok, view, _html} = live(conn, ~p"/projects")
+
+      for {event, path} <- [
+            {"create_project", created},
+            {"open_project", opened},
+            {"select_project", selected}
+          ] do
+        seq_before = assigns(view)[:workspace_open_seq]
+        render_click(view, event, %{"path" => path})
+        assert File.dir?(path)
+
+        # The request was recorded and its resolution completed on this page.
+        wait_assigns(view, fn a ->
+          a[:workspace_open_seq] > seq_before and is_nil(a[:remote_project_loading])
+        end)
+
+        assert {:ok, entry} = EvoDash.NodeContext.workspace_for_path(node(), path)
+        assert assigns(view)[:active_project_path] == entry.point
+      end
     end
   end
 
   describe "workspace rename" do
-    test "a rename changes the palette row (and leaves the composer top bar stale — defect)",
+    test "a rename updates both the palette row and the composer top bar",
          %{conn: conn, tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "rename-me-#{System.unique_integer([:positive])}")
       File.mkdir_p!(path)
@@ -2904,17 +2929,16 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # The POINT still encodes the creation-time slug (a slug is immutable).
       assert row =~ ~s(phx-value-point="#{entry.point}")
 
-      # REPORTED PRODUCTION DEFECT (never fixed here): the reload only assigns
-      # `:projects`; it never re-activates the selection, so `:active_project`
-      # keeps the name cached by `ProjectFlow.activate/2` at selection time. The
-      # composer's top bar therefore still reads the OLD label until the user
-      # re-selects the project (a remount or an `open_workspace` re-activation).
-      # Pinned as observed so a fix shows up as a deliberate change.
+      # The rename continuation also refreshes the SELECTION's display name, so
+      # the composer top bar follows without a re-activation or a remount. The
+      # point (the selection identity) is untouched.
       render_click(view, "close_project_palette", %{})
       top_bar = render(view)
-      assert top_bar =~ "Original label · Local"
-      refute top_bar =~ "Renamed label · Local"
-      assert assigns(view)[:active_project].name == "Original label"
+      assert top_bar =~ "Renamed label · Local"
+      refute top_bar =~ "Original label · Local"
+      assert assigns(view)[:active_project].name == "Renamed label"
+      assert assigns(view)[:active_project].point == entry.point
+      assert assigns(view)[:active_project_path] == entry.point
     end
   end
 
@@ -2932,8 +2956,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # pre-existing directory in the BEAM cwd.
       relative = "Test#{System.unique_integer([:positive])}"
 
-      # `create_project/2` is driven on the mounted page's socket (its event
-      # DISPATCHER currently crashes the LiveView — reported page defect): the
+      # `create_project/2` is driven on the mounted page's socket: the
       # relative branch is pure, it flashes and creates nothing.
       assert {:error, message} =
                EvoDashWeb.ProjectsLive.ProjectFlow.create_local_directory(relative)
@@ -2967,7 +2990,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert EvoDashWeb.ProjectsLive.ProjectFlow.normalize_project_path(relative) ==
                {:error, :relative}
 
-      assert {:error, :not_found} =
+      assert {:error, {:invalid_member, ^relative}} =
                EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), relative)
 
       {:ok, view, _html} = live(conn, ~p"/projects")
@@ -2978,8 +3001,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
           &EvoDashWeb.ProjectsLive.ProjectFlow.open_project(&1, %{"path" => relative})
         )
 
-      assert result == {:error, :not_found}
-      assert applied.assigns.flash["error"] == "This project no longer exists."
+      assert result == {:error, {:invalid_member, relative}}
+      assert applied.assigns.flash["error"] == "Invalid repository: #{relative}"
       refute File.dir?(relative)
       refute File.dir?(Path.join(File.cwd!(), relative))
       refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == Path.join(File.cwd!(), relative)))
@@ -2988,7 +3011,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     test "select_project rejects relative paths the same way", %{conn: conn} do
       relative = "Test#{System.unique_integer([:positive])}"
 
-      assert {:error, :not_found} =
+      assert {:error, {:invalid_member, ^relative}} =
                EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), relative)
 
       {:ok, view, _html} = live(conn, ~p"/projects")
@@ -2999,8 +3022,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
           &EvoDashWeb.ProjectsLive.ProjectFlow.select_project(&1, %{"path" => relative})
         )
 
-      assert result == {:error, :not_found}
-      assert applied.assigns.flash["error"] == "This project no longer exists."
+      assert result == {:error, {:invalid_member, relative}}
+      assert applied.assigns.flash["error"] == "Invalid repository: #{relative}"
       refute File.dir?(Path.join(File.cwd!(), relative))
     end
 
@@ -3011,7 +3034,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       missing =
         Path.join(System.tmp_dir!(), "genesis_nonexistent_#{System.unique_integer([:positive])}")
 
-      assert {:error, :not_found} =
+      assert {:error, {:invalid_member, ^missing}} =
                EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), missing)
 
       {:ok, view, _html} = live(conn, ~p"/projects")
@@ -3023,23 +3046,19 @@ defmodule EvoDashWeb.ProjectsLiveTest do
         )
 
       # Absolute-but-missing is the SAME refusal as a relative value: one
-      # not-found line, never a selection.
-      assert result == {:error, :not_found}
-      assert applied.assigns.flash["error"] == "This project no longer exists."
+      # invalid-repository line, never a selection.
+      assert result == {:error, {:invalid_member, missing}}
+      assert applied.assigns.flash["error"] == "Invalid repository: #{missing}"
       assert is_nil(applied.assigns.active_project_path)
       refute File.dir?(missing)
     end
 
     # A relative `?project=` value is never a selection: the same resolver the
-    # palette uses refuses it and the page reports the not-found line. A raw-path
-    # `?project=` MOUNT itself cannot settle — the page's `{:workspace_opened, …}`
-    # continuation mishandles the `SafeCall` envelope (reported page defect), so it
-    # re-patches forever — so the refusal is pinned on the resolver plus the same
-    # continuation the URL flow delegates to. That is exactly what `?project=`
-    # runs: `ProjectFlow.request_open/3` → `WorkspaceEdit.resolve_open/2` →
-    # `Info.handle/2`.
+    # palette uses refuses it and the page reports the invalid-repository line —
+    # the exact path `?project=` runs (`ProjectFlow.request_open/3` →
+    # `WorkspaceEdit.resolve_open/2` → `Info.handle/2`).
     test "relative ?project= URL param never becomes a project", %{conn: conn} do
-      assert {:error, :not_found} =
+      assert {:error, {:invalid_member, "Test"}} =
                EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), "Test")
 
       {:ok, view, _html} = live(conn, ~p"/projects")
@@ -3052,8 +3071,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       # No crash and no selection: the value is resolved off-process, refused,
       # and flashed; the raw relative value never becomes the active project.
-      assert result == {:error, :not_found}
-      assert applied.assigns.flash["error"] == "This project no longer exists."
+      assert result == {:error, {:invalid_member, "Test"}}
+      assert applied.assigns.flash["error"] == "Invalid repository: Test"
       assert is_nil(applied.assigns.active_project_path)
       refute render(view) =~ "Enter a full path"
     end
@@ -3706,7 +3725,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert assigns(view)[:project_palette_open] == false
     end
 
-    test "open_project during the :connecting gate bypasses the page guard and links the path locally (defect)",
+    test "open_project during the :connecting gate refuses to start a resolution",
          %{
            conn: conn,
            tmp_dir: tmp_dir
@@ -3719,39 +3738,36 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, "/projects?node=" <> id)
 
-      # AS OBSERVED — a PRODUCTION DEFECT, pinned (not fixed) here:
-      # `ProjectFlow.open_project/2` (and `request_open/3` beneath it) performs
-      # NO pending/`:connecting` gate check. The page's own `maybe_request_open/2`
-      # guard is bypassed because the event dispatcher reaches the flow directly
-      # ("open_project" → `ProjectFlow.open_project/2`), and a pending
-      # (connecting) target falls back to the LOCAL node in `assign_node/3`. The
-      # forged entry point therefore records the request and STARTS the local
-      # resolver — linking the (locally existing) path in the LOCAL registry.
-      # The answer goes to the CALLER, never to the mounted page, so the page's
-      # own selection stays nil.
+      # The gate lives in `ProjectFlow.request_open/3` itself, so EVERY entry
+      # point that ends there (the palette's open-by-path, `create_project/2`,
+      # `open_project/2`, `select_project/2`) is refused while the viewed target
+      # is still connecting: the socket comes back unchanged — no in-flight
+      # marker, no sequence bump, no resolver spawn — and the path is never
+      # linked in the registry.
       value = tmp_dir
 
-      {requested, _result, _applied} =
-        resolve_via_palette(
-          view,
-          &EvoDashWeb.ProjectsLive.ProjectFlow.open_project(&1, %{"path" => value})
+      seq_before = assigns(view)[:workspace_open_seq]
+
+      requested =
+        EvoDashWeb.ProjectsLive.ProjectFlow.open_project(
+          :sys.get_state(view.pid, async_wait_budget()).socket,
+          %{"path" => value}
         )
 
-      assert requested.assigns.remote_project_loading == value
-      assert requested.assigns.workspace_open_requested == value
-      assert requested.assigns.active_project_path == nil
+      assert requested.assigns[:remote_project_loading] == nil
+      assert requested.assigns[:workspace_open_requested] == nil
+      assert requested.assigns[:workspace_open_seq] == seq_before
+      assert requested.assigns[:active_project_path] == nil
+      # No supervised resolver was started for it.
+      refute_receive {{:workspace_opened, _, _, ^value}, _}, 0
+      refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == value))
       assert assigns(view)[:active_project_path] == nil
-      assert Enum.any?(EvoGit.VCT.projects(), &(&1.path == value))
+      assert assigns(view)[:remote_project_loading] == nil
 
-      # COUNTER-PROOF that the gate exists at the page boundary: the very same
-      # mounted socket sent through `ProjectsLive.maybe_request_open/2` is
-      # refused while the target is pending — no in-flight marker, no resolver
-      # spawn, and the gated path never reaches the registry.
+      # The page-level guard refuses the same value on the same socket.
       gated_value = Path.join(tmp_dir, "gated-request-#{System.unique_integer([:positive])}")
-      mounted = :sys.get_state(view.pid, 30_000).socket
-
-      refused =
-        EvoDashWeb.ProjectsLive.maybe_request_open(mounted, gated_value)
+      mounted = :sys.get_state(view.pid, async_wait_budget()).socket
+      refused = EvoDashWeb.ProjectsLive.maybe_request_open(mounted, gated_value)
 
       assert refused.assigns[:remote_project_loading] == nil
       assert refused.assigns[:workspace_open_requested] == nil
@@ -3795,26 +3811,18 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # The same entry is the registry's answer for the repository's own path.
       assert {:ok, ^entry} = EvoDash.NodeContext.workspace_for_path(node(), repo_path)
 
-      # REPORTED PRODUCTION DEFECT (never fixed here): `Info.handle/2` matches
-      # `{:ok, entry}` on the TRANSPORT envelope, so the double-wrapped answer
-      # yields `point = value` — the raw OS path is patched back instead of the
-      # workspace point and the resulting `handle_params/3` re-issues the
-      # resolution (a mounted raw-path URL never settles). AS OBSERVED: the
-      # `:ok` arm then selects that RAW path as a transient selection
-      # (`activate_selection/2` → `ProjectFlow.activate/2`), so the selection IS
-      # the path while `active_project.point` stays nil (no workspace entry was
-      # ever activated; a workspace owns no OS `path` of its own). Pinned as
-      # observed so a fix shows up as a deliberate change.
+      # The continuation unwraps the transport envelope, activates the resolved
+      # workspace POINT and patches `?project=<point>` — never the raw OS path
+      # (which would re-issue the resolution).
       applied = apply_workspace_opened(requested, answer)
       assert applied.assigns[:remote_project_loading] == nil
-      assert applied.assigns[:active_project_path] == repo_path
-      assert applied.assigns[:active_project].point == nil
-      assert applied.assigns[:active_project].path == nil
-      assert applied.assigns[:active_project].name =~ Path.basename(repo_path)
+      assert applied.assigns[:workspace_open_requested] == nil
+      assert applied.assigns[:active_project_path] == entry.point
+      assert applied.assigns[:active_project].point == entry.point
 
       assert applied.redirected ==
                {:live, :patch,
-                %{to: "/projects?project=#{URI.encode_www_form(repo_path)}", kind: :push}}
+                %{to: "/projects?project=#{URI.encode_www_form(entry.point)}", kind: :push}}
     end
 
     test "the workspace-opened continuation activates the POINT when it receives the entry itself",
@@ -3832,11 +3840,13 @@ defmodule EvoDashWeb.ProjectsLiveTest do
                      async_wait_budget()
 
       assert node_now == node()
-      assert {:ok, {:ok, _resolved}} = answer
-
-      # The continuation itself is correct: given the unwrapped entry it
-      # activates the POINT and patches `?project=<point>`.
-      applied = apply_workspace_opened(requested, {:ok, entry})
+      # The real transport envelope: `SafeCall.start/4` sends `{tag, run(fun)}`,
+      # i.e. the resolver's own `{:ok, entry}` doubled.
+      assert {:ok, {:ok, resolved}} = answer
+      assert resolved.point == entry.point
+      # The continuation unwraps it, activates the POINT and patches
+      # `?project=<point>`.
+      applied = apply_workspace_opened(requested, answer)
       assert applied.assigns[:active_project_path] == entry.point
       assert applied.assigns[:active_project].point == entry.point
       assert applied.assigns[:remote_project_loading] == nil
@@ -3969,27 +3979,16 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # (proves the remote branch ran, not the local one).
       refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == remote_path))
 
-      # REPORTED PRODUCTION DEFECT (never fixed here): the transport envelope is
-      # not unwrapped, so the refusal never reaches the `{:error, reason}` arm —
-      # `point = value` patches the RAW path back and the mounted page
-      # re-requests it forever (this is why the flow is driven at the boundary).
-      # AS OBSERVED: that raw path is also what the `:ok` arm selects
-      # (`active_project_path`), with no workspace point activated.
+      # The refusal reaches the `{:error, reason}` arm: the mapped error is
+      # flashed, the in-flight marker is cleared and NOTHING is activated —
+      # neither the remote path nor an invented workspace point.
       applied = apply_workspace_opened(requested, answer)
       assert applied.assigns[:remote_project_loading] == nil
-      assert applied.assigns[:active_project_path] == remote_path
-      assert applied.assigns[:active_project].point == nil
-      assert applied.assigns[:active_project].path == nil
-
-      # AS OBSERVED: the patch preserves the viewed node (`?node=<target>`), so
-      # the raw path is re-requested on the REMOTE node — the re-request loop
-      # stays on the node whose daemon refused it.
-      assert applied.redirected ==
-               {:live, :patch,
-                %{
-                  to: "/projects?node=#{id}&project=#{URI.encode_www_form(remote_path)}",
-                  kind: :push
-                }}
+      assert applied.assigns[:workspace_open_requested] == nil
+      assert applied.assigns[:active_project_path] == nil
+      assert applied.assigns[:active_project] == nil
+      assert is_binary(applied.assigns.flash["error"])
+      assert applied.redirected == nil
     end
 
     test "a workspace-opened answer for another value never activates a remote project", %{} do
@@ -4026,6 +4025,19 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # The genuine request is still in flight.
       assert applied.assigns[:remote_project_loading] == "/remote/requested/project"
       assert forged == {:noreply, requested}
+
+      # A forged answer for the RIGHT value under an OLD sequence is dropped too:
+      # the selection and its in-flight marker survive untouched.
+      {:noreply, stale} =
+        EvoDashWeb.ProjectsLive.Info.handle(
+          {{:workspace_opened, seq - 1, remote_node, "/remote/requested/project"},
+           {:ok, {:error, :not_found}}},
+          requested
+        )
+
+      assert stale == requested
+      assert stale.assigns[:remote_project_loading] == "/remote/requested/project"
+      assert stale.assigns[:flash] == %{}
 
       # Drain the real resolver's answer so it cannot leak into the next test.
       assert_receive {{:workspace_opened, ^seq, ^remote_node, "/remote/requested/project"}, _},
@@ -5501,10 +5513,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       open_project(view, tmp_dir)
 
       # The default :github_runner stub answers {:error, :no_github_upstream};
-      # deliver that answer for the path the page holds (see
-      # apply_github_status/2).
-      github_status(view, :checking)
-      apply_github_status(view, {:error, :no_github_upstream})
+      # the page's own `{:github_status_result, …}` continuation settles it.
       github_status(view, :error)
 
       html = render(view)
@@ -5520,11 +5529,14 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
 
-      github_status(view, :checking)
-
       # A resolved upstream with gh_available: false (exactly what the runner
       # answers when the gh CLI is missing) is treated as :error.
-      apply_github_status(view, {:ok, github_upstream_result(%{gh_available: false})})
+      put_github_seams(
+        github_runner: fn _node, _path ->
+          {:ok, github_upstream_result(%{gh_available: false})}
+        end
+      )
+
       github_status(view, :error)
 
       html = render(view)
@@ -5539,12 +5551,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
            tmp_dir: tmp_dir
          } do
       make_evolve_project(tmp_dir)
+      put_github_seams(github_runner: ok_upstream_runner())
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
 
-      github_status(view, :checking)
-      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       html = render(view)
@@ -5585,8 +5596,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
-      github_status(view, :checking)
-      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       html = render_click(view, "open_github_issues", %{})
@@ -5623,8 +5632,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
-      github_status(view, :checking)
-      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       render_click(view, "open_github_issues", %{})
@@ -5643,8 +5650,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
-      github_status(view, :checking)
-      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       render_click(view, "open_github_issues", %{})
@@ -5683,8 +5688,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
-      github_status(view, :checking)
-      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       render_click(view, "open_github_issues", %{})
@@ -5734,8 +5737,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
-      github_status(view, :checking)
-      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       render_click(view, "open_github_issues", %{})
@@ -5755,18 +5756,13 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert assigns(view)[:github_modal_open] == true
     end
 
-    # PINS CURRENT BEHAVIOUR — a REPORTED production defect, not a desirable
-    # outcome. `maybe_check/1` detects the upstream on the selected workspace's
-    # PRIMARY MEMBER path (`Workspace.primary_path/1`) and dispatches
-    # `{:github_status_result, <member path>, node}`; `current_request?/5` then
-    # accepts a result only when its `path` equals
-    # `assigns.active_project_path`, which for a workspace is the POINT
-    # (`vct:///workspaces/<slug>`). The two never match, so the page's own
-    # answer is dropped and `github_status` stays `%{state: :checking}` forever
-    # — which is why every GitHub surface test above injects the result for the
-    # path the page holds. The SAME mismatch applies to
-    # `handle_issues_result/5` and `handle_fix_result/5`.
-    test "a workspace's upstream result names the primary member path while the guard compares the selection" do
+    # The GitHub request identity is `{ref, target_id, selection}` — the
+    # SELECTION (a workspace's point), never the repository path the answer
+    # names. `maybe_check/1` and `open_modal/1` therefore dispatch for the
+    # selected workspace's PRIMARY MEMBER path while the guard compares the
+    # stored scope, so the page's own answer lands by itself.
+    test "a workspace's upstream result names the primary member path and IS applied by its scope",
+         %{conn: conn, tmp_dir: tmp_dir} do
       point = "vct:///workspaces/guard-mismatch"
       member = "/tmp/guard-mismatch-member"
 
@@ -5794,6 +5790,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
           __changed__: nil,
           task_mode: "evolve_simple",
           github_status: nil,
+          github_issues: EvoDashWeb.ProjectsLive.GitHub.idle_issues(),
           current_node: node(),
           current_node_id: nil,
           active_project_path: point,
@@ -5803,12 +5800,12 @@ defmodule EvoDashWeb.ProjectsLiveTest do
         transport_pid: self()
       }
 
-      # `maybe_check/1` records its `:checking` state and dispatches the check
-      # for the PRIMARY MEMBER path …
+      # (a) `maybe_check/1` records `:checking` and dispatches for the PRIMARY
+      # MEMBER path, and that very answer IS applied by its stored scope.
       checked = EvoDashWeb.ProjectsLive.GitHub.maybe_check(socket)
       assert checked.assigns.github_status == %{state: :checking, owner: nil, repo: nil}
       scope = checked.assigns.github_status_request
-      assert match?({ref, _} when is_reference(ref), scope)
+      assert match?({ref, _node_id, ^point} when is_reference(ref), scope)
 
       assert_receive {:github_status_result, ^member, local_node,
                       {:github_request, ^scope, ^answer}},
@@ -5816,9 +5813,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       assert local_node == node()
 
-      # … while the guard only applies a result for the SELECTION (the point):
-      # the member-path answer is refused and the state stays `:checking`.
-      refused =
+      applied =
         EvoDashWeb.ProjectsLive.GitHub.handle_status_result(
           checked,
           member,
@@ -5826,17 +5821,96 @@ defmodule EvoDashWeb.ProjectsLiveTest do
           {:github_request, scope, answer}
         )
 
-      assert refused.assigns.github_status == %{state: :checking, owner: nil, repo: nil}
+      assert applied.assigns.github_status == %{state: :ok, owner: "acme", repo: "widgets"}
+      assert is_nil(applied.assigns.github_status_request)
 
-      applied =
+      # (c) A result carrying a scope stored for a DIFFERENT selection is
+      # dropped, leaving the in-flight request untouched.
+      foreign_scope = {make_ref(), nil, "vct:///workspaces/other"}
+
+      dropped =
         EvoDashWeb.ProjectsLive.GitHub.handle_status_result(
           checked,
-          point,
+          member,
           node(),
-          {:github_request, scope, answer}
+          {:github_request, foreign_scope, answer}
         )
 
-      assert applied.assigns.github_status == %{state: :ok, owner: "acme", repo: "widgets"}
+      assert dropped == checked
+      assert dropped.assigns.github_status_request == scope
+
+      # (b) The issues list follows the same identity: the modal fetches for the
+      # member path and its own answer fills the list.
+      issues = [
+        %{
+          number: 7,
+          title: "Broken issue",
+          state: "open",
+          labels: [],
+          url: "https://github.com/acme/widgets/issues/7",
+          author: "",
+          created_at: "2026-01-01T00:00:00Z"
+        }
+      ]
+
+      EvoDash.Test.Seam.put(:github_issues_runner, fn _node, _path, _opts -> {:ok, issues} end)
+      modal = EvoDashWeb.ProjectsLive.GitHub.open_modal(socket)
+      assert modal.assigns.github_modal_open == true
+      assert modal.assigns.github_issues.status == :loading
+
+      issues_scope = modal.assigns.github_issues_request
+      assert match?({ref, _node_id, ^point} when is_reference(ref), issues_scope)
+
+      assert_receive {:github_issues_result, ^member, local_node, "open",
+                      {:github_request, ^issues_scope, {:ok, ^issues}}},
+                     async_wait_budget()
+
+      assert local_node == node()
+
+      listed =
+        EvoDashWeb.ProjectsLive.GitHub.handle_issues_result(
+          modal,
+          member,
+          node(),
+          "open",
+          {:github_request, issues_scope, {:ok, issues}}
+        )
+
+      assert listed.assigns.github_issues.status == :ok
+      assert listed.assigns.github_issues.issues == issues
+      assert is_nil(listed.assigns.github_issues_request)
+
+      # (d) On the MOUNTED workspace page the issue fetch runs in the PRIMARY
+      # MEMBER's directory, never in the workspace point.
+      test_pid = self()
+      make_evolve_project(tmp_dir)
+
+      put_github_seams(
+        github_runner: ok_upstream_runner(),
+        github_issues_runner: fn _node, path, _opts ->
+          send(test_pid, {:issues_runner_path, path})
+          {:ok, issues}
+        end
+      )
+
+      {:ok, view, _html} = live(conn, ~p"/projects")
+      open_project(view, tmp_dir)
+      github_status(view, :ok)
+
+      # Opening the path registered its workspace; its primary member IS the
+      # repository directory the fetch must run in.
+      assert {:ok, mounted_entry} = EvoDash.NodeContext.workspace_for_path(node(), tmp_dir)
+      member_path = EvoDashWeb.ProjectsLive.Workspace.primary_path(mounted_entry)
+      assert member_path == tmp_dir
+
+      render_click(view, "open_github_issues", %{})
+
+      assert_receive {:issues_runner_path, ^member_path}, async_wait_budget()
+      refute member_path =~ "vct://"
+
+      wait_until(view, fn a -> a[:github_issues].status == :ok end)
+      html = render(view)
+      assert html =~ "Broken issue"
     end
   end
 
@@ -6138,8 +6212,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       # The stored missing ref is NOT rendered here: the `data-overview-missing`
       # rows live INSIDE the resolved-member <ol>, which the overview only emits
       # when `member_options != []`. A workspace whose every ref is missing
-      # therefore shows the neutral `#overview-no-members` note alone (reported
-      # production markup mismatch; pinned as rendered).
+      # therefore shows the neutral `#overview-no-members` note alone.
       assert has_element?(view, "#overview-no-members[role=status]")
       refute has_element?(view, "[data-overview-missing]")
       refute has_element?(view, "[data-overview-member-option]")
@@ -6152,9 +6225,9 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert has_element?(view, "#workbench-task-composer")
       # ...but the dashboard's submit boundary REFUSES an empty workspace: the
       # composer carries the roster note and disables the launch button.
-      # (The earlier "a virtual node is always runnable" claim held only for
-      # the overview's composer step; the launch gate itself is
-      # `Workspace.launch_blocked?/1` — reported mismatch, pinned as rendered.)
+      # A zero-member workspace still opens its composer, because the point IS
+      # the execution target; the launch affordance itself is gated by
+      # `Workspace.launch_blocked?/1`.
       assert has_element?(view, "#task-form-no-members")
       refute has_element?(view, "#task-form-workspace-members:not([hidden])")
       assert has_element?(view, "#task-launch-button[disabled]")
@@ -6162,8 +6235,8 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert assigns(view)[:compose_task?] == true
       # The capsule renders every mode stop (the retired client-side
       # virtual-node disable + `#mode-capsule-virtual-node-hint` no longer
-      # exist — reported production gap); evolve is the settled default and the
-      # SERVER settles a forged genesis choice below.
+      # exist); evolve is the settled default and the SERVER settles a forged
+      # genesis choice below.
       assert has_element?(view, "#mode-speed-capsule #mode-option-genesis_new")
       assert has_element?(view, "#mode-speed-capsule #mode-option-genesis_existing")
       refute has_element?(view, "#mode-speed-capsule #mode-capsule-virtual-node-hint")
@@ -6234,8 +6307,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
 
       # The URL-driven request is the page's OWN entry point
       # (`ProjectFlow.open_project/2` → `request_open/3`), driven on the socket
-      # the remote mount produces: a mounted raw-path `?project=` re-requests
-      # itself forever (the reported envelope defect), so the boundary is used.
+      # a remote mount produces.
       requested =
         EvoDashWeb.ProjectsLive.ProjectFlow.open_project(
           project_socket(%{current_node: remote_node, current_node_id: id, remote?: true}),
@@ -6245,9 +6317,9 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert_receive {:remote_path_expanded, ^remote_node, "~/remote-proj"},
                      async_wait_budget()
 
-      # AS OBSERVED: the in-flight marker and the `{:workspace_opened, …}` value
-      # tag carry the RAW request — the tilde expansion happens INSIDE the
-      # off-process resolver (`WorkspaceEdit.resolve_open/2` →
+      # The in-flight marker and the `{:workspace_opened, …}` value tag carry
+      # the RAW request — the tilde expansion happens INSIDE the off-process
+      # resolver (`WorkspaceEdit.resolve_open/2` →
       # `normalize_remote_project_path/2`), so the page never sees the expanded
       # path before the answer lands. What matters here is that the local HOME
       # never enters the value and the expander ran on the REMOTE node.
@@ -6263,13 +6335,16 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
 
       assert {:ok, {:error, _reason}} = answer
 
-      # The refusal never reaches the `{:error, reason}` arm (the transport
-      # envelope stays nested), so the raw value is patched back as a transient
-      # selection — no workspace point is activated.
+      # The refusal is FLASHED and the raw value is never activated as a
+      # selection: no `~/remote-proj` selection, no invented workspace point,
+      # and no `remote_home` link this dashboard made up.
       applied = apply_workspace_opened(requested, answer)
-      assert applied.assigns[:active_project].point == nil
-      assert applied.assigns[:active_project].path == nil
-      assert applied.assigns[:active_project_path] == "~/remote-proj"
+      assert is_binary(applied.assigns.flash["error"])
+      assert is_nil(applied.assigns[:remote_project_loading])
+      assert is_nil(applied.assigns[:workspace_open_requested])
+      assert is_nil(applied.assigns[:active_project])
+      assert is_nil(applied.assigns[:active_project_path])
+      assert is_nil(applied.redirected)
       refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == remote_home))
     end
   end
@@ -6297,26 +6372,23 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
 
       assert {:ok, {:error, _reason}} = answer
 
-      # The transport envelope stays nested, so the refusal never reaches the
-      # `{:error, reason}` arm: the raw value is patched back as a transient
-      # selection instead of clearing the selection. No workspace point exists
-      # for it (`point == nil`) — the daemon never resolved one.
+      # The refusal is FLASHED, the in-flight marker clears and NO selection is
+      # made — neither the unresolved remote path nor an invented point.
       applied = apply_workspace_opened(requested, answer)
-      assert applied.assigns[:active_project].point == nil
-      assert applied.assigns[:active_project].path == nil
-      assert applied.assigns[:active_project_path] == remote_path
+      assert is_binary(applied.assigns.flash["error"])
+      assert is_nil(applied.assigns[:remote_project_loading])
+      assert is_nil(applied.assigns[:workspace_open_requested])
+      assert is_nil(applied.assigns[:active_project])
+      assert is_nil(applied.assigns[:active_project_path])
+      assert is_nil(applied.redirected)
       # The failed resolution never registered the path on THIS dashboard.
       refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == remote_path))
     end
 
-    # Restores the pre-workspace-migration coverage: a REMOTE (viewed) node
-    # renders the project OVERVIEW and never drops into the composer. The old
-    # test mounted `?project=<path>&node=<id>` against a fake activation seam
-    # that no longer exists AND the mounted raw-path URL re-requests itself
-    # forever (the `{:workspace_opened, …}` envelope defect — see the test
-    # above), so the page boundary is driven instead: the assigns are exactly
-    # what `handle_params/3` leaves for a CONNECTED remote target while its raw
-    # path is the selection (`ProjectFlow.activate/2`). The OVERVIEW surface is
+    # A REMOTE (viewed) node renders the project OVERVIEW and never drops into
+    # the composer. The assigns are driven at the page boundary — exactly what
+    # `handle_params/3` leaves for a CONNECTED remote target while its raw path
+    # is the selection (`ProjectFlow.activate/2`) — and the OVERVIEW surface is
     # rendered from those assigns.
     test "renders the overview in the remote context and never in the composer" do
       remote_path = "/remote/projects/remote-overview"
@@ -6519,12 +6591,9 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
 
   # The overview is the LANDING surface, so reaching the composer explicitly
   # (what `Helpers.open_project!/2` does) cannot be reused here. A path is
-  # opened by mounting ITS WORKSPACE POINT directly: the palette's
-  # `open_project` event currently returns a bare socket and crashes the page
-  # (reported page defect, never pinned here), and a raw-path mount cannot
-  # settle either (the `{:workspace_opened, …}` continuation mishandles the
-  # `SafeCall` envelope — the other reported page defect), so the resolved
-  # point that path→workspace resolution answers is what this helper mounts.
+  # opened by mounting ITS WORKSPACE POINT directly — the point that
+  # path→workspace resolution answers — because that is the identity the
+  # landing route settles on.
   defp open_overview!(conn, path) do
     # The mount's workspace seeding registers this child path, not the parent
     # tmp_dir that setup_temp_dir cleans up. Forget only the link it creates.
@@ -7807,8 +7876,6 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
       await_async_loads(view)
       open_project(view, tmp_dir)
       await_async_loads(view)
-      github_status(view, :checking)
-      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       spec = %{
