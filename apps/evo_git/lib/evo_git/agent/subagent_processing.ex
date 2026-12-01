@@ -45,8 +45,6 @@ defmodule EvoGit.Agent.SubagentProcessing do
         )
   """
 
-  require Logger
-
   alias EvoGit.Agent.ContextMerge
   alias EvoGit.Agent.ContextMerge.Report
   alias EvoGit.Agent.State
@@ -56,7 +54,6 @@ defmodule EvoGit.Agent.SubagentProcessing do
   alias EvoGit.Agent.WorkspaceScope
   alias EvoGit.AgentScheduler
   alias EvoGit.AgentSpec
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.ContextNode
   alias EvoGit.Core.PhyloGraphNode
   alias EvoGit.Adapters.Git
@@ -149,10 +146,9 @@ defmodule EvoGit.Agent.SubagentProcessing do
       # The parent's repo identity is owned by `%State{}` (P2) — no ETS read.
       parent_repo_id = state.repo_id
 
-      # Separate same-repo and cross-repo results.
-      # "Same repo" means the child's repo id equals the parent's repo id — a
-      # foreign-repo parent's own children are same-repo too. Cross-repo
-      # subagents commit to their own repo, no merge needed into parent.
+      # Separate mergeable children from results that committed somewhere OTHER
+      # than the parent's repository. "Same repo" means the child's repo id
+      # equals the parent's repo id — everything a parent can spawn today.
       {children, cross_repo_details} =
         collect_mergeable_results(specs_with_index, results, parent_repo_id)
 
@@ -225,8 +221,9 @@ defmodule EvoGit.Agent.SubagentProcessing do
   @doc """
   Builds AgentSpec structs from subagent tool calls.
 
-  Resolves paths (absolute for cross-repo, relative for same-repo), loads
-  context nodes, and creates specs suitable for the scheduler.
+  Resolves the request against the parent's OWN repository (a relative path, or
+  an absolute one inside that repository), loads context nodes, and creates
+  specs suitable for the scheduler.
 
   A **workspace** parent (`state.workspace`) resolves every request against its
   OWN member roster instead (see `EvoGit.Agent.WorkspaceScope` and
@@ -242,18 +239,19 @@ defmodule EvoGit.Agent.SubagentProcessing do
   @spec build_subagent_specs(
           indexed_calls :: [{map(), non_neg_integer()}],
           state :: State.t(),
-          foreign_repo_commits :: %{String.t() => String.t()}
+          legacy_foreign_repo_commits :: term()
         ) :: [AgentSpec.t() | {:error, {map(), non_neg_integer(), String.t()}}]
-  def build_subagent_specs(indexed_calls, state, foreign_repo_commits \\ %{})
-      when is_list(indexed_calls) and is_map(foreign_repo_commits) do
+  # The third argument is the RETIRED per-repo foreign commit map: it is
+  # accepted and IGNORED because `EvoGit.Agent.Resume.Reattach` still calls this
+  # builder with it. Its removal waits for the definition-removal wave.
+  def build_subagent_specs(indexed_calls, state, _legacy_foreign_repo_commits \\ %{})
+      when is_list(indexed_calls) do
     # Every value below is read from the OWNED `%State{}` — repo identity,
     # selection identity, archive flag and the parent's live commit. The
     # `:evogit_sched_meta` spec is registration metadata used only for the
     # original spawn opts.
     repo_path = Process.get(:repo_path) || raise "Missing repo_path in process dictionary"
     parent_repo_id = state.repo_id
-    # Get foreign repos from the agent's inherited state (per-task, not global)
-    foreign_repos = state.foreign_repos
 
     # Subagents inherit the rendered repo-notes block (markdown text) from the
     # parent — the root agent already rendered it from the primary repo tree,
@@ -263,10 +261,9 @@ defmodule EvoGit.Agent.SubagentProcessing do
     # Thread the parent's resolved per-task tmpdir (set by the parent's Runner
     # via `EvoGit.TaskTmpdir.put_current/1`) into every child spec so the child
     # Runner re-installs the SAME dir instead of computing it from its own repo.
-    # This matters for `:per_repo` mode (the dir must stay rooted at the TASK's
-    # primary repo, not the child's foreign repo); for `:system`/`:custom` the
-    # threaded value is identical at every level. `nil` (e.g. direct/test
-    # callers) leaves the child to compute it.
+    # This keeps the dir rooted at the TASK's primary repo at every level; for
+    # `:system`/`:custom` the threaded value is identical at every level. `nil`
+    # (e.g. direct/test callers) leaves the child to compute it.
     task_tmpdir = EvoGit.TaskTmpdir.current()
     model_opts = inherited_model_opts(state.agent_id, state)
     # The VCT location facts every child inherits: the canonical point and the
@@ -292,28 +289,14 @@ defmodule EvoGit.Agent.SubagentProcessing do
           v -> v
         end
 
-      case resolve_child_scope(
-             state,
-             workspace,
-             raw_path,
-             repo_path,
-             foreign_repos,
-             parent_repo_id
-           ) do
+      case resolve_child_scope(state, workspace, raw_path, repo_path, parent_repo_id) do
         {:ok, scope} ->
           # If the LLM passed a file path, use its parent directory instead.
           path = child_node_path(scope)
 
           sub_context_node = ContextNode.load(path, scope.node_repo, scope.node_repo_id)
 
-          case build_child_phylo_node(
-                 state,
-                 scope,
-                 commit_id,
-                 repo_path,
-                 foreign_repo_commits,
-                 foreign_repos
-               ) do
+          case build_child_phylo_node(state, scope, commit_id, repo_path) do
             {:ok, sub_phylo_node} ->
               AgentSpec.new(
                 sub_context_node,
@@ -326,7 +309,6 @@ defmodule EvoGit.Agent.SubagentProcessing do
                     workspace_child_opts(scope) ++
                     [
                       repo_id: scope.repo_id,
-                      foreign_repos: foreign_repos,
                       repo_notes: repo_notes,
                       archive: state.archive,
                       persistent_state: state.persistent_state,
@@ -379,10 +361,9 @@ defmodule EvoGit.Agent.SubagentProcessing do
 
   # Resolves ONE subagent call to the repository/node its child is born on.
   #
-  # An ORDINARY parent keeps the historical resolution: `resolve_subagent_path/4`
-  # over the primary repo and the foreign repos, with `repo_path` (the parent's
-  # own worktree) as the context-node base for a same-repo child and the resolved
-  # repo root for a cross-repo one.
+  # An ORDINARY parent resolves the request with `resolve_subagent_path/4`, which
+  # stays inside its own repository: the child's context node is loaded against
+  # the parent's worktree (`repo_path`) and its repo id is the parent's.
   #
   # A WORKSPACE parent resolves the request against its OWN workspace instead:
   # the reached members, the base directory the child's context node is loaded
@@ -391,21 +372,19 @@ defmodule EvoGit.Agent.SubagentProcessing do
   # The spec `repo_id` stays the PARENT's so `Dispatch.resolve_agent_repo_root/2`
   # keeps its existing branches; only the context node and the workspace facts
   # change (`docs/workspace-model.md` §3).
-  defp resolve_child_scope(_state, nil, raw_path, repo_path, foreign_repos, parent_repo_id) do
-    case resolve_subagent_path(raw_path, repo_path, foreign_repos, parent_repo_id) do
+  defp resolve_child_scope(_state, nil, raw_path, repo_path, parent_repo_id) do
+    case resolve_subagent_path(raw_path, repo_path, [], parent_repo_id) do
       {:ok, target_repo_id, target_repo_root, resolved_rel_path} ->
-        same_repo? = target_repo_id == parent_repo_id
-
         {:ok,
          %{
            repo_id: target_repo_id,
-           node_repo: if(same_repo?, do: repo_path, else: target_repo_root),
+           node_repo: target_repo_root,
            node_check_repo: target_repo_root,
            node_repo_id: target_repo_id,
            node_path: resolved_rel_path,
            workspace: nil,
            member_id: nil,
-           same_repo?: same_repo?
+           same_repo?: true
          }}
 
       {:error, error_msg} ->
@@ -418,7 +397,6 @@ defmodule EvoGit.Agent.SubagentProcessing do
          %{} = workspace,
          raw_path,
          repo_path,
-         _foreign_repos,
          parent_repo_id
        )
        when is_map(state) do
@@ -469,31 +447,14 @@ defmodule EvoGit.Agent.SubagentProcessing do
   # A WORKSPACE child scoped to ONE member is born on that MEMBER's current
   # worktree HEAD: a member is an ordinary repository with its own git database,
   # so the parent's commit never exists in it (and a multi-member workspace has no
-  # commit of its own at all). A MULTI-member child keeps the historical
-  # parent-commit behaviour — the workspace runtime lays out its per-member
-  # worktrees from the inherited facts. Every non-workspace child delegates
-  # UNCHANGED.
-  defp build_child_phylo_node(
-         state,
-         %{member_id: member_id} = scope,
-         commit_id,
-         repo_path,
-         foreign_repo_commits,
-         foreign_repos
-       ) do
+  # commit of its own at all). Every other child — a MULTI-member workspace child
+  # and an ordinary same-repo child — is born on the parent's own worktree and
+  # live commit.
+  defp build_child_phylo_node(state, %{member_id: member_id} = scope, commit_id, repo_path) do
     if is_binary(member_id) do
       build_member_phylo_node(scope.node_repo, member_id, commit_id)
     else
-      build_subagent_phylo_node(
-        scope.repo_id,
-        commit_id,
-        repo_path,
-        scope.node_repo,
-        foreign_repo_commits,
-        state,
-        foreign_repos,
-        scope.same_repo?
-      )
+      build_subagent_phylo_node(commit_id, repo_path, state)
     end
   end
 
@@ -563,61 +524,32 @@ defmodule EvoGit.Agent.SubagentProcessing do
   Resolves a raw path to a tuple of `{:ok, repo_id, repo_root, relative_path}` or
   `{:error, error_message}`.
 
-  Absolute paths are resolved against foreign repos first, then the primary repo.
-  Relative paths stay within the parent agent's repo — they resolve to the PARENT's
-  repo id (`parent_repo_id`), so a parent running inside a foreign repo delegates
-  same-repo children with that foreign repo's id rather than `"primary"`.
+  A relative path stays within the parent agent's repository and carries the
+  PARENT's repo id (`parent_repo_id`). An absolute path is accepted only when it
+  lies INSIDE that same repository root (it then resolves to the same repo id
+  and a repository-relative node path); anything else answers an error message
+  the LLM can self-correct from.
 
-  For foreign repos, agents are encouraged to use the repository root path
-  so subagents can discover the codebase layout via CONTEXT.md routing tables.
-
-  Returns `{:error, message}` when an absolute path cannot be resolved to any known
-  repo, providing a clear error message for the LLM to self-correct.
+  The third argument is the RETIRED foreign-repo list: it is accepted and
+  ignored because `EvoGit.Agent.Resume.Reattach` still calls this function with
+  it. Its removal waits for the definition-removal wave.
   """
   @spec resolve_subagent_path(
           raw_path :: String.t() | nil,
           repo_path :: String.t(),
-          foreign_repos :: [ForeignRepo.t()],
+          legacy_foreign_repos :: term(),
           parent_repo_id :: String.t()
         ) :: {:ok, String.t(), String.t(), String.t()} | {:error, String.t()}
-  def resolve_subagent_path(raw_path, repo_path, foreign_repos, parent_repo_id \\ "primary") do
-    if ForeignRepo.absolute_path?(raw_path) do
-      # Absolute path — resolve to the correct foreign repo, falling back to primary.
-      # `resolve/2` returns the base directory the relative path is taken from: a
-      # writable foreign repo's persistent worktree when the path lies under it,
-      # else the repo root. Using it as the base keeps the node path relative to
-      # the worktree (`./src/foo` instead of `./.genesis/foreign_repos/<id>/src/foo`).
-      case ForeignRepo.resolve(foreign_repos, raw_path) do
-        {:ok, repo, base_dir, rel_path} ->
-          {:ok, repo.id, base_dir, rel_path}
+  def resolve_subagent_path(raw_path, repo_path, _legacy_foreign_repos, parent_repo_id) do
+    if Platform.absolute_path?(raw_path) do
+      case repo_match_root(repo_path, raw_path) do
+        {:ok, rel_path} ->
+          {:ok, parent_repo_id, repo_path, rel_path}
 
-        {:error, :not_in_any_repo} ->
-          # Not in any registered foreign repo. Try the primary repo root directly,
-          # since it may not be in the foreign_repos list.
-          primary_root = repo_path
-
-          case foreign_repo_match_root(primary_root, raw_path) do
-            {:ok, rel_path} ->
-              Logger.warning(
-                "Agent: Absolute path '#{raw_path}' resolved in primary repo as '#{rel_path}'"
-              )
-
-              {:ok, "primary", primary_root, rel_path}
-
-            :not_in_repo ->
-              available =
-                foreign_repos
-                |> Enum.map(& &1.root)
-                |> Enum.join(", ")
-
-              msg =
-                "Absolute path '#{raw_path}' is not within the primary repo (#{primary_root})" <>
-                  " or any configured foreign repo" <>
-                  if(available != "", do: " (#{available})", else: "") <>
-                  " Hint: verify the path is correct, or use the `-R <id:>path` flag to register foreign repos."
-
-              {:error, msg}
-          end
+        :not_in_repo ->
+          {:error,
+           "Absolute path '#{raw_path}' is not within the agent's repository (#{repo_path})." <>
+             " Hint: verify the path is correct, or pass a repository-relative path."}
       end
     else
       # Relative path — same repo as parent, so it carries the PARENT's repo id
@@ -628,7 +560,7 @@ defmodule EvoGit.Agent.SubagentProcessing do
 
   # Checks if an absolute path is under a given repo root.
   # Returns {:ok, relative_path} or :not_in_repo.
-  defp foreign_repo_match_root(root, abs_path) when is_binary(root) and is_binary(abs_path) do
+  defp repo_match_root(root, abs_path) when is_binary(root) and is_binary(abs_path) do
     # Normalize separators to `/` so backslash-form UNC roots (the Windows
     # representation of WSL-shared-folder paths) relativize identically on
     # every host (`Path.relative_to/2` treats `\` as a literal character on
@@ -677,18 +609,6 @@ defmodule EvoGit.Agent.SubagentProcessing do
   @spec format_subagent_result(term()) :: String.t()
   def format_subagent_result({:error, :path_ignored}) do
     "Error: Cannot spawn subagent in an ignored folder. The current working directory is ignored by git. Hint: the path must not be gitignored — if the folder is needed, ensure it is tracked by git (not listed in .gitignore)."
-  end
-
-  def format_subagent_result({:error, {:foreign_repo_read_only, msg}}) do
-    "Error: #{msg}"
-  end
-
-  def format_subagent_result({:error, {:foreign_repo_write_not_root, msg}}) do
-    "Error: #{msg}"
-  end
-
-  def format_subagent_result({:error, {:foreign_repo_write_serialized, msg}}) do
-    "Error: #{msg}"
   end
 
   def format_subagent_result({:error, {:spatial_contract_violation, msg}}) do
@@ -789,8 +709,7 @@ defmodule EvoGit.Agent.SubagentProcessing do
   # `[{original_index, %AgentSpec{}}]` in tool-call order so specs, results and
   # calls stay aligned (path errors are split out and carry their own index).
   defp build_specs_and_errors(valid_calls, state) do
-    foreign_repo_commits = AgentScheduler.get_foreign_repo_commits(state.agent_id)
-    spec_results = build_subagent_specs(valid_calls, state, foreign_repo_commits)
+    spec_results = build_subagent_specs(valid_calls, state)
 
     # Separate valid AgentSpecs from path-resolution errors
     {subagent_specs, path_errors} =
@@ -827,10 +746,10 @@ defmodule EvoGit.Agent.SubagentProcessing do
     error_results ++ path_error_results ++ Enum.reverse(invalid_results)
   end
 
-  # Separates subagent results into same-repo children (mergeable into the
-  # parent) and cross-repo details (committed to their own repo, no merge needed).
-  # A child is same-repo when its repo id equals the PARENT's repo id — so a
-  # foreign-repo parent's own children are mergeable into its worktree.
+  # Separates subagent results into children mergeable into the parent and
+  # details of results that committed to a DIFFERENT repository (nothing to merge
+  # into the parent's worktree).
+  # A child is mergeable when its repo id equals the PARENT's repo id.
   # Returns `{children, cross_repo_details}` with `children` in spawn order as
   # `ContextMerge.child()` maps.
   @doc false
@@ -902,8 +821,10 @@ defmodule EvoGit.Agent.SubagentProcessing do
     }
   end
 
-  # Builds the system note describing cross-repo subagent completions,
-  # or an empty string when there are none.
+  # Builds the system note describing completed subagents that committed to a
+  # repository OTHER than the parent's, or an empty string when there are none.
+  # This is the never-merged fallback: a child spawned from the parent's own
+  # repository always lands inside it.
   defp build_cross_repo_note([]), do: ""
 
   defp build_cross_repo_note(cross_repo_details) do
@@ -912,12 +833,12 @@ defmodule EvoGit.Agent.SubagentProcessing do
       |> Enum.map(fn {repo_id, sha} -> "  - #{repo_id}: #{sha}" end)
       |> Enum.join("\n")
 
-    "\nSystem Note: #{length(cross_repo_details)} cross-repo subagent(s) completed in foreign repositories:\n#{details_str}"
+    "\nSystem Note: #{length(cross_repo_details)} subagent(s) committed to another repository and were NOT merged into this one:\n#{details_str}"
   end
 
   # Builds the note fed back to the LLM from the merge report.
-  # Preserves the historical "nothing to report" behavior: no same-repo children
-  # and no cross-repo details → nil; cross-repo activity only → the cross-repo
+  # Preserves the historical "nothing to report" behavior: no mergeable children
+  # and no other-repository details → nil; other-repository activity only → that
   # note; a merge that left HEAD unchanged → nil.
   @doc false
   @spec build_merge_message(
@@ -983,26 +904,17 @@ defmodule EvoGit.Agent.SubagentProcessing do
     ContextMerge.merge_children(repo_path, children, parent_node_path: parent_node_path)
   end
 
-  # Builds a PhyloGraphNode for a subagent, validating the commit_id for same-repo
-  # subagents. For cross-repo subagents, uses tracked commits or foreign repo HEAD.
+  # Builds the PhyloGraphNode of a child born on the PARENT's own repository,
+  # validating a user-supplied `commit_id` there.
   #
   # Returns `{:ok, PhyloGraphNode.t()}` on success, or `{:error, error_message}` when
   # a user-provided commit_id does not exist in the repository (early validation so the
   # LLM gets a clear, actionable error instead of a generic retry-exhausted crash).
   #
-  defp build_subagent_phylo_node(
-         _target_repo_id,
-         commit_id,
-         repo_path,
-         _target_repo_root,
-         _foreign_repo_commits,
-         parent,
-         _foreign_repos,
-         true
-       ) do
-    # Same repo as the parent (a relative-path child, or an absolute-path child
-    # pointing back into the parent's own repo): base off the parent's worktree and
-    # its live current commit.
+  defp build_subagent_phylo_node(commit_id, repo_path, parent) do
+    # A relative-path child, or an absolute-path child pointing back into the
+    # parent's own repository: base off the parent's worktree and its live
+    # current commit.
     if commit_id do
       case Git.rev_parse(repo_path, commit_id) do
         {:ok, _sha} ->
@@ -1028,98 +940,6 @@ defmodule EvoGit.Agent.SubagentProcessing do
          base_commit: base,
          current_commit: base
        }}
-    end
-  end
-
-  defp build_subagent_phylo_node(
-         target_repo_id,
-         _commit_id,
-         _repo_path,
-         target_repo_root,
-         foreign_repo_commits,
-         _parent,
-         foreign_repos,
-         false
-       ) do
-    # Cross-repo subagent: resolve the phylo node's starting commit with this
-    # precedence:
-    #   1. The foreign repo entry's per-repo `base_sha` (the task-level starting
-    #      commit for this repo, when non-nil) — resolved in the foreign repo.
-    #   2. The tracked commit from previous subagent completions in this repo
-    #      (the `foreign_repo_commits` map — the previous subagent's latest
-    #      commit in this foreign repo).
-    #   3. The foreign repo's HEAD (existing behavior).
-    #
-    # A missing/invalid foreign repo path (a git error or `{:error, {:enoent, _}}`
-    # from `Git.run/2`'s pre-check) surfaces as a descriptive `{:error, msg}` so
-    # the caller feeds it back to the LLM — never a bare MatchError crash.
-    repo_entry =
-      foreign_repos
-      |> Enum.map(&ForeignRepo.normalize/1)
-      |> Enum.find(&(&1 && &1.id == target_repo_id))
-
-    case resolve_foreign_phylo_commit(
-           target_repo_id,
-           target_repo_root,
-           repo_entry,
-           foreign_repo_commits
-         ) do
-      {:ok, commit} ->
-        {:ok,
-         %PhyloGraphNode{
-           repo: target_repo_root,
-           base_commit: commit,
-           current_commit: commit
-         }}
-
-      {:error, msg} ->
-        {:error, msg}
-    end
-  end
-
-  # Resolves the starting commit for a foreign-repo subagent phylo node.
-  #
-  # Precedence:
-  #   1. The foreign repo entry's per-repo `base_sha` (when non-nil) — the
-  #      task-level starting commit for this repo, resolved in the foreign repo.
-  #   2. The tracked commit from previous subagent completions in this repo.
-  #   3. The foreign repo's HEAD.
-  #
-  # Returns `{:ok, sha}` or `{:error, msg}` — never raises.
-  defp resolve_foreign_phylo_commit(
-         target_repo_id,
-         target_repo_root,
-         repo_entry,
-         foreign_repo_commits
-       ) do
-    base_sha = if repo_entry, do: repo_entry.base_sha, else: nil
-
-    if is_binary(base_sha) and base_sha != "" do
-      case Git.rev_parse(target_repo_root, base_sha) do
-        {:ok, sha} ->
-          {:ok, sha}
-
-        {:error, error} ->
-          {:error,
-           "Error: base commit '#{base_sha}' for foreign repository '#{target_repo_id}' does not exist in that repository's history." <>
-             git_error_detail(error)}
-      end
-    else
-      case Map.get(foreign_repo_commits, target_repo_id) do
-        nil ->
-          case Git.rev_parse(target_repo_root) do
-            {:ok, foreign_head} ->
-              {:ok, foreign_head}
-
-            {:error, error} ->
-              {:error,
-               "Error: foreign repository path does not exist or is not a git repository: #{target_repo_root}" <>
-                 git_error_detail(error)}
-          end
-
-        tracked_commit ->
-          {:ok, tracked_commit}
-      end
     end
   end
 

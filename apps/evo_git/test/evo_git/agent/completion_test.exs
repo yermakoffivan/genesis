@@ -610,8 +610,7 @@ defmodule EvoGit.Agent.CompletionTest do
         compression_threshold: 100_000,
         max_turns: 128,
         max_retries: 15,
-        max_agent_depth: 8,
-        foreign_repos: [EvoGit.Core.ForeignRepo.new("ext", "/path/to/ext")]
+        max_agent_depth: 8
       )
 
       entry = TaskRegistry.get_agent_archive(task_id, agent_id)
@@ -656,11 +655,9 @@ defmodule EvoGit.Agent.CompletionTest do
       assert agent_settings["max_retries"] == 15
       assert agent_settings["max_agent_depth"] == 8
 
-      # foreign_repos carries the delegation roster
-      assert [repo_entry] = entry["foreign_repos"]
-      assert repo_entry["id"] == "ext"
-      assert repo_entry["root"] == "/path/to/ext"
-      assert repo_entry["description"] == nil
+      # The retired `foreign_repos` column keeps its neutral empty list (it is
+      # deleted from the schema in a later wave).
+      assert entry["foreign_repos"] == []
 
       Process.delete(:repo_path)
       Process.delete(:evogit_started_at)

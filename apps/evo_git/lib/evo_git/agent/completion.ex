@@ -100,7 +100,10 @@ defmodule EvoGit.Agent.Completion do
         max_turns: Keyword.get(opts, :max_turns),
         max_retries: Keyword.get(opts, :max_retries),
         max_agent_depth: Keyword.get(opts, :max_agent_depth),
-        foreign_repos: Keyword.get(opts, :foreign_repos, []),
+        # The archive column `foreign_repos` is retired (deleted in a later
+        # wave): it keeps its neutral empty-list value so the store write needs
+        # no change here.
+        foreign_repos: [],
         agent_type: Keyword.get(opts, :agent_type),
         context_node_path: Keyword.get(opts, :context_node_path)
       })
@@ -264,7 +267,7 @@ defmodule EvoGit.Agent.Completion do
         max_retries: data[:max_retries],
         max_agent_depth: data[:max_agent_depth]
       },
-      foreign_repos: format_foreign_repos(data[:foreign_repos]),
+      foreign_repos: [],
       agent_type: data[:agent_type],
       context_node_path: data[:context_node_path]
     }
@@ -377,12 +380,4 @@ defmodule EvoGit.Agent.Completion do
 
   defp is_tuple_of_two?({_key, _value}), do: true
   defp is_tuple_of_two?(_other), do: false
-
-  defp format_foreign_repos(nil), do: []
-
-  defp format_foreign_repos(repos) when is_list(repos) do
-    Enum.map(repos, fn repo ->
-      %{id: repo.id, root: repo.root, description: repo.description}
-    end)
-  end
 end

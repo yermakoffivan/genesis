@@ -212,7 +212,6 @@ defmodule EvoGit.Agent.Completion.Builder do
       max_turns: agent_state.max_turns,
       max_retries: agent_state.max_retries,
       max_agent_depth: agent_state.max_depth,
-      foreign_repos: agent_state.foreign_repos,
       compression_threshold:
         Threshold.for_model(agent_state.llm_model,
           context_window: Map.get(agent_state, :llm_context_window)
