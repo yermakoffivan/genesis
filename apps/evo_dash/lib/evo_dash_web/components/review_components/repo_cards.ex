@@ -308,21 +308,16 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
               text={gettext("Repository path unavailable")}
             />
           <% !@has_changes? -> %>
-            <!-- A workspace member that produced no commits still gets a card,
-                 stated as "no changes" — never a merge form. A legacy entry
-                 keeps the richer, outcome-aware wording. -->
-            <%= if is_binary(@member_id) do %>
-              <.muted_notice
-                icon="hero-information-circle"
-                text={gettext("No changes in this repository")}
-              />
-            <% else %>
-              <.branch_inactive_notice
-                branch_name={@branch_name}
-                review_data={@review_data}
-                task_outcome={@task_outcome}
-              />
-            <% end %>
+            <%!-- A workspace member that produced no commits still gets a card,
+                 stated as "no changes" — never a merge form. The wording is
+                 OUTCOME-aware for members AND legacy entries alike: a failed or
+                 cancelled repo names the reason, a completed one says no code
+                 changes, and a named-but-gone branch keeps the branch notice. --%>
+            <.branch_inactive_notice
+              branch_name={@branch_name}
+              review_data={@review_data}
+              task_outcome={@task_outcome}
+            />
           <% !@branch_exists -> %>
             <.branch_inactive_notice
               branch_name={@branch_name}
@@ -496,9 +491,9 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
   end
 
   # ---------------------------------------------------------------------------
-  # muted_notice/1 — the neutral, action-less state of a member card: its
-  # repository no longer resolves, or it produced no commits. Muted styling with
-  # the warning glyph but no merge/reject affordance and no diff stat.
+  # muted_notice/1 — the neutral, action-less state of a member card whose
+  # repository no longer resolves. Muted styling with the warning glyph but no
+  # merge/reject affordance and no diff stat.
   # ---------------------------------------------------------------------------
 
   attr(:text, :string, required: true)
