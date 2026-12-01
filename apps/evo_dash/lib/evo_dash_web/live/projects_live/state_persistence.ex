@@ -6,7 +6,6 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   via `push_event/2` and `assign/2` calls on the socket.
   """
 
-  alias EvoGit.Core.ForeignRepo
   alias EvoDashWeb.DraftScope
   alias EvoDashWeb.LLMSelection
   alias EvoDashWeb.ProjectsLive.ProjectFlow
@@ -18,52 +17,43 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   @quality_levels ~w(fast balanced high_quality)
 
   @doc """
-  Returns the task form's draft SCOPE TOKEN for the current project: its VCT
-  point (`vct:///projects/<name>`), a workspace selection's own workspace point,
-  else the raw absolute OS path, else nil.
+  Returns the task form's draft SCOPE TOKEN for the current project.
+
+  A project IS a workspace, so the token is the selected workspace POINT
+  (`vct:///workspaces/<slug>`): the active project's point, the URL/reconnect
+  `"project"` param when it is already a point, or the workspace point that
+  covers the raw OS path (`ProjectFlow.link_point_for/2` over the loaded
+  roster). Only when no workspace covers the path does the raw absolute OS path
+  become the token (a repository the registry does not know yet), and nil when
+  there is no selection at all.
 
   This is the ONE computation behind both the `data-task-draft-scope` render
   attribute and the `scope_token` field of the `persist_state` /
   `persist_model_selection` payloads, so the browser can never store a draft
-  under a different scope than the DOM advertises.
-
-  The project is resolved from the SAME source as the payloads' `project` field
-  (`maybe_persist_state/1`): the URL/reconnect `"project"` param, else the
-  active project path. The point lookup is PURE over already-loaded data — the
-  active project's own point when it belongs to that path, else
-  `ProjectFlow.link_point_for/2` over `@projects`, which arrives through the
-  page's async batch loader. No store/RPC read ever happens here, so the first
-  frame may still carry the raw-path token; the JS hook migrates that path-keyed
-  draft when the point lands (no server-side re-key needed).
-
-  A workspace selection yields its own point, so one draft per point is kept.
+  under a different scope than the DOM advertises. The lookup is PURE over
+  already-loaded data — no store/RPC read ever happens here, so the first frame
+  may still carry the raw-path token; the JS hook migrates that path-keyed draft
+  when the point lands (no server-side re-key needed).
   """
   @spec draft_scope(map()) :: DraftScope.token() | nil
   def draft_scope(assigns) do
     path = draft_path(assigns)
 
-    cond do
-      DraftScope.workspace_point?(assigns[:overview_workspace_point]) ->
-        assigns[:overview_workspace_point]
+    case DraftScope.workspace(assigns[:active_project]) do
+      token when is_binary(token) ->
+        token
 
-      DraftScope.workspace_point?(path) ->
-        path
+      nil ->
+        cond do
+          DraftScope.workspace_point?(path) ->
+            path
 
-      true ->
-        case draft_point(assigns, path) do
-          nil -> DraftScope.project(path)
-          # A blank/invalid point degrades to the path token, never to nil.
-          point -> DraftScope.project(point) || DraftScope.project(path)
+          true ->
+            case ProjectFlow.link_point_for(assigns[:projects] || [], path) do
+              nil -> DraftScope.project(path)
+              point -> point
+            end
         end
-    end
-  end
-
-  defp draft_point(_assigns, path) when not is_binary(path), do: nil
-
-  defp draft_point(assigns, path) do
-    case assigns[:active_project] do
-      %{path: ^path, point: point} when is_binary(point) -> point
-      _ -> ProjectFlow.link_point_for(assigns[:projects] || [], path)
     end
   end
 
@@ -84,7 +74,6 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
       show_project_settings: socket.assigns.show_project_settings,
       task_archive: socket.assigns.task_archive,
       persist_agent_state?: socket.assigns[:persist_agent_state?],
-      foreign_repos: serialize_foreign_repos(socket.assigns[:foreign_repos]),
       # Per-node storage: the StatePersistence JS hook reads `data-node-id`
       # from #dashboard-root and merges `node` into sessionStorage, and the
       # `restore_state` handler gates on it so state saved on one node never
@@ -259,14 +248,12 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
       pending_model_selection: nil,
       active_project: nil,
       active_project_path: nil,
-      foreign_repos: [],
-      show_add_foreign_repo_form: false,
-      new_repo_id: "",
-      new_repo_path: "",
-      new_repo_description: "",
-      new_repo_base_sha: "",
-      editing_foreign_repo_id: nil,
-      foreign_repo_edit_form: nil,
+      workspace_name_input: nil,
+      workspace_description_input: nil,
+      workspace_member_input: "",
+      workspace_saving: nil,
+      workspace_open_requested: nil,
+      remote_project_loading: nil,
       show_project_settings: false,
       project_palette_open: false,
       palette_mode: :menu,
@@ -274,23 +261,6 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
       palette_selected_index: 0
     )
     |> maybe_persist_state()
-  end
-
-  @doc """
-  Serializes a list of `ForeignRepo` structs to plain maps for JSON storage.
-  """
-  def serialize_foreign_repos(nil), do: []
-
-  def serialize_foreign_repos(repos) do
-    Enum.map(repos, fn repo ->
-      %{
-        "id" => repo.id,
-        "path" => repo.root,
-        "description" => repo.description,
-        "writable" => repo.writable,
-        "base_sha" => repo.base_sha
-      }
-    end)
   end
 
   @doc """
@@ -376,63 +346,4 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   def maybe_restore_show_advanced(socket, "true"), do: assign(socket, :show_advanced, true)
   def maybe_restore_show_advanced(socket, true), do: assign(socket, :show_advanced, true)
   def maybe_restore_show_advanced(socket, _), do: socket
-
-  @doc """
-  Restores `foreign_repos` assign from persisted map data.
-  """
-  def maybe_restore_foreign_repos(socket, nil), do: socket
-  def maybe_restore_foreign_repos(socket, repos) when is_list(repos) and repos == [], do: socket
-
-  def maybe_restore_foreign_repos(socket, repos) when is_list(repos) do
-    restored =
-      repos
-      |> Enum.filter(fn r -> is_map(r) and is_binary(r["path"]) and r["path"] != "" end)
-      |> Enum.map(fn r ->
-        id = if is_binary(r["id"]) and r["id"] != "", do: r["id"], else: "primary"
-
-        # Read-write foreign repos: restore `writable` (tolerant
-        # `true`/`"true"` — sessionStorage JSON yields booleans, defensive
-        # against strings) and `base_sha` (only when a non-empty binary; blank
-        # → nil = HEAD) exactly like `description` is handled.
-        writable = r["writable"] == true or r["writable"] == "true"
-
-        opts =
-          if(is_binary(r["description"]) and r["description"] != "",
-            do: [description: r["description"]],
-            else: []
-          )
-          |> Keyword.put(:writable, writable)
-          |> then(fn o ->
-            if is_binary(r["base_sha"]) and r["base_sha"] != "",
-              do: Keyword.put(o, :base_sha, r["base_sha"]),
-              else: o
-          end)
-
-        # Node-aware construction: in a remote context the persisted root is a
-        # REMOTE node path (a remote-added POSIX/Windows repo must survive the
-        # persist/restore round-trip unmangled). `ForeignRepo.new/3` would
-        # `Path.expand/1` it against the DASHBOARD's OS; remote contexts
-        # rebuild raw structs via ProjectFlow.build_foreign_repo/4. Local
-        # contexts keep `ForeignRepo.new/3` exactly as before — unified
-        # through build_foreign_repo/4 (which delegates to ForeignRepo.new/3
-        # for local nodes, so local semantics are byte-identical).
-        node =
-          if socket.assigns[:remote?] or socket.assigns[:current_node] != node(),
-            do: socket.assigns[:current_node],
-            else: node()
-
-        ProjectFlow.build_foreign_repo(node, id, r["path"], opts)
-      end)
-
-    if restored != [] do
-      sorted =
-        Enum.sort_by(restored, fn repo ->
-          {if(ForeignRepo.primary?(repo.id), do: 0, else: 1), repo.id}
-        end)
-
-      assign(socket, :foreign_repos, sorted)
-    else
-      socket
-    end
-  end
 end

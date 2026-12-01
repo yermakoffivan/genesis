@@ -29,6 +29,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
   alias EvoDashWeb.GitHubComponents
   alias EvoDashWeb.LiveHooks.NodeAware
   alias EvoDashWeb.ProjectsLive.LaunchOptions
+  alias EvoDashWeb.ProjectsLive.Workspace
   alias EvoDashWeb.RemoteGateComponents
 
   @doc """
@@ -37,31 +38,59 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
   def idle_issues, do: %{status: :idle, error: nil, state_filter: "open", issues: []}
 
   @doc """
-  Kicks off async upstream detection for an active existing repo on a usable
-  node. The result arrives as `{:github_status_result, path, node, result}`.
+  Kicks off async upstream detection for the selected project's PRIMARY member
+  repository on a usable node. The result arrives as
+  `{:github_status_result, path, node, result}`.
 
-  A VCT point (`vct:///…`) names a location, not a checkout, so it never
-  reaches the `gh` seam.
+  A workspace point (`vct:///workspaces/<slug>`) names a project, not a
+  checkout, so it never reaches the `gh` seam: the detected repo is the primary
+  member's resolved OS path. A project with no resolvable member has no
+  upstream, so the status settles back to idle without any RPC.
   """
   def maybe_check(socket) do
     %{
-      active_project_path: path,
       task_mode: mode,
       github_status: status,
       current_node: current_node
     } = socket.assigns
 
-    if connected?(socket) and usable_node?(socket) and is_binary(path) and
-         not DraftScope.point?(path) and mode != "genesis_new" and is_nil(status) do
-      runner = EvoDash.Seam.get(:github_runner) || (&NodeContext.github_upstream/2)
+    case detection_path(socket.assigns) do
+      nil ->
+        # No repository behind this project → no GitHub button (idle).
+        assign(socket, :github_status, nil)
 
-      socket
-      |> assign(:github_status, %{state: :checking, owner: nil, repo: nil})
-      |> dispatch(:github_status_request, {:github_status_result, path, current_node}, fn ->
-        runner.(current_node, path)
-      end)
-    else
-      socket
+      path ->
+        if connected?(socket) and usable_node?(socket) and mode != "genesis_new" and
+             is_nil(status) do
+          runner = EvoDash.Seam.get(:github_runner) || (&NodeContext.github_upstream/2)
+
+          socket
+          |> assign(:github_status, %{state: :checking, owner: nil, repo: nil})
+          |> dispatch(:github_status_request, {:github_status_result, path, current_node}, fn ->
+            runner.(current_node, path)
+          end)
+        else
+          socket
+        end
+    end
+  end
+
+  # The repository whose upstream is detected: the selected workspace's PRIMARY
+  # member path. Only a selection that is itself a real OS path (a transient
+  # resolution value) is considered instead — a `vct:` value is never a repo.
+  defp detection_path(assigns) do
+    case Workspace.primary_path(Workspace.selected(assigns)) do
+      path when is_binary(path) and path != "" ->
+        path
+
+      _ ->
+        case Map.get(assigns, :active_project_path) do
+          path when is_binary(path) and path != "" ->
+            if DraftScope.point?(path), do: nil, else: path
+
+          _ ->
+            nil
+        end
     end
   end
 
@@ -315,8 +344,8 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
   end
 
   # Same LaunchOptions policy as task_submit: canonical model-spec locking,
-  # custom agent and quality, with foreign repos preserved. The objective is
-  # an agent prompt, NOT gettext; Markdown includes title/URL/state/body.
+  # custom agent and quality. The objective is an agent prompt, NOT gettext;
+  # Markdown includes title/URL/state/body.
   defp start_fix_task(socket, number, markdown) do
     if usable_node?(socket) do
       do_start_fix_task(socket, number, markdown)
@@ -326,7 +355,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
   end
 
   defp do_start_fix_task(socket, number, markdown) do
-    %{github_issues: %{issues: issues}, active_project_path: path} = socket.assigns
+    %{github_issues: %{issues: issues}, active_project_path: selection} = socket.assigns
 
     title =
       case Enum.find(issues, &(&1[:number] == number)) do
@@ -334,14 +363,12 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
         issue -> issue_title(issue, number)
       end
 
+    # The fix task runs on the SELECTION (the workspace point for a workspace),
+    # never on the primary member's path: the workspace's other members are the
+    # task's extra roots and its members are admitted by the point.
+    path = DraftScope.exec_path(selection)
+
     opts = [path: path, mode: "simple", objective: "Fix #{title}\n\n#{markdown}"]
-
-    foreign_repos = socket.assigns[:foreign_repos] || []
-
-    opts =
-      if foreign_repos != [],
-        do: Keyword.put(opts, :foreign_repos, foreign_repos),
-        else: opts
 
     start_result =
       with {:ok, opts} <- LaunchOptions.apply(opts, socket.assigns) do

@@ -2,71 +2,62 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   @moduledoc """
   The Projects page's PROJECT OVERVIEW surface.
 
-  Selecting a project (or a VCT workspace) in the palette lands here instead of
-  dropping straight into the task composer: the page shows WHAT is selected
-  (identity, VCT point, node, branch/HEAD) and offers TWO explicit entry
-  points — write a task yourself (`compose_task`), or take the conversation to
-  the Genesis Assistant — plus a short recent-activity list for that project.
+  Under the phase-2 workspace-as-project model (`docs/workspace-model.md`) a
+  project IS a workspace: selecting one in the palette lands here instead of
+  dropping straight into the task composer. The page shows WHAT is selected
+  (display name, description, VCT point, node, resolved member repositories and
+  the primary member's branch/HEAD) and offers TWO explicit entry points — we
+  write a task ourselves (`compose_task`), or take the conversation to the
+  Genesis Assistant — plus a short recent-activity list for that project.
 
-  A VCT workspace point is an EXECUTABLE but READ-ONLY VIRTUAL NODE: the core
-  rewrites the point to the workspace's physical directory and runs the task
-  there with every linked member as a symlink (no worktree, no branch, no
-  merge, no code written). This surface therefore describes it honestly: it
-  owns no OS path, it never substitutes one of its members as the execution
-  target, and its Git identity is reported as unavailable.
+  A workspace owns no git repository of its own: its members are real git
+  repositories (the first is the primary) and ONE agent scope runs over all of
+  them. The workspace's POINT (`vct:///workspaces/<slug>`) is therefore its
+  execution/admission path; no member path is ever substituted as the
+  execution target.
 
   ## Contract
 
     * `visible?/1` decides whether this surface REPLACES the composer. It is
-      false for the remote-connection gate, for an explicit compose request, for
-      the idle workbench and when nothing is selected (no project and no
-      workspace token) — the page's other render branches own those states.
-      A named workspace with unavailable details never falls back to the
-      previous project's display or execution path.
+      false for the remote-connection gate, for an explicit compose request and
+      for the idle workbench, and true only with a selection to describe.
+    * `workspace_token/1` is the selected workspace point: `active_project.point`
+      when it is a binary workspace point, else the point
+      `active_project_path` encodes. nil when nothing workspace-shaped is
+      selected (a raw OS path still resolving).
     * `scope/1` is the ONE description of the current selection:
-      `%{kind: :project | :workspace, name:, path:, point:, node_label:,
-      exec_path:, virtual_node?:}`. `path` is the selection's own OS path (nil
-      for a workspace — a virtual node never owns a path) while `exec_path` is
-      the value task admission and the Assistant take: the absolute OS path for
-      a project, the workspace POINT for a workspace (the core resolves it to
-      the workspace's physical directory). No member is ever substituted as the
-      execution target.
-    * `workspace_scope/1` returns the matching
-      `%{workspace:, resolved:, missing:, nested:}` view map from
-      `assigns[:workspaces]` when the page's selection token names a workspace.
+      `%{kind: :workspace, name:, path: nil, point:, node_label:, exec_path:
+      point, members: [member], missing: [ref], available?: boolean}` for a
+      workspace, and
+      `%{kind: :project, name:, path:, point:, node_label:, exec_path: path,
+      members: [], missing: [], available?: true}` for a raw OS path.
     * `member_options/1` lists the RESOLVED members as `%{key:, label:, path:}`
-      (ordered, `key` = member VCT point or raw path; `path` may be nil).
-    * `workspace_slug/1` derives the display slug a workspace point encodes —
-      the ONE slug rule in this node, shared with the page's virtual-node
-      activation helper.
-    * `assistant_path/1` returns the HomeLive workbench-draft URL for a project
-      confirmed by the loaded VCT registry or a workspace confirmed by its OWN
-      point. An unregistered project can compose a task but must be opened
-      through the project picker before it can hand off to the Assistant.
+      (stored order, `key` = member VCT point or raw path).
+    * `missing_refs/1` renders a workspace's stored missing/nested refs.
+    * `workspace_slug/1` derives the display slug a workspace point encodes.
+    * `assistant_path/1` returns the HomeLive workbench-draft URL for a
+      confirmed selection. A workspace is confirmed by its OWN point (it owns no
+      OS path); an unregistered project must be opened through the project
+      picker before it can hand off to the Assistant.
     * `default_draft_path/1` adds the automatic-open policy to that same URL:
-      only a visible, explicitly selected overview can advertise it. The
-      browser decides whether its restored tab rail is empty.
+      only a visible, explicitly selected overview can advertise it.
     * `draft_id/0` mints the 24-lowercase-hex workbench draft id `HomeLive`
       requires (`byte_size(draft) == 24`).
     * `load/2` reads the async payload off-process —
       `%{git: <snapshot | nil>, tasks: [summary map]}` — never raising: an OS
       path reads its git snapshot plus recent tasks (each half its own
-      `EvoDash.SafeCall.run/1`, so one failing half never takes the other down)
-      while a VCT point resolves its physical directory INSIDE that same
-      boundary purely to read recent tasks and reports no git identity.
+      `EvoDash.SafeCall.run/1`), while a workspace POINT has no git identity
+      (`git: nil`) and reads the recent tasks of that point directly (a
+      workspace task's `project_path` IS the point — no physical-path RPC).
       It is also the DEFAULT body of the `:projects_overview_runner` seam
       (`EvoDash.Seam.get/2`, chain-scoped, resolved at SPAWN time).
     * `maybe_spawn/1` starts that read in `EvoDash.TaskSupervisor` through
-      `EvoDash.SafeCall.start/4` with the tag
-      `{:overview_loaded, seq, node, path}` — the message therefore arrives
-      NESTED as `{{:overview_loaded, seq, node, path}, result}` — and bumps the
-      monotonic `:overview_load_seq`; a repeat for the same
-      `{target_id, node, path}` (already loaded, or in flight) is a no-op.
-      `path` is the selection's `exec_path`, i.e. the workspace point for a
-      virtual node.
-    * `overview/1` renders the surface. It takes ONE `page` attribute (the
-      LiveView assigns map) and derives everything from it through the helpers
-      above — it never relies on implicit assigns of its own.
+      `EvoDash.SafeCall.start/4` with the tag `{:overview_loaded, seq, node,
+      path}` — the message arrives NESTED as `{{:overview_loaded, seq, node,
+      path}, result}` — and bumps the monotonic `:overview_load_seq`; a repeat
+      for the same `{target_id, node, path}` is a no-op.
+    * `overview/1` renders the surface from ONE `page` attribute (the LiveView
+      assigns map); it never relies on implicit assigns of its own.
 
   Every user-facing string is `gettext`-wrapped and the markup uses the
   dashboard's density tokens/scale (no arbitrary pixel sizes, `rounded-lg`
@@ -100,7 +91,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   @doc """
   True when the overview REPLACES the task composer: no remote-connection gate,
   no explicit compose request (`:compose_task?`), not the idle workbench, and a
-  selection to describe (an active project OR a workspace token).
+  selection to describe.
   """
   @spec visible?(map()) :: boolean()
   def visible?(assigns) when is_map(assigns) do
@@ -128,52 +119,39 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   defp idle?(assigns), do: Map.get(assigns, :workbench_idle?) == true
 
   # ───────────────────────────────────────────────────────────────────────────
-  # Workspace scope
+  # Selection token
   # ───────────────────────────────────────────────────────────────────────────
 
   @doc """
-  The loaded WORKSPACE view map (`%{workspace:, resolved:, missing:, nested:}`)
-  whose point is the page's current selection token, or nil.
+  The selected WORKSPACE point, or nil.
 
-  The token is `assigns[:overview_workspace_point]` when the URL named a
-  workspace, else the VCT workspace point derived from the draft scope.
+  `active_project.point` wins when it names a workspace; otherwise the point is
+  derived from `active_project_path` (which IS the workspace point once the
+  selection settles, and a raw OS path only transiently while it resolves).
   """
-  @spec workspace_scope(map()) :: map() | nil
-  def workspace_scope(assigns) when is_map(assigns) do
-    case workspace_token(assigns) do
-      token when is_binary(token) ->
-        Enum.find(workspaces(assigns), fn
-          %{workspace: %{point: ^token}} -> true
-          _ -> false
-        end)
+  @spec workspace_token(map()) :: String.t() | nil
+  def workspace_token(assigns) when is_map(assigns) do
+    case Map.get(assigns, :active_project) do
+      %{point: point} when is_binary(point) and point != "" ->
+        if DraftScope.workspace_point?(point), do: point
 
       _ ->
         nil
-    end
+    end || workspace_point_from_scope(assigns)
   end
 
-  def workspace_scope(_assigns), do: nil
+  def workspace_token(_assigns), do: nil
 
   @doc """
-  The selection token of the current page: the URL's workspace point when it is
-  one, else the VCT point/OS path of the draft scope.
+  The selection token of the current page: the workspace point when one is
+  selected, else the VCT point/OS path of the draft scope.
   """
   @spec token(map()) :: String.t() | nil
   def token(assigns) when is_map(assigns) do
-    case workspace_token(assigns) do
-      token when is_binary(token) -> token
-      _ -> StatePersistence.draft_scope(assigns)
-    end
+    workspace_token(assigns) || StatePersistence.draft_scope(assigns)
   end
 
   def token(_assigns), do: nil
-
-  defp workspace_token(assigns) do
-    case Map.get(assigns, :overview_workspace_point) do
-      token when is_binary(token) and token != "" -> token
-      _ -> workspace_point_from_scope(assigns)
-    end
-  end
 
   # `StatePersistence.draft_scope/1` is pure and total (it indexes the assigns
   # map and consults the already-loaded project list), so it is called directly:
@@ -182,32 +160,24 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
     assigns |> StatePersistence.draft_scope() |> DraftScope.workspace()
   end
 
-  defp workspaces(assigns) do
-    case Map.get(assigns, :workspaces) do
-      list when is_list(list) -> Enum.filter(list, &is_map/1)
-      _ -> []
-    end
-  end
-
   # ───────────────────────────────────────────────────────────────────────────
   # Scope description
   # ───────────────────────────────────────────────────────────────────────────
 
   @doc """
   Describes the current selection as
-  `%{kind: :project | :workspace, name:, path:, point:, node_label:,
-  exec_path:, virtual_node?:}`.
+  `%{kind: :workspace, name:, path:, point:, node_label:, exec_path:, members:,
+  missing:, available?:}` (or the `:project` shape for a raw OS path).
 
-  `exec_path` is what task admission and the Assistant take: the absolute OS
-  path for a project, the workspace POINT for a workspace (the core rewrites it
-  to the workspace's physical directory). A workspace owns no OS path, so no
-  member is ever substituted as the execution target.
+  `exec_path` is what task admission and the Assistant take: the workspace POINT
+  for a workspace (the core rewrites it to the workspace's physical directory),
+  the absolute OS path for a raw path. No member is ever the execution target.
   """
   @spec scope(map()) :: map()
   def scope(assigns) when is_map(assigns) do
     case workspace_token(assigns) do
       nil -> project_scope(assigns)
-      point -> workspace_scope_map(assigns, point, workspace_scope(assigns))
+      point -> workspace_scope(assigns, point)
     end
   end
 
@@ -229,21 +199,28 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
       point: project_point(project, assigns, path),
       node_label: node_label(assigns),
       exec_path: path,
-      virtual_node?: false
+      members: [],
+      missing: [],
+      available?: true
     }
   end
 
-  defp workspace_scope_map(assigns, point, view) do
-    workspace = if view, do: Map.get(view, :workspace, %{}), else: %{}
+  # TOTAL over a missing entry: the roster may not have landed yet (a deep link
+  # resolves its workspace off-process), and the page must still describe the
+  # selection by its point.
+  defp workspace_scope(assigns, point) do
+    entry = Workspace.selected(assigns)
 
     %{
       kind: :workspace,
-      name: workspace_name(workspace, point),
+      name: Workspace.display_name(entry, point),
       path: nil,
       point: point,
       node_label: node_label(assigns),
       exec_path: point,
-      virtual_node?: true
+      members: Workspace.resolved_members(entry),
+      missing: Workspace.missing_refs(entry),
+      available?: Workspace.resolved_members(entry) != []
     }
   end
 
@@ -261,17 +238,8 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
     end
   end
 
-  # A workspace's display name: its link name, else the slug its point encodes.
-  defp workspace_name(workspace, point) do
-    case binary(Map.get(workspace, :name)) do
-      nil -> workspace_slug(point)
-      name -> name
-    end
-  end
-
   @doc """
-  The display slug a workspace point encodes (`vct:///workspaces/<slug>`) —
-  the ONE slug rule in this node, reused by the virtual-node activation helper.
+  The display slug a workspace point encodes (`vct:///workspaces/<slug>`).
   A point that sanitises to nothing is returned verbatim; a non-binary point
   answers nil.
   """
@@ -298,46 +266,38 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   # ───────────────────────────────────────────────────────────────────────────
 
   @doc """
-  The RESOLVED members of a workspace view as ordered `%{key:, label:, path:}`
-  maps; `key` is the member's VCT point, else its raw OS path.
+  The RESOLVED members of a workspace entry as ordered `%{key:, label:, path:,
+  role:}` maps; `key` is the member's VCT point, else its raw OS path.
   """
   @spec member_options(map() | nil) :: [map()]
-  def member_options(workspace_view) when is_map(workspace_view) do
-    workspace_view
-    |> resolved_members()
+  def member_options(entry) do
+    entry
+    |> Workspace.resolved_members()
     |> Enum.flat_map(fn member ->
-      path = binary(Map.get(member, :path))
+      path = Workspace.member_path(member)
       key = binary(Map.get(member, :point)) || path
 
       if is_binary(key) do
-        [%{key: key, label: binary(Map.get(member, :name)) || key, path: path}]
+        [
+          %{
+            key: key,
+            label: Workspace.member_label(member) || key,
+            path: path,
+            role: Workspace.member_role(member)
+          }
+        ]
       else
         []
       end
     end)
   end
 
-  def member_options(_workspace_view), do: []
-
   @doc """
   The workspace member refs that did NOT resolve (points/paths as stored), plus
   any nested refs — the honest "what is missing" list.
   """
   @spec missing_refs(map() | nil) :: [String.t()]
-  def missing_refs(workspace_view) when is_map(workspace_view) do
-    (as_list(Map.get(workspace_view, :missing)) ++ as_list(Map.get(workspace_view, :nested)))
-    |> Enum.map(&Workspace.ref_text/1)
-    |> Enum.filter(&(is_binary(&1) and &1 != ""))
-  end
-
-  def missing_refs(_workspace_view), do: []
-
-  defp resolved_members(workspace_view) do
-    case Map.get(workspace_view, :resolved) do
-      list when is_list(list) -> Enum.filter(list, &is_map/1)
-      _ -> []
-    end
-  end
+  def missing_refs(entry), do: Workspace.missing_refs(entry)
 
   # ───────────────────────────────────────────────────────────────────────────
   # Assistant hand-off
@@ -347,8 +307,8 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   The HomeLive workbench-draft URL for the confirmed selection, or nil when
   there is no usable scope or draft id. No automatic-open policy is applied.
 
-  `wb_project` is the registered project's OS path or the WORKSPACE POINT for
-  a confirmed workspace. The Assistant resolves the point itself, so a member
+  `wb_project` is the registered project's OS path or the WORKSPACE POINT for a
+  confirmed workspace: the Assistant resolves the point itself, so a member
   path is never silently substituted.
   """
   @spec assistant_path(map()) :: String.t() | nil
@@ -371,12 +331,12 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
 
   @doc """
   The same already-minted Assistant draft URL as the overview link, or nil
-  until selection is confirmed. Requires a visible overview with an explicit
+  until the selection is confirmed. Requires a visible overview with an explicit
   project or workspace URL selection. Implicit recent-project activation does
   not offer a default draft.
 
-  Confirmation uses the loaded VCT registry, never Git state or extra I/O.
-  Whether to open the draft depends on the browser's restored tab rail.
+  Confirmation uses the loaded roster and the point itself, never Git state or
+  extra I/O. Whether to open the draft depends on the browser's restored rail.
   """
   @spec default_draft_path(map()) :: String.t() | nil
   def default_draft_path(
@@ -420,12 +380,13 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   defp confirmed_scope?(%{kind: :workspace, point: point}, _assigns),
     do: not is_nil(DraftScope.workspace(point))
 
-  defp confirmed_scope?(
-         %{kind: :project, path: path, point: point},
-         %{active_project_path: path, active_project: %{path: path}} = assigns
-       ) do
+  defp confirmed_scope?(%{kind: :project, path: path} = scope, assigns) do
+    point = Map.get(scope, :point)
+
     DraftScope.point?(point) and
-      Enum.any?(as_list(assigns[:projects]), &match?(%{path: ^path, point: ^point}, &1))
+      Enum.any?(as_list(assigns[:projects]), fn entry ->
+        Map.get(entry, :path) == path and Map.get(entry, :point) == point
+      end)
   end
 
   defp confirmed_scope?(_scope, _assigns), do: false
@@ -450,15 +411,15 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
 
   An OS path reads its git snapshot plus recent tasks as two independent
   `EvoDash.SafeCall.run/1` boundaries, so an unavailable git repository never
-  hides recent tasks and vice versa. A VCT POINT (a workspace virtual node) has
-  no git identity to report: it resolves its physical directory INSIDE that
-  same boundary purely to read recent tasks, and anything that does not resolve
-  yields an empty list. A non-binary path reads nothing.
+  hides recent tasks and vice versa. A workspace POINT owns no git repository:
+  it reports no git identity and reads the recent tasks recorded for that point
+  (a workspace task's `project_path` IS the point — no physical-path RPC, no
+  File call). A non-binary path reads nothing.
   """
   @spec load(node(), term()) :: %{git: map() | nil, tasks: [map()]}
   def load(node, path) when is_binary(path) and path != "" do
     if DraftScope.point?(path) do
-      %{git: nil, tasks: recent_tasks_for_point(node, path)}
+      %{git: nil, tasks: recent_tasks(node, path)}
     else
       %{git: git_snapshot(node, path), tasks: recent_tasks(node, path)}
     end
@@ -493,41 +454,16 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
     end
   end
 
-  # A point is a location NAME, not a filesystem path: no git/File call is ever
-  # made on it. Resolving it to its physical directory is a VCT server call, so
-  # it happens inside the same off-process boundary as the read it serves.
-  defp recent_tasks_for_point(node, point) do
-    case SafeCall.run(fn ->
-           case NodeContext.physical_path(node, point) do
-             {:ok, physical} ->
-               NodeContext.list_tasks_page(node,
-                 limit: @recent_task_limit,
-                 project_path: physical
-               )
-
-             {:error, _reason} ->
-               []
-           end
-         end) do
-      {:ok, %{rows: rows}} when is_list(rows) ->
-        rows |> Enum.filter(&is_map/1) |> Enum.take(@recent_task_limit)
-
-      _ ->
-        []
-    end
-  end
-
   @doc """
   Spawns the overview read for the current selection, bumping the monotonic
   `:overview_load_seq` stale guard.
 
   A read starts only on a connected, visible overview with a new
-  `{target_id, node, path}` key and a usable execution path — the project's OS
-  path, or the workspace point of a virtual node (which is why `path` in the
-  message tag carries the point there). A repeat never re-reads. A changed
-  scope also discards old metadata. The payload arrives as
-  `{{:overview_loaded, seq, node, path}, result}`; `seq`, `node` and `path` are
-  the caller's stale guards.
+  `{target_id, node, path}` key and a usable execution path — a project's OS
+  path, or a workspace POINT (which is why `path` in the message tag carries the
+  point there). A repeat never re-reads and a changed scope discards old
+  metadata. The payload arrives as `{{:overview_loaded, seq, node, path},
+  result}`; `seq`, `node` and `path` are the caller's stale guards.
   """
   @spec maybe_spawn(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def maybe_spawn(socket) do
@@ -597,8 +533,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
       Map.get(assigns, :page) || Map.get(assigns, :assigns) || assigns
 
     scope = scope(page)
-    workspace_view = workspace_scope(page)
-    missing_refs = missing_refs(workspace_view)
+    entry = if scope.kind == :workspace, do: Workspace.selected(page)
     key = load_key(page, scope.exec_path)
     loaded_for_scope? = not is_nil(key) and Map.get(page, :overview_loaded_for) == key
     assistant_path = assistant_path(page, scope)
@@ -606,18 +541,17 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
     assigns =
       assign(assigns,
         scope: scope,
-        workspace_view: workspace_view,
-        member_options: member_options(workspace_view),
-        missing_refs: missing_refs,
-        missing_line: missing_line(missing_refs),
+        description: entry_description(entry),
+        member_options: member_options(entry),
+        missing_refs: Map.get(scope, :missing) || [],
         git: if(loaded_for_scope?, do: git_snapshot_assign(page)),
         tasks: if(loaded_for_scope?, do: task_rows(page), else: []),
         assistant_path: assistant_path,
         needs_project_picker?:
           scope.kind == :project and not is_nil(key) and is_nil(assistant_path),
         kind_label: kind_label(scope.kind),
-        virtual_node?: scope.kind == :workspace,
-        runnable?: scope.kind == :workspace or not is_nil(key)
+        workspace?: scope.kind == :workspace,
+        runnable?: is_binary(scope.exec_path)
       )
 
     ~H"""
@@ -633,6 +567,13 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
           <h1 id="overview-title" class="text-xl font-semibold" data-overview-name={@scope.name}>
             {@scope.name}
           </h1>
+          <p
+            :if={@description}
+            class="text-sm text-base-content/70"
+            data-overview-description
+          >
+            {@description}
+          </p>
           <p class="text-sm text-base-content/70" data-overview-meta>
             {meta_line(@scope, @git)}
           </p>
@@ -677,19 +618,10 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
         </p>
 
         <dl class="space-y-2 text-sm">
-          <div class="flex flex-wrap items-start gap-x-3 gap-y-1">
+          <div :if={is_binary(@scope.path)} class="flex flex-wrap items-start gap-x-3 gap-y-1">
             <dt class="w-28 shrink-0 text-base-content/60">{gettext("Path")}</dt>
             <dd class="min-w-0 flex-1 font-medium break-all" data-overview-path>
-              <%= cond do %>
-                <% is_binary(@scope.path) -> %>
-                  {@scope.path}
-                <% @scope.kind == :workspace -> %>
-                  <span class="font-normal text-base-content/70">
-                    {gettext("Grouping point — no OS path")}
-                  </span>
-                <% true -> %>
-                  <span class="font-normal text-base-content/70">{gettext("Unavailable")}</span>
-              <% end %>
+              {@scope.path}
             </dd>
           </div>
           <div :if={is_binary(@scope.point)} class="flex flex-wrap items-start gap-x-3 gap-y-1">
@@ -704,45 +636,37 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
               {@scope.node_label}
             </dd>
           </div>
-          <div
-            :if={@virtual_node? or head_line(@git)}
-            class="flex flex-wrap items-start gap-x-3 gap-y-1"
-          >
+          <div class="flex flex-wrap items-start gap-x-3 gap-y-1">
             <dt class="w-28 shrink-0 text-base-content/60">{gettext("Branch / HEAD")}</dt>
             <dd class="min-w-0 flex-1 font-medium break-all" data-overview-head>
-              <%= if @virtual_node? do %>
-                <span class="font-normal text-base-content/70">
-                  {gettext("Not available for a virtual node")}
-                </span>
+              <%= if @workspace? do %>
+                <%!-- zh_CN: 项目（工作区）本身没有仓库，git 状态按成员仓库各自管理。 --%>
+                {gettext("Managed per member repository")}
               <% else %>
-                {head_line(@git)}
+                {head_line(@git) || gettext("Unavailable")}
               <% end %>
             </dd>
           </div>
         </dl>
 
-        <div :if={@scope.kind == :workspace} class="space-y-3">
-          <p :if={is_nil(@workspace_view)} class="text-sm text-base-content/70" role="status">
-            {gettext("Workspace details are not available.")}
-          </p>
-
-          <ol :if={@workspace_view} class="space-y-1 text-sm">
+        <div :if={@workspace?} class="space-y-3">
+          <ol :if={@member_options != []} class="space-y-1 text-sm">
             <li
               :for={member <- @member_options}
               class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5"
+              data-overview-member
             >
+              <span class={[
+                "badge badge-sm shrink-0",
+                member.role == "primary" && "badge-primary",
+                member.role != "primary" && "badge-ghost"
+              ]}>
+                {role_label(member.role)}
+              </span>
               <span class="font-medium">{member.label}</span>
-              <span class="min-w-0 break-all text-base-content/60">{member.path}</span>
-              <button
-                :if={is_binary(member.path)}
-                type="button"
-                class="btn btn-xs btn-ghost"
-                phx-click="overview_open_member"
-                phx-value-path={member.path}
-              >
-                <%!-- zh_CN: Open member project → 打开成员项目 --%>
-                {gettext("Open member project")}
-              </button>
+              <span :if={is_binary(member.path)} class="min-w-0 break-all text-base-content/60">
+                {member.path}
+              </span>
             </li>
             <li
               :for={ref <- @missing_refs}
@@ -755,21 +679,16 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
             </li>
           </ol>
 
-          <EvoDashWeb.TaskFormComponents.virtual_node_note point={@scope.point} />
-
           <div
-            :if={@workspace_view && @member_options == []}
+            :if={@member_options == []}
             role="status"
             class="rounded-lg border border-base-300 bg-base-200 p-4 text-sm"
-            data-overview-no-member
+            id="overview-no-members"
           >
-            <p class="font-medium">
-              {gettext("No workspace member currently resolves to a project.")}
-            </p>
+            <p class="font-medium">{gettext("This project has no repository yet.")}</p>
             <p class="mt-1 text-base-content/70">
-              {gettext("Only this node's context (CONTEXT.md) can be changed here.")}
+              {gettext("Add a repository in Project Settings to start using it.")}
             </p>
-            <p :if={@missing_line} class="mt-1 break-all text-base-content/70">{@missing_line}</p>
           </div>
         </div>
 
@@ -825,7 +744,19 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
     end
   end
 
-  defp kind_label(:workspace), do: gettext("Workspace")
+  # A workspace's description (nil for a raw-path project scope, which carries
+  # none): read from the loaded entry, never from the derived scope map.
+  defp entry_description(entry) do
+    case Map.get(entry || %{}, :description) do
+      text when is_binary(text) -> if present?(text), do: String.trim(text)
+      _ -> nil
+    end
+  end
+
+  defp role_label("primary"), do: gettext("Primary")
+  defp role_label(_role), do: gettext("Member")
+
+  defp kind_label(:workspace), do: gettext("Project")
   defp kind_label(_kind), do: gettext("Project")
 
   defp meta_line(scope, git) do
@@ -879,11 +810,6 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
 
     if present?(text), do: String.trim(text)
   end
-
-  defp missing_line([]), do: nil
-
-  defp missing_line(refs),
-    do: gettext("Missing: %{refs}", refs: Enum.join(refs, ", "))
 
   defp present?(value), do: is_binary(value) and String.trim(value) != ""
 

@@ -15,8 +15,7 @@ defmodule EvoDashWeb.AgentsLive.Loader do
     CommitGraphState,
     Inspector,
     LoadData,
-    Scope,
-    VirtualNode
+    Scope
   }
 
   def start_page_load(socket) do
@@ -169,9 +168,7 @@ defmodule EvoDashWeb.AgentsLive.Loader do
     socket =
       case Map.fetch(data, :task) do
         {:ok, task} ->
-          socket
-          |> assign(scoped_task: task, scoped_task_state: :ready)
-          |> assign_virtual_facts(task)
+          assign(socket, scoped_task: task, scoped_task_state: :ready)
 
         :error ->
           socket
@@ -193,14 +190,6 @@ defmodule EvoDashWeb.AgentsLive.Loader do
   defp apply_page(socket, {:ok, {:error, reason}}), do: fail_page(socket, reason)
   defp apply_page(socket, {:error, reason}), do: fail_page(socket, reason)
   defp apply_page(socket, _result), do: fail_page(socket, :invalid_load_result)
-
-  defp assign_virtual_facts(socket, task) do
-    %{virtual_node?: virtual?, vct_point: point, vct_root_commit: sha} = VirtualNode.facts(task)
-
-    socket
-    |> assign(virtual_node_task: virtual?, vct_point: point, vct_root_commit: sha)
-    |> then(&if virtual?, do: assign(&1, :left_view, :tree), else: &1)
-  end
 
   defp fail_page(socket, reason) do
     socket = assign(socket, agents_loading: false, agents_error: reason, scoped_page_load: nil)

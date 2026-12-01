@@ -24,6 +24,7 @@ defmodule EvoDashWeb.ReviewLive.Page do
       assign(assigns,
         remote_gate?: RemoteGateComponents.gate_active?(assigns),
         shell_project: if(scope_ready?, do: assigns.workbench_project),
+        shell_git_project: if(scope_ready?, do: assigns.repo_path),
         shell_title: if(scope_ready?, do: assigns[:objective]),
         shell_task: unless(unresolved_remote?, do: assigns.task_id),
         history_scope_pending?: LoadRequest.history_scope_pending?(assigns)
@@ -39,7 +40,7 @@ defmodule EvoDashWeb.ReviewLive.Page do
       connection_statuses={assigns[:connection_statuses] || %{}}
       workbench_project={@shell_project}
       workbench_history_scope_pending?={@history_scope_pending?}
-      workbench_git_project={@shell_project}
+      workbench_git_project={@shell_git_project}
       workbench_task={@shell_task}
       workbench_title={@shell_title}
       current_node_name={@current_node_name}
@@ -101,24 +102,18 @@ defmodule EvoDashWeb.ReviewLive.Page do
                     commit={@commit_header}
                     back_url={review_commits_path(@task_id, @current_node_id, @inspect_repo_id)}
                     task_title={EvoDashWeb.ReviewComponents.Header.short_title(@title)}
-                    unavailable={not @is_virtual_node and is_nil(@commit_data)}
+                    unavailable={is_nil(@commit_data)}
                   />
-                  <%= if @is_virtual_node do %>
-                    <%!-- The VCT ROOT commit has no task-branch diff to inspect:
-                       state the no-diff fact instead of an empty diff layout. --%>
-                    <EvoDashWeb.ReviewComponents.virtual_node_no_diff point={@vct_point} />
-                  <% else %>
-                    <EvoDashWeb.ReviewComponents.commit_diff_layout
-                      :if={@commit_data}
-                      files={@commit_data.files}
-                      expanded_files={@expanded_files}
-                      selected_file={@selected_file}
-                      file_context_levels={@file_context_levels}
-                      expanded_dirs={@tree_expanded_dirs}
-                      file_filter={@file_filter}
-                      diff_in_flight={@diff_in_flight}
-                    />
-                  <% end %>
+                  <EvoDashWeb.ReviewComponents.commit_diff_layout
+                    :if={@commit_data}
+                    files={@commit_data.files}
+                    expanded_files={@expanded_files}
+                    selected_file={@selected_file}
+                    file_context_levels={@file_context_levels}
+                    expanded_dirs={@tree_expanded_dirs}
+                    file_filter={@file_filter}
+                    diff_in_flight={@diff_in_flight}
+                  />
                 <% end %>
               </div>
             <% else %>
@@ -148,14 +143,10 @@ defmodule EvoDashWeb.ReviewLive.Page do
                   finished_at={@finished_at}
                   node_name={@current_node_name}
                   vct_point={@vct_point}
+                  workspace_name={@workspace_name}
+                  context_commit={@vct_commit_sha}
                   show_review_status={@outcome != :failed}
-                  stats={
-                    if @is_virtual_node do
-                      nil
-                    else
-                      if EvoDashWeb.ReviewLive.Outcome.show_stats?(@stats, @outcome), do: @stats
-                    end
-                  }
+                  stats={if EvoDashWeb.ReviewLive.Outcome.show_stats?(@stats, @outcome), do: @stats}
                 />
 
                 <%!-- The terminal-outcome banner: directly under the header so
@@ -205,10 +196,7 @@ defmodule EvoDashWeb.ReviewLive.Page do
                         />
 
                         <EvoDashWeb.ReviewComponents.diff_stats_bar
-                          :if={
-                            not @is_virtual_node and
-                              EvoDashWeb.ReviewLive.Outcome.show_stats?(@stats, @outcome)
-                          }
+                          :if={EvoDashWeb.ReviewLive.Outcome.show_stats?(@stats, @outcome)}
                           files_count={@stats.files_count}
                           additions={@stats.additions}
                           deletions={@stats.deletions}
@@ -225,16 +213,22 @@ defmodule EvoDashWeb.ReviewLive.Page do
                           finished_at={@finished_at}
                         />
 
-                        <%= if @is_virtual_node do %>
-                          <%!-- A virtual node owns no branch or worktree, so
-                               there is no per-repo change to merge or reject:
-                               the cards (and merge-all) are replaced by the
-                               honest VCT statement. --%>
-                          <EvoDashWeb.ReviewComponents.virtual_node_card
-                            point={@vct_point}
-                            commit_sha={@vct_commit_sha}
-                            physical_path={@vct_physical_path}
-                          />
+                        <%= if @review_repos == [] do %>
+                          <%!-- A workspace run records one entry per member; a
+                             task that recorded none has nothing to merge or
+                             reject, so say so instead of an empty card list. --%>
+                          <div
+                            id="review-no-repositories"
+                            class="rounded-xl border border-base-300 bg-base-100 p-5 text-center space-y-2"
+                          >
+                            <.icon
+                              name="hero-rectangle-stack"
+                              class="size-6 text-base-content/50 mx-auto"
+                            />
+                            <p class="text-sm text-base-content/80">
+                              {gettext("No repositories recorded for this task.")}
+                            </p>
+                          </div>
                         <% else %>
                           <EvoDashWeb.ReviewComponents.repo_cards
                             repos={@review_repos}
@@ -280,37 +274,28 @@ defmodule EvoDashWeb.ReviewLive.Page do
                          repo selection lives in its toolbar. The diff + tree
                          state maps are repo-keyed — read the ACTIVE repo's
                          submap via inline Map.Get. -->
-                      <%= if @is_virtual_node do %>
-                        <%!-- No repo, no worktree → no diff to show. --%>
-                        <EvoDashWeb.ReviewComponents.virtual_node_no_diff point={@vct_point} />
-                      <% else %>
-                        <EvoDashWeb.ReviewComponents.split_diff_layout
-                          files={@review_data && @review_data.files}
-                          expanded_files={Map.get(@expanded_files, @active_repo_id, %{})}
-                          selected_file={Map.get(@selected_file || %{}, @active_repo_id)}
-                          file_context_levels={Map.get(@file_context_levels, @active_repo_id, %{})}
-                          expanded_dirs={Map.get(@tree_expanded_dirs, @active_repo_id, %{})}
-                          file_filter={@file_filter}
-                          repos={@review_repos}
-                          active_repo_id={@active_repo_id}
-                          diff_in_flight={@diff_in_flight}
-                        />
-                      <% end %>
+                      <EvoDashWeb.ReviewComponents.split_diff_layout
+                        files={@review_data && @review_data.files}
+                        expanded_files={Map.get(@expanded_files, @active_repo_id, %{})}
+                        selected_file={Map.get(@selected_file || %{}, @active_repo_id)}
+                        file_context_levels={Map.get(@file_context_levels, @active_repo_id, %{})}
+                        expanded_dirs={Map.get(@tree_expanded_dirs, @active_repo_id, %{})}
+                        file_filter={@file_filter}
+                        repos={@review_repos}
+                        active_repo_id={@active_repo_id}
+                        diff_in_flight={@diff_in_flight}
+                      />
                     <% @review_tab == :commits -> %>
                       <%!-- Lists the ACTIVE repo's commits (projected by
                          project_active_repo/1). Multi-repo reviews show a repo
                          selector inside commits_list (rendered only when more
-                         than one repo) — active_repo_id drives the projection.
-                         A virtual node's only possible commit is the VCT ROOT
-                         commit: static rows, never the :commit route. --%>
+                         than one repo) — active_repo_id drives the projection. --%>
                       <EvoDashWeb.ReviewComponents.commits_list
                         commits={@commits}
                         repos={@review_repos}
                         active_repo_id={@active_repo_id}
                         task_id={@task_id}
                         node_id={@current_node_id}
-                        virtual_node?={@is_virtual_node}
-                        vct_point={@vct_point}
                       />
                     <% @review_tab == :archive -> %>
                       <%!-- Lazy, PAGED archive: the page load is LITE (no

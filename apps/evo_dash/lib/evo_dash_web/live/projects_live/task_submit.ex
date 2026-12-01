@@ -17,8 +17,8 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
       string falls back to `{:evolve, "simple"}` exactly as before.
     * `build_opts/6` — assembles the launch payload in the historical order:
       message text, `:build_system`, `:node_path`, `:starting_commit`,
-      `:foreign_repos`, `:archive`, `:resume_from`, the staged-attachment
-      re-check and the base64 `:attachments` opt.
+      `:archive`, `:resume_from`, the staged-attachment re-check and the base64
+      `:attachments` opt.
 
   The LAST step of `build_opts/6` is
   `EvoDashWeb.ProjectsLive.LaunchOptions.apply/2`, whose result is returned
@@ -30,10 +30,10 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
 
   Shapes the previous inline code tolerated stay tolerated: an absent/non-binary
   `"node_path"`/`"starting_commit"`/`"resume_from"`/`"build_system"` param is
-  simply skipped, and nil `:foreign_repos`/`:staged_attachments` assigns are
-  treated as empty. Nothing new is made lenient: an unknown `"build_system"`
-  string still raises `ArgumentError` through `String.to_existing_atom/1`, and a
-  non-binary objective still raises through `String.trim/1`, exactly as today.
+  simply skipped, and a nil `:staged_attachments` assign is treated as empty.
+  Nothing new is made lenient: an unknown `"build_system"` string still raises
+  `ArgumentError` through `String.to_existing_atom/1`, and a non-binary
+  objective still raises through `String.trim/1`, exactly as today.
 
   The attachment cap is re-checked here belt-and-braces (the staging flow
   already enforces it): an over-cap payload answers
@@ -42,16 +42,18 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
 
   ## Workspace scope
 
-  A submitted workspace point (`vct:///workspaces/<slug>`) is an executable
-  read-only virtual node: the workspace's linked members ARE its extra roots, so
-  `build_opts/6` forwards no `:foreign_repos` for it — sending them again would
-  duplicate them. A project scope forwards `assigns[:foreign_repos]` exactly as
-  before, and that assign is never mutated or dropped, so switching back to a
-  project still carries the pending values.
+  A PROJECT is a workspace (`docs/workspace-model.md`), so the admission `path`
+  a caller passes IS the workspace point (`vct:///workspaces/<slug>`) — the
+  members are the task's repositories and no `:foreign_repos` opt exists any
+  more. A workspace can never scaffold a repository, so a genesis request is
+  settled to evolve, and a workspace whose loaded entry has ZERO resolved
+  members is refused up front (`{:error, :no_resolved_members}`) so the page can
+  point the user at Project Settings instead of starting a task that cannot run.
   """
 
   alias EvoDashWeb.DraftScope
   alias EvoDashWeb.ProjectsLive.LaunchOptions
+  alias EvoDashWeb.ProjectsLive.Workspace
 
   # Mirrors `EvoGit.Attachments`' per-task attachment cap and per-file RAW byte
   # budget (the authoritative validation), the same two caps
@@ -85,14 +87,15 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
   Settles a requested `{task_type, core_mode_string}` pair for the target
   `path`.
 
-  A VIRTUAL NODE (`vct:///workspaces/<slug>`) owns no repository to scaffold,
-  so a genesis request — a legacy/restored state, a crafted form payload or a
-  direct caller — settles on `{:evolve, "simple"}` instead of failing at
-  submit. Every other target and every evolve pair passes through unchanged.
+  A WORKSPACE (`vct:///workspaces/<slug>`) is executed at the workspace level
+  and owns no single repository to scaffold, so a genesis request — a
+  legacy/restored state, a crafted form payload or a direct caller — settles on
+  `{:evolve, "simple"}` instead of failing at submit. Every other target and
+  every evolve pair passes through unchanged.
   """
   @spec settle({task_type(), String.t()}, term()) :: {task_type(), String.t()}
   def settle({task_type, mode}, path) do
-    if virtual_target?(path) and (task_type == :genesis or genesis_mode?(mode)),
+    if workspace_target?(path) and (task_type == :genesis or genesis_mode?(mode)),
       do: {:evolve, "simple"},
       else: {task_type, mode}
   end
@@ -101,17 +104,17 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
 
   @doc """
   Settles a combined UI mode for the target `path`: a genesis UI mode on a
-  virtual node becomes `"evolve_simple"` (the capsule offers only evolution
-  there), while evolve modes and every project target pass through unchanged.
+  workspace becomes `"evolve_simple"` (the capsule offers only evolution there),
+  while evolve modes and every project target pass through unchanged.
   """
   @spec settle_ui_mode(term(), term()) :: term()
   def settle_ui_mode(mode, path) do
-    if virtual_target?(path) and mode in @genesis_ui_modes,
+    if workspace_target?(path) and mode in @genesis_ui_modes,
       do: "evolve_simple",
       else: mode
   end
 
-  defp virtual_target?(path), do: DraftScope.workspace_point?(path)
+  defp workspace_target?(path), do: DraftScope.workspace_point?(path)
 
   defp genesis_mode?(mode) when is_binary(mode), do: String.starts_with?(mode, "genesis")
   defp genesis_mode?(_mode), do: false
@@ -121,26 +124,27 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
 
   `task_type`/`mode`/`path` are already derived by `mode/1` and the page;
   `params` is the submitted form params map and `assigns` is the page's assigns
-  map (read keys: `:foreign_repos`, `:staged_attachments`, plus everything
-  `LaunchOptions.apply/2` consumes).
+  map (read keys: `:staged_attachments`, plus everything `LaunchOptions.apply/2`
+  consumes).
 
-  Returns `{:ok, opts}` or `{:error, reason}` — either the attachment cap
-  re-check (`:attachments_over_cap`) or `LaunchOptions.apply/2`'s own refusal.
+  Returns `{:ok, opts}` or `{:error, reason}` — the attachment cap re-check
+  (`:attachments_over_cap`), the empty-workspace refusal
+  (`:no_resolved_members`) or `LaunchOptions.apply/2`'s own refusal.
   """
   @spec build_opts(String.t(), task_type(), String.t(), term(), map(), map()) ::
           {:ok, keyword()} | {:error, term()}
   def build_opts(prompt, task_type, mode, path, params, assigns) do
-    # Defense in depth: a virtual node can never launch as a genesis task, even
+    # Defense in depth: a workspace can never launch as a genesis task, even
     # when a direct caller (or a restored/legacy state) asks for one.
     {task_type, mode} = settle({task_type, mode}, path)
 
-    with :ok <- check_attachments(assigns[:staged_attachments]) do
+    with :ok <- check_attachments(assigns[:staged_attachments]),
+         :ok <- check_workspace_members(path, assigns) do
       [path: path, mode: mode]
       |> put_message(prompt, task_type)
       |> put_build_system(params["build_system"], task_type)
       |> put_node_path(params["node_path"], task_type)
       |> put_starting_commit(params["starting_commit"], task_type)
-      |> put_foreign_repos(assigns[:foreign_repos], path)
       |> put_archive(params["archive"])
       |> put_resume_from(params["resume_from"], task_type)
       |> put_attachments(assigns[:staged_attachments])
@@ -186,24 +190,6 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
 
   defp put_starting_commit(opts, _starting_commit, _task_type), do: opts
 
-  # A workspace point's linked members are its extra roots already, so foreign
-  # repos are deliberately not forwarded for it (they stay in the assigns).
-  defp put_foreign_repos(opts, foreign_repos, path) when is_binary(path) do
-    if DraftScope.workspace_point?(path),
-      do: opts,
-      else: do_put_foreign_repos(opts, foreign_repos)
-  end
-
-  defp put_foreign_repos(opts, foreign_repos, _path),
-    do: do_put_foreign_repos(opts, foreign_repos)
-
-  defp do_put_foreign_repos(opts, foreign_repos) do
-    case foreign_repos || [] do
-      [] -> opts
-      repos -> Keyword.put(opts, :foreign_repos, repos)
-    end
-  end
-
   defp put_archive(opts, archive_param) do
     if archive_param == "true", do: Keyword.put(opts, :archive, true), else: opts
   end
@@ -242,6 +228,26 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
           end)
 
         Keyword.put(opts, :attachments, attachments)
+    end
+  end
+
+  # A workspace run needs at least one resolved member repository. The roster is
+  # already loaded (Workspace.selected/1 is a pure lookup), so an EMPTY one is
+  # refused here instead of starting a task that cannot run; a not-yet-loaded
+  # entry is left to the core's own `:vct_link_unresolvable` refusal.
+  defp check_workspace_members(path, assigns) do
+    if workspace_target?(path) do
+      case Workspace.selected(assigns) do
+        %{} = entry ->
+          if Workspace.resolved_members(entry) == [],
+            do: {:error, :no_resolved_members},
+            else: :ok
+
+        _ ->
+          :ok
+      end
+    else
+      :ok
     end
   end
 

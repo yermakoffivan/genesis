@@ -27,10 +27,10 @@ defmodule EvoDashWeb.ReviewLive.Aggregates do
   def empty_stats, do: @empty_stats
 
   @doc """
-  Aggregate diff statistics across ALL review repos (primary + foreign) — the
-  page header's stat row, the tab count badges, and the conversation tab's
-  diff-stats bar read these SUMS (never the active repo alone, so the numbers
-  stay stable while the user switches repos).
+  Aggregate diff statistics across ALL review repos (every workspace member, or
+  the single legacy repo) — the page header's stat row, the tab count badges,
+  and the conversation tab's diff-stats bar read these SUMS (never the active
+  repo alone, so the numbers stay stable while the user switches repos).
 
   A repo with nil `review_data` contributes only its commit count; all four
   counters default to 0 for an empty/legacy-empty repo list.
@@ -59,11 +59,15 @@ defmodule EvoDashWeb.ReviewLive.Aggregates do
   def stats(_review_repos), do: @empty_stats
 
   @doc """
-  The `"primary"` entry of `@review_repos` (always first and present after a
-  load), or nil when the list is empty/malformed.
+  The PRIMARY entry of `@review_repos` — the entry whose `member_role` is
+  `"primary"` (a workspace run, `docs/workspace-model.md` §1), else the entry
+  with `repo_id == "primary"` (a legacy single-repo task), else the FIRST
+  entry. `nil` when the list is empty or contains no map at all.
   """
   def primary(review_repos) when is_list(review_repos) do
-    Enum.find(review_repos, fn repo -> is_map(repo) and field(repo, :repo_id) == "primary" end)
+    Enum.find(review_repos, fn repo -> is_map(repo) and field(repo, :member_role) == "primary" end) ||
+      Enum.find(review_repos, fn repo -> is_map(repo) and field(repo, :repo_id) == "primary" end) ||
+      Enum.find(review_repos, &is_map/1)
   end
 
   def primary(_review_repos), do: nil

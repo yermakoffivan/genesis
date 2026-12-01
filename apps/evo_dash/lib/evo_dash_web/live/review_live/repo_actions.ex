@@ -10,6 +10,12 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
   records the in-progress state and spawns the I/O through
   `EvoDashWeb.ReviewLive.Runner.spawn/4`; the outcome lands in
   `EvoDashWeb.ReviewLive.ActionResults`.
+
+  A workspace run renders the NORMAL multi-repo surface (`docs/workspace-model.md`
+  §3: one card per member, merge/reject per member), so the only per-repo
+  defense left here is the PATH gate: a member whose repository does not
+  resolve on the viewed node can never start a core call — its own card gets an
+  inline `:error` resolution instead.
   """
   use Gettext, backend: EvoDashWeb.Gettext
 
@@ -37,16 +43,6 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
   end
 
   def merge(socket, params) do
-    # Server-side defense: a virtual node has no branch, worktree or commit to
-    # act on — refuse before any validation, core call or spawned task.
-    if State.virtual_node?(socket) do
-      {:noreply, socket}
-    else
-      do_merge(socket, params)
-    end
-  end
-
-  defp do_merge(socket, params) do
     # Dispatched ONLY by a per-repo merge form submit: the hidden `repo_id`
     # names the ONE repo this submit acts on. Whitelist against the known
     # review-repo ids (never String.to_atom on client input); an unknown id, a
@@ -59,52 +55,49 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
     with nil <- socket.assigns.review_action,
          %{} = repo <- State.find_review_repo(socket.assigns.review_repos, repo_id),
          false <- State.repo_actionable?(repo) do
-      target = State.resolve_merge_target(repo, params)
-      {seq, socket} = State.next_action_seq(socket)
+      if repo_path_available?(socket, repo) do
+        target = State.resolve_merge_target(repo, params)
+        {seq, socket} = State.next_action_seq(socket)
 
-      socket =
-        socket
-        |> assign(:review_action, %{kind: :merge, repo_id: repo_id, seq: seq})
-        |> assign(:busy_repos, MapSet.put(socket.assigns.busy_repos, repo_id))
+        socket =
+          socket
+          |> assign(:review_action, %{kind: :merge, repo_id: repo_id, seq: seq})
+          |> assign(:busy_repos, MapSet.put(socket.assigns.busy_repos, repo_id))
 
-      node = socket.assigns.current_node
-      repo_path = repo.repo_path
-      branch_name = repo.branch_name
+        node = socket.assigns.current_node
+        repo_path = repo.repo_path
+        branch_name = repo.branch_name
 
-      {:noreply,
-       Runner.spawn(socket, :merge, %{repo_id: repo_id, target: target, seq: seq}, fn ->
-         Actions.merge(node, repo_path, branch_name, target)
-       end)}
+        {:noreply,
+         Runner.spawn(socket, :merge, %{repo_id: repo_id, target: target, seq: seq}, fn ->
+           Actions.merge(node, repo_path, branch_name, target)
+         end)}
+      else
+        {:noreply, mark_unavailable(socket, repo_id)}
+      end
     else
       _ -> {:noreply, socket}
     end
   end
 
-  def merge_all(socket, params) do
-    # Server-side defense: a virtual node has no branch, worktree or commit to
-    # act on — no batch merge either.
-    if State.virtual_node?(socket) do
-      {:noreply, socket}
-    else
-      do_merge_all(socket, params)
-    end
-  end
-
-  defp do_merge_all(socket, _params) do
+  def merge_all(socket, _params) do
     # Batch shortcut on a multi-repo review (rendered only when >= 2
     # CHANGE-BEARING repos are still unresolved): merge EVERY unresolved repo
     # that HAS changes into its own target, BEST-EFFORT per repo. A no-change
     # repo (nil/blank branch) is excluded — it has nothing to merge and needs no
-    # action. Each repo settles independently — a conflict/error surfaces on THAT
-    # repo's card while the others still merge, and the shared completion routine
+    # action, and a repo whose path does not resolve on this node is skipped
+    # (recording its inline error) instead of failing the whole batch. Each repo
+    # settles independently — a conflict/error surfaces on THAT repo's card
+    # while the others still merge, and the shared completion routine
     # (settle_repo_action/4) persists the aggregate review_status once the last
     # one reaches terminal. No navigation: the page stays mounted with one batch
     # summary flash.
-    actionable =
-      Enum.filter(
-        socket.assigns.review_repos,
-        &(Map.get(&1, :resolution) == nil and RepoCards.repo_has_changes?(&1))
-      )
+    {unavailable, actionable} =
+      socket.assigns.review_repos
+      |> Enum.filter(&(Map.get(&1, :resolution) == nil and RepoCards.repo_has_changes?(&1)))
+      |> Enum.split_with(&(not repo_path_available?(socket, &1)))
+
+    socket = Enum.reduce(unavailable, socket, &mark_unavailable(&2, &1.repo_id))
 
     case {socket.assigns.review_action, actionable} do
       {action, _} when action != nil ->
@@ -155,26 +148,16 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
     {:noreply, State.project_active_repo(socket)}
   end
 
-  def auto_resolve(socket, params) do
-    # Server-side defense: a virtual node has no branch, worktree or commit to
-    # act on — no merge-resolution task either.
-    if State.virtual_node?(socket) do
-      {:noreply, socket}
-    else
-      do_auto_resolve(socket, params)
-    end
-  end
-
-  defp do_auto_resolve(socket, _params) do
+  def auto_resolve(socket, _params) do
     # Starts a merge-resolution task (guarded on a detected conflict) — the
     # pure payload comes from MergeCheck.auto_resolve_payload/1, the I/O runs
     # off-process (Actions.auto_resolve/3).
     #
-    # auto_resolve stays PRIMARY-scoped by design: it reads the `"primary"`
-    # entry's conflict state. A conflict in a FOREIGN repo is surfaced on that
-    # repo's own card (its per-repo resolution + async merge check) and must be
-    # resolved there or in a new task — only the primary's conflict drives this
-    # aggregate action.
+    # auto_resolve stays PRIMARY-scoped by design: it reads the PRIMARY entry's
+    # conflict state (the `member_role == "primary"` member of a workspace run).
+    # A conflict in another member is surfaced on that member's own card (its
+    # per-repo resolution + async merge check) and must be resolved there or in
+    # a new task — only the primary's conflict drives this aggregate action.
     with nil <- socket.assigns.review_action,
          {:ok, payload} <- MergeCheck.auto_resolve_payload(socket) do
       {seq, socket} = State.next_action_seq(socket)
@@ -206,15 +189,6 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
   end
 
   def reject(socket, params) do
-    # Server-side defense: a virtual node has no branch to delete.
-    if State.virtual_node?(socket) do
-      {:noreply, socket}
-    else
-      do_reject(socket, params)
-    end
-  end
-
-  defp do_reject(socket, params) do
     # Dispatched ONLY by a per-repo reject button: `repo_id` names the ONE repo
     # this click acts on (whitelisted; unknown/Terminal/no-changes → no-op).
     # Never fan out to the other repos. The branch deletion runs off-process
@@ -225,21 +199,25 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
     with nil <- socket.assigns.review_action,
          %{} = repo <- State.find_review_repo(socket.assigns.review_repos, repo_id),
          false <- State.repo_actionable?(repo) do
-      {seq, socket} = State.next_action_seq(socket)
+      if repo_path_available?(socket, repo) do
+        {seq, socket} = State.next_action_seq(socket)
 
-      socket =
-        socket
-        |> assign(:review_action, %{kind: :reject, repo_id: repo_id, seq: seq})
-        |> assign(:busy_repos, MapSet.put(socket.assigns.busy_repos, repo_id))
+        socket =
+          socket
+          |> assign(:review_action, %{kind: :reject, repo_id: repo_id, seq: seq})
+          |> assign(:busy_repos, MapSet.put(socket.assigns.busy_repos, repo_id))
 
-      node = socket.assigns.current_node
-      repo_path = repo.repo_path
-      branch_name = repo.branch_name
+        node = socket.assigns.current_node
+        repo_path = repo.repo_path
+        branch_name = repo.branch_name
 
-      {:noreply,
-       Runner.spawn(socket, :reject, %{repo_id: repo_id, seq: seq}, fn ->
-         Actions.reject(node, repo_path, branch_name)
-       end)}
+        {:noreply,
+         Runner.spawn(socket, :reject, %{repo_id: repo_id, seq: seq}, fn ->
+           Actions.reject(node, repo_path, branch_name)
+         end)}
+      else
+        {:noreply, mark_unavailable(socket, repo_id)}
+      end
     else
       _ -> {:noreply, socket}
     end
@@ -262,5 +240,26 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
 
   def open_repo_diff(socket, _params) do
     {:noreply, socket}
+  end
+
+  # Whether this repo can be acted on at all on the viewed node: it needs a
+  # recorded, non-blank binary repository path. A workspace member whose ref no
+  # longer resolves carries `repo_path: nil` (see `EvoDashWeb.WorkspaceFacts`),
+  # so this is the per-repo substitute for the retired "virtual node" refusal.
+  # A path that merely is not present on this BEAM is NOT refused here — the
+  # core call itself fails and is surfaced by the existing per-repo error path.
+  defp repo_path_available?(_socket, repo) do
+    path = Map.get(repo, :repo_path)
+    is_binary(path) and String.trim(path) != ""
+  end
+
+  # Records an inline, NON-terminal `:error` resolution on ONE repo card (so the
+  # card explains itself instead of crashing or spinning) plus one flash line.
+  defp mark_unavailable(socket, repo_id) do
+    message = gettext("Repository path is unavailable on this node.")
+
+    socket
+    |> State.set_repo_resolution(repo_id, %{state: :error, detail: message})
+    |> put_flash(:error, message)
   end
 end

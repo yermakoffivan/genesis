@@ -3,15 +3,20 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   Async node-aware loads for `EvoDashWeb.ProjectsLive`.
 
   Coordinator for the node-aware loads that must NOT run in the LiveView
-  process (custom agents, canonical provider/model selections, remote project
-  config/mode, the VCT project registry, and the
-  notified-terminal-id seed). All loads run in ONE supervised
-  `EvoDash.TaskSupervisor` task per connected handle_params run so the
-  LiveView process never blocks on cross-node RPCs or on the task store — the
-  remote path would otherwise serialize up to 6-8 `:erpc` round-trips on every
-  navigation, and even the LOCAL store reads can take seconds.
+  process (custom agents, canonical provider/model selections, the workspace
+  roster, remote project config and the notified-terminal-id seed). All loads
+  run in ONE supervised `EvoDash.TaskSupervisor` task per connected
+  handle_params run so the LiveView process never blocks on cross-node RPCs or
+  on the task store — the remote path would otherwise serialize several `:erpc`
+  round-trips on every navigation, and even the LOCAL store reads can take
+  seconds.
 
-  This batch is the SINGLE seed for the project list and the notified-id set:
+  Under the phase-2 workspace-as-project model (`docs/workspace-model.md`) a
+  project IS a workspace, so the roster this batch seeds is the core's flat
+  `t:EvoGit.VCT.workspace_entry/0` list (`EvoDash.NodeContext.workspace_entries/1`)
+  — the ONE project list the page holds.
+
+  This batch is the SINGLE seed for that list and the notified-id set:
   `mount/3` seeds those assigns EMPTY (`projects: []`,
   `notified_task_ids: MapSet.new()`, `notified_task_ids_ready?: false`) so the
   first paint never touches the store, and the continuation fills them a frame
@@ -23,12 +28,9 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   Results arrive as a single `{:async_project_load, node, prev_node_id, path,
   results}` message; `handle_result/5` drops stale results using node, target
   id, active path and monotonic generation. A selection snapshot prevents a
-  delayed batch from replacing a newer user choice. It reports
-  whether it applied anything, so the caller only runs post-apply follow-ups
+  delayed batch from replacing a newer user choice. It reports whether it
+  applied anything, so the caller only runs post-apply follow-ups
   (auto-activation, GitHub detection) for results that actually landed.
-  The VCT WORKSPACE views are resolved by the SAME task but delivered as their
-  own `{:workspaces_loaded, seq, node, result}` message (monotonic
-  `workspaces_seq` + node guard), so they never ride the picker batch.
 
   The batch BODY is resolved from the `:projects_async_load_runner` seam AT
   SPAWN TIME through `EvoDash.Seam.get/2` (a 0-arity fun; default
@@ -41,16 +43,14 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   reaches a page mounted by another.
   """
 
-  alias EvoGit.Platform
-
   alias EvoDash.NodeContext
   alias EvoDashWeb.DraftScope
   alias EvoDashWeb.LLMSelection
   alias EvoDashWeb.ProjectsLive.Notifications
   alias EvoDashWeb.ProjectsLive.ModelSelectionScope
   alias EvoDashWeb.ProjectsLive.Project
-  alias EvoDashWeb.ProjectsLive.ProjectFlow
   alias EvoDashWeb.ProjectsLive.StatePersistence
+  alias EvoDashWeb.ProjectsLive.Workspace
 
   import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [connected?: 1]
@@ -71,8 +71,8 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
       only when this is a LOCAL context whose set has not been seeded yet
       (`nil` otherwise, so a remote/pending context and any later refresh
       never re-seed it).
-    * `auto_activate?` — whether this spawn was the "no project in the URL"
-      candidate run, so the continuation may auto-activate the newest-opened
+    * `auto_activate?` — whether the caller's auto-activation continuation
+      should run, so the continuation may auto-activate the newest-opened
       project.
   """
   def maybe_spawn(socket, prev_node_id) do
@@ -82,24 +82,16 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
       current_node_id = socket.assigns[:current_node_id]
       path = socket.assigns[:active_project_path]
 
-      # A remote activation already reads the incoming project's settings. Do
-      # not spend extra RPCs refreshing the outgoing project's settings while
-      # that activation is in flight; keep the original path in the result
-      # guard so a change still retires the entire batch.
-      settings_path = if socket.assigns[:remote_project_loading], do: nil, else: path
-
       seed_terminal_ids? =
         current_node_id == nil and socket.assigns[:notified_task_ids_ready?] != true
 
       auto_activate? = socket.assigns[:auto_activate_candidate?] == true
       seq = System.unique_integer([:positive, :monotonic])
-      workspaces_seq = System.unique_integer([:positive, :monotonic])
       selection_snapshot = selection_candidate(socket.assigns)
 
       socket =
         socket
         |> assign(:projects_load_seq, seq)
-        |> assign(:workspaces_seq, workspaces_seq)
         |> assign(:model_selection_ready?, false)
         # A new load generation retires the previous failure: readiness alone
         # gates the form's "Loading models…" state, so a stale error would
@@ -116,7 +108,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
             node,
             remote?,
             current_node_id,
-            settings_path,
+            path,
             seed_terminal_ids?,
             auto_activate?
           )
@@ -143,18 +135,6 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
                  end
 
                deliver.(results)
-
-               # The VCT WORKSPACE views ride the SAME supervised task but
-               # their own stale-guarded message (monotonic `workspaces_seq` +
-               # node), so a slow per-workspace resolution never delays the
-               # project/model batch and a workspace failure never invalidates
-               # the picker bundle.
-               workspaces =
-                 EvoDash.SafeCall.run(fn ->
-                   load_workspaces(remote?, current_node_id, node)
-                 end)
-
-               send(parent, {:workspaces_loaded, workspaces_seq, node, workspaces})
              end)
            end) do
         {:ok, {:ok, _pid}} -> :ok
@@ -196,16 +176,18 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   def default_batch(node, remote?, current_node_id, path, seed_terminal_ids?, auto_activate?) do
     {custom_agents, model_selection_enabled} = load_custom_agents(node)
     model_selection = Project.load_model_selection(node, model_selection_enabled)
+    projects = load_projects(remote?, current_node_id, node)
+    primary_path = primary_member_path(projects, path)
 
     %{
       custom_agents: custom_agents,
       model_selection_enabled: model_selection_enabled,
       model_selection: model_selection,
-      projects: load_projects(remote?, current_node_id, node),
+      projects: projects,
       terminal_ids: if(seed_terminal_ids?, do: Notifications.load_terminal_ids()),
       auto_activate?: auto_activate?
     }
-    |> Map.merge(remote_extras(node, remote?, path))
+    |> Map.merge(remote_extras(node, remote?, path, primary_path))
   end
 
   @doc """
@@ -229,14 +211,10 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   then, so an empty set can never fire a notification for every historical
   task. `auto_activate?` is not assigned here; the caller reads it.
 
-  Resume-restore guard: when the socket carries
-  `:resume_foreign_repos_guard` (set by the remote activation continuation in
-  `ProjectsLive.handle_info/2` after a resume-aware activation restored the
-  previous task's foreign repos) AND this result carries `:foreign_repos`
-  (a remote_extras reload), the `:foreign_repos` key is NOT applied — the
-  genesis.toml reload must not clobber the task-restored repos the activation
-  just applied. The flag is cleared on that application, so subsequent
-  navigations refresh foreign repos from genesis.toml as usual.
+  After a roster lands, a LOCAL context whose selected workspace has a resolved
+  primary member re-reads that member's `genesis.toml`
+  (`Project.refresh_config/2`): this is the deep-link follow-up that fills
+  `project_config` when the selection settled without an activation of its own.
   """
   def handle_result(socket, node, prev_node_id, path, results) do
     %{active_project_path: active_path, current_node: current_node} = socket.assigns
@@ -274,29 +252,12 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
               socket
           end
 
-        {skip_foreign_repos?, socket} =
-          if Map.get(socket.assigns, :resume_foreign_repos_guard, false) and
-               Map.has_key?(results, :foreign_repos) do
-            {true, assign(socket, :resume_foreign_repos_guard, false)}
-          else
-            {false, socket}
-          end
-
         # Apply every remaining key the task included. Remote-only keys
-        # (`project_config`, `worktree_script`, `commands`,
-        # `foreign_repos`, `task_mode`, `task_mode_info`) are absent from the
-        # results map for local nodes and are skipped here — the local
-        # activate_project flow owns those assigns. `:foreign_repos` is dropped
-        # when the resume-restore guard above fired (its task-derived value must
-        # win over the genesis.toml reload). `:terminal_ids` / `:auto_activate?`
-        # are consumed above (not assign names).
-        results =
-          if skip_foreign_repos? do
-            Map.delete(results, :foreign_repos)
-          else
-            results
-          end
-
+        # (`project_config`, `worktree_script`, `commands`, `task_mode`,
+        # `task_mode_info`) are absent from the results map for local nodes and
+        # are skipped here — the local activation / `Project.refresh_config/2`
+        # path owns those assigns. `:terminal_ids` / `:auto_activate?` are
+        # consumed above (not assign names).
         socket =
           Enum.reduce(results, socket, fn
             {:model_selection, _}, sock -> sock
@@ -305,10 +266,11 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
             {:default_selected_model_id, _}, sock -> sock
             {:terminal_ids, _}, sock -> sock
             {:auto_activate?, _}, sock -> sock
+            {:projects, _}, sock -> assign(sock, :projects, results.projects)
             {key, value}, sock -> assign(sock, key, value)
           end)
 
-        {socket, true}
+        {maybe_refresh_config(socket), true}
     end
   end
 
@@ -331,185 +293,83 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   end
 
   @doc """
-  Filters project-registry entries to absolute OS paths only. Stale
-  cwd-joined entries (produced by the pre-fix Windows relative-input bug,
-  which `Path.expand`ed bare folder names against the Tauri install dir) must
-  never render in the palette, feed auto-load, or reach path suggestions.
-  """
-  def filter_absolute_projects(projects) do
-    Enum.filter(projects, fn project ->
-      case project do
-        %{path: path} when is_binary(path) -> Platform.absolute_path?(path)
-        _ -> false
-      end
-    end)
-  end
+  The node's WORKSPACE roster (the project list): the core's flat
+  `t:EvoGit.VCT.workspace_entry/0` maps in stored order (first member =
+  primary), read in ONE batched call.
 
-  @doc """
-  Node-aware variant of `filter_absolute_projects/1`: local nodes keep the
-  strict `Platform.absolute_path?/1` semantics; remote nodes accept POSIX- or
-  Windows-absolute paths via the single shared
-  `ProjectFlow.absolute_path_for_node?/2` predicate so a remote project
-  registry survives a dashboard running on a different OS.
-  """
-  def filter_absolute_projects_for_node(node, projects) do
-    Enum.filter(projects, fn project ->
-      case project do
-        %{path: path} -> ProjectFlow.absolute_path_for_node?(node, path)
-        _ -> false
-      end
-    end)
-  end
-
-  @doc """
-  The node's project registry (Virtual Context Tree project links, newest
-  opened first): connected remote → RPC + node-aware filter; pending/error
-  remote context → `[]` (local projects must never leak into a remote view);
-  local → the local node's links.
+  A pending/error remote context (`remote? == false` with a `current_node_id`
+  set) answers `[]` — another node's projects must never render — and a failed
+  read degrades to `[]`.
 
   Callers must run this OUTSIDE the LiveView process (it is used by the async
   load batch here and by `ProjectsLive`'s `{:vct_updated, node}` handler task).
   """
   def load_projects(remote?, current_node_id, node) do
-    cond do
-      remote? -> filter_absolute_projects_for_node(node, NodeContext.projects(node))
-      is_binary(current_node_id) -> []
-      true -> filter_absolute_projects(NodeContext.projects(node))
-    end
-  end
-
-  @doc """
-  The node's VCT WORKSPACE view maps, newest first — one
-  `%{workspace: workspace, resolved: [member], missing: [ref], nested: [ref]}`
-  entry per workspace (see `EvoGit.VCT.workspace_entries/1` for the
-  resolution contract; each resolved member is a flat
-  `%{point: point, name: name, path: path}` map).
-
-  A workspace has `path: nil` (it is an executable READ-ONLY VIRTUAL NODE whose
-  OWN point is the execution path, never an OS path), so its rows must
-  NEVER pass through `filter_absolute_projects/1` (that filter would drop
-  every one of them). A pending/error remote context (`remote? == false` with
-  a `current_node_id` set) returns `[]` — another node's workspaces must never
-  render.
-
-  The WHOLE roster is read in ONE batched call
-  (`EvoDash.NodeContext.workspace_entries/1`) instead of one roster read plus
-  one resolution call per workspace, so a `{:vct_updated, node}` refresh costs
-  a single node round trip. A failed read degrades to `[]`; an entry without
-  resolved members degrades to the workspace with EVERY stored member ref
-  marked `missing`, which stays honest instead of pretending the group is
-  empty.
-
-  Callers must run this OUTSIDE the LiveView process (the async load batch
-  here, and `ProjectsLive`'s `{:vct_updated, node}` / workspace-create
-  continuations).
-  """
-  def load_workspaces(remote?, current_node_id, node) do
     if not remote? and is_binary(current_node_id) do
       []
     else
-      node |> workspace_entries() |> Enum.map(&workspace_view/1)
+      case EvoDash.SafeCall.run(fn -> NodeContext.workspace_entries(node) end) do
+        {:ok, list} when is_list(list) -> Enum.filter(list, &is_map/1)
+        _ -> []
+      end
     end
   end
 
-  @doc """
-  Creates or REPLACES a VCT workspace on `node` — an idempotent, slug-keyed
-  UPSERT: the same name replaces name/members/description and refreshes
-  `last_opened_at` instead of adding a second row.
-
-  `members` is the ORDERED list of `%{"point" => point, "path" => path}` refs.
-  Returns `{:ok, %EvoGit.VCT.Link{}}` or `{:error, reason}`; the core's
-  validation errors (`{:member_is_workspace, point}`, `{:invalid_member, ref}`,
-  `:invalid_members`, `:invalid_name`, `:vct_unavailable`) pass through
-  verbatim so the caller can map them to a message.
-
-  Callers invoke this INSIDE a supervised task — the registry write and the
-  follow-up reload must never run in the LiveView process.
-  """
-  def create_workspace(node, name, members, opts \\ []) do
-    NodeContext.create_workspace(node, name, members, opts)
+  # The selected workspace's resolved PRIMARY member path (the legacy
+  # single-repo root for genesis.toml / worktree / dev commands), or nil when
+  # the selection is not (yet) a known workspace.
+  defp primary_member_path(projects, point) when is_list(projects) and is_binary(point) do
+    projects |> Workspace.entry(point) |> Workspace.primary_path()
   end
 
-  # ONE batched read for the whole roster (members included), so a refresh
-  # never turns into one resolution call per workspace.
-  defp workspace_entries(node) do
-    case EvoDash.SafeCall.run(fn -> NodeContext.workspace_entries(node) end) do
-      {:ok, list} when is_list(list) -> list
-      _ -> []
+  defp primary_member_path(_projects, _point), do: nil
+
+  # A LOCAL context with a selected workspace whose primary member resolves to a
+  # real OS path re-reads that member's genesis.toml. A remote context keeps the
+  # RPC-loaded config that `remote_extras/4` delivered, and a workspace without a
+  # resolved member has nothing to read.
+  defp maybe_refresh_config(socket) do
+    assigns = socket.assigns
+
+    if Map.get(assigns, :remote?, false) != true and
+         DraftScope.workspace_point?(assigns[:active_project_path]) and
+         is_binary(Workspace.primary_path(Workspace.selected(assigns))) do
+      Project.refresh_config(socket, true)
+    else
+      socket
     end
   end
 
-  # A batched workspace entry → the view map the palette renders. A
-  # malformed entry (no resolved-member list) keeps the workspace and reports
-  # every STORED member ref as missing instead of pretending it is empty.
-  defp workspace_view(entry) do
-    workspace = Map.get(entry, :workspace) || entry
+  # Remote-only extras: when a remote workspace/project is active — its
+  # genesis.toml config / worktree script / commands (read from the PRIMARY
+  # MEMBER's repository, since a workspace owns no genesis.toml of its own) and
+  # the auto-detected task mode + info message. Omitted entirely for local
+  # nodes so the continuation never touches those assigns. A workspace with no
+  # resolved member answers the empty/nil shape honestly instead of reading
+  # another project's config.
+  defp remote_extras(_node, false, _value, _primary_path), do: %{}
 
-    case Map.get(entry, :members) do
-      members when is_list(members) ->
-        %{
-          workspace: workspace,
-          resolved: members,
-          missing: list_or_empty(Map.get(entry, :missing)),
-          nested: list_or_empty(Map.get(entry, :nested))
-        }
-
-      _ ->
-        %{
-          workspace: workspace,
-          resolved: [],
-          missing: workspace |> workspace_member_refs() |> Enum.map(&member_ref/1),
-          nested: []
-        }
-    end
-  end
-
-  defp workspace_member_refs(workspace) do
-    case Map.get(workspace, :members) do
-      list when is_list(list) -> list
-      _ -> []
-    end
-  end
-
-  # A stored member ref (`%{"point" => … | nil, "path" => … | nil}`) as ONE
-  # displayable string: the non-nil point, else the path.
-  defp member_ref(ref) when is_map(ref) do
-    point = Map.get(ref, "point") || Map.get(ref, :point)
-    path = Map.get(ref, "path") || Map.get(ref, :path)
-
+  defp remote_extras(node, true, _value, primary_path) do
     cond do
-      is_binary(point) and point != "" -> point
-      is_binary(path) and path != "" -> path
-      true -> ""
-    end
-  end
+      not is_binary(primary_path) ->
+        mode = "evolve_simple"
 
-  defp member_ref(ref) when is_binary(ref), do: ref
-  defp member_ref(_ref), do: ""
-
-  defp list_or_empty(list) when is_list(list), do: list
-  defp list_or_empty(_other), do: []
-
-  # Remote-only extras: when a remote project is active — its genesis.toml
-  # config / worktree script / commands / foreign repos and the auto-detected
-  # task mode + info message. Omitted entirely for local nodes so the
-  # continuation never touches those assigns.
-  defp remote_extras(node, true, path) do
-    cond do
-      not is_binary(path) ->
-        %{}
-
-      DraftScope.point?(path) ->
-        virtual_node_extras()
+        %{
+          project_config: nil,
+          project_config_mtime: nil,
+          worktree_script: nil,
+          commands: %{},
+          task_mode: mode,
+          task_mode_info: EvoDashWeb.Helpers.mode_info_message(mode)
+        }
 
       true ->
-        config = NodeContext.read_project_config(node, path)
+        config = NodeContext.read_project_config(node, primary_path)
 
         {project_config, worktree_script, commands} =
-          Project.load_project_config(node, path, config)
+          Project.load_project_config(node, primary_path, config)
 
-        foreign_repos = Project.load_foreign_repos(node, path, config)
-        mode = Project.detect_mode(node, path)
+        mode = Project.detect_mode(node, primary_path)
 
         %{
           project_config: project_config,
@@ -518,33 +378,13 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
           project_config_mtime: nil,
           worktree_script: worktree_script,
           commands: commands,
-          foreign_repos: foreign_repos,
           task_mode: mode,
           task_mode_info: EvoDashWeb.Helpers.mode_info_message(mode)
         }
     end
   end
 
-  defp remote_extras(_node, false, _path), do: %{}
-
-  # A workspace point is a read-only virtual node: no genesis.toml and no repo
-  # exists for it on this host, so degrade honestly instead of reading another
-  # project's config.
-  defp virtual_node_extras do
-    mode = "evolve_simple"
-
-    %{
-      project_config: nil,
-      project_config_mtime: nil,
-      worktree_script: nil,
-      commands: %{},
-      foreign_repos: [],
-      task_mode: mode,
-      task_mode_info: EvoDashWeb.Helpers.mode_info_message(mode)
-    }
-  end
-
-  defp stale_scope?(socket, %{load_scope: scope}) do
+  defp stale_scope?(socket, %{load_scope: scope}) when is_map(scope) do
     scope.seq != socket.assigns[:projects_load_seq] or
       scope.node_id != socket.assigns[:current_node_id]
   end
@@ -635,4 +475,11 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
       socket.assigns[:selected_model_id]
     end
   end
+
+  # Kept for the optimistic-forget continuation: only map-shaped roster rows
+  # are renderable, so anything else is dropped rather than crashing a render.
+  def filter_absolute_projects(projects) when is_list(projects),
+    do: Enum.filter(projects, &is_map/1)
+
+  def filter_absolute_projects(_projects), do: []
 end

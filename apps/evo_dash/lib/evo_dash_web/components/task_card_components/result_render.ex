@@ -4,13 +4,24 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
   in-card body), `render_result_full/1` (the uncapped Full Result modal body),
   `result_copy_text/1` (the copyable plain text) and the shared branch-badge
   truncation class.
+
+  A WORKSPACE run's result carries `repos: %{member_id => …}` plus
+  `vct: %{"point" => …, "commit_sha" => …}` for the workspace-context commit
+  (`docs/workspace-model.md` §3). The renderer shows the per-member repository
+  badges in MEMBER ORDER — which needs the roster, so `render_result/2` accepts
+  the task under `:workspace` — and always LABELS the context commit
+  `Workspace context commit`, because it lives in the VCT root repository and
+  never on a member branch.
+
+  Every fact is read through `EvoDashWeb.WorkspaceFacts`; a legacy result
+  (no workspace facts) renders exactly as before.
   """
 
   use EvoDashWeb, :html
 
   alias EvoDashWeb.TaskCardComponents
-  alias EvoDashWeb.TaskCardComponents.{Repos, VirtualNode}
-  alias EvoDashWeb.VirtualNodeFacts
+  alias EvoDashWeb.TaskCardComponents.{Repos, Workspace}
+  alias EvoDashWeb.WorkspaceFacts
 
   # ---------------------------------------------------------------------------
   # Public helpers — render_result/2
@@ -85,18 +96,40 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
     """
   end
 
-  # Plain map result (atom- or string-keyed, in-memory or Codec-decoded): a VCT
-  # virtual-node result carries `vct: %{point:, commit_sha:}` and renders the
-  # dedicated VCT view; `virtual_node: true` in `opts` forces that view for a
-  # caller that knows the task shape. No branch/PR/repository badge is ever
-  # rendered for a virtual node, and the VCT root commit is always LABELLED so
-  # it cannot be read as a task-branch commit. Every legacy shape keeps its
-  # historical template byte-for-byte.
+  # Plain map result (atom- or string-keyed, in-memory or Codec-decoded). The
+  # per-repository badges come from the result's `repos` map — in MEMBER ORDER
+  # when the caller hands the workspace task in under `:workspace`, in the
+  # legacy "primary first, rest by id" order otherwise — and a WORKSPACE result
+  # adds the labelled workspace-context commit line under the body. A result
+  # without workspace facts keeps its historical template exactly.
   def render_result(data, opts) when is_map(data) do
-    if virtual_result?(data, opts) do
-      render_virtual_result(data, opts)
-    else
-      render_ordinary_result(data, opts)
+    truncate = Keyword.get(opts, :truncate, true)
+    repos = repos_for(data, opts)
+
+    case WorkspaceFacts.vct_root_result(data) do
+      nil ->
+        ordinary_result(%{data: data, truncate: truncate, repos: repos})
+
+      context ->
+        assigns = %{
+          data: data,
+          truncate: truncate,
+          repos: repos,
+          point: context.point,
+          commit_sha: context.commit_sha,
+          size_class: if(truncate, do: "text-xs", else: "text-sm")
+        }
+
+        ~H"""
+        <div class={if @truncate, do: "space-y-3", else: "space-y-4"}>
+          <.ordinary_result data={@data} truncate={@truncate} repos={@repos} />
+          <Workspace.context_facts
+            point={@point}
+            commit_sha={@commit_sha}
+            size_class={@size_class}
+          />
+        </div>
+        """
     end
   end
 
@@ -127,77 +160,47 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
     """
   end
 
-  # ---------------------------------------------------------------------------
-  # Private — VCT virtual-node result view
-  # ---------------------------------------------------------------------------
+  # Which repository entries to render: the roster-aware ones only when the
+  # caller handed in a workspace task AND the run really is a workspace run —
+  # a legacy multi-repo result (including one handed in with a NON-workspace
+  # task, or without a task at all) keeps `result_repos/1`'s historical order.
+  defp repos_for(data, opts) do
+    subject = Keyword.get(opts, :workspace)
 
-  defp render_virtual_result(data, opts) do
-    truncate = Keyword.get(opts, :truncate, true)
-
-    assigns = %{
-      result: TaskCardComponents.text_preview(result_text(data), truncate),
-      truncate: truncate,
-      point: VirtualNodeFacts.vct_root_point(data),
-      root_commit: VirtualNodeFacts.vct_root_commit(data)
-    }
-
-    ~H"""
-    <div class={if @truncate, do: "space-y-3", else: "space-y-4"}>
-      <div class={
-        if @truncate,
-          do: "bg-base-100 p-3 rounded-xl border border-base-200 shadow-inner",
-          else: "bg-success/10 border border-success/20 rounded-xl p-4 max-h-[70vh] overflow-y-auto"
-      }>
-        <%= if !@truncate do %>
-          <h5 class="text-2xs font-semibold text-base-content/70 mb-2 uppercase tracking-wide flex items-center gap-1.5">
-            <.icon name="hero-chat-bubble-left-ellipsis" class="size-3" /> {gettext("Agent Message")}
-          </h5>
-        <% end %>
-        <%= if @truncate do %>
-          <div class="text-sm whitespace-pre-wrap break-words max-h-48 overflow-y-auto">
-            {@result.text}
-          </div>
-          <EvoDashWeb.TaskCardComponents.preview_limit_note preview={@result} />
-        <% else %>
-          <pre class="text-sm whitespace-pre-wrap break-words"><%= @result.text %></pre>
-        <% end %>
-      </div>
-      <VirtualNode.result_vct_facts
-        point={@point}
-        root_commit={@root_commit}
-        size_class={if @truncate, do: "text-xs", else: "text-sm"}
-      />
-    </div>
-    """
-  end
-
-  # The `vct` fact map of a virtual-node result, or an empty map.
-  defp result_vct(data) do
-    case Map.get(data, :vct) || Map.get(data, "vct") do
-      vct when is_map(vct) -> vct
-      _ -> %{}
+    if WorkspaceFacts.workspace?(subject) do
+      Repos.workspace_repos(subject, data)
+    else
+      Repos.result_repos(data)
     end
   end
 
-  defp virtual_result?(data, opts) do
-    Keyword.get(opts, :virtual_node, false) == true or map_size(result_vct(data)) > 0
-  end
+  # ---------------------------------------------------------------------------
+  # The ordinary (non-workspace-specific) body
+  # ---------------------------------------------------------------------------
 
-  defp result_text(data) do
-    case Map.get(data, :result) || Map.get(data, "result") do
-      text when is_binary(text) -> text
-      nil -> ""
-      other -> inspect(other, pretty: true, limit: :infinity)
+  attr(:data, :map, required: true)
+  attr(:truncate, :boolean, default: true)
+  attr(:repos, :list, default: nil)
+
+  @doc false
+  def ordinary_result(assigns) do
+    case assigns.data do
+      %{result: result, no_changes: true} when is_binary(result) ->
+        no_changes_body(result, assigns.truncate, assigns.repos)
+
+      %{result: result} when is_binary(result) ->
+        message_body(result, assigns.truncate, assigns.repos, assigns.data)
+
+      other ->
+        inspected_body(other, assigns.truncate)
     end
   end
 
-  defp render_ordinary_result(%{result: result, no_changes: true} = data, opts)
-       when is_binary(result) do
-    truncate = Keyword.get(opts, :truncate, true)
-
+  # `no_changes: true` — the run finished without touching any repository.
+  defp no_changes_body(result, truncate, repos) do
     assigns = %{
       result: TaskCardComponents.text_preview(result, truncate),
-      repos: Repos.result_repos(data),
+      repos: repos,
       truncate: truncate
     }
 
@@ -243,7 +246,7 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
         <div>
           <h5 class="text-2xs font-semibold text-base-content/70 mb-2 uppercase tracking-wide flex items-center gap-1.5">
             <.icon name="hero-server-stack" class="size-3" />
-            <%!-- zh_CN: 各仓库（主仓库与可写外部仓库）的提交与分支 --%>{gettext(
+            <%!-- zh_CN: 各仓库（工作区成员仓库）的提交与分支 --%>{gettext(
               "Repositories"
             )}
           </h5>
@@ -257,18 +260,17 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
     """
   end
 
-  defp render_ordinary_result(%{result: result, commit_sha: commit_sha} = data, opts)
-       when is_binary(result) do
-    truncate = Keyword.get(opts, :truncate, true)
-
+  # A completed run with a text result: branch/commit/tag/PR badges plus the
+  # per-repository rows (both spellings of "what changed where").
+  defp message_body(result, truncate, repos, data) do
     assigns = %{
       result: TaskCardComponents.text_preview(result, truncate),
-      commit_sha: commit_sha,
-      tag: Map.get(data, :tag),
-      branch_name: Map.get(data, :branch_name),
-      pr_url: Map.get(data, :pr_url),
-      repos: Repos.result_repos(data),
-      truncate: truncate
+      repos: repos,
+      truncate: truncate,
+      commit_sha: Map.get(data, :commit_sha) || Map.get(data, "commit_sha"),
+      tag: Map.get(data, :tag) || Map.get(data, "tag"),
+      branch_name: Map.get(data, :branch_name) || Map.get(data, "branch_name"),
+      pr_url: Map.get(data, :pr_url) || Map.get(data, "pr_url")
     }
 
     ~H"""
@@ -282,9 +284,9 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
             </span>
           <% end %>
           <%= if @commit_sha do %>
-            <span class="badge badge-ghost font-mono text-sm">
+            <span class="badge badge-ghost font-mono text-sm" title={@commit_sha}>
               <.icon name="hero-code-bracket" class="size-4 mr-1" />
-              {String.slice(@commit_sha, 0..7)}
+              {Workspace.short_sha(@commit_sha)}
             </span>
           <% end %>
           <%= if @tag do %>
@@ -308,7 +310,7 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
           <div class="mb-4">
             <h5 class="text-2xs font-semibold text-base-content/70 mb-2 uppercase tracking-wide flex items-center gap-1.5">
               <.icon name="hero-server-stack" class="size-3" />
-              <%!-- zh_CN: 各仓库（主仓库与可写外部仓库）的提交与分支 --%>{gettext(
+              <%!-- zh_CN: 各仓库（工作区成员仓库）的提交与分支 --%>{gettext(
                 "Repositories"
               )}
             </h5>
@@ -338,9 +340,9 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
       <%= if @truncate do %>
         <div class="flex flex-wrap gap-2 text-xs">
           <%= if @commit_sha do %>
-            <span class="badge badge-ghost font-mono">
+            <span class="badge badge-ghost font-mono" title={@commit_sha}>
               <.icon name="hero-code-bracket" class="size-3 mr-1" />
-              {String.slice(@commit_sha, 0..7)}
+              {Workspace.short_sha(@commit_sha)}
             </span>
           <% end %>
           <%= if @tag do %>
@@ -370,7 +372,7 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
           <div>
             <h5 class="text-2xs font-semibold text-base-content/70 mb-2 uppercase tracking-wide flex items-center gap-1.5">
               <.icon name="hero-server-stack" class="size-3" />
-              <%!-- zh_CN: 各仓库（主仓库与可写外部仓库）的提交与分支 --%>{gettext(
+              <%!-- zh_CN: 各仓库（工作区成员仓库）的提交与分支 --%>{gettext(
                 "Repositories"
               )}
             </h5>
@@ -382,8 +384,8 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
     """
   end
 
-  defp render_ordinary_result(%{result: result}, opts) do
-    truncate = Keyword.get(opts, :truncate, true)
+  # Any other map shape — a pretty-inspected preview (historical behaviour).
+  defp inspected_body(result, truncate) do
     size_class = if truncate, do: "text-xs", else: "text-sm"
     scroll_class = if truncate, do: "max-h-48 overflow-y-auto", else: ""
 

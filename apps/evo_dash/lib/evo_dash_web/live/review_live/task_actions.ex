@@ -25,24 +25,16 @@ defmodule EvoDashWeb.ReviewLive.TaskActions do
   import EvoDashWeb.Helpers, only: [with_node_param: 2]
   import Phoenix.Component, only: [assign: 3]
 
-  def resume(socket, params) do
-    # Server-side defense: a virtual node has no branch/worktree/commit, so
-    # there is nothing to resume from.
-    if State.virtual_node?(socket) do
-      {:noreply, socket}
-    else
-      do_resume(socket, params)
-    end
-  end
-
-  defp do_resume(socket, _params) do
+  def resume(socket, _params) do
     # PRIMARY-scoped (documented limitation): repo-scoped fields come from the
-    # "primary" entry explicitly, never from the flat (active-repo-projected)
-    # assigns — a foreign repo tab must not change what resume prepares. The
-    # entry itself is the CACHED derived assign (Aggregates.primary/1), so this
-    # handler never re-walks the repo list. The review-status write runs
-    # off-process (Actions.set_review_status/3); the navigation happens when
-    # its result lands.
+    # primary entry explicitly, never from the flat (active-repo-projected)
+    # assigns — a workspace member tab must not change what resume prepares.
+    # The entry itself is the CACHED derived assign (Aggregates.primary/1), so
+    # this handler never re-walks the repo list. `can_resume` (an assign owned
+    # by LoadData) is false for a workspace run, which is never resumable
+    # (`docs/workspace-model.md` §3). The review-status write runs off-process
+    # (Actions.set_review_status/3); the navigation happens when its result
+    # lands.
     primary = socket.assigns.primary_repo
 
     commit_sha = primary && primary.commit_sha
@@ -124,18 +116,10 @@ defmodule EvoDashWeb.ReviewLive.TaskActions do
     end
   end
 
-  def create_pr(socket, params) do
-    # Server-side defense: a virtual node owns no branch, so no PR can be
-    # created from it.
-    if State.virtual_node?(socket) do
-      {:noreply, socket}
-    else
-      do_create_pr(socket, params)
-    end
-  end
-
-  defp do_create_pr(socket, _params) do
-    # PRIMARY-scoped (documented limitation): see the resume handler.
+  def create_pr(socket, _params) do
+    # PRIMARY-scoped (documented limitation): see the resume handler. A
+    # workspace run's PR comes from its primary member
+    # (`docs/workspace-model.md` §3).
     primary = socket.assigns.primary_repo
 
     repo_path = primary && primary.repo_path
@@ -162,17 +146,7 @@ defmodule EvoDashWeb.ReviewLive.TaskActions do
     end
   end
 
-  def extract_skills(socket, params) do
-    # Server-side defense: skill extraction reads a repo's commit history, which
-    # a virtual node does not have.
-    if State.virtual_node?(socket) do
-      {:noreply, socket}
-    else
-      do_extract_skills(socket, params)
-    end
-  end
-
-  defp do_extract_skills(socket, _params) do
+  def extract_skills(socket, _params) do
     {:noreply, assign(socket, :show_extract_modal, true)}
   end
 
@@ -180,19 +154,9 @@ defmodule EvoDashWeb.ReviewLive.TaskActions do
     {:noreply, assign(socket, :show_extract_modal, false)}
   end
 
-  def confirm_extract_skills(socket, %{"user_note" => _user_note} = params) do
-    # Server-side defense: no repo/commit history exists on a virtual node, so
-    # the extraction task is never started.
-    if State.virtual_node?(socket) do
-      {:noreply, socket}
-    else
-      do_confirm_extract_skills(socket, params)
-    end
-  end
-
-  defp do_confirm_extract_skills(socket, %{"user_note" => user_note}) do
+  def confirm_extract_skills(socket, %{"user_note" => user_note}) do
     # PRIMARY-scoped (documented limitation): repo-scoped fields (incl. the
-    # commit history for the PR description) come from the "primary" entry
+    # commit history for the PR description) come from the primary entry
     # explicitly, never from the flat (active-repo-projected) assigns.
     primary = socket.assigns.primary_repo
 

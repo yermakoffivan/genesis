@@ -67,6 +67,7 @@ defmodule EvoDashWeb.TaskFormComponents do
   use EvoDashWeb, :html
 
   import EvoDashWeb.ComposerComponents, only: [composer: 1, composer_surface: 1]
+  alias EvoDashWeb.ProjectsLive.Workspace
   alias EvoDashWeb.TaskOptionsComponents
 
   @short_objective_threshold 1200
@@ -142,10 +143,10 @@ defmodule EvoDashWeb.TaskFormComponents do
   attr(:staged_attachments, :list, default: [])
   attr(:quality_level, :string, default: "balanced")
 
-  attr(:virtual_node?, :boolean,
-    default: false,
+  attr(:workspace_entry, :map,
+    default: nil,
     doc:
-      "A `vct:///workspaces/<slug>` target owns no repository, so genesis modes are unavailable: only evolution applies."
+      "The selected workspace entry (flat `EvoGit.VCT.workspace_entry/0` map); nil for a non-workspace selection."
   )
 
   slot(:controls)
@@ -166,7 +167,93 @@ defmodule EvoDashWeb.TaskFormComponents do
         build_systems={@build_systems}
         selected_build_system={@selected_build_system}
       />
+      {if is_map(@workspace_entry), do: workspace_member_roster(assigns)}
     </.composer>
+    """
+  end
+
+  # ---------------------------------------------------------------------------
+  # workspace_member_roster/1 — COMPACT READ-ONLY member-repository roster for a
+  # workspace-as-project selection: every stored member in order with its role
+  # badge, name/id and resolved absolute path, plus the entry's unresolved refs.
+  # Nothing here is mutable (add/remove/reorder and the writable/base-commit
+  # fields live in Project Settings). A workspace with no resolved member shows
+  # `#task-form-no-members` (its button opens Project Settings through
+  # `toggle_project_settings`) and keeps the roster hidden; a nil entry (every
+  # non-workspace selection) renders nothing at all.
+  # ---------------------------------------------------------------------------
+  defp workspace_member_roster(assigns) do
+    assigns =
+      assign(assigns,
+        workspace_member_rows: List.wrap(Map.get(assigns.workspace_entry, :members)),
+        workspace_unresolved: Workspace.missing_refs(assigns.workspace_entry),
+        workspace_empty?: Workspace.resolved_members(assigns.workspace_entry) == []
+      )
+
+    ~H"""
+    <div class="mx-auto mt-3 w-full max-w-3xl shrink-0 px-4">
+      <div
+        id="task-form-workspace-members"
+        hidden={@workspace_empty?}
+        class="rounded-lg border border-base-300 bg-base-200/40 p-4"
+      >
+        <%!-- zh_CN: Repositories → "仓库"（工作区/项目的成员仓库列表） --%>
+        <p class="text-2xs font-semibold uppercase tracking-wide text-base-content/60">
+          {gettext("Repositories")}
+        </p>
+        <ul class="mt-2 flex flex-col gap-1">
+          <li
+            :for={member <- @workspace_member_rows}
+            data-workspace-member-id={member_field(member, :id)}
+            data-workspace-missing={if is_nil(Workspace.member_path(member)), do: "true"}
+            class="flex min-w-0 items-center gap-2"
+          >
+            <span class="badge badge-outline badge-xs shrink-0 border-base-content/25 text-base-content/80">
+              {member_role_label(Workspace.member_role(member))}
+            </span>
+            <span class="min-w-0 truncate text-xs font-medium text-base-content/80">
+              {Workspace.member_label(member) || gettext("Unnamed repository")}
+            </span>
+            <span
+              class="ml-auto min-w-0 max-w-[55%] truncate text-2xs text-base-content/60"
+              title={Workspace.member_path(member)}
+            >
+              {Workspace.member_path(member) || gettext("Path not resolved")}
+            </span>
+          </li>
+        </ul>
+        <p
+          :if={@workspace_unresolved != []}
+          data-workspace-unresolved
+          class="mt-2 text-2xs text-base-content/50"
+          title={Enum.join(@workspace_unresolved, ", ")}
+        >
+          <%!-- zh_CN: Unresolved → "未解析"（工作区里找不到对应仓库的成员引用） --%>
+          {gettext("Unresolved: %{refs}", refs: Enum.join(@workspace_unresolved, ", "))}
+        </p>
+      </div>
+      <div
+        :if={@workspace_empty?}
+        id="task-form-no-members"
+        class="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-base-300 bg-base-200/40 p-4"
+      >
+        <.icon name="hero-folder-plus" class="size-4 shrink-0 text-base-content/50" />
+        <p class="min-w-0 flex-1 text-xs text-base-content/70">
+          <%!-- zh_CN: workspace 即项目；空工作区不能启动任务，先去项目设置添加仓库。 --%>
+          {gettext(
+            "This workspace has no repository yet — add one in Project Settings before launching."
+          )}
+        </p>
+        <button
+          id="task-form-add-repository"
+          type="button"
+          phx-click="toggle_project_settings"
+          class="btn btn-sm btn-outline shrink-0"
+        >
+          {gettext("Add a repository")}
+        </button>
+      </div>
+    </div>
     """
   end
 
@@ -177,14 +264,6 @@ defmodule EvoDashWeb.TaskFormComponents do
         :use_llm_selection?,
         assigns.provider_profiles != [] or assigns.model_selections != [] or
           assigns.model_spec not in [nil, %{}]
-      )
-
-    assigns =
-      assign(
-        assigns,
-        :virtual_node_hint,
-        # zh_CN: 虚拟节点（vct:///workspaces/…）没有可搭建的仓库，因此只能演进。
-        gettext("This virtual node has no repository to scaffold — only evolution applies.")
       )
 
     ~H"""
@@ -623,25 +702,15 @@ defmodule EvoDashWeb.TaskFormComponents do
                       role="listbox"
                       aria-label={gettext("Mode")}
                     >
-                      <p
-                        :if={@virtual_node?}
-                        id="mode-capsule-virtual-node-hint"
-                        class="px-2 py-1 text-xs text-base-content/60"
-                      >
-                        {@virtual_node_hint}
-                      </p>
                       <button
                         type="button"
                         id="mode-option-genesis_existing"
                         phx-click="task_change"
                         phx-value-mode="genesis_existing"
-                        disabled={@disabled or @virtual_node?}
-                        aria-disabled={@virtual_node? && "true"}
-                        title={@virtual_node? && @virtual_node_hint}
+                        disabled={@disabled}
                         class={[
                           "capsule-item flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-left",
-                          @mode == "genesis_existing" && "capsule-item-active",
-                          @virtual_node? && "opacity-50 cursor-not-allowed"
+                          @mode == "genesis_existing" && "capsule-item-active"
                         ]}
                       >
                         <span class="capsule-item-label min-w-0 flex-1 truncate">
@@ -661,13 +730,10 @@ defmodule EvoDashWeb.TaskFormComponents do
                         id="mode-option-genesis_new"
                         phx-click="task_change"
                         phx-value-mode="genesis_new"
-                        disabled={@disabled or @virtual_node?}
-                        aria-disabled={@virtual_node? && "true"}
-                        title={@virtual_node? && @virtual_node_hint}
+                        disabled={@disabled}
                         class={[
                           "capsule-item flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-sm text-left",
-                          @mode == "genesis_new" && "capsule-item-active",
-                          @virtual_node? && "opacity-50 cursor-not-allowed"
+                          @mode == "genesis_new" && "capsule-item-active"
                         ]}
                       >
                         <span class="capsule-item-label min-w-0 flex-1 truncate">
@@ -882,6 +948,23 @@ defmodule EvoDashWeb.TaskFormComponents do
     Map.get(att, key) || Map.get(att, Atom.to_string(key))
   end
 
+  # Defensive accessor for a workspace member entry: the core's flat
+  # `EvoGit.VCT.workspace_entry/0` members are atom-keyed, a JSON-restored one
+  # may be string-keyed. Only a non-blank binary survives (nil otherwise).
+  defp member_field(member, key) when is_map(member) do
+    case Map.get(member, key) || Map.get(member, Atom.to_string(key)) do
+      value when is_binary(value) and value != "" -> value
+      _ -> nil
+    end
+  end
+
+  defp member_field(_member, _key), do: nil
+
+  # Role badge label for a workspace member: the first stored member is the
+  # primary, every other one a plain member (`Workspace.member_role/1`).
+  defp member_role_label("primary"), do: gettext("Primary")
+  defp member_role_label(_role), do: gettext("Member")
+
   # Kind label for a staged-attachment chip: "image"/"audio" map to gettext
   # labels (same msgids as the attach dropdown menu items); anything unknown
   # falls back to the raw type string — never a dynamic gettext call.
@@ -964,35 +1047,4 @@ defmodule EvoDashWeb.TaskFormComponents do
   # No name or form association: the launch path reads the server assign.
   def persist_agent_state_toggle(assigns),
     do: TaskOptionsComponents.persist_agent_state_toggle(assigns)
-
-  @doc """
-  Read-only note for a WORKSPACE VCT point — an executable but read-only
-  VIRTUAL NODE: nothing is cloned, there is no worktree and no branch, and
-  the agent works inside the VCT tree where linked member projects are
-  symlinks. Neutral/informational styling (never error or warning); the
-  point renders on its own line when present.
-  """
-  attr(:point, :string, default: nil)
-
-  def virtual_node_note(assigns) do
-    ~H"""
-    <div
-      id="virtual-node-read-only-note"
-      class="rounded-lg border border-base-300 bg-base-200 p-4 text-sm text-base-content/70"
-    >
-      <span class="badge badge-ghost badge-sm">{gettext("Read-only")}</span>
-      <%!-- zh_CN: 这是虚拟节点：智能体可以读取所有已链接成员，但只能修改本节点的 CONTEXT.md，不会写入任何代码。 --%>
-      <p class="mt-2">
-        {gettext(
-          "This is a virtual node: the agent can read every linked member, but it can only evolve this node's context (CONTEXT.md) — no code is written here."
-        )}
-      </p>
-      <%= if @point do %>
-        <p data-virtual-node-point class="mt-1 break-all font-mono text-xs text-base-content/60">
-          {@point}
-        </p>
-      <% end %>
-    </div>
-    """
-  end
 end

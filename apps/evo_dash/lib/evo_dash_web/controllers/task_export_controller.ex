@@ -5,6 +5,7 @@ defmodule EvoDashWeb.TaskExportController do
   require Logger
 
   alias EvoDash.SafeCall
+  alias EvoDashWeb.WorkspaceFacts
 
   # One archive page per read. The core clamps `:limit` to 1..1000; 200 keeps
   # each RPC response small while still covering a big task in a few round trips.
@@ -18,6 +19,12 @@ defmodule EvoDashWeb.TaskExportController do
   through `NodeContext.list_task_archives/3`, then written record by record to a
   temp file that is sent with `send_download/3`. Nothing ever holds the whole
   archive in memory.
+
+  A WORKSPACE run (`docs/workspace-model.md` §1, §3) additionally carries a
+  `workspace` block in the document head — the display name, the project point,
+  the workspace-context commit and ONE entry per member in MEMBER order (primary
+  first) — so a consumer reads the export per member. A LEGACY task exports
+  exactly the same document shape as before (no extra keys).
   """
   @spec export(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def export(conn, %{"task_id" => task_id}) do
@@ -151,7 +158,10 @@ defmodule EvoDashWeb.TaskExportController do
     # The export is the full-fidelity consumer of the archive: it ships WHOLE
     # per-agent records, so it opts IN to both projections the lean roster read
     # drops by default — the agent `result` text and the export-only JSON
-    # settings columns (`llm_settings` / `agent_settings` / `foreign_repos`).
+    # settings columns. What the store writes into those columns is streamed
+    # VERBATIM; this controller derives nothing from them (in particular, no
+    # retired `foreign_repos` facts: a workspace run's repositories live in the
+    # head's `workspace.repos`, see `workspace_facts/1`).
     # `total` keeps its default (`include_total: true`): the paging loop relies
     # on the inventory count to stop early.
     opts = [
@@ -228,16 +238,20 @@ defmodule EvoDashWeb.TaskExportController do
   # a degraded row can hand us as nil), so the encoder decides whether the head
   # is representable instead of a KeyError/BadMapError escaping.
   defp head_json(task) do
-    head = %{
-      task_id: Map.get(task, :id),
-      task_type: Map.get(task, :type),
-      repo_path: option(Map.get(task, :opts), :path),
-      status: Map.get(task, :status),
-      started_at: Map.get(task, :started_at),
-      finished_at: Map.get(task, :finished_at),
-      agent_count: Map.get(task, :agent_count),
-      usage: Map.get(task, :usage)
-    }
+    head =
+      Map.merge(
+        %{
+          task_id: Map.get(task, :id),
+          task_type: Map.get(task, :type),
+          repo_path: option(Map.get(task, :opts), :path),
+          status: Map.get(task, :status),
+          started_at: Map.get(task, :started_at),
+          finished_at: Map.get(task, :finished_at),
+          agent_count: Map.get(task, :agent_count),
+          usage: Map.get(task, :usage)
+        },
+        workspace_facts(task)
+      )
 
     with {:ok, json} <- Jason.encode_to_iodata(normalize_for_json(head)) do
       head_json =
@@ -247,6 +261,49 @@ defmodule EvoDashWeb.TaskExportController do
 
       {:ok, [head_json, ~s(,"archive_records":[)]}
     end
+  end
+
+  # A WORKSPACE run (`docs/workspace-model.md` §1, §3) adds ONE head key —
+  # `workspace` — while a LEGACY task adds NO key at all, so an old export keeps
+  # its exact document shape.
+  #
+  # The block carries the workspace facts (display name, project point, the
+  # workspace-context commit recorded in the VCT root repository) and ONE repo
+  # entry PER MEMBER in MEMBER ORDER (primary first), joining the member roster
+  # with the result's `repos` map: `changed` is `branch_name != nil`, so an
+  # unchanged member still shows up with a nil branch and an unresolved member
+  # keeps its entry with a nil path.
+  defp workspace_facts(task) do
+    if WorkspaceFacts.workspace?(task) do
+      result = WorkspaceFacts.result_of(task)
+
+      %{
+        workspace: %{
+          name: WorkspaceFacts.name(task),
+          point: WorkspaceFacts.point(task),
+          context_commit: WorkspaceFacts.context_commit(result),
+          repos: Enum.map(WorkspaceFacts.repo_entries(task, result), &repo_entry/1)
+        }
+      }
+    else
+      %{}
+    end
+  end
+
+  # One member's JSON entry: the roster facts plus that member's repo facts. The
+  # `changed?` predicate is spelled `changed` in JSON.
+  defp repo_entry(entry) do
+    %{
+      id: entry.id,
+      name: entry.name,
+      role: entry.role,
+      point: entry.point,
+      path: entry.path,
+      commit_sha: entry.commit_sha,
+      branch_name: entry.branch_name,
+      base_sha: entry.base_sha,
+      changed: entry.changed?
+    }
   end
 
   # Total read of one option of the LITE row's `opts`: a real task row carries a

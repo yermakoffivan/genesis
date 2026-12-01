@@ -1,0 +1,350 @@
+<%= if @live_action == :system_dashboard do %>
+  <EvoDashWeb.Layouts.app
+    flash={@flash}
+    current_page={:phx_dashboard}
+    config_status={@config_status}
+    current_node_id={@current_node_id}
+    remote_targets={assigns[:remote_targets] || []}
+    connection_statuses={assigns[:connection_statuses] || %{}}
+    current_node_name={@current_node_name}
+    running_tasks={@running_tasks}
+    session_list={assigns[:session_list] || []}
+    session_list_loading={assigns[:session_list_loading] == true}
+    session_list_error={assigns[:session_list_error]}
+    current_session_id={assigns[:current_session_id]}
+    pending_tasks={@pending_tasks}
+    desktop_quit_confirm={@desktop_quit_confirm}
+    update_status={@update_status}
+    guide={@guide}
+    accent_color={assigns[:accent_color] || "blue"}
+  >
+    <%!--
+          Full-bleed Phoenix LiveDashboard: no header chrome — the iframe
+          fills the entire main content area. `main#main-content` is the
+          `flex-1 min-h-0` page box inside the shell, so its content box
+          already excludes the persistent top bar and the main padding;
+          `.shell-fill` (height: 100%) spans exactly that area with no
+          viewport math, which keeps it correct if the shell chrome changes.
+        --%>
+    <iframe
+      src={~p"/phoenix/dashboard/home"}
+      class="w-full shell-fill"
+      style="border: none;"
+      title="Phoenix LiveDashboard"
+    ></iframe>
+  </EvoDashWeb.Layouts.app>
+<% else %>
+  <% empty_workbench? = @workbench_reconnect_params["wb_home"] == "1" %>
+  <% remote_gate? = EvoDashWeb.RemoteGateComponents.gate_active?(assigns) %>
+  <% loading_project? = @remote_project_loading != nil and !empty_workbench? %>
+  <% overview? = Overview.visible?(assigns) %>
+  <% workspace_selected? = DraftScope.workspace_point?(@active_project_path) %>
+  <% composing_task? =
+    !remote_gate? and !loading_project? and !overview? and !@workbench_idle? and
+      not is_nil(@active_project) %>
+  <% draft_scope = StatePersistence.draft_scope(assigns) %>
+  <% git_project =
+    cond do
+      remote_gate? ->
+        nil
+
+      # A WORKSPACE is one agent scope over its member repositories: no
+      # member is "the" project repository, so the Git pane gets no project
+      # at all — never a member path and never the `vct:` point (which is
+      # not a checkout).
+      workspace_selected? ->
+        nil
+
+      true ->
+        @active_project_path
+    end %>
+  <% workbench_project =
+    if empty_workbench? and not workspace_selected?,
+      do:
+        (@workbench_project_selection && @workbench_project_selection.path) ||
+          @remote_project_loading || git_project,
+      else: git_project %>
+  <% settled_scope? =
+    !remote_gate? and !ModelSelectionScope.pending_remote?(assigns) and
+      is_nil(@remote_project_loading) and is_nil(@workbench_project_selection) %>
+  <% scope = if settled_scope?, do: Overview.scope(assigns) %>
+  <% new_conversation? =
+    settled_scope? and
+      (scope.kind == :workspace or workbench_project == scope.exec_path) and
+      not is_nil(Overview.assistant_path(assigns)) %>
+  <% selected = @workbench_reconnect_params["project"] %>
+  <% context_name =
+    if settled_scope? and !@workbench_idle? and is_binary(selected) and
+         EvoGit.Util.Strings.present?(selected) do
+      case scope do
+        %{kind: :workspace, point: ^selected, name: name} -> name
+        %{kind: :project, path: ^selected, name: name} when selected == workbench_project -> name
+        _ -> nil
+      end
+    end %>
+  <EvoDashWeb.Layouts.app
+    flash={@flash}
+    current_page={:dashboard}
+    config_status={@config_status}
+    current_node_id={@current_node_id}
+    remote_targets={assigns[:remote_targets] || []}
+    connection_statuses={assigns[:connection_statuses] || %{}}
+    workbench_project={workbench_project}
+    workbench_context_name={context_name}
+    workbench_new_conversation?={new_conversation?}
+    workbench_default_draft={Overview.default_draft_path(assigns)}
+    workbench_git_project={if workbench_project == git_project, do: git_project}
+    workbench_git_branch={@workbench_reconnect_params["wb_git_branch"]}
+    workbench_starting_commit={@workbench_reconnect_params["starting_commit"]}
+    github_status={@github_status}
+    current_node_name={@current_node_name}
+    running_tasks={@running_tasks}
+    session_list={assigns[:session_list] || []}
+    session_list_loading={assigns[:session_list_loading] == true}
+    session_list_error={assigns[:session_list_error]}
+    current_session_id={assigns[:current_session_id]}
+    pending_tasks={@pending_tasks}
+    desktop_quit_confirm={@desktop_quit_confirm}
+    update_status={@update_status}
+    accent_color={assigns[:accent_color] || "blue"}
+  >
+    <%!--
+          --project-accent carries the TASK-MODE accent: genesis_new → red,
+          genesis_existing → blue, evolve_simple → green (lighter green when a
+          resume task id is set — evolve only), custom_agent → violet (lighter
+          violet on resume — custom runs are evolve-family). It drives the
+          objective box (.input-card). --project-ring-accent carries the
+          PROJECT-NAME-HASH accent (ThemeColor.accent_color/1) — stable per
+          project name — and drives the top-bar project ring
+          (.project-palette-trigger:hover). The --project-accent var name is
+          historical; renaming it would require touching assets/css/app.css
+          (out of scope).
+        --%>
+    <div
+      id="dashboard-root"
+      phx-hook={unless @workbench_idle?, do: "StatePersistence"}
+      data-workbench-compose={to_string(composing_task?)}
+      data-project={workbench_project}
+      data-task-draft-project={@workbench_reconnect_params["project"]}
+      data-task-draft-scope={draft_scope}
+      data-task-mode={@task_mode}
+      data-node-id={@current_node_id || "local"}
+      class="flex flex-col min-h-full"
+      style={
+            "--project-accent: #{ThemeColor.accent_color_for_mode(@task_mode, @task_resume_from)}; --project-ring-accent: #{ThemeColor.accent_color(@active_project && @active_project.name)}"
+          }
+    >
+      <div id="tauri-detect" phx-hook="TauriDetect" class="hidden"></div>
+      <div id="platform-detect" phx-hook="PlatformDetect" class="hidden"></div>
+      <div
+        id="browser-notifications"
+        phx-hook="BrowserNotifications"
+        class="flex-1 flex flex-col min-h-0 space-y-4"
+      >
+        <div
+          :if={!@workbench_idle? and not is_nil(@model_selection_error)}
+          id="model-selection-error"
+          role="alert"
+          class="flex items-center gap-3 rounded-lg border border-warning/30 bg-warning/10 p-4 text-sm"
+        >
+          <p class="flex-1">
+            {gettext(
+              "Could not load model selection. Your choice has been kept. Reconnect to the node if needed, then retry before launching a task."
+            )}
+          </p>
+          <button
+            type="button"
+            phx-click="retry_model_selection"
+            disabled={
+              ModelSelectionScope.pending_remote?(assigns) or
+                EvoDashWeb.RemoteGateComponents.gate_active?(assigns)
+            }
+            class="btn btn-sm btn-outline"
+          >
+            {gettext("Retry")}
+          </button>
+        </div>
+        <%!-- Node-context gate: `phase` drives the render branches below.
+                 `@remote_status` is a %{phase: ...} map in ANY remote context
+                 (set by NodeAware.assign_node/2); a missing/absent status with
+                 `@current_node_id` set is treated as connecting so no local
+                 data is ever shown for an unresolved remote context. --%>
+        <% phase =
+          case @remote_status do
+            %{phase: p} -> p
+            _ -> :connecting
+          end %>
+        <EvoDashWeb.ProjectComponents.project_omnibox
+          :if={@project_palette_open and !EvoDashWeb.RemoteGateComponents.gate_active?(assigns)}
+          show_trigger={false}
+          projects={@projects}
+          palette_open={@project_palette_open}
+          palette_search={@palette_search}
+          palette_mode={@palette_mode}
+          palette_selected_index={@palette_selected_index}
+          path_suggestions={@path_suggestions}
+          tauri_detected={@tauri_detected}
+          platform={@platform}
+          remote={@remote?}
+        />
+        <%= cond do %>
+          <% loading_project? and !remote_gate? -> %>
+            <div id="workbench-project-loading" class="workbench-idle" role="status">
+              {gettext("Loading project…")}
+            </div>
+          <% overview? -> %>
+            <%!-- Project OVERVIEW: a project (or a VCT workspace) is
+                     selected and no compose/resume intent is in the URL, so
+                     this surface describes the selection and offers the two
+                     entry points instead of dropping into the composer. --%>
+            <Overview.overview page={assigns} />
+          <% !remote_gate? and !composing_task? -> %>
+            <div id="workbench-idle" class="workbench-idle" role="status">
+              <p data-workbench-idle-projects hidden={!is_nil(workbench_project)}>
+                {gettext("No projects")}
+              </p>
+              <p data-workbench-idle-window hidden={is_nil(workbench_project)}>
+                {gettext("No window selected")}
+              </p>
+            </div>
+          <% composing_task? -> %>
+            <div
+              id="workbench-task-composer"
+              phx-hook="WorkbenchSection"
+              class="flex-1 flex flex-col min-h-0 gap-4"
+            >
+              <header class="min-w-0">
+                <h1 class="text-xl font-semibold">{gettext("New task")}</h1>
+                <p class="truncate text-sm text-base-content/70" title={@active_project_path}>
+                  {@active_project.name} · {@current_node_name || gettext("Local")}
+                </p>
+              </header>
+              <EvoDashWeb.TaskFormComponents.task_form
+                prompt={@task_prompt}
+                mode={@task_mode}
+                node_path={@task_node_path}
+                starting_commit={@task_starting_commit}
+                resume_from={@task_resume_from}
+                show_options={false}
+                archive={@task_archive}
+                persist_agent_state?={@persist_agent_state?}
+                provider_profiles={@provider_profiles}
+                model_selections={@model_selections}
+                model_spec={@selected_model_spec}
+                launch_disabled={
+                  !@model_selection_ready? || @model_selections == [] ||
+                    Workspace.launch_blocked?(Workspace.selected(assigns))
+                }
+                custom_agents={@custom_agents}
+                selected_agent_id={@selected_agent_id}
+                quality_level={@quality_level}
+                show_auto_model_option={@model_selection_enabled}
+                build_systems={@build_systems}
+                selected_build_system={@task_build_system}
+                staged_attachments={@staged_attachments}
+                workspace_entry={Workspace.selected(assigns)}
+              >
+                <:controls>
+                  <button
+                    :if={@model_selection_ready? && @model_selections == []}
+                    id="task-model-setup"
+                    type="button"
+                    class="btn btn-sm btn-ghost"
+                    data-workbench-settings={
+                      EvoDashWeb.WorkbenchComponent.navigation_path(
+                        ~p"/settings/window",
+                        @current_node_id,
+                        category: "llm"
+                      )
+                    }
+                  >
+                    <.icon name="hero-adjustments-horizontal" class="size-4" />
+                    {gettext("Configure a model")}
+                  </button>
+                  <span
+                    :if={!@model_selection_ready? && is_nil(@model_selection_error)}
+                    id="model-selection-loading"
+                    class="flex items-center gap-2 shrink-0 text-xs text-base-content/70"
+                    role="status"
+                  >
+                    <span>{gettext("Loading models…")}</span>
+                    <button
+                      id="model-selection-loading-retry"
+                      type="button"
+                      phx-click="retry_model_selection"
+                      disabled={
+                        ModelSelectionScope.pending_remote?(assigns) or
+                          EvoDashWeb.RemoteGateComponents.gate_active?(assigns)
+                      }
+                      class="btn btn-sm btn-outline"
+                    >
+                      {gettext("Retry")}
+                    </button>
+                  </span>
+                  <span
+                    :if={
+                      git_task_draft?(@workbench_reconnect_params) &&
+                        @task_mode == "evolve_simple"
+                    }
+                    id="workbench-task-git-base"
+                    class="workbench-task-git-base"
+                    title={@task_starting_commit}
+                  >
+                    <.icon name="hero-code-bracket" class="size-4 shrink-0" />
+                    <span class="truncate">{@workbench_reconnect_params["wb_git_branch"]}</span>
+                  </span>
+                </:controls>
+              </EvoDashWeb.TaskFormComponents.task_form>
+              <RemoteView.task_configuration
+                inline={true}
+                point={PhysicalPath.active_point(assigns)}
+                physical_path={@physical_path}
+                active_project_path={@active_project_path}
+                tauri_detected={@tauri_detected}
+                platform={@platform}
+                task_mode={@task_mode}
+                task_node_path={@task_node_path}
+                task_starting_commit={@task_starting_commit}
+                task_resume_from={@task_resume_from}
+                task_archive={@task_archive}
+                persist_agent_state?={@persist_agent_state?}
+                build_systems={@build_systems}
+                task_build_system={@task_build_system}
+                project_config={@project_config}
+                worktree_script={@worktree_script}
+                commands={@commands}
+                workspace={Workspace.selected(assigns)}
+                workspace_name_input={@workspace_name_input}
+                workspace_description_input={@workspace_description_input}
+                workspace_member_input={@workspace_member_input}
+                workspace_saving={@workspace_saving}
+                project_root={Workspace.primary_path(Workspace.selected(assigns))}
+                remote={@remote?}
+              />
+            </div>
+          <% phase in [:connecting, :bootstrapping, :disconnecting] -> %>
+            <!-- Pending remote context: connecting chrome only — no
+                     project data, no task form, no local project list (the
+                     node-switch clear already reset project state). -->
+            <RemoteView.connecting_state current_node_name={@current_node_name} />
+          <% true -> %>
+            <!-- Failed/disconnected remote context: prominent error state
+                     with Retry / Manage Connections / Switch to Local. -->
+            <RemoteView.error_state
+              current_node_name={@current_node_name}
+              last_error={Map.get(@remote_status || %{}, :last_error)}
+            />
+        <% end %>
+        <%!-- end of node-context cond --%>
+
+        <%= if @github_modal_open do %>
+          <EvoDashWeb.GitHubComponents.issues_modal
+            github_status={@github_status}
+            issues={@github_issues}
+            fixing={@github_fixing}
+          />
+        <% end %>
+      </div>
+    </div>
+  </EvoDashWeb.Layouts.app>
+<% end %>
