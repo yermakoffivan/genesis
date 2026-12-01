@@ -242,14 +242,15 @@ defmodule EvoDashWeb.ReviewLive.RepoActions do
     {:noreply, socket}
   end
 
-  # Whether this repo can be acted on at all on the viewed node: it needs a real
-  # binary repo path that `MergeCheck.repo_available?/2` accepts. A workspace
-  # member whose ref no longer resolves carries `repo_path: nil` (see
-  # `EvoDashWeb.WorkspaceFacts`), so this is the per-repo substitute for the
-  # retired "virtual node" refusal.
-  defp repo_path_available?(socket, repo) do
+  # Whether this repo can be acted on at all on the viewed node: it needs a
+  # recorded, non-blank binary repository path. A workspace member whose ref no
+  # longer resolves carries `repo_path: nil` (see `EvoDashWeb.WorkspaceFacts`),
+  # so this is the per-repo substitute for the retired "virtual node" refusal.
+  # A path that merely is not present on this BEAM is NOT refused here — the
+  # core call itself fails and is surfaced by the existing per-repo error path.
+  defp repo_path_available?(_socket, repo) do
     path = Map.get(repo, :repo_path)
-    is_binary(path) and MergeCheck.repo_available?(socket, path)
+    is_binary(path) and String.trim(path) != ""
   end
 
   # Records an inline, NON-terminal `:error` resolution on ONE repo card (so the

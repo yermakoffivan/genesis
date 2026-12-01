@@ -407,14 +407,12 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
     # longer exists (a merge/reject already deleted it on a previous visit)
     # renders as already-`:handled`, so reopening a PARTIALLY resolved review is
     # coherent — the deleted-branch repos show their neutral terminal state and
-    # the still-open ones keep their actions. Only seeded for a repo that is
-    # actually reachable: an unresolved/missing member (nil path, missing
-    # directory) must stay NON-terminal, because completion requires a terminal
-    # resolution on every change-bearing member. The `branch_name == nil`
-    # "no changes" case has no branch to resolve and stays `nil` (unresolved).
+    # the still-open ones keep their actions. The `branch_name == nil`
+    # "no changes" case has no branch to resolve and stays `nil` (unresolved);
+    # an unresolved member path keeps its entry and is refused at action time by
+    # `RepoActions`' own per-repo path gate.
     resolution =
-      if repo_available and is_binary(branch_name) and String.trim(branch_name) != "" and
-           not branch_exists do
+      if is_binary(branch_name) and String.trim(branch_name) != "" and not branch_exists do
         %{state: :handled}
       else
         nil
