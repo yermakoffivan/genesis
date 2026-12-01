@@ -899,6 +899,9 @@ defmodule EvoGit.VCT.Table do
   defp safe_format(path) do
     VctPath.format(path)
   rescue
+    # `VctPath.format/1` validates its segments and RAISES on garbage; this is a
+    # best-effort display formatter over possibly-unparseable stored points, so
+    # a raise there must answer `nil` instead of killing the caller's table read.
     ArgumentError -> nil
   end
 

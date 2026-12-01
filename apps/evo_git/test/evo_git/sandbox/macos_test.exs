@@ -575,7 +575,7 @@ defmodule EvoGit.Sandbox.MacOSTest do
     end
   end
 
-  describe "generate_profile/3 — read-only working directory (VCT virtual node)" do
+  describe "generate_profile/3 — read-only working directory (workspace view / repo-less spec)" do
     test "write_roots: [] emits no write rule for the cwd but keeps its READ allow" do
       profile = MacOS.generate_profile("/some/cwd", nil, write_roots: [])
 

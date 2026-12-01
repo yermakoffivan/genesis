@@ -157,8 +157,6 @@ defmodule EvoGit.Agent.SubagentProcessing do
       {children, cross_repo_details} =
         collect_mergeable_results(specs_with_index, results, parent_repo_id)
 
-      repo_path = Process.get(:repo_path) || raise "Missing repo_path in process dictionary"
-
       cross_repo_note = build_cross_repo_note(cross_repo_details)
 
       indexed_results = build_indexed_results(valid_calls, results, state)
@@ -168,9 +166,12 @@ defmodule EvoGit.Agent.SubagentProcessing do
 
       all_results = indexed_results ++ path_error_results ++ Enum.reverse(invalid_results)
 
+      # `:repo_path` is read INSIDE `maybe_merge_results/8`, on the ordinary
+      # (same-repo) branch only: a WORKSPACE parent's cwd is a VIEW directory
+      # (never a repository) and its batch is collected per member, so it never
+      # depends on that process-dictionary value.
       maybe_merge_results(
         state,
-        repo_path,
         children,
         workspace_children(specs_with_index, results),
         all_results,
@@ -187,10 +188,11 @@ defmodule EvoGit.Agent.SubagentProcessing do
   # A WORKSPACE parent merges PER MEMBER instead (its cwd is a VIEW directory of
   # member symlinks, never a git repository, so running git here would target
   # the view directory): `merge_workspace_children/4` collects every child's
-  # per-member commits into the PARENT's worktree of that member.
+  # per-member commits into the PARENT's worktree of that member. Its repo path
+  # is read ONLY on the ordinary branch below, so a workspace parent never
+  # depends on `:repo_path`.
   defp maybe_merge_results(
          %State{} = state,
-         repo_path,
          children,
          workspace_children,
          all_results,
@@ -208,6 +210,8 @@ defmodule EvoGit.Agent.SubagentProcessing do
         subagent_usage
       )
     else
+      repo_path = Process.get(:repo_path) || raise "Missing repo_path in process dictionary"
+
       # ONE merge report drives both the LLM note and branch cleanup.
       report = perform_merge(repo_path, children, state.node_path || "./")
 

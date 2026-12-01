@@ -190,6 +190,10 @@ defmodule EvoGit.VCT.Workspaces do
         {:ok, project_point(trimmed), nil}
     end
   rescue
+    # `VctPath.format/1` raises `ArgumentError` on an invalid segment, and this
+    # predicate takes CALLER-supplied text (a workspace's project ref, which may
+    # be an unparseable point); a ref that cannot be canonicalized is `:error`
+    # here — a refused lookup — never a crash of the workspace call.
     ArgumentError -> :error
   end
 
