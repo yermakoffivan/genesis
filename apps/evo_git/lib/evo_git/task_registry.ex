@@ -427,9 +427,9 @@ defmodule EvoGit.TaskRegistry do
       every entry. The opened agent's full conversation comes from
       `get_agent_archive/2`.
     * `:include_settings` — default `false`; when false the export-only JSON
-      columns (`"llm_settings"`, `"agent_settings"`, `"foreign_repos"`) are NOT
-      selected, so their keys are ABSENT from every entry. The CSV/JSON export
-      passes `true`.
+      columns (`"llm_settings"`, `"agent_settings"`) are NOT selected, so
+      their keys are ABSENT from every entry. The CSV/JSON export passes
+      `true`.
     * `:include_total` — default `true`; pass `false` to skip the `count(*)`
       when the caller already knows the total (`total` is then `nil`).
 

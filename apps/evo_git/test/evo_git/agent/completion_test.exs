@@ -616,9 +616,13 @@ defmodule EvoGit.Agent.CompletionTest do
       entry = TaskRegistry.get_agent_archive(task_id, agent_id)
       assert is_map(entry)
 
-      # EXACTLY the table's columns: 22 producer fields + the task id.
-      expected_keys = EvoGit.Store.Schemas.TaskAgentArchiveRow.columns()
-      assert length(expected_keys) == 23
+      # EXACTLY the MAPPED columns: 21 producer fields + the task id. The
+      # physical table still declares the retired `foreign_repos` column, which
+      # has no schema field and therefore no entry key.
+      expected_keys =
+        EvoGit.Store.Schemas.TaskAgentArchiveRow.columns() -- ["foreign_repos"]
+
+      assert length(expected_keys) == 22
       assert Enum.sort(Map.keys(entry)) == Enum.sort(expected_keys)
 
       # Every producer field is populated (nothing silently dropped).
@@ -655,9 +659,9 @@ defmodule EvoGit.Agent.CompletionTest do
       assert agent_settings["max_retries"] == 15
       assert agent_settings["max_agent_depth"] == 8
 
-      # The retired `foreign_repos` column keeps its neutral empty list (it is
-      # deleted from the schema in a later wave).
-      assert entry["foreign_repos"] == []
+      # The retired `foreign_repos` column is unmapped: the key is ABSENT (not
+      # nil, not an empty list).
+      refute Map.has_key?(entry, "foreign_repos")
 
       Process.delete(:repo_path)
       Process.delete(:evogit_started_at)

@@ -100,10 +100,6 @@ defmodule EvoGit.Agent.Completion do
         max_turns: Keyword.get(opts, :max_turns),
         max_retries: Keyword.get(opts, :max_retries),
         max_agent_depth: Keyword.get(opts, :max_agent_depth),
-        # The archive column `foreign_repos` is retired (deleted in a later
-        # wave): it keeps its neutral empty-list value so the store write needs
-        # no change here.
-        foreign_repos: [],
         agent_type: Keyword.get(opts, :agent_type),
         context_node_path: Keyword.get(opts, :context_node_path)
       })
@@ -267,7 +263,6 @@ defmodule EvoGit.Agent.Completion do
         max_retries: data[:max_retries],
         max_agent_depth: data[:max_agent_depth]
       },
-      foreign_repos: [],
       agent_type: data[:agent_type],
       context_node_path: data[:context_node_path]
     }

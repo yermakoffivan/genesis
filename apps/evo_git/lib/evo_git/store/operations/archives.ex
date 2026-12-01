@@ -34,19 +34,20 @@ defmodule EvoGit.Store.Operations.Archives do
   a read-modify-write round trip needs no reshaping.
 
   ## Roster projection is opt-in-broad
-  `list/3` selects the LEAST it can: the heavy `result` column and the three
-  export-only JSON "settings" columns (`"llm_settings"`, `"agent_settings"`,
-  `"foreign_repos"`) are opt-in (`include_results: true` /
-  `include_settings: true`), and the `count(*)` is opt-in-out
-  (`include_total: false`). An entry therefore only ever carries keys that
-  were actually decoded — a withheld field is ABSENT, never `nil`. `get/3`
-  always returns the FULL row.
+  `list/3` selects the LEAST it can: the heavy `result` column and the two
+  export-only JSON "settings" columns (`"llm_settings"`, `"agent_settings"`)
+  are opt-in (`include_results: true` / `include_settings: true`), and the
+  `count(*)` is opt-in-out (`include_total: false`). An entry therefore only
+  ever carries keys that were actually decoded — a withheld field is ABSENT,
+  never `nil`. `get/3` always returns the FULL row.
   `"started_at"`/`"completed_at"` come back as the stored ISO-8601 STRINGS
   (never re-parsed); `"usage"`/`"llm_settings"`/`"agent_settings"` are plain
-  maps and `"foreign_repos"` a plain list (see
-  `EvoGit.Store.Types.ArchiveColumns`). `"repo_id"` is a repo ID STRING —
-  `"primary"` or a foreign repo id — and round-trips as one (see
+  maps (see `EvoGit.Store.Types.ArchiveColumns`). `"repo_id"` is a repo ID
+  STRING — `"primary"` or a foreign repo id — and round-trips as one (see
   `normalize_repo_id/1`).
+  The RETIRED `foreign_repos` column is not mapped at all: the immutable
+  migration still declares it on the physical table, but no entry carries the
+  key, so nothing selects, writes or reads it.
 
   ## Write semantics
 
@@ -78,7 +79,7 @@ defmodule EvoGit.Store.Operations.Archives do
   @default_include_results false
   # The JSON "settings" columns are decoded on every row of a roster page, yet
   # no roster view renders them — they are export-only payload. Opt-in.
-  @settings_fields [:llm_settings, :agent_settings, :foreign_repos]
+  @settings_fields [:llm_settings, :agent_settings]
   @default_include_settings false
   # `total` costs one extra `count(*)` per page; a caller that already knows it
   # (a paged reader holding the first page's total) can skip the aggregate.
@@ -112,7 +113,6 @@ defmodule EvoGit.Store.Operations.Archives do
     :usage,
     :llm_settings,
     :agent_settings,
-    :foreign_repos,
     :compression_count,
     :started_at,
     :completed_at
@@ -212,12 +212,12 @@ defmodule EvoGit.Store.Operations.Archives do
     * `:include_results` — default `false`. When false the `result` column is
       NOT SELECTED, so the `"result"` key is ABSENT from every entry (not
       `nil`, not `""`); when true each entry carries it.
-    * `:include_settings` — default `false`. The three JSON "settings"
-      columns (`"llm_settings"`, `"agent_settings"`, `"foreign_repos"`) are
-      export-only payload that no roster view renders, so by default they are
-      NOT SELECTED and their keys are ABSENT from every entry (absent, never
-      `nil` — `entry_from_row/2` only ever carries the selected fields). Pass
-      `true` for the full-row shape the CSV/JSON export serializes.
+    * `:include_settings` — default `false`. The two JSON "settings"
+      columns (`"llm_settings"`, `"agent_settings"`) are export-only payload
+      that no roster view renders, so by default they are NOT SELECTED and
+      their keys are ABSENT from every entry (absent, never `nil` —
+      `entry_from_row/2` only ever carries the selected fields). Pass `true`
+      for the full-row shape the CSV/JSON export serializes.
 
     * `:include_total` — default `true`. Pass `false` to SKIP the `count(*)`
       aggregate when the caller already knows the task's archive row count;

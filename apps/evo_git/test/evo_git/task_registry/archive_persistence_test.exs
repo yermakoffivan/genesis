@@ -108,7 +108,6 @@ defmodule EvoGit.TaskRegistry.ArchivePersistenceTest do
         usage: %{total_tokens: 42},
         llm_settings: %{model: "test:model"},
         agent_settings: %{max_turns: 10},
-        foreign_repos: [%{id: "ext", root: "/ext", description: nil}],
         compression_count: 2,
         started_at: "2026-03-01T00:00:00Z",
         completed_at: "2026-03-01T00:05:00Z"
@@ -116,9 +115,9 @@ defmodule EvoGit.TaskRegistry.ArchivePersistenceTest do
 
       assert :ok = TaskRegistry.put_task_archive(entry)
 
-      # A FULL round-trip of the 22 producer fields, so the roster read opts
-      # into BOTH the lazy `result` and the three settings JSON columns (the
-      # default roster is lean).
+      # A FULL round-trip of the 21 producer fields (+ the task id), so the
+      # roster read opts into BOTH the lazy `result` and the two settings JSON
+      # columns (the default roster is lean).
       assert %{entries: [stored], total: 1} =
                TaskRegistry.list_task_archives(task_id,
                  include_results: true,
@@ -148,8 +147,8 @@ defmodule EvoGit.TaskRegistry.ArchivePersistenceTest do
       assert stored["usage"] == %{"total_tokens" => 42}
       assert stored["llm_settings"] == %{"model" => "test:model"}
       assert stored["agent_settings"] == %{"max_turns" => 10}
-      assert [repo] = stored["foreign_repos"]
-      assert repo == %{"id" => "ext", "root" => "/ext", "description" => nil}
+      # The retired `foreign_repos` column is not mapped: no entry key at all.
+      refute Map.has_key?(stored, "foreign_repos")
 
       # The lazy detail read returns the SAME entry, `result` included.
       assert TaskRegistry.get_agent_archive(task_id, 11) == stored
@@ -374,7 +373,6 @@ defmodule EvoGit.TaskRegistry.ArchivePersistenceTest do
         usage: %{"input_tokens" => 10, "output_tokens" => 5, "total_tokens" => 15},
         llm_settings: %{"model" => "test:model", "model_id" => "fast"},
         agent_settings: %{"max_turns" => 40, "max_retries" => 15, "max_agent_depth" => 8},
-        foreign_repos: [],
         compression_count: 0,
         started_at: "2026-03-01T00:00:00Z",
         completed_at: "2026-03-01T00:10:00Z"
@@ -398,9 +396,13 @@ defmodule EvoGit.TaskRegistry.ArchivePersistenceTest do
       # Sync the cast.
       TaskRegistry.list_tasks()
 
-      # EXACTLY one archive row, carrying the table's full column set.
-      expected_keys = EvoGit.Store.Schemas.TaskAgentArchiveRow.columns()
-      assert length(expected_keys) == 23
+      # EXACTLY one archive row, carrying every MAPPED column. The physical
+      # table still declares the retired `foreign_repos` column, which has no
+      # schema field and therefore no entry key.
+      expected_keys =
+        EvoGit.Store.Schemas.TaskAgentArchiveRow.columns() -- ["foreign_repos"]
+
+      assert length(expected_keys) == 22
 
       assert %{entries: [row], total: 1} =
                TaskRegistry.list_task_archives(task_id,

@@ -269,7 +269,7 @@ defmodule EvoGit.Store.TypesTest do
         [path: "/tmp/repo", mode: "new"],
         [path: "/tmp/repo", mode: "evolve", objective: "fix the bug", prompt: "hello"],
         [objective: "multi\nline\nobjective", archive: true, task_id: "task_T1_A2"],
-        [foreign_repos: [%{"id" => "r1", "path" => "/x"}], starting_commit: "abc123"],
+        [persistent_state: false, starting_commit: "abc123"],
         [quality_level: "fast"],
         [attachments: [%{"type" => "image", "data" => "aGVsbG8="}]]
       ]
@@ -290,10 +290,14 @@ defmodule EvoGit.Store.TypesTest do
         "{}",
         ~s({"path": "/tmp/repo"}),
         ~s({"path": "/tmp/repo", "mode": "new", "objective": "fix it"}),
-        # Every one of the 15 @known_opt_keys atomizes.
-        ~s({"path":null,"mode":null,"prompt":null,"objective":null,"foreign_repos":null,"node_path":null,"starting_commit":null,"archive":null,"task_id":null,"repo_path":null,"concurrency":null,"tool_concurrency":null,"resume_from":null,"attachments":null,"quality_level":null}),
-        # Unknown keys stay strings.
+        # Every @atomized_opt_keys entry atomizes.
+        ~s({"path":null,"mode":null,"prompt":null,"objective":null,"node_path":null,"starting_commit":null,"archive":null,"task_id":null,"repo_path":null,"concurrency":null,"tool_concurrency":null,"resume_from":null,"attachments":null,"quality_level":null,"persistent_state":null,"vct_point":null,"workspace":null,"workspace_point":null}),
+        # Unknown keys stay strings…
         ~s({"unknown_key": 1, "path": "/x"}),
+        # …and so does the RETIRED `foreign_repos` opt key an older build
+        # stored: `@atomized_opt_keys` no longer carries it, so a decoded row
+        # exposes it under its STRING spelling and nothing reads it.
+        ~s({"foreign_repos": [{"id": "r1", "path": "/x"}], "path": "/x"}),
         # Nested objects stay string-keyed maps.
         ~s({"attachments": [{"type": "image", "name": "n"}], "nested": {"a": 1}})
       ]
@@ -322,6 +326,21 @@ defmodule EvoGit.Store.TypesTest do
       assert Keyword.equal?(loaded, opts)
       # ...and re-dumping is stable (byte-identical to the first dump).
       assert Types.OptsJson.dump(loaded) == {:ok, dumped}
+    end
+
+    test "the RETIRED foreign_repos opt key decodes STRING-keyed and is unregistered" do
+      # A stored task row from an older build may still carry the key: it stays
+      # a plain STRING key, so no `Keyword.get(opts, :foreign_repos)` reader
+      # finds repos and such a task renders none.
+      stored = Codec.encode_opts(foreign_repos: [%{"id" => "r1", "path" => "/x"}])
+      decoded = Codec.decode_opts(stored)
+
+      assert decoded == [{"foreign_repos", [%{"id" => "r1", "path" => "/x"}]}]
+      refute Keyword.has_key?(decoded, :foreign_repos)
+      refute :foreign_repos in Codec.known_opt_keys()
+      refute :foreign_repos in Codec.known_atomized_opt_keys()
+      # The data-plane keys that ARE registered keep their atom keys.
+      assert Codec.decode_opts(Codec.encode_opts(path: "/repo")) == [path: "/repo"]
     end
 
     test "quality_level opt round-trips with an ATOM key (:quality_level)" do
