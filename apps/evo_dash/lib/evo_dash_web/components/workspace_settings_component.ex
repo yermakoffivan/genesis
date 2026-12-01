@@ -3,12 +3,13 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
   The ONE workspace (= project) settings editor, as a SELF-CONTAINED
   LiveComponent (`docs/workspace-model.md` §1: a project IS a workspace).
 
-  It owns the whole editor state machine that used to live in the /projects
-  page — the display `name`/`description` drafts, the ORDERED member
-  repository roster, the primary member's `genesis.toml`/worktree-script/dev
-  command facts and the member-add directory picker — and it talks to the
-  store ONLY through the pure helpers (`EvoDashWeb.ProjectsLive.Workspace`,
-  `…WorkspaceEdit`, `…Project`, `…Commands`).
+  It owns the whole editor state machine for one workspace — the display
+  `name`/`description` drafts, the ORDERED member repository roster, the
+  primary member's `genesis.toml`/worktree-script/dev command facts and the
+  member-add directory picker — so every host shares ONE implementation, and
+  it talks to the store ONLY through the pure helpers
+  (`EvoDashWeb.ProjectsLive.Workspace`, `…WorkspaceEdit`, `…Project`,
+  `…Commands`).
 
   Two mounts share this ONE component:
     * `EvoDashWeb.Layouts.app/1` mounts it GLOBALLY as the
