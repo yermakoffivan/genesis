@@ -19,8 +19,8 @@ defmodule EvoGit.Agents.Investigator do
       "The investigator has read-only access and can also update directory CONTEXT.md files. " <>
       "Use this to understand code structure, find patterns, trace dependencies, or investigate test results — " <>
       "especially when you need information from a child directory before deciding how to proceed. " <>
-      "It is read-only — spawnable freely in any repo, including foreign repositories (read-only foreign-repo access is " <>
-      "unrestricted; it may update CONTEXT.md but never modifies source files). " <>
+      "It is read-only — spawnable freely into any repository, including one outside your own (such a spawn is read-only for you and unrestricted for the investigator; " <>
+      "it may update CONTEXT.md inside its assigned node but never modifies source files). " <>
       "By default, let the investigator trust the CONTEXT.md context tree it inherits and answer from it directly. " <>
       "But if you believe that context may be stale or out of date, say so EXPLICITLY in the objective " <>
       "(e.g. \"the context may be stale — verify against the actual code\") so the investigator validates " <>

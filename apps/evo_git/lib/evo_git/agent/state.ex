@@ -121,7 +121,7 @@ defmodule EvoGit.Agent.State do
   - `repo_root` — absolute filesystem path to the repo root (for display/grouping), or `nil` before assignment
   - `repo_less` — `true` when this agent runs without a git worktree (chatbot-style self-reflective agent). Gates the authority/quality sections + attachments off in the `<context>` block.
   - `vct_point` — the canonical `vct:///…` point this agent was started from (for a workspace point `vct:///workspaces/<slug>`), or `nil`. Handed to a child spec unchanged.
-  - `linked_roots` — the read-only linked projects of this agent, ordered (`[%EvoGit.Core.LinkedRoot{}]`); rendered as the Linked Projects roster and handed to a child spec unchanged. Empty for an ordinary agent.
+  - `linked_roots` — the read-only linked project roots of this agent, ordered (`[%EvoGit.Core.LinkedRoot{}]`), handed to a child spec unchanged. NOTHING renders this list — the only extra-root prompt section a run has is a workspace run's `# Workspace` section. Empty for an ordinary agent.
   - `linked_missing` — member point strings that resolved to nothing (reported to the agent, never silently dropped). Empty for an ordinary agent.
   - `custom_agent_id` — the custom agent definition's id when this agent was created from `<config_dir>/agents.toml`, else `nil`
   - `mode` — `:oneshot` (today's agents) or `:interactive` (opt-in sessions); decides only what a tool-free reply means

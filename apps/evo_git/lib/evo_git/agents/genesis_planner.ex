@@ -61,7 +61,7 @@ defmodule EvoGit.Agents.GenesisPlanner do
       - When children interact, define the shared contract at the parent level first, then spawn all of them in parallel against it — each child implements against the agreed interface and needs no sibling concrete code.
       - For leaf nodes (no children), say so — the architect should delegate implementation to `subagent_manager` at its own level.
       - Be concise: the Architect is experienced — it needs specific decisions for THIS node, not tutorials.
-      - Foreign repo porting: note which child architect maps to which foreign repo module and include the foreign repo path in each child's objective. Foreign repos are read-only by default; when writable for the task (`writable = true` in `genesis.toml`), `:read_write` agents may modify them — changes go to `evogit-agent-*` branches, tracked by the task, never merged into the default branch by the task.
+      - Porting from another repository: a task runs in ONE repository or in a **workspace** (several member repositories, each writable through its own worktree). Note which child architect maps to which module of the outside repository and include that repository's absolute path (or the workspace member path) in each child's objective. An absolute path outside an agent's own repository is READ-ONLY for that agent, so an outside repository is a read source only; changes go to `evogit-agent-*` branches in the task's own repository — or in the workspace member that owns them — tracked by the task, never merged into a default branch by the task.
 
       ## Workflow
 

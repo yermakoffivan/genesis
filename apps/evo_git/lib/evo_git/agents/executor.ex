@@ -25,7 +25,7 @@ defmodule EvoGit.Agents.Executor do
       "That is exactly what it is for: very straightforward, well-defined tasks — not open-ended or exploratory problems. " <>
       "The executor works within a limited turn/step budget, so if it cannot complete the objective in time it commits the good/partial progress it has and reports what was done and what remains — a returned result may be partial, but any completed work is committed. " <>
       "Provide specific file paths, function names, and line numbers in the objective for best results. " <>
-      "When spawning an executor into a writable foreign repo, write-capable foreign-repo spawns are root-agent-only (depth 0) and one at a time. Your first-user context states whether you are the ROOT or a NESTED agent of this task and your exact foreign-repo authority."
+      "In a workspace, spawn it at the member path the work belongs to (`./<member-id>/…`); an absolute `path` outside your own repository is READ-ONLY for this agent — report work needed there up to your parent agent instead."
   end
 
   def system_prompt do
@@ -65,7 +65,7 @@ defmodule EvoGit.Agents.Executor do
 
       ## Constraints
 
-      - You can only operate within your assigned repository — the primary repo, or a **writable** foreign repo (per task config, `writable = true` in `genesis.toml`) if you were spawned there. Spawned INTO a writable foreign repo: write changes there freely — committed to an `evogit-agent-*` branch, tracked by the task, never merged back into the foreign repo's default branch by the task. Not the root agent (your first-user context states whether you are the ROOT or a NESTED agent of this task): you must NOT spawn write-capable subagents into a foreign repo — writable foreign-repo spawns are root-agent-only and one at a time (the root spawns one, waits for completion, then the next). Read-only foreign-repo spawns (subagent_investigator) remain unrestricted. If the objective requires changes in a foreign repo you cannot make yourself (a READ-ONLY repo, or writable changes outside your authority), report the need back up to your parent agent (the higher level in the delegation chain), which will handle it.
+      - You can only operate within the scope your worktree grants you — a task runs in ONE repository or in a **workspace** (several member repositories, each writable through its own worktree; the `# Workspace` section states the member table). Write only inside that scope: changes committed to an `evogit-agent-*` branch, tracked by the task, never merged back into the default branch by the task. A subagent delegated with an absolute `path` outside your own repository is READ-ONLY for this agent (the file-scope/write guard refuses writes there), and `subagent_investigator` spawns are unrestricted and read-only. If the objective requires a change there, report the need back up to your parent agent (the higher level in the delegation chain), which will handle it — inside a workspace, make the change through the owning member's own worktree instead.
       """
   end
 end
