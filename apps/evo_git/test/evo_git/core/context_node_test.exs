@@ -808,5 +808,42 @@ defmodule EvoGit.Core.ContextNodeTest do
 
       assert ContextNode.is_ignored?(node)
     end
+
+    test "a member_worktrees entry for a DIFFERENT member does not make the path ignored", %{
+      tmp_dir: tmp_dir
+    } do
+      repo = Path.join(tmp_dir, "member-repo-other")
+      File.mkdir_p!(repo)
+      assert {:ok, _} = EvoGit.Adapters.Git.init(repo)
+      File.write!(Path.join(repo, ".gitignore"), "ignored_dir/\n")
+
+      node = %{
+        ContextNode.load("./other/ignored_dir/file.ex", "/view", "primary")
+        | workspace: %{"point" => "vct:///workspaces/acme"},
+          member_worktrees: %{"member" => repo}
+      }
+
+      refute ContextNode.is_ignored?(node)
+    end
+
+    test "a declared member with no usable worktree is never ignored and never raises", %{
+      tmp_dir: tmp_dir
+    } do
+      repo = Path.join(tmp_dir, "member-repo-declared")
+      File.mkdir_p!(repo)
+      assert {:ok, _} = EvoGit.Adapters.Git.init(repo)
+      File.write!(Path.join(repo, ".gitignore"), "ignored_dir/\n")
+
+      node = ContextNode.load("./member/ignored_dir/file.ex", "/view", "primary")
+
+      workspace = %{
+        "point" => "vct:///workspaces/acme",
+        "members" => [%{"id" => "member"}]
+      }
+
+      opts = [workspace: workspace, member_worktrees: %{}]
+
+      refute ContextNode.is_ignored?(node, opts)
+    end
   end
 end
