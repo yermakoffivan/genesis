@@ -1347,6 +1347,49 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   def github_status(view, state) do
     wait_until(view, fn a -> a[:github_status] && a[:github_status].state == state end)
   end
+
+  # The upstream answer `EvoDash.NodeContext.github_upstream/2` returns for a
+  # repository with a resolvable GitHub remote (the `:github_runner` seam's
+  # success shape).
+  def github_upstream_result(overrides \\ %{}) do
+    Map.merge(
+      %{
+        owner: "acme",
+        repo: "widgets",
+        gh_available: true,
+        url: "https://github.com/acme/widgets"
+      },
+      overrides
+    )
+  end
+
+  # Delivers a GitHub UPSTREAM-DETECTION answer the way the page's own
+  # `{:github_status_result, path, node, result}` continuation receives it: for
+  # the path the page actually holds (`assigns.active_project_path`, which for
+  # a workspace IS its point) and carrying the in-flight request's scope.
+  #
+  # This is the documented event-contract idiom (hand-injected result message),
+  # and it is REQUIRED here: `GitHub.maybe_check/1` dispatches the check with the
+  # selected workspace's PRIMARY MEMBER OS path while
+  # `GitHub.current_request?/5` accepts only `path == assigns.active_project_path`,
+  # so the page's own answer is always dropped and `github_status` stays
+  # `%{state: :checking}` (reported production defect, pinned by "a workspace's
+  # upstream result names the primary member path while the guard compares the
+  # selection").
+  def apply_github_status(view, result) do
+    assigns = assigns(view)
+    path = assigns[:active_project_path]
+    scope = assigns[:github_status_request]
+
+    assert is_binary(path)
+
+    assert match?({ref, _} when is_reference(ref), scope),
+           "no GitHub status request in flight: #{inspect(scope)}"
+
+    send(view.pid, {:github_status_result, path, node(), {:github_request, scope, result}})
+
+    view
+  end
 end
 
 defmodule EvoDashWeb.ProjectsLiveTest do
@@ -5143,7 +5186,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
 
-      # The default :github_runner stub resolves to {:error, :no_github_upstream}.
+      # The default :github_runner stub answers {:error, :no_github_upstream};
+      # deliver that answer for the path the page holds (see
+      # apply_github_status/2).
+      github_status(view, :checking)
+      apply_github_status(view, {:error, :no_github_upstream})
       github_status(view, :error)
 
       html = render(view)
@@ -5156,22 +5203,14 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     test "hides the GitHub button when gh is unavailable", %{conn: conn, tmp_dir: tmp_dir} do
       make_evolve_project(tmp_dir)
 
-      put_github_seams(
-        github_runner: fn _node, _path ->
-          {:ok,
-           %{
-             owner: "acme",
-             repo: "widgets",
-             gh_available: false,
-             url: "https://github.com/acme/widgets"
-           }}
-        end
-      )
-
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
 
-      # A resolved upstream with gh_available: false is treated as :error.
+      github_status(view, :checking)
+
+      # A resolved upstream with gh_available: false (exactly what the runner
+      # answers when the gh CLI is missing) is treated as :error.
+      apply_github_status(view, {:ok, github_upstream_result(%{gh_available: false})})
       github_status(view, :error)
 
       html = render(view)
@@ -5187,23 +5226,26 @@ defmodule EvoDashWeb.ProjectsLiveTest do
          } do
       make_evolve_project(tmp_dir)
 
-      put_github_seams(github_runner: ok_upstream_runner())
-
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
 
+      github_status(view, :checking)
+      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       html = render(view)
 
-      assert html =~ "open_github_issues"
-      assert html =~ "acme/widgets"
-      # The issues entry point belongs to the Git pane's GitHub block — the
-      # task-form toolbar no longer carries a GitHub button.
-      assert has_element?(
-               view,
-               "#workbench-git-content [phx-click=open_github_issues]"
-             )
+      # The page carries the resolved upstream as the Git pane's ONLY GitHub
+      # input — the `owner/repo` binaries `ProjectGit` renders its footer from.
+      assert assigns(view)[:github_status] == %{state: :ok, owner: "acme", repo: "widgets"}
+      # The retired task-form toolbar button is gone everywhere.
+      refute html =~ "open_github_issues"
+      # A workspace POINT owns no checkout, so the projects shell renders no
+      # Source Control pane at all; the footer markup itself (`#workbench-git-
+      # content [phx-click=open_github_issues]`, the `owner/repo` slug) belongs
+      # to the `EvoDashWeb.ProjectGit` component contract, which renders it
+      # only for a real repository scope.
+      refute has_element?(view, "#workbench-git-content")
     end
 
     test "opens the issues modal and renders the issue list", %{conn: conn, tmp_dir: tmp_dir} do
@@ -5229,6 +5271,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
+      github_status(view, :checking)
+      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       html = render_click(view, "open_github_issues", %{})
@@ -5265,6 +5309,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
+      github_status(view, :checking)
+      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       render_click(view, "open_github_issues", %{})
@@ -5283,6 +5329,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
+      github_status(view, :checking)
+      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       render_click(view, "open_github_issues", %{})
@@ -5321,6 +5369,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
+      github_status(view, :checking)
+      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       render_click(view, "open_github_issues", %{})
@@ -5370,6 +5420,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
+      github_status(view, :checking)
+      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       render_click(view, "open_github_issues", %{})
@@ -5387,6 +5439,90 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # The modal stays open so the user can retry.
       assert html =~ "github-issues-modal"
       assert assigns(view)[:github_modal_open] == true
+    end
+
+    # PINS CURRENT BEHAVIOUR — a REPORTED production defect, not a desirable
+    # outcome. `maybe_check/1` detects the upstream on the selected workspace's
+    # PRIMARY MEMBER path (`Workspace.primary_path/1`) and dispatches
+    # `{:github_status_result, <member path>, node}`; `current_request?/5` then
+    # accepts a result only when its `path` equals
+    # `assigns.active_project_path`, which for a workspace is the POINT
+    # (`vct:///workspaces/<slug>`). The two never match, so the page's own
+    # answer is dropped and `github_status` stays `%{state: :checking}` forever
+    # — which is why every GitHub surface test above injects the result for the
+    # path the page holds. The SAME mismatch applies to
+    # `handle_issues_result/5` and `handle_fix_result/5`.
+    test "a workspace's upstream result names the primary member path while the guard compares the selection" do
+      point = "vct:///workspaces/guard-mismatch"
+      member = "/tmp/guard-mismatch-member"
+
+      entry = %{
+        point: point,
+        name: "guard-mismatch",
+        members: [
+          %{
+            id: "alpha",
+            name: "alpha",
+            role: "primary",
+            path: member,
+            point: "vct:///projects/alpha"
+          }
+        ],
+        missing: [],
+        nested: []
+      }
+
+      answer = {:ok, github_upstream_result()}
+      EvoDash.Test.Seam.put(:github_runner, fn _node, _path -> answer end)
+
+      socket = %Phoenix.LiveView.Socket{
+        assigns: %{
+          __changed__: nil,
+          task_mode: "evolve_simple",
+          github_status: nil,
+          current_node: node(),
+          current_node_id: nil,
+          active_project_path: point,
+          projects: [entry],
+          github_modal_open: false
+        },
+        transport_pid: self()
+      }
+
+      # `maybe_check/1` records its `:checking` state and dispatches the check
+      # for the PRIMARY MEMBER path …
+      checked = EvoDashWeb.ProjectsLive.GitHub.maybe_check(socket)
+      assert checked.assigns.github_status == %{state: :checking, owner: nil, repo: nil}
+      scope = checked.assigns.github_status_request
+      assert match?({ref, _} when is_reference(ref), scope)
+
+      assert_receive {:github_status_result, ^member, local_node,
+                      {:github_request, ^scope, ^answer}},
+                     async_wait_budget()
+
+      assert local_node == node()
+
+      # … while the guard only applies a result for the SELECTION (the point):
+      # the member-path answer is refused and the state stays `:checking`.
+      refused =
+        EvoDashWeb.ProjectsLive.GitHub.handle_status_result(
+          checked,
+          member,
+          node(),
+          {:github_request, scope, answer}
+        )
+
+      assert refused.assigns.github_status == %{state: :checking, owner: nil, repo: nil}
+
+      applied =
+        EvoDashWeb.ProjectsLive.GitHub.handle_status_result(
+          checked,
+          point,
+          node(),
+          {:github_request, scope, answer}
+        )
+
+      assert applied.assigns.github_status == %{state: :ok, owner: "acme", repo: "widgets"}
     end
   end
 
@@ -7375,6 +7511,8 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
       await_async_loads(view)
       open_project(view, tmp_dir)
       await_async_loads(view)
+      github_status(view, :checking)
+      apply_github_status(view, {:ok, github_upstream_result()})
       github_status(view, :ok)
 
       spec = %{
@@ -7409,7 +7547,14 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
         id = cleanup_launched_task(html)
         task = EvoGit.TaskRegistry.get_task(id)
         assert task.type == :evolve
-        assert task.opts[:path] == assigns(view)[:active_project_path]
+
+        # The fix task runs on the SELECTION (the workspace point) and the
+        # core's admission rewrites it to the workspace's PHYSICAL directory;
+        # the point itself never survives into the stored opts.
+        selection_point = assigns(view)[:active_project_path]
+        assert {:ok, physical} = EvoGit.VCT.physical_path(selection_point)
+        assert task.opts[:path] == physical
+        refute task.opts[:path] == selection_point
         assert task.opts[:mode] == "simple"
         assert task.opts[:objective] == "Fix Fix the thing\n\n" <> markdown
 
