@@ -1276,8 +1276,9 @@ defmodule EvoDash.NodeContextVctTest do
     "ctxws#{label}#{System.unique_integer([:positive])}"
   end
 
-  # Creates one uniquely-named local workspace through the delegate under test
-  # and forgets it on teardown.
+  # Creates one uniquely-named local workspace through the 4-arity delegate
+  # under test — the shim whose description is always `nil` — and forgets it on
+  # teardown.
   defp workspace!(label, members, opts \\ []) do
     name = unique_workspace_name(label)
 
@@ -1286,6 +1287,16 @@ defmodule EvoDash.NodeContextVctTest do
 
     on_exit(fn -> EvoGit.VCT.forget(workspace.point) end)
     workspace
+  end
+
+  # The ONE FLAT `t:EvoGit.VCT.workspace_entry/0` of a workspace, read through
+  # the batched roster delegate under test. Every read is filtered by POINT:
+  # the link table is run-wide, so a peer suite's workspace may be in the list.
+  defp workspace_entry!(point) do
+    assert [entry] =
+             Enum.filter(EvoDash.NodeContext.workspace_entries(node()), &(&1.point == point))
+
+    entry
   end
 
   # The segments of a canonical local VCT point, derived from the URL ITSELF:
@@ -1385,33 +1396,69 @@ defmodule EvoDash.NodeContextVctTest do
   end
 
   describe "VCT workspaces (node-aware passthroughs)" do
-    test "creates a workspace link with ordered members/description and lists it" do
-      project = link_unique!("ws_create")
+    test "creates a workspace with an ordered roster and exposes it as ONE flat entry" do
+      primary = link_unique!("ws_create")
+      second = link_unique!("ws_create_b")
       unique = System.unique_integer([:positive])
-      missing_path = "/tmp/node_context_ws_missing_#{unique}"
+      path_member = "/tmp/node_context_ws_missing_#{unique}"
       name = unique_workspace_name("create")
+      description = "Grouped for the NodeContext suite"
 
+      # The 5-arity wrapper's order is EXACTLY (node, name, description,
+      # members, opts) — the core arity, so the description argument is what
+      # reaches the row.
       assert {:ok, %EvoGit.VCT.Link{} = workspace} =
                EvoDash.NodeContext.create_workspace(
                  node(),
                  name,
-                 [%{"point" => project.point}, %{"path" => missing_path}],
-                 description: "Grouped for the NodeContext suite"
+                 description,
+                 [
+                   %{"point" => primary.point},
+                   %{"point" => second.point},
+                   %{"path" => path_member}
+                 ],
+                 []
                )
 
       on_exit(fn -> EvoGit.VCT.forget(workspace.point) end)
 
-      # A workspace is a GROUPING point: kind "workspace", no OS path at all.
+      # A workspace is the PROJECT unit: kind "workspace", no OS path of its
+      # own, and an immutable slug that IS the (alphanumeric) name.
       assert workspace.kind == "workspace"
       assert workspace.path == nil
       assert workspace.name == name
-      assert workspace.description == "Grouped for the NodeContext suite"
-      # Member order is preserved; each ref is normalized to both keys.
-      assert [%{"point" => member_point, "path" => nil}, %{"path" => ^missing_path}] =
-               workspace.members
+      assert workspace.description == description
+      assert workspace.point == "vct:///workspaces/#{name}"
 
-      assert member_point == project.point
+      # Stored refs carry all four keys in STORED order; the FIRST member is
+      # the primary and each id is its repository's directory name.
+      primary_id = Path.basename(primary.path)
+      second_id = Path.basename(second.path)
 
+      assert [primary_ref, second_ref, path_ref] = workspace.members
+
+      assert primary_ref == %{
+               "id" => primary_id,
+               "role" => "primary",
+               "point" => primary.point,
+               "path" => nil
+             }
+
+      assert second_ref == %{
+               "id" => second_id,
+               "role" => "member",
+               "point" => second.point,
+               "path" => nil
+             }
+
+      assert path_ref == %{
+               "id" => Path.basename(path_member),
+               "role" => "member",
+               "point" => nil,
+               "path" => path_member
+             }
+
+      # The LINK listing (dashboard project rows) still answers structs.
       listed = EvoDash.NodeContext.workspaces(node())
       assert Enum.all?(listed, &match?(%EvoGit.VCT.Link{}, &1))
 
@@ -1419,26 +1466,109 @@ defmodule EvoDash.NodeContextVctTest do
       assert %EvoGit.VCT.Link{kind: "workspace", path: nil} = found
       assert found.name == name
 
+      # The batched roster answers ONE FLAT map per workspace — `slug`, `name`,
+      # `description`, `point`, `path`, `members`, `missing`, `nested` — never
+      # nested under a `:workspace` key, with every member already resolved.
+      entry = workspace_entry!(workspace.point)
+
+      assert entry |> Map.keys() |> Enum.sort() ==
+               [:description, :members, :missing, :name, :nested, :path, :point, :slug]
+
+      assert entry.slug == name
+      assert entry.name == name
+      assert entry.description == description
+      assert entry.point == workspace.point
+      assert entry.path == Path.join([EvoGit.VCT.root_dir(), "workspaces", name])
+      assert entry.nested == []
+
+      # Members come back FLATTENED in STORED order, id/role/name/path/point.
+      assert [primary_member, second_member] = entry.members
+
+      assert primary_member == %{
+               id: primary_id,
+               role: "primary",
+               name: primary.name,
+               path: primary.path,
+               point: primary.point
+             }
+
+      assert second_member == %{
+               id: second_id,
+               role: "member",
+               name: second.name,
+               path: second.path,
+               point: second.point
+             }
+
+      # A member need not exist: the STORED ref is reported, never dropped.
+      assert entry.missing == [
+               %{
+                 "id" => Path.basename(path_member),
+                 "role" => "member",
+                 "point" => nil,
+                 "path" => path_member
+               }
+             ]
+
+      # `:limit` caps the ROSTER while keeping the entry shape (and the list is
+      # newest first, so a just-created workspace is the first entry).
+      assert [capped] = EvoDash.NodeContext.workspace_entries(node(), limit: 1)
+      assert capped.point == workspace.point
+      assert capped |> Map.keys() |> Enum.sort() == entry |> Map.keys() |> Enum.sort()
+
       # Workspaces live outside vct:///projects/…, so they never surface as
       # projects (and can never be used as a task path).
       refute Enum.any?(EvoDash.NodeContext.projects(node()), &(&1.point == workspace.point))
     end
 
-    test "re-creating the same name replaces members/description without a duplicate row" do
+    test "workspace_for_path/2 answers a member's OS path and its project point" do
+      project = link_unique!("ws_forpath")
+      workspace = workspace!("forpath", [%{"point" => project.point}])
+
+      # Opening an existing repository AS its project: the absolute OS path and
+      # the project point both resolve the owning workspace's flat entry.
+      assert {:ok, by_path} = EvoDash.NodeContext.workspace_for_path(node(), project.path)
+      assert by_path.point == workspace.point
+      assert by_path.slug == workspace.name
+      assert [%{role: "primary", point: project_point}] = by_path.members
+      assert project_point == project.point
+
+      # A path INSIDE a member repository resolves too (path-boundary match).
+      assert {:ok, by_child} =
+               EvoDash.NodeContext.workspace_for_path(node(), Path.join(project.path, "lib"))
+
+      assert by_child.point == workspace.point
+
+      assert {:ok, by_point} = EvoDash.NodeContext.workspace_for_path(node(), project.point)
+      assert by_point == by_path
+
+      unrelated = "/tmp/node_context_ws_forpath_absent_#{System.unique_integer([:positive])}"
+      assert EvoDash.NodeContext.workspace_for_path(node(), unrelated) == {:error, :not_found}
+    end
+
+    test "re-creating the same name replaces name/description/members without a duplicate row" do
       first = link_unique!("ws_replace_a")
       second = link_unique!("ws_replace_b")
-      workspace = workspace!("replace", [%{"point" => first.point}], description: "first")
+
+      # The 4-arity shim fills the description with `nil` (the core arity is
+      # `(name, description, members, opts)`): that is what it is here for.
+      workspace = workspace!("replace", [%{"point" => first.point}])
+      assert workspace.description == nil
+
+      renamed = unique_workspace_name("replace_again")
 
       assert {:ok, %EvoGit.VCT.Link{} = replaced} =
                EvoDash.NodeContext.create_workspace(
                  node(),
                  workspace.name,
+                 "second",
                  [%{"point" => second.point}],
-                 description: "second"
+                 []
                )
 
-      # An idempotent slug-keyed UPSERT: same point, new contents.
+      # An idempotent SLUG-keyed UPSERT: same point, new contents.
       assert replaced.point == workspace.point
+      assert replaced.name == workspace.name
       assert replaced.description == "second"
       assert [%{"point" => replaced_member}] = replaced.members
       assert replaced_member == second.point
@@ -1449,6 +1579,33 @@ defmodule EvoDash.NodeContextVctTest do
       assert [row] = rows
       assert row.description == "second"
       assert [%{"point" => ^replaced_member}] = row.members
+
+      # The slug is IMMUTABLE while the display name is editable: the upsert is
+      # keyed by the SLUG a name derives to, so re-creating under the ORIGINAL
+      # name still hits the same point after a rename (and replaces the name
+      # again), while the new display name would spell a different slug.
+      assert {:ok, %{slug: slug, point: point, name: renamed_name}} =
+               EvoDash.NodeContext.rename_workspace(node(), workspace.point, renamed)
+
+      assert slug == workspace.name
+      assert point == workspace.point
+      assert renamed_name == renamed
+
+      assert {:ok, %EvoGit.VCT.Link{} = after_rename} =
+               EvoDash.NodeContext.create_workspace(
+                 node(),
+                 workspace.name,
+                 "third",
+                 [%{"point" => first.point}],
+                 []
+               )
+
+      assert after_rename.point == workspace.point
+      assert after_rename.name == workspace.name
+      assert after_rename.description == "third"
+
+      assert [_only] =
+               Enum.filter(EvoDash.NodeContext.workspaces(node()), &(&1.point == workspace.point))
     end
 
     test "workspace_members/2 resolves by point and by bare name, reporting missing members" do
@@ -1495,32 +1652,461 @@ defmodule EvoDash.NodeContextVctTest do
              )
     end
 
-    test "returns {:error, :invalid_name} for a blank name and :not_found for an unknown one" do
-      assert EvoDash.NodeContext.create_workspace(node(), "   ", [], description: "blank") ==
+    test "validates members before the name, derives a blank name and refuses nesting" do
+      project = link_unique!("ws_validate")
+      unique = System.unique_integer([:positive])
+      path_member = "/tmp/node_context_ws_validate_#{unique}"
+
+      # The member list is validated FIRST: an empty one is `:no_members`,
+      # whatever the name says.
+      assert EvoDash.NodeContext.create_workspace(node(), "   ", [], []) ==
+               {:error, :no_members}
+
+      assert EvoDash.NodeContext.create_workspace(
+               node(),
+               unique_workspace_name("empty"),
+               nil,
+               [],
+               []
+             ) == {:error, :no_members}
+
+      # A blank name is NOT an error: `name` defaults at creation to the FIRST
+      # member's repository directory name (docs/workspace-model.md §1) and the
+      # slug is that derived name.
+      assert {:ok, %EvoGit.VCT.Link{name: derived, point: derived_point}} =
+               EvoDash.NodeContext.create_workspace(
+                 node(),
+                 "   ",
+                 [%{"point" => project.point}],
+                 []
+               )
+
+      on_exit(fn -> EvoGit.VCT.forget(derived_point) end)
+      assert derived == Path.basename(project.path)
+      assert derived_point == "vct:///workspaces/#{derived}"
+
+      # A path-only member derives the name from its basename instead.
+      assert {:ok, %EvoGit.VCT.Link{name: path_derived, point: path_point}} =
+               EvoDash.NodeContext.create_workspace(
+                 node(),
+                 nil,
+                 [%{"path" => path_member}],
+                 []
+               )
+
+      on_exit(fn -> EvoGit.VCT.forget(path_point) end)
+      assert path_derived == Path.basename(path_member)
+
+      # `:invalid_name` is the RENAME contract, not the creation one.
+      assert EvoDash.NodeContext.rename_workspace(node(), derived_point, " \t ") ==
                {:error, :invalid_name}
+
+      # Workspaces never nest: a workspace POINT as a member ref is refused on
+      # both membership paths (`:nested` stays empty for every storable row).
+      outer = workspace!("nest", [%{"point" => project.point}])
+
+      assert EvoDash.NodeContext.create_workspace(
+               node(),
+               unique_workspace_name("nested"),
+               [%{"point" => outer.point}],
+               []
+             ) == {:error, {:member_is_workspace, outer.point}}
+
+      assert EvoDash.NodeContext.add_workspace_member(
+               node(),
+               outer.point,
+               %{"point" => outer.point},
+               []
+             ) == {:error, {:member_is_workspace, outer.point}}
+
+      assert workspace_entry!(outer.point).nested == []
 
       assert EvoDash.NodeContext.workspace_members(node(), unique_workspace_name("absent")) ==
                {:error, :not_found}
     end
 
-    test "degrades to [] and error tuples on a remote node" do
+    test "degrades to [] for roster reads and error tuples for mutations on a remote node" do
+      # ROSTER READS: the core turns a failed remote RPC into `[]`, so no
+      # surface ever crashes or blocks on an unreachable node.
       {workspaces, _log} = with_log(fn -> EvoDash.NodeContext.workspaces(@remote_node) end)
       assert workspaces == []
+
+      {entries, _log} = with_log(fn -> EvoDash.NodeContext.workspace_entries(@remote_node) end)
+      assert entries == []
+
+      {capped, _log} =
+        with_log(fn -> EvoDash.NodeContext.workspace_entries(@remote_node, limit: 1) end)
+
+      assert capped == []
 
       {for_project, _log} =
         with_log(fn -> EvoDash.NodeContext.workspaces_for(@remote_node, "/tmp/x") end)
 
       assert for_project == []
 
-      {created, _log} =
-        with_log(fn -> EvoDash.NodeContext.create_workspace(@remote_node, "remote", [], []) end)
-
-      assert {:error, _reason} = created
-
       {members, _log} =
         with_log(fn -> EvoDash.NodeContext.workspace_members(@remote_node, "remote") end)
 
-      assert {:error, _reason} = members
+      assert {:error, {_kind, _reason}} = members
+
+      # MUTATIONS (and the single-workspace lookup): a failed RPC's
+      # `{:error, {kind, reason}}`, never a silent success.
+      {created, _log} =
+        with_log(fn ->
+          EvoDash.NodeContext.create_workspace(
+            @remote_node,
+            "remote",
+            "desc",
+            [%{"path" => "/tmp/x"}],
+            []
+          )
+        end)
+
+      assert {:error, {_kind, _reason}} = created
+
+      {for_path, _log} =
+        with_log(fn -> EvoDash.NodeContext.workspace_for_path(@remote_node, "/tmp/x") end)
+
+      assert {:error, {_kind, _reason}} = for_path
+
+      {renamed, _log} =
+        with_log(fn -> EvoDash.NodeContext.rename_workspace(@remote_node, "remote", "x") end)
+
+      assert {:error, {_kind, _reason}} = renamed
+
+      {described, _log} =
+        with_log(fn ->
+          EvoDash.NodeContext.set_workspace_description(@remote_node, "remote", "text")
+        end)
+
+      assert {:error, {_kind, _reason}} = described
+
+      {added, _log} =
+        with_log(fn ->
+          EvoDash.NodeContext.add_workspace_member(
+            @remote_node,
+            "remote",
+            %{"path" => "/tmp/x"},
+            []
+          )
+        end)
+
+      assert {:error, {_kind, _reason}} = added
+
+      {removed, _log} =
+        with_log(fn ->
+          EvoDash.NodeContext.remove_workspace_member(@remote_node, "remote", "member")
+        end)
+
+      assert {:error, {_kind, _reason}} = removed
+
+      {reordered, _log} =
+        with_log(fn ->
+          EvoDash.NodeContext.reorder_workspace_members(@remote_node, "remote", ["a", "b"])
+        end)
+
+      assert {:error, {_kind, _reason}} = reordered
+
+      {deleted, _log} =
+        with_log(fn -> EvoDash.NodeContext.delete_workspace(@remote_node, "remote") end)
+
+      assert {:error, {_kind, _reason}} = deleted
+    end
+
+    test "rename_workspace/3 changes the display name only" do
+      primary = link_unique!("ws_rename")
+      other = link_unique!("ws_rename_b")
+      workspace = workspace!("rename", [%{"point" => primary.point}, %{"point" => other.point}])
+      before = workspace_entry!(workspace.point)
+      new_name = unique_workspace_name("renamed")
+
+      assert {:ok, entry} =
+               EvoDash.NodeContext.rename_workspace(node(), workspace.point, new_name)
+
+      assert entry.name == new_name
+      # The slug — and therefore the point — is IMMUTABLE.
+      assert entry.slug == workspace.name
+      assert entry.point == workspace.point
+      # Members, their order and the description are untouched.
+      assert entry.members == before.members
+      assert entry.description == before.description
+
+      assert workspace_entry!(workspace.point).name == new_name
+
+      # The NEW bare display name resolves the same workspace.
+      assert {:ok, %{workspace: %EvoGit.VCT.Link{point: same_point}}} =
+               EvoDash.NodeContext.workspace_members(node(), new_name)
+
+      assert same_point == workspace.point
+
+      assert EvoDash.NodeContext.rename_workspace(
+               node(),
+               unique_workspace_name("absent"),
+               "x"
+             ) == {:error, :not_found}
+
+      assert EvoDash.NodeContext.rename_workspace(node(), workspace.point, " \t ") ==
+               {:error, :invalid_name}
+    end
+
+    test "set_workspace_description/3 sets, trims and clears the description" do
+      project = link_unique!("ws_desc")
+      workspace = workspace!("desc", [%{"point" => project.point}])
+      before = workspace_entry!(workspace.point)
+      assert before.description == nil
+
+      assert {:ok, entry} =
+               EvoDash.NodeContext.set_workspace_description(
+                 node(),
+                 workspace.point,
+                 "  Suite workspace  "
+               )
+
+      assert entry.description == "Suite workspace"
+      assert entry.point == workspace.point
+      assert entry.slug == workspace.name
+      assert entry.members == before.members
+
+      # A blank description CLEARS it.
+      assert {:ok, cleared} =
+               EvoDash.NodeContext.set_workspace_description(node(), workspace.point, "   ")
+
+      assert cleared.description == nil
+      assert workspace_entry!(workspace.point).description == nil
+
+      assert EvoDash.NodeContext.set_workspace_description(
+               node(),
+               unique_workspace_name("absent"),
+               "x"
+             ) == {:error, :not_found}
+    end
+
+    test "add_workspace_member/4 appends, inserts by position and refuses a duplicate" do
+      primary = link_unique!("ws_add_a")
+      workspace = workspace!("add", [%{"point" => primary.point}])
+      primary_member = hd(workspace_entry!(workspace.point).members)
+      assert primary_member.role == "primary"
+
+      second = link_unique!("ws_add_b")
+
+      assert {:ok, appended} =
+               EvoDash.NodeContext.add_workspace_member(
+                 node(),
+                 workspace.point,
+                 %{"point" => second.point},
+                 []
+               )
+
+      assert Enum.map(appended.members, & &1.point) == [primary.point, second.point]
+      assert Enum.map(appended.members, & &1.role) == ["primary", "member"]
+      # Existing ids never change: the primary keeps its id AND its role.
+      assert hd(appended.members).id == primary_member.id
+
+      # The same repository (same point AND path) is refused.
+      assert EvoDash.NodeContext.add_workspace_member(
+               node(),
+               workspace.point,
+               %{"point" => second.point},
+               []
+             ) == {:error, :member_exists}
+
+      # `:position` inserts (0-based, clamped) and every EXISTING id/role stays
+      # put: the new member is always "member", even at position 0, so the
+      # primary keeps its role but is no longer first.
+      third = link_unique!("ws_add_c")
+
+      assert {:ok, inserted} =
+               EvoDash.NodeContext.add_workspace_member(
+                 node(),
+                 workspace.point,
+                 %{"point" => third.point},
+                 position: 0
+               )
+
+      assert Enum.map(inserted.members, & &1.point) == [
+               third.point,
+               primary.point,
+               second.point
+             ]
+
+      assert Enum.map(inserted.members, & &1.role) == ["member", "primary", "member"]
+      assert Enum.at(inserted.members, 1).id == primary_member.id
+      # The workspace still has exactly ONE primary.
+      assert Enum.count(inserted.members, &(&1.role == "primary")) == 1
+
+      # An unresolvable PATH member is appended too, reported in `missing`.
+      extra = "/tmp/node_context_ws_add_extra_#{System.unique_integer([:positive])}"
+
+      assert {:ok, with_path} =
+               EvoDash.NodeContext.add_workspace_member(
+                 node(),
+                 workspace.point,
+                 %{"path" => extra},
+                 []
+               )
+
+      assert length(with_path.members) == 3
+      assert [%{"path" => ^extra, "role" => "member"}] = with_path.missing
+
+      assert EvoDash.NodeContext.add_workspace_member(
+               node(),
+               unique_workspace_name("absent"),
+               %{"path" => extra},
+               []
+             ) == {:error, :not_found}
+    end
+
+    test "remove_workspace_member/3 resolves id/point/path and refuses the last member" do
+      a = link_unique!("ws_rm_a")
+      b = link_unique!("ws_rm_b")
+      extra = "/tmp/node_context_ws_rm_extra_#{System.unique_integer([:positive])}"
+
+      workspace =
+        workspace!("rm", [
+          %{"point" => a.point},
+          %{"point" => b.point},
+          %{"path" => extra}
+        ])
+
+      entry = workspace_entry!(workspace.point)
+      assert [%{id: a_id, role: "primary"}, %{id: b_id, role: "member"}] = entry.members
+      assert b_id == Path.basename(b.path)
+      assert [%{"id" => extra_id, "path" => ^extra}] = entry.missing
+
+      # By member ID (the unresolvable path member).
+      assert {:ok, after_id} =
+               EvoDash.NodeContext.remove_workspace_member(node(), workspace.point, extra_id)
+
+      assert after_id.missing == []
+      assert Enum.map(after_id.members, & &1.id) == [a_id, b_id]
+
+      # By absolute OS PATH (the selector resolves through the member link).
+      assert {:ok, after_path} =
+               EvoDash.NodeContext.remove_workspace_member(node(), workspace.point, b.path)
+
+      assert [%{id: ^a_id, role: "primary"}] = after_path.members
+
+      # A REF MAP selects too.
+      assert {:ok, _re_added} =
+               EvoDash.NodeContext.add_workspace_member(
+                 node(),
+                 workspace.point,
+                 %{"point" => b.point},
+                 []
+               )
+
+      assert {:ok, after_ref} =
+               EvoDash.NodeContext.remove_workspace_member(
+                 node(),
+                 workspace.point,
+                 %{"point" => b.point}
+               )
+
+      assert [%{id: ^a_id}] = after_ref.members
+
+      # Removing the primary PROMOTES the first remaining member; emptying the
+      # workspace is refused. A re-added member gets its SAME id back.
+      assert {:ok, readded} =
+               EvoDash.NodeContext.add_workspace_member(
+                 node(),
+                 workspace.point,
+                 %{"point" => b.point},
+                 []
+               )
+
+      assert [%{id: ^a_id, role: "primary"}, %{id: ^b_id, role: "member"}] = readded.members
+
+      assert {:ok, promoted} =
+               EvoDash.NodeContext.remove_workspace_member(node(), workspace.point, a.point)
+
+      assert [%{id: ^b_id, role: "primary"}] = promoted.members
+
+      assert EvoDash.NodeContext.remove_workspace_member(node(), workspace.point, b_id) ==
+               {:error, :last_member}
+
+      assert EvoDash.NodeContext.remove_workspace_member(
+               node(),
+               workspace.point,
+               "no-such-member"
+             ) == {:error, :member_not_found}
+    end
+
+    test "reorder_workspace_members/3 reorders by id and refuses a non-permutation" do
+      a = link_unique!("ws_order_a")
+      b = link_unique!("ws_order_b")
+      workspace = workspace!("order", [%{"point" => a.point}, %{"point" => b.point}])
+
+      entry = workspace_entry!(workspace.point)
+      assert [%{id: a_id, role: "primary"}, %{id: b_id, role: "member"}] = entry.members
+
+      assert {:ok, reordered} =
+               EvoDash.NodeContext.reorder_workspace_members(
+                 node(),
+                 workspace.point,
+                 [b_id, a_id]
+               )
+
+      assert Enum.map(reordered.members, & &1.id) == [b_id, a_id]
+      assert Enum.map(reordered.members, & &1.point) == [b.point, a.point]
+      # A reorder keeps every ref VERBATIM: the primary role travels with its
+      # member instead of being reassigned by position.
+      assert Enum.map(reordered.members, & &1.role) == ["member", "primary"]
+
+      # An unchanged order is a NO-OP that still answers the entry.
+      assert {:ok, same} =
+               EvoDash.NodeContext.reorder_workspace_members(
+                 node(),
+                 workspace.point,
+                 [b_id, a_id]
+               )
+
+      assert same.members == reordered.members
+
+      # Anything but an exact PERMUTATION of the current ids is refused.
+      assert EvoDash.NodeContext.reorder_workspace_members(node(), workspace.point, [a_id]) ==
+               {:error, :invalid_member_order}
+
+      assert EvoDash.NodeContext.reorder_workspace_members(
+               node(),
+               workspace.point,
+               [a_id, a_id]
+             ) == {:error, :invalid_member_order}
+
+      assert EvoDash.NodeContext.reorder_workspace_members(
+               node(),
+               workspace.point,
+               [a_id, b_id, "extra"]
+             ) == {:error, :invalid_member_order}
+
+      assert EvoDash.NodeContext.reorder_workspace_members(node(), workspace.point, []) ==
+               {:error, :invalid_member_order}
+
+      # A non-list is not an order either.
+      assert EvoDash.NodeContext.reorder_workspace_members(node(), workspace.point, "not-a-list") ==
+               {:error, :invalid_member_order}
+    end
+
+    test "delete_workspace/2 removes only the workspace row, then answers :not_found" do
+      project = link_unique!("ws_delete")
+      keep = link_unique!("ws_delete_keep")
+
+      workspace =
+        workspace!("delete", [%{"point" => project.point}, %{"point" => keep.point}])
+
+      assert :ok = EvoDash.NodeContext.delete_workspace(node(), workspace.point)
+      refute Enum.any?(EvoDash.NodeContext.workspaces(node()), &(&1.point == workspace.point))
+
+      # Members and their project links are untouched.
+      assert Enum.any?(EvoDash.NodeContext.projects(node()), &(&1.point == project.point))
+      assert Enum.any?(EvoDash.NodeContext.projects(node()), &(&1.point == keep.point))
+
+      assert EvoDash.NodeContext.delete_workspace(node(), workspace.point) == {:error, :not_found}
+
+      # A PROJECT point is not a workspace: never deleted by this call.
+      assert EvoDash.NodeContext.delete_workspace(node(), project.point) ==
+               {:error, :not_a_workspace}
+
+      assert Enum.any?(EvoDash.NodeContext.projects(node()), &(&1.point == project.point))
     end
   end
 
