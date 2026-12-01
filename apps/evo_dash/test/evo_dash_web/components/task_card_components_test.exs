@@ -134,10 +134,9 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
     end
 
     test "collapsed card shows the multi-repo indicator only when repos is present" do
-      # The collapsed indicator derives from the SUMMARY row
-      # (`opts[:foreign_repos]`, `commit_sha`) enriched by the lazily-fetched
-      # `detail` — the summary itself carries no `result`, so the per-repo
-      # `repos` map only reaches the card through `detail.task`.
+      # A legacy task's collapsed indicator is derived from the detail result's
+      # `repos` map: the summary itself carries no `result`, so the per-repo
+      # entries only reach the card through `detail.task`.
       html =
         render_component(&TaskCardComponents.task_card/1,
           task: %{
@@ -149,8 +148,7 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
             agent_count: 1,
             opts: [
               prompt: "multi repo task",
-              mode: "simple",
-              foreign_repos: [%{id: "legacy-api", root: "/tmp/legacy", writable: true}]
+              mode: "simple"
             ]
           },
           detail: %{
