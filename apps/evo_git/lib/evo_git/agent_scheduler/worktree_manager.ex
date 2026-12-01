@@ -222,6 +222,30 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   def register_worktrees(_agent_id, _worktrees, _owner_pid, _opts), do: :ok
 
   @doc """
+  The agent id of the LIVE registration flagged `keep_on_exit: true` that owns
+  `worktree_path`, or `{:ok, nil}` when no such registration exists.
+
+  A KEPT registration is a workspace run's deliverable: its member worktrees and
+  the one shared branch on them are what the run's report names, so a create
+  pipeline must never destroy such a path while the registration still stands.
+  This is an ADVISORY read for that guard — disk evidence (the worker dir /
+  branch task number) stays authoritative, because `release_live_agent/5` DROPS
+  the entry on a normal kept exit and the registry is empty after a restart.
+
+  TOTAL by construction: a downed or wedged manager is caught exactly like
+  `register_worktrees/4` and answered `{:ok, nil}`, so a create is never wedged.
+  """
+  @spec kept_registration_owner(String.t()) :: {:ok, pos_integer() | nil}
+  def kept_registration_owner(worktree_path)
+      when is_binary(worktree_path) and worktree_path != "" do
+    GenServer.call(__MODULE__, {:kept_registration_owner, worktree_path}, @register_call_timeout)
+  catch
+    :exit, _reason -> {:ok, nil}
+  end
+
+  def kept_registration_owner(_worktree_path), do: {:ok, nil}
+
+  @doc """
   Salvages (and reclaims) a crashed agent's worktree and answers the sha of the
   preserved state, so a crash retry can base its fresh worktree on it.
 
@@ -394,6 +418,10 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   # death tears down every member worktree through the ordinary `:DOWN` path.
   def handle_call({:register_worktrees, agent_id, worktrees, owner_pid, opts}, _from, state) do
     {:reply, :ok, register_agent_worktrees(state, agent_id, worktrees, owner_pid, opts)}
+  end
+
+  def handle_call({:kept_registration_owner, worktree_path}, _from, state) do
+    {:reply, {:ok, kept_registration_owner(state.agents, worktree_path)}, state}
   end
 
   # Salvages the crashed run's work NOW (the scheduler asked before its own
@@ -680,6 +708,27 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
 
   defp keep_on_exit?(info) when is_map(info), do: Map.get(info, :keep_on_exit) == true
   defp keep_on_exit?(_info), do: false
+
+  # The `{:kept_registration_owner, path}` state read: the FIRST agent id whose
+  # entry is LIVE, flagged `keep_on_exit: true`, and tracks `path`. An entry
+  # without a `:status` (a hand-built/legacy row) is read as `:live`; every
+  # other shape answers `nil` (no kept registration).
+  defp kept_registration_owner(agents, worktree_path) when is_map(agents) do
+    Enum.find_value(agents, fn {agent_id, info} ->
+      if keep_on_exit?(info) and live_registration?(info) and tracks_path?(info, worktree_path) do
+        agent_id
+      end
+    end)
+  end
+
+  defp kept_registration_owner(_agents, _worktree_path), do: nil
+
+  # Reached only after `keep_on_exit?/1` proved the entry is a map.
+  defp live_registration?(info), do: Map.get(info, :status, :live) == :live
+
+  defp tracks_path?(info, worktree_path) do
+    Enum.any?(WorktreeRegistry.all(info), &(&1.worktree_path == worktree_path))
+  end
 
   # Destroys a live agent's worktree and drops its registration + monitor.
   # Shared by the `:DOWN` path and `salvage_for_retry/2` so reclaim is identical

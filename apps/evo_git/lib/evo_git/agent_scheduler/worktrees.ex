@@ -116,11 +116,15 @@ defmodule EvoGit.AgentScheduler.Worktrees do
          # branch/commits were wiped by the workers-directory cleanup. A
          # non-resume run makes no extra git call at all (no `:worktree_branch`).
          spec = maybe_resume_base(repo_root, branch_name, spec, meta),
-         # Destroy leftovers from a previous run (crash-retry race — the old
-         # worktree dir/branch may still exist). Failure to remove a leftover
-         # dir ESCALATES: creating on top of a partially-removed dir is what
-         # produces the plain-unregistered-dir state (see destroy_leftovers/3).
-         :ok <- destroy_leftovers(worktree_path, repo_root, branch_name),
+         # Destroy leftovers from a previous run at the same task-scoped path
+         # (crash-retry race — the old worktree dir/branch may still exist), but
+         # ONLY when the leftover provably belongs to THIS agent's task number.
+         # A leftover owned by another task is a retained deliverable: the create
+         # is refused loudly instead of destroying it. Failure to remove an
+         # owned leftover dir ESCALATES: creating on top of a partially-removed
+         # dir is what produces the plain-unregistered-dir state (see
+         # leftover_owner_check/4 and remove_leftovers/3).
+         :ok <- destroy_leftovers(agent_id, worktree_path, repo_root, branch_name, meta),
          # For subagents, use the parent's worktree as the CoW source; for
          # top-level agents, use the repo root.
          source_path = resolve_source_path(repo_root, meta),
@@ -324,21 +328,179 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   end
 
   # Destroys leftovers from a previous run at the same worktree path
-  # (crash-retry race). Returns `:ok` when the path is clean, or
-  # `{:error, {:worktree_create_failed, msg}}` when the leftover dir could NOT
-  # be removed after retries — the create pipeline escalates instead of
-  # creating on top of a partially-removed dir.
+  # (crash-retry race) — but ONLY when the leftover provably belongs to the
+  # SAME task number as the agent being created.
   #
-  # Ordering is deliberate (main-HEAD-leak safety): `Git.prune_worktrees` must
-  # run only AFTER the dir is actually gone. A dir that survives rm_rf WITH its
-  # `.git` file + registration is a SAFE registered worktree; pruning it away
-  # would turn it into a PLAIN unregistered dir — the main-HEAD leak
-  # precondition (git against a plain dir acts on the repository's MAIN working
-  # copy, for the primary repo and for a workspace member repo alike). So on
-  # rm_rf failure we skip the prune, keep the dir+registration pair consistent,
-  # and escalate. Transient failures are retried via WorktreeRetry; never raises
-  # (runs inside the offloaded create task).
-  defp destroy_leftovers(worktree_path, repo_root, branch_name) do
+  # This is the ONE safety gate that keeps a retained deliverable alive: a
+  # workspace run's member worktree + shared branch ARE the deliverable its
+  # report names (`WorktreeManager` keeps them on a normal exit), so a create
+  # that lands on a leftover owned by ANOTHER task must never rm_rf it nor
+  # delete its branch. The evidence is on disk and unambiguous — the worker
+  # directory name (`worker_T<n>_A<m>`), the branch name
+  # (`evogit-agent-T<n>-A<m>`) and, when the directory still exists, the branch
+  # it actually has checked out — with `meta.task_number` as the current
+  # agent's number. A path that carries NO task number at all is not evidence
+  # of another task's ownership, so the ordinary cleanup applies exactly as
+  # before (byte-identical for a non-task-shaped path).
+  #
+  # The `WorktreeManager` registry is checked LAST and only as an ADVISORY
+  # second signal: a LIVE `keep_on_exit: true` registration still owning this
+  # path means a live run (or its retained deliverable) holds it, so the create
+  # is refused as well. The registry is not authoritative — `release_live_agent/5`
+  # DROPS the entry on a normal kept exit and it is empty after a restart — which
+  # is why the on-disk rule above comes first.
+  #
+  # Returns `:ok` when the path is clean or destroyable, or
+  # `{:error, {:worktree_create_failed, msg}}` when the leftover is reserved or
+  # could NOT be removed after retries — the create pipeline escalates instead of
+  # creating on top of a partially-removed dir. TOTAL: never raises (runs inside
+  # the offloaded create task), and a downed manager is answered `{:ok, nil}`.
+  defp destroy_leftovers(agent_id, worktree_path, repo_root, branch_name, meta) do
+    case leftover_owner_check(agent_id, worktree_path, branch_name, meta) do
+      :ok -> remove_leftovers(worktree_path, repo_root, branch_name)
+      {:error, {:worktree_create_failed, _message} = reason} -> {:error, reason}
+    end
+  end
+
+  # The ownership verdict for a leftover at `worktree_path`. `:ok` means the
+  # leftover belongs to THIS task (or carries no ownership evidence at all);
+  # `{:error, {:worktree_create_failed, msg}}` means it is reserved.
+  defp leftover_owner_check(agent_id, worktree_path, branch_name, meta) do
+    current = task_number(meta)
+    # Cheap on-disk evidence FIRST (pure string parsing, no git).
+    worker_task = worker_task_number(worktree_path)
+    branch_task = branch_task_number(branch_name)
+
+    cond do
+      not is_integer(current) ->
+        :ok
+
+      foreign_task?(worker_task, current) ->
+        reserve_leftover_error(worktree_path, "its worker directory", worker_task, current)
+
+      foreign_task?(branch_task, current) ->
+        reserve_leftover_error(worktree_path, "its branch name", branch_task, current)
+
+      true ->
+        leftover_checkout_and_registry(agent_id, worktree_path, current)
+    end
+  end
+
+  # The checked-out branch (only read while the leftover DIRECTORY exists) and
+  # then the manager's kept registration.
+  defp leftover_checkout_and_registry(agent_id, worktree_path, current) do
+    case checked_out_task_number(worktree_path) do
+      foreign when is_integer(foreign) and foreign != current ->
+        reserve_leftover_error(worktree_path, "its checked-out branch", foreign, current)
+
+      _same_or_unknown ->
+        kept_registration_check(agent_id, worktree_path)
+    end
+  end
+
+  # A LIVE `keep_on_exit: true` registration still owning this path means a
+  # deliverable (or a live run, when the owner is this very agent) holds it.
+  defp kept_registration_check(agent_id, worktree_path) do
+    case EvoGit.AgentScheduler.WorktreeManager.kept_registration_owner(worktree_path) do
+      {:ok, nil} ->
+        :ok
+
+      {:ok, owner} when owner == agent_id ->
+        refuse_leftover(
+          worktree_path,
+          "reserved by this agent's own live keep_on_exit registration"
+        )
+
+      {:ok, owner} ->
+        refuse_leftover(
+          worktree_path,
+          "reserved by another task: a live keep_on_exit registration " <>
+            "(agent #{inspect(owner)}) still owns this path"
+        )
+
+      _unavailable ->
+        :ok
+    end
+  end
+
+  defp reserve_leftover_error(worktree_path, evidence, leftover_task, current) do
+    refuse_leftover(
+      worktree_path,
+      "reserved by another task (#{evidence} names task #{leftover_task}, " <>
+        "this agent's task is #{current})"
+    )
+  end
+
+  defp refuse_leftover(worktree_path, explanation) do
+    Logger.error(
+      "AgentScheduler: Refusing to destroy leftover worktree #{worktree_path}: #{explanation}"
+    )
+
+    {:error,
+     {:worktree_create_failed,
+      "refusing to remove leftover worktree #{worktree_path}: #{explanation}"}}
+  end
+
+  # The task number encoded in the worktree PATH
+  # (`.../.genesis/workers/worker_T<n>_A<m>`), or `nil` when the path does not
+  # carry the task-scoped worker name.
+  defp worker_task_number(worktree_path) when is_binary(worktree_path) do
+    worktree_path
+    |> Path.basename()
+    |> parse_worker_name()
+  end
+
+  defp worker_task_number(_worktree_path), do: nil
+
+  defp parse_worker_name("worker_T" <> rest) do
+    with [num | _] <- String.split(rest, "_", parts: 2),
+         {n, _} <- Integer.parse(num) do
+      n
+    else
+      _ -> nil
+    end
+  end
+
+  defp parse_worker_name(_name), do: nil
+
+  # The task number encoded in an agent branch (`evogit-agent-T<n>-A<m>`), or
+  # `nil` for any other name.
+  defp branch_task_number("evogit-agent-T" <> rest) do
+    case String.split(rest, "-", parts: 2) do
+      [num | _] ->
+        case Integer.parse(num) do
+          {n, ""} -> n
+          _not_a_number -> nil
+        end
+
+      _unexpected ->
+        nil
+    end
+  end
+
+  defp branch_task_number(_branch_name), do: nil
+
+  # The task number of the branch the leftover directory actually has checked
+  # out, or `nil` when the directory does not exist / is not a git worktree.
+  defp checked_out_task_number(worktree_path) when is_binary(worktree_path) do
+    if File.dir?(worktree_path) do
+      case Git.current_branch(worktree_path) do
+        {:ok, branch} when is_binary(branch) -> branch_task_number(branch)
+        _detached_or_gone -> nil
+      end
+    end
+  end
+
+  defp checked_out_task_number(_worktree_path), do: nil
+
+  defp foreign_task?(leftover_task, current),
+    do: is_integer(leftover_task) and leftover_task != current
+
+  # Removes a leftover this task owns: rm_rf the dir, then (ONLY after the dir
+  # is gone) prune stale registrations and delete the branch. On rm_rf failure
+  # the prune is skipped and the create escalates, keeping the dir+registration
+  # pair consistent (the main-HEAD-leak safety rule).
+  defp remove_leftovers(worktree_path, repo_root, branch_name) do
     case WorktreeRetry.rm_rf_retry(worktree_path) do
       {:ok, _} ->
         # Dir is gone — safe to prune stale registrations and delete the
