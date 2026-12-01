@@ -5,15 +5,18 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
   `workspace_slug/1`, `missing_refs/1`).
 
   The load contract: an OS path reads its git snapshot plus recent tasks as two
-  independent `EvoDash.SafeCall.run/1` boundaries, while a VCT POINT (a
-  workspace virtual node) resolves its physical directory INSIDE that same
-  boundary purely to read recent tasks and reports NO git identity. A
-  non-binary/blank path reads nothing.
+  independent `EvoDash.SafeCall.run/1` boundaries, while a WORKSPACE POINT is
+  the project unit itself (`docs/workspace-model.md`) — it owns no git
+  repository, so it reports NO git identity and reads the recent tasks recorded
+  for that POINT (`project_path` IS the point for a workspace task). No
+  physical-path resolution happens: `load/2` never resolves the point to a
+  directory. A non-binary/blank path reads nothing.
 
   `load/2` runs in the CALLER process, so the `:node_context_vct_rpc` transport
-  seam is installed with `Process.put/2` (never the BEAM-global app env) and a
-  per-test-private VCT instance (`EvoDash.Test.IsolatedVCT`) provides the
-  project registration `EvoDash.ProjectGit.snapshot/2` verifies against.
+  seam is installed with `Process.put/2` (never the BEAM-global app env) purely
+  to PROVE it is never consulted, and a per-test-private VCT instance
+  (`EvoDash.Test.IsolatedVCT`) provides the project registration
+  `EvoDash.ProjectGit.snapshot/2` verifies against for the OS-path branch.
 
   `async: true` — every fixture is per-test-unique and the task row is written
   to the run-wide store with an exact-match `project_path` filter and deleted in
@@ -26,20 +29,21 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
   alias EvoDashWeb.ProjectsLive.Overview
   alias EvoGit.TaskInfo
 
-  # Installs the transport seam for `EvoDash.NodeContext.physical_path/2`
-  # (`Process.get(:node_context_vct_rpc)` first, then app env). `load/2` calls it
-  # in THIS process, so the process dictionary reaches it; delete it afterwards
-  # so it can never leak into another test on this process.
+  # The transport seam for `EvoDash.NodeContext.physical_path/2`
+  # (`Process.get(:node_context_vct_rpc)` first, then app env). A workspace point
+  # carries its OWN tasks, so `load/2` must NOT resolve a physical directory;
+  # the tests install a recording seam and refute that it was ever consulted.
+  # Delete it afterwards so it can never leak into another test on this process.
   setup do
     on_exit(fn -> Process.delete(:node_context_vct_rpc) end)
     :ok
   end
 
-  describe "load/2 — VCT point (workspace virtual node)" do
-    test "a workspace point reads tasks through its physical directory and reports no git identity" do
+  describe "load/2 — VCT point (workspace as the project unit)" do
+    test "a workspace point reads the tasks recorded for the POINT and reports no git identity" do
       # The `git: nil` assertion below is only meaningful if a git read on the
-      # SAME directory WOULD have succeeded — so build a real repository and
-      # register it as a project first (ProjectGit verifies the registration).
+      # project's own repository WOULD have succeeded — so build a real
+      # repository and register it (ProjectGit verifies the registration).
       EvoDash.Test.IsolatedVCT.isolate!(prefix: "evogit_overview_test")
 
       dir = tmp_dir!()
@@ -54,39 +58,39 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
 
       point = "vct:///workspaces/overview-#{unique}"
 
-      Process.put(:node_context_vct_rpc, fn _node, EvoGit.VCT, :physical_path, [^point] ->
+      # The seam would answer if anything resolved the point to a directory.
+      Process.put(:node_context_vct_rpc, fn node, module, function, args ->
+        send(self(), {:physical_path_rpc, node, module, function, args})
         {:ok, {:ok, dir}}
       end)
 
-      id = seed_task!(dir)
+      # A workspace task stores its `project_path` AS THE POINT (the core never
+      # substitutes a member path), so this row is reachable only by the point.
+      id = seed_task!(point)
 
-      # The point as a literal path matches no stored row — reading the task
-      # proves the read resolved the POINT to its physical directory.
       assert %{git: git, tasks: tasks} = Overview.load(node(), point)
       assert is_nil(git)
       assert Enum.any?(tasks, &(&1.id == id))
+      refute_received {:physical_path_rpc, _, _, _, _}
 
       # The OS-path branch for the same directory is unchanged: a git snapshot
-      # plus the same recent task. The two branches differ exactly by the point
-      # handling.
+      # plus that path's recent tasks — the point's task is NOT in it, so the
+      # two branches differ exactly by their `project_path` identity.
       assert %{git: %{branch: _}, tasks: os_tasks} = Overview.load(node(), dir)
-      assert Enum.any?(os_tasks, &(&1.id == id))
+      refute Enum.any?(os_tasks, &(&1.id == id))
+      refute_received {:physical_path_rpc, _, _, _, _}
     end
 
-    test "an unresolvable point yields an empty payload" do
-      Process.put(:node_context_vct_rpc, fn _node, EvoGit.VCT, :physical_path, [_point] ->
+    test "a workspace point with no recorded tasks yields an empty payload and resolves no path" do
+      # A point that names no project/workspace still reads its OWN task set:
+      # there is nothing to resolve and nothing to report.
+      Process.put(:node_context_vct_rpc, fn node, module, function, args ->
+        send(self(), {:physical_path_rpc, node, module, function, args})
         {:error, :vct_unavailable}
       end)
 
-      assert %{git: nil, tasks: []} = Overview.load(node(), "vct:///workspaces/gone")
-    end
-
-    test "an inner point-resolution error also yields an empty payload" do
-      Process.put(:node_context_vct_rpc, fn _node, EvoGit.VCT, :physical_path, [_point] ->
-        {:ok, {:error, :not_found}}
-      end)
-
       assert %{git: nil, tasks: []} = Overview.load(node(), "vct:///workspaces/unknown")
+      refute_received {:physical_path_rpc, _, _, _, _}
     end
   end
 
@@ -107,14 +111,30 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
     test "scope/1 describes a workspace as a path-less virtual node" do
       point = "vct:///workspaces/my-slug"
 
-      view = %{
-        workspace: %{point: point, name: "W"},
-        resolved: [%{point: "vct:///projects/a", path: "/a", name: "a"}],
+      # The core's flat `t:EvoGit.VCT.workspace_entry/0` map — the ONE project
+      # list the page holds.
+      entry = %{
+        slug: "my-slug",
+        name: "W",
+        description: nil,
+        point: point,
+        path: nil,
+        members: [
+          %{
+            id: "a",
+            role: "primary",
+            name: "a",
+            path: "/a",
+            point: "vct:///projects/a"
+          },
+          # A member the registry cannot resolve: no OS path.
+          %{id: "gone", role: "member", name: nil, path: nil, point: "vct:///projects/gone"}
+        ],
         missing: [%{"point" => "vct:///projects/gone", "path" => nil}],
         nested: []
       }
 
-      assigns = %{overview_workspace_point: point, workspaces: [view]}
+      assigns = %{active_project_path: point, projects: [entry], current_node_name: "Local"}
 
       assert %{
                kind: :workspace,
@@ -122,16 +142,39 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
                path: nil,
                point: ^point,
                exec_path: ^point,
-               virtual_node?: true
+               node_label: "Local",
+               available?: true,
+               members: [%{path: "/a"}]
              } = Overview.scope(assigns)
 
-      assert Overview.member_options(view) == [
-               %{key: "vct:///projects/a", label: "a", path: "/a"}
+      # No member path is ever the execution target.
+      assert Overview.scope(assigns).exec_path == point
+
+      assert Overview.member_options(entry) == [
+               %{key: "vct:///projects/a", label: "a", path: "/a", role: "primary"}
              ]
 
       assert Overview.workspace_slug(point) == "my-slug"
 
-      assert Overview.missing_refs(view) == ["vct:///projects/gone"]
+      # `missing` and `nested` both read as stored refs, deduped.
+      assert Overview.missing_refs(entry) == ["vct:///projects/gone"]
+    end
+
+    test "scope/1 still describes a raw OS path as a project" do
+      path = "/tmp/overview-raw-path"
+
+      assigns = %{
+        active_project_path: path,
+        active_project: %{name: "n", point: nil},
+        projects: []
+      }
+
+      assert %{kind: :project, name: "n", path: ^path, exec_path: ^path, members: []} =
+               Overview.scope(assigns)
+
+      # A nil/non-map entry (the roster has not landed) is total.
+      assert Overview.member_options(nil) == []
+      assert Overview.missing_refs(nil) == []
     end
   end
 
@@ -179,17 +222,18 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
     dir
   end
 
-  # Inserts ONE completed task whose stored project path is `dir`, under a
+  # Inserts ONE completed task whose stored project path is `project_path` (an
+  # OS path for a raw project, the VCT point for a workspace task), under a
   # per-test-unique id, through the DIRECT run-wide store (never a TaskRegistry
   # cast, which would broadcast on "tasks"). Returns the id.
-  defp seed_task!(dir) do
+  defp seed_task!(project_path) do
     id = "overview-load-task-#{System.unique_integer([:positive, :monotonic])}"
 
     task = %TaskInfo{
       id: id,
       type: :evolve,
       status: :completed,
-      opts: [path: dir],
+      opts: [path: project_path],
       started_at: DateTime.utc_now(),
       finished_at: DateTime.utc_now(),
       logs: [],

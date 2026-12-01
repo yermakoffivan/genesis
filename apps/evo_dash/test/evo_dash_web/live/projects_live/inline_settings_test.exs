@@ -1,4 +1,8 @@
 defmodule EvoDashWeb.ProjectsLive.InlineSettingsTest do
+  # A project IS a workspace (`docs/workspace-model.md`): the selection is the
+  # workspace POINT, its member repositories ARE the task's codebase (the retired
+  # `foreign_repos` opt no longer exists), and Project Settings edits that ONE
+  # workspace.
   # Select through the URL, not through a mount action: no shared VCT mutations,
   # app-env runner overrides, or task launches.
   use EvoDashWeb.ConnCase, async: true
@@ -6,26 +10,29 @@ defmodule EvoDashWeb.ProjectsLive.InlineSettingsTest do
   import Phoenix.LiveViewTest
 
   @async_wait_budget_ms 30_000
+  @poll_interval_ms 2
   @options "#workbench-task-composer section[aria-labelledby=task-options-title]"
   @settings "details#workbench-task-settings"
-  @add_form "#{@settings} form[phx-submit=add_foreign_repo]"
-  @edit_form "#{@settings} form[phx-submit=save_foreign_repo]"
 
   setup %{conn: conn} do
     root = EvoDash.Test.ConfigDir.isolate!("evodash-inline-settings")
     EvoGit.Config.VersionState.complete_onboarding()
 
-    project = Path.join(root, "project with spaces")
-    File.mkdir!(project)
+    {point, name} = seed_workspace!(root, "Inline settings fixture")
 
-    %{conn: Plug.Test.init_test_session(conn, %{}), project: project, root: root}
+    %{
+      conn: Plug.Test.init_test_session(conn, %{}),
+      root: root,
+      point: point,
+      workspace_name: name
+    }
   end
 
   test "New task opens inline options with mode-specific controls bound to the task form", %{
     conn: conn,
-    project: project
+    point: point
   } do
-    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: project}}")
+    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: point}}")
 
     refute has_element?(view, "#task-options-title")
     refute has_element?(view, @settings)
@@ -35,17 +42,17 @@ defmodule EvoDashWeb.ProjectsLive.InlineSettingsTest do
     assert %{path: "/projects", query: query} =
              view |> assert_patch(@async_wait_budget_ms) |> URI.parse()
 
-    assert URI.decode_query(query) == %{"project" => project, "wb_task" => "1"}
+    assert URI.decode_query(query) == %{"project" => point, "wb_task" => "1"}
 
     assert has_element?(view, "#workbench-task-composer form#task-form[phx-submit=task_submit]")
     assert has_element?(view, "#{@options} h2#task-options-title", "Task Options")
 
-    assert has_element?(
-             view,
-             "#{@options} select[name=build_system][form=task-form]",
-             "No build system"
-           )
-
+    # A WORKSPACE is an executable but read-only virtual node: the task starts in
+    # the evolve mode (a genesis mode is settled onto `evolve_simple`), so the
+    # genesis-only Build System control is not part of this form.
+    assert has_element?(view, "#task-form input[type=hidden][name=mode][value=evolve_simple]")
+    assert has_element?(view, "#task-form #mode-option-evolve_simple.capsule-item-active")
+    refute has_element?(view, "#{@options} select[name=build_system]")
     assert has_element?(view, "#{@options} input[type=checkbox][name=archive][form=task-form]")
 
     assert has_element?(
@@ -56,7 +63,17 @@ defmodule EvoDashWeb.ProjectsLive.InlineSettingsTest do
 
     refute has_element?(view, "dialog#workbench-task-settings")
     refute has_element?(view, "#{@settings} [form=task-form]")
-    refute has_element?(view, "#{@options} [name=node_path]")
+
+    # Every advanced option is associated with the task form and lives INSIDE its
+    # own disclosure, never loose beside the form.
+    assert has_element?(view, "#{@options} #task-advanced-options > summary", "Advanced options")
+
+    for name <- ~w(node_path starting_commit resume_from) do
+      assert has_element?(
+               view,
+               "#{@options} #task-advanced-options input[name=#{name}][form=task-form]"
+             )
+    end
 
     toggle = "#{@options} #persist-agent-state-toggle"
     assert has_element?(view, "#{toggle}[checked]")
@@ -68,146 +85,103 @@ defmodule EvoDashWeb.ProjectsLive.InlineSettingsTest do
     assert_push_event(
       view,
       "persist_state",
-      %{project: ^project, persist_agent_state?: false},
+      %{project: ^point, scope_token: ^point, persist_agent_state?: false},
       @async_wait_budget_ms
     )
 
+    # Switching to the already-active evolve mode keeps the same form contract.
     view |> element("#task-form #mode-option-evolve_simple") |> render_click()
 
     assert has_element?(view, "#task-form input[type=hidden][name=mode][value=evolve_simple]")
-    assert has_element?(view, "#{@options} #task-advanced-options > summary", "Advanced options")
-
-    for name <- ~w(node_path starting_commit resume_from) do
-      assert has_element?(
-               view,
-               "#{@options} #task-advanced-options input[name=#{name}][form=task-form]"
-             )
-    end
-
     refute has_element?(view, "#{@options} select[name=build_system]")
     assert has_element?(view, "#{@options} input[name=archive][form=task-form]")
     assert has_element?(view, "#{toggle}:not([checked])")
     assert has_element?(view, "#{@settings} > summary", "Project Settings")
   end
 
-  test "inline Project Settings renders project metadata and owns the foreign repo forms", %{
+  test "inline Project Settings renders the workspace identity and its repositories", %{
     conn: conn,
-    project: project,
-    root: root
+    point: point,
+    workspace_name: workspace_name
   } do
-    File.write!(Path.join(project, "genesis.toml"), """
-    [worktree]
-    script = "scripts/setup-worktree.sh"
-    """)
+    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: point, wb_task: "1"}}")
 
-    {repo, head} = make_git_repo!(root)
-    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: project, wb_task: "1"}}")
-
+    # The link identity is the activated selection's OWN point — read
+    # synchronously, never derived from a member path.
     assert has_element?(view, "#{@settings} > summary", "Project Settings")
-    assert has_element?(view, "#{@settings} p", "genesis.toml found — using project settings")
-    assert has_element?(view, "#{@settings} p", project)
-    assert has_element?(view, "#{@settings} p", "scripts/setup-worktree.sh")
-    assert has_element?(view, "#{@settings} p", "No foreign repositories registered")
+    assert has_element?(view, "#project-link-identity [data-project-link-point]", point)
 
-    # The summary opens natively in the browser; LiveViewTest doesn't run that
-    # interaction. Exercise the actual LiveView controls inside the disclosure.
-    view |> element("#{@settings} button", "Add Foreign Repo") |> render_click()
+    # The workspace roster arrives with the mount's async batch, so every
+    # workspace-derived fact is awaited as the page's OWN rendered evidence.
+    await_workspace_details(view)
 
-    refute has_element?(view, "#task-form form")
-    assert has_element?(view, @add_form)
+    assert has_element?(view, "#project-workspace-details [data-workspace-point]", point)
+    assert has_element?(view, "#workspace-name-input[value='#{workspace_name}']")
+    assert has_element?(view, "#workspace-description-input")
 
-    fields = %{
-      "repo_id" => "upstream",
-      "path" => repo,
-      "description" => "Reference repository",
-      "writable" => "true"
-    }
+    # The members ARE the project's codebase: one editable, ordered list with the
+    # primary flagged — and no per-member writability/starting-commit fields.
+    assert has_element?(view, "#project-workspace-members [data-workspace-member-id]")
+    assert has_element?(view, "#project-workspace-members .badge", "Primary")
+    assert has_element?(view, "#workspace-member-add input#workspace-member-input")
+    refute has_element?(view, "#workspace-member-add input[name=base_sha]")
+    refute has_element?(view, "#workspace-member-add input[name=writable]")
 
-    html =
-      view
-      |> form(@add_form, Map.put(fields, "base_sha", "nonexistent-base"))
-      |> render_submit()
+    # The retired foreign-repository editor is gone: a task never carries
+    # `:foreign_repos`, the members are its extra roots.
+    refute has_element?(view, "#{@settings} form[phx-submit=add_foreign_repo]")
+    refute has_element?(view, "#{@settings} form[phx-submit=save_foreign_repo]")
+    refute has_element?(view, "#{@settings} button", "Add Foreign Repo")
+    refute has_element?(view, "#{@settings} p", "No foreign repositories registered")
 
-    assert html =~ "Base commit nonexistent-base not found in repository: #{repo}"
-    assert has_element?(view, @add_form)
-    assert has_element?(view, "#{@settings} p", "No foreign repositories registered")
-
-    view |> form(@add_form, Map.put(fields, "base_sha", head)) |> render_submit()
-
-    refute has_element?(view, @add_form)
-    assert has_element?(view, "#{@settings} span", "Reference repository")
-    assert has_element?(view, "#{@settings} span", "Writable")
-    assert has_element?(view, "#{@settings} code[title='#{head}']", head)
-
-    assert_push_event(
-      view,
-      "persist_state",
-      %{
-        project: ^project,
-        foreign_repos: [
-          %{
-            "id" => "upstream",
-            "path" => ^repo,
-            "description" => "Reference repository",
-            "writable" => true,
-            "base_sha" => ^head
-          }
-        ]
-      },
-      @async_wait_budget_ms
-    )
-
-    view
-    |> element("#{@settings} button[phx-click=edit_foreign_repo][phx-value-repo_id=upstream]")
-    |> render_click()
-
-    assert has_element?(view, "#{@edit_form} input[name=repo_id][value=upstream][readonly]")
-    assert has_element?(view, "#{@edit_form} input[name=writable][checked]")
-    assert has_element?(view, "#{@edit_form} input[name=base_sha][value='#{head}']")
-
-    view
-    |> form(@edit_form, %{"description" => "Updated reference", "base_sha" => "HEAD"})
-    |> render_submit()
-
-    refute has_element?(view, @edit_form)
-    assert has_element?(view, "#{@settings} span", "Updated reference")
-    assert has_element?(view, "#{@settings} code[title=HEAD]", "HEAD")
-
-    view
-    |> element("#{@settings} button[phx-click=remove_foreign_repo][phx-value-repo_id=upstream]")
-    |> render_click()
-
-    assert has_element?(view, "#{@settings} p", "No foreign repositories registered")
-    assert has_element?(view, "#{@settings} button", "Add Foreign Repo")
+    # The legacy genesis.toml block is still scoped to the PRIMARY member.
+    assert has_element?(view, "#{@settings} p", "No genesis.toml — using global defaults")
+    assert has_element?(view, "#{@settings} p", "Project Root")
   end
 
-  defp make_git_repo!(root) do
-    repo = Path.join(root, "reference repository")
-    File.mkdir!(repo)
-    git!(repo, ["init", "--template="])
+  # One workspace (the project unit) over a single real repository, seeded into a
+  # PRIVATE VCT instance so this async test never observes — or damages —
+  # another test's project registry. Returns `{point, display_name}`.
+  defp seed_workspace!(root, name) do
+    EvoDash.Test.IsolatedVCT.isolate!(prefix: "evodash_inline_settings")
 
-    git!(repo, [
-      "-c",
-      "user.name=Inline Settings Test",
-      "-c",
-      "user.email=inline-settings@example.invalid",
-      "-c",
-      "commit.gpgsign=false",
-      "-c",
-      "core.hooksPath=.git/hooks",
-      "commit",
-      "--allow-empty",
-      "-m",
-      "Initial commit"
-    ])
+    dir = Path.join(root, "primary repository")
+    File.mkdir!(dir)
 
-    {repo, git!(repo, ["rev-parse", "HEAD"]) |> String.trim()}
+    {:ok, link} = EvoGit.VCT.link(dir, name: name)
+
+    {:ok, workspace} =
+      EvoGit.VCT.create_workspace(name, nil, [%{"path" => dir, "point" => link.point}], [])
+
+    {workspace.point, name}
   end
 
-  defp git!(repo, args) do
-    assert {output, 0} =
-             System.cmd(EvoGit.Executable.resolve("git"), args, cd: repo, stderr_to_stdout: true)
+  # The settings body renders the DISABLED "Loading project…" state until the
+  # mount's async batch applies the workspace roster, so poll for the point row
+  # that only a loaded entry can produce.
+  defp await_workspace_details(view) do
+    await_workspace_details(view, System.monotonic_time(:millisecond) + @async_wait_budget_ms)
+  end
 
-    output
+  defp await_workspace_details(view, deadline) do
+    cond do
+      has_element?(view, "#project-workspace-details [data-workspace-point]") ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("""
+        The inline Project Settings body never rendered a loaded workspace within #{@async_wait_budget_ms} ms.
+        #{render(view)}\
+        """)
+
+      true ->
+        # The suites' poll cadence: a bounded receive, never a fixed wait.
+        receive do
+        after
+          @poll_interval_ms -> :ok
+        end
+
+        await_workspace_details(view, deadline)
+    end
   end
 end
