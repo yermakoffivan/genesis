@@ -101,21 +101,42 @@ defmodule EvoDashWeb.ProjectsLive.InlineSettingsTest do
 
   test "inline Project Settings renders the workspace identity and its repositories", %{
     conn: conn,
+    root: root,
     point: point,
     workspace_name: workspace_name
   } do
     {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: point, wb_task: "1"}}")
 
-    # The link identity is the activated selection's OWN point — read
-    # synchronously, never derived from a member path.
+    # The disclosure renders synchronously and its body IS the one inline mount
+    # of the settings COMPONENT: the component's own wrapper id and its own
+    # editor markup, not editor state the page handed over.
     assert has_element?(view, "#{@settings} > summary", "Project Settings")
-    assert has_element?(view, "#project-link-identity [data-project-link-point]", point)
+    assert has_element?(view, "#{@settings} #workspace-settings-inline")
 
-    # The workspace roster arrives with the mount's async batch, so every
-    # workspace-derived fact is awaited as the page's OWN rendered evidence.
+    assert has_element?(
+             view,
+             "#{@settings} #workspace-settings-inline #project-workspace-details"
+           )
+
+    # The component loads its OWN editor state off-process after `prepare`, so
+    # every workspace-derived fact below is awaited as the component's rendered
+    # evidence before it is asserted.
     await_workspace_details(view)
 
+    # The workspace identity is the activated selection's OWN point (`vct:///…`,
+    # from the registry) — never a member repository path. The read-only
+    # `#project-link-identity` row that `project_settings_tab/1` used to render
+    # here went away with that pass-through; the component's point row is the
+    # identity now, and it exists only after its async load.
     assert has_element?(view, "#project-workspace-details [data-workspace-point]", point)
+
+    assert has_element?(view, "#project-workspace-details [data-workspace-point='#{point}']")
+
+    refute has_element?(
+             view,
+             "#project-workspace-details [data-workspace-point='#{member_path(root)}']"
+           )
+
     assert has_element?(view, "#workspace-name-input[value='#{workspace_name}']")
     assert has_element?(view, "#workspace-description-input")
 
@@ -182,6 +203,10 @@ defmodule EvoDashWeb.ProjectsLive.InlineSettingsTest do
     refute html =~ "Add Foreign Repo"
     assert has_element?(view, "#project-workspace-members [data-workspace-member-id]")
   end
+
+  # The fixture's member repository directory: the settings body renders it in
+  # the MEMBER roster, never as the workspace identity row.
+  defp member_path(root), do: Path.join(root, "primary repository")
 
   # One workspace (the project unit) over a single real repository, seeded into a
   # PRIVATE VCT instance so this async test never observes — or damages —

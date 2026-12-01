@@ -108,10 +108,10 @@ defmodule EvoDashWeb.LayoutsTest do
     # `result` is nil and only the FORCED current project row exists
     # (`ensure_current_project/4` runs inside `render/1`). The registry-fed list
     # itself is covered by the `WorkbenchComponent` describe below.
-    test "the active project is a real shortcut row, even with no registry data" do
-      path = "/home/user/my-project"
+    test "the active workspace is a real shortcut row, even with no registry data" do
+      point = "vct:///workspaces/my-workspace"
 
-      html = render_app(current_page: :dashboard, workbench_project: path)
+      html = render_app(current_page: :dashboard, workbench_project: point)
       tree = parse(html)
 
       assert [section] = Floki.find(tree, "#workbench-projects")
@@ -125,35 +125,55 @@ defmodule EvoDashWeb.LayoutsTest do
       refute Enum.any?(ancestors, &has_id?(&1, "workbench-conversations"))
       refute Enum.any?(ancestors, &has_class?(&1, "workbench-sidebar-utilities"))
 
-      # Header actions, all inside the section.
+      # Header actions, all inside the section. An open project point also
+      # offers the section-level settings action.
       assert [recent] = Floki.find(section, "#workbench-recent-projects")
       assert [href] = Floki.attribute(recent, "href")
       assert href =~ "wb_open=1"
       assert [_] = Floki.find(section, "#workbench-open-directory")
       assert [_] = Floki.find(section, "#workbench-new-project")
 
-      # The current project is FORCED into the list with no registry data.
+      assert [settings] = Floki.find(section, "#workbench-project-settings")
+      assert Floki.attribute(settings, "data-workbench-project-window") == ["settings"]
+      assert Floki.attribute(settings, "data-workbench-project-point") == [point]
+
+      # The current workspace is FORCED into the list with no registry data.
       assert [row] = Floki.find(section, "[data-workbench-project-row]")
+      # A synthesized row has no members of its own.
+      assert Floki.attribute(row, "data-workbench-project-members") == ["0"]
       assert [link] = Floki.find(row, "a.workbench-row.workbench-project-link")
 
-      assert Floki.attribute(link, "data-workbench-project") == [path]
-      assert Floki.attribute(link, "data-workbench-project-name") == ["my-project"]
+      # The row's identity is the workspace POINT, never an OS path.
+      assert Floki.attribute(link, "data-workbench-project") == [point]
+      assert Floki.attribute(link, "data-workbench-project-point") == [point]
+      assert Floki.attribute(link, "data-workbench-project-name") == ["my-workspace"]
       assert Floki.attribute(link, "data-workbench-node") == [""]
-      assert Floki.attribute(link, "title") == [path]
+      assert Floki.attribute(link, "title") == [point]
       # `patch_links` on the dashboard page: the row is a PATCH destination.
       assert Floki.attribute(link, "data-phx-link") == ["patch"]
       assert_classes(link, ~w(workbench-row workbench-project-link is-current))
       assert Floki.attribute(link, "aria-current") == ["page"]
-      assert Floki.text(link) =~ "my-project"
+      assert Floki.text(link) =~ "my-workspace"
 
       # Name first, then the host label of the node the shortcut belongs to.
       assert [server] = Floki.find(link, ".workbench-project-server")
       assert Floki.text(server) == "Local"
-      # A project row carries NO open-view container: the tab rail is the ONE
-      # open-view list, so the sidebar never grows a per-project window list.
+      # A workspace row carries NO open-view container: the tab rail is the ONE
+      # open-view list, so the sidebar never grows a per-workspace window list.
       assert Floki.find(row, "[data-workbench-project-windows]") == []
 
-      # A project row is a SHORTCUT: no task rows, no create actions …
+      # Every row carries a real, focusable project-settings edit button that
+      # opens the global settings dialog through the shared window marker.
+      assert [edit] = Floki.find(row, "button.workbench-project-edit")
+      assert Floki.attribute(edit, "type") == ["button"]
+      assert Floki.attribute(edit, "data-workbench-project-window") == ["settings"]
+      assert Floki.attribute(edit, "data-workbench-project-point") == [point]
+      assert Floki.attribute(edit, "data-workbench-project-name") == ["my-workspace"]
+      assert Floki.attribute(edit, "data-workbench-node") == [""]
+      assert Floki.attribute(edit, "aria-label") == ["Project settings"]
+      assert Floki.attribute(edit, "title") == ["Project settings"]
+
+      # A workspace row is a SHORTCUT: no task rows, no create actions …
       assert Floki.find(section, "[data-sidebar-task-link]") == []
       assert Floki.find(section, "[data-workbench-new-task]") == []
       assert Floki.find(section, "[data-workbench-new-conversation]") == []
@@ -162,7 +182,7 @@ defmodule EvoDashWeb.LayoutsTest do
       assert [task_link] = Floki.find(tree, "#workbench-create a[data-workbench-new-task]")
       assert [href] = Floki.attribute(task_link, "href")
       assert %URI{path: "/projects", query: query} = URI.parse(href)
-      assert URI.decode_query(query) == %{"project" => path, "wb_task" => "1"}
+      assert URI.decode_query(query) == %{"project" => point, "wb_task" => "1"}
       assert Floki.attribute(task_link, "data-phx-link") == ["redirect"]
 
       assert [_] =
@@ -177,84 +197,197 @@ defmodule EvoDashWeb.LayoutsTest do
 
   describe "WorkbenchComponent — recent-project list" do
     # The component's own `render/1` with the exact `result` assign its async
-    # registry read produces (`%{host_id => [projects]}`) — a dead render can
-    # never start that read, so handing the map in is the only way to cover the
-    # real list (cap, recency, forced current row, current-marking rule).
-    test "at most five shortcuts, newest first, unknown timestamps last" do
-      base = ~U[2026-01-01 00:00:00Z]
-      at = fn seconds -> DateTime.add(base, seconds, :second) end
+    # registry read produces (`%{host_id => [workspace_entries]}`) — a dead
+    # render can never start that read, so handing the map in is the only way to
+    # cover the real list (cap, server order, one-row-per-workspace, forced
+    # current row, current-marking rule).
+    test "at most five shortcuts, in the server's newest-first order" do
+      points =
+        for name <- ~w(alpha bravo charlie delta echo foxtrot golf) do
+          "vct:///workspaces/#{name}"
+        end
 
+      tree =
+        render_workbench_projects(result: %{nil => Enum.map(points, &workspace_entry/1)})
+        |> parse()
+
+      assert length(Floki.find(tree, "[data-workbench-project-row]")) == 5
+      # Entries carry NO `last_opened_at`, so the stable sort keeps the
+      # registry's newest-first order and the cap simply drops the tail.
+      assert project_row_points(tree) == Enum.take(points, 5)
+
+      refute contains?(tree, "[data-workbench-project-point='vct:///workspaces/foxtrot']")
+      refute contains?(tree, "[data-workbench-project-point='vct:///workspaces/golf']")
+
+      # Nothing is active in this fixture.
+      assert current_row_points(tree) == []
+      assert Floki.find(tree, ".is-current") == []
+    end
+
+    test "ONE row per workspace, however many member repositories it has" do
       tree =
         render_workbench_projects(
           result: %{
             nil => [
-              recent_link("/p/a", at.(3)),
-              recent_link("/p/b", nil),
-              recent_link("/p/c", at.(1)),
-              recent_link("/p/d", at.(5)),
-              recent_link("/p/e", nil),
-              recent_link("/p/f", at.(2)),
-              recent_link("/p/g", at.(4))
+              workspace_entry("vct:///workspaces/solo",
+                members: [member(path: "/p/solo")]
+              ),
+              workspace_entry("vct:///workspaces/pair",
+                members: [
+                  member(id: "alpha", point: "vct:///projects/alpha", path: "/p/alpha"),
+                  member(
+                    id: "beta",
+                    role: "member",
+                    point: "vct:///projects/beta",
+                    path: "/p/beta"
+                  )
+                ]
+              )
             ]
           }
         )
         |> parse()
 
-      assert length(Floki.find(tree, "[data-workbench-project-row]")) == 5
-      assert project_row_paths(tree) == ["/p/d", "/p/g", "/p/a", "/p/f", "/p/c"]
+      assert project_row_points(tree) == [
+               "vct:///workspaces/solo",
+               "vct:///workspaces/pair"
+             ]
 
-      # An unknown timestamp sorts LAST, so it never displaces a recent project.
-      refute contains?(tree, "[data-workbench-project='/p/b']")
-      refute contains?(tree, "[data-workbench-project='/p/e']")
+      rows = Floki.find(tree, "[data-workbench-project-row]")
+      assert length(rows) == 2
 
-      # Nothing is active in this fixture.
-      assert current_row_paths(tree) == []
-      assert Floki.find(tree, ".is-current") == []
+      assert Enum.map(rows, &Floki.attribute(&1, "data-workbench-project-members")) == [
+               ["1"],
+               ["2"]
+             ]
     end
 
-    test "the active project is forced in, named by its basename" do
-      base = ~U[2026-01-01 00:00:00Z]
-
+    test "a member repository link never becomes a row of its own" do
       tree =
         render_workbench_projects(
-          project: "/p/current",
-          result: %{nil => [recent_link("/p/a", base)]}
+          result: %{
+            nil => [
+              workspace_entry("vct:///workspaces/alpha",
+                members: [
+                  member(id: "genesis", point: "vct:///projects/genesis", path: "/p/genesis"),
+                  member(id: "evo", role: "member", point: "vct:///projects/evo", path: "/p/evo")
+                ]
+              )
+            ]
+          }
         )
         |> parse()
 
-      assert project_row_paths(tree) == ["/p/current", "/p/a"]
-      assert current_row_paths(tree) == ["/p/current"]
+      assert [row] = Floki.find(tree, "[data-workbench-project-row]")
+      assert Floki.attribute(row, "data-workbench-project-members") == ["2"]
+
+      # `workspace_entries/1` names WORKSPACES only, so a repository registration
+      # that no workspace covers contributes no row — and a member's own
+      # repository point never appears as one either.
+      assert project_row_points(tree) == ["vct:///workspaces/alpha"]
+      refute contains?(tree, "[data-workbench-project-point='vct:///projects/genesis']")
+      refute contains?(tree, "[data-workbench-project-point='vct:///projects/evo']")
+    end
+
+    test "the active workspace is forced in, named by its point's slug" do
+      tree =
+        render_workbench_projects(
+          project: "vct:///workspaces/current",
+          result: %{nil => [workspace_entry("vct:///workspaces/alpha")]}
+        )
+        |> parse()
+
+      assert project_row_points(tree) == [
+               "vct:///workspaces/current",
+               "vct:///workspaces/alpha"
+             ]
+
+      assert current_row_points(tree) == ["vct:///workspaces/current"]
 
       [current, other] = project_links(tree)
-      # No registry row for it, so the name falls back to `Path.basename/1`.
+      # No registry entry for it, so the name falls back to the point's slug.
       assert Floki.attribute(current, "data-workbench-project-name") == ["current"]
+      # The member count lives on the row wrapper, not on the link.
+      assert [forced_row, _other_row] = Floki.find(tree, "[data-workbench-project-row]")
+      assert Floki.attribute(forced_row, "data-workbench-project-members") == ["0"]
       assert [server] = Floki.find(current, ".workbench-project-server")
       assert Floki.text(server) == "Local"
+
+      # The synthesized row carries the same edit affordance as a fetched one.
+      assert [edit] = Floki.find(forced_row, "button.workbench-project-edit")
+
+      assert Floki.attribute(edit, "data-workbench-project-point") == [
+               "vct:///workspaces/current"
+             ]
 
       assert Floki.attribute(current, "aria-current") == ["page"]
       assert Floki.attribute(other, "aria-current") == []
       refute has_class?(other, "is-current")
     end
 
-    test "is-current needs BOTH the node and the path to match" do
-      base = ~U[2026-01-01 00:00:00Z]
-      result = %{nil => [recent_link("/p/a", base)]}
+    test "is-current needs BOTH the node and the point to match" do
+      result = %{nil => [workspace_entry("vct:///workspaces/alpha")]}
 
-      # Same path, same (local) host → current.
-      local = render_workbench_projects(project: "/p/a", result: result) |> parse()
-      assert project_row_paths(local) == ["/p/a"]
-      assert current_row_paths(local) == ["/p/a"]
+      # Same point, same (local) host → current.
+      local =
+        render_workbench_projects(project: "vct:///workspaces/alpha", result: result) |> parse()
 
-      # Same path, but the viewed node is a different one → NOT current, and
+      assert project_row_points(local) == ["vct:///workspaces/alpha"]
+      assert current_row_points(local) == ["vct:///workspaces/alpha"]
+
+      # Same point, but the viewed node is a different one → NOT current, and
       # the registry row is not duplicated by the forced-current fallback.
       remote =
-        render_workbench_projects(project: "/p/a", node_id: "remote-elsewhere", result: result)
+        render_workbench_projects(
+          project: "vct:///workspaces/alpha",
+          node_id: "remote-elsewhere",
+          result: result
+        )
         |> parse()
 
-      assert project_row_paths(remote) == ["/p/a"]
+      assert project_row_points(remote) == ["vct:///workspaces/alpha"]
       assert remote |> project_links() |> hd() |> Floki.attribute("data-workbench-node") == [""]
-      assert current_row_paths(remote) == []
+      assert current_row_points(remote) == []
       assert Floki.find(remote, ".is-current") == []
+    end
+
+    test "the section-level settings action exists only while a project point is open" do
+      open =
+        render_workbench_projects(project: "vct:///workspaces/alpha", result: %{nil => []})
+        |> parse()
+
+      assert [button] = Floki.find(open, "#workbench-project-settings")
+      assert Floki.attribute(button, "data-workbench-project-window") == ["settings"]
+
+      assert Floki.attribute(button, "data-workbench-project-point") == [
+               "vct:///workspaces/alpha"
+             ]
+
+      closed = render_workbench_projects([]) |> parse()
+      assert Floki.find(closed, "#workbench-project-settings") == []
+    end
+
+    test "the section always renders ONE hidden context menu with both actions" do
+      for assigns <- [[], [project: "vct:///workspaces/alpha"]] do
+        tree = render_workbench_projects(assigns) |> parse()
+
+        assert [menu] = Floki.find(tree, "#workbench-project-menu")
+        assert_classes(menu, ["workbench-project-menu"])
+        assert Floki.attribute(menu, "role") == ["menu"]
+        assert Floki.attribute(menu, "hidden") == ["hidden"]
+        assert Floki.attribute(menu, "aria-label") == ["Project actions"]
+
+        assert [settings_item, open_item] = Floki.find(menu, "[role=menuitem]")
+
+        assert Floki.attribute(settings_item, "data-workbench-project-menu-action") == [
+                 "settings"
+               ]
+
+        assert match?({"button", _, _}, settings_item)
+        assert Floki.attribute(open_item, "data-workbench-project-menu-action") == ["open"]
+        assert Floki.attribute(open_item, "href") == ["#"]
+        assert match?({"a", _, _}, open_item)
+      end
     end
   end
 
@@ -263,7 +396,7 @@ defmodule EvoDashWeb.LayoutsTest do
       html =
         render_app(
           current_page: :dashboard,
-          workbench_project: "/home/user/my-project",
+          workbench_project: "vct:///workspaces/my-workspace",
           running_tasks: [
             task(
               id: "task-1",
@@ -867,34 +1000,53 @@ defmodule EvoDashWeb.LayoutsTest do
     )
   end
 
-  # A VCT project link as the registry read returns it.
-  defp recent_link(path, last_opened_at) do
-    name = Path.basename(path)
+  # A flat workspace entry as `EvoDash.NodeContext.workspace_entries/1` returns
+  # it: ONE per WORKSPACE, the workspace point as its identity (`path: nil`) and
+  # its member repositories in stored order. String-keyed, like a registry read.
+  defp workspace_entry(point, opts \\ []) do
+    slug = Keyword.get_lazy(opts, :slug, fn -> point |> String.split("/") |> List.last() end)
 
-    %EvoGit.VCT.Link{
-      point: "vct:///projects/" <> name,
-      path: path,
-      name: name,
-      last_opened_at: last_opened_at
+    %{
+      "slug" => slug,
+      "name" => Keyword.get(opts, :name),
+      "description" => Keyword.get(opts, :description),
+      "point" => point,
+      "path" => nil,
+      "members" => Keyword.get(opts, :members, []),
+      "missing" => [],
+      "nested" => []
+    }
+  end
+
+  # One member repository of a workspace entry (the primary first in fixtures).
+  defp member(opts) do
+    id = Keyword.get(opts, :id, "genesis")
+
+    %{
+      "id" => id,
+      "role" => Keyword.get(opts, :role, "primary"),
+      "name" => Keyword.get(opts, :name, String.capitalize(id)),
+      "path" => Keyword.get(opts, :path, "/p/#{id}"),
+      "point" => Keyword.get(opts, :point, "vct:///projects/#{id}")
     }
   end
 
   defp project_links(tree),
     do: Floki.find(tree, "[data-workbench-project-row] a.workbench-project-link")
 
-  # The path of every rendered project shortcut, in DOM order.
-  defp project_row_paths(tree) do
+  # The workspace POINT of every rendered shortcut, in DOM order.
+  defp project_row_points(tree) do
     tree
     |> project_links()
-    |> Enum.flat_map(&Floki.attribute(&1, "data-workbench-project"))
+    |> Enum.flat_map(&Floki.attribute(&1, "data-workbench-project-point"))
   end
 
-  # The paths of the rows marked current (`aria-current="page"`).
-  defp current_row_paths(tree) do
+  # The workspace POINTs of the rows marked current (`aria-current="page"`).
+  defp current_row_points(tree) do
     tree
     |> project_links()
     |> Enum.filter(&(Floki.attribute(&1, "aria-current") == ["page"]))
-    |> Enum.flat_map(&Floki.attribute(&1, "data-workbench-project"))
+    |> Enum.flat_map(&Floki.attribute(&1, "data-workbench-project-point"))
   end
 
   defp contains?(tree, selector), do: Floki.find(tree, selector) != []

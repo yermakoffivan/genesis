@@ -8,15 +8,25 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
 
     * Task Options (archive, persist agent state, Starting Node for the evolve
       mode, build system) are per-RUN choices and always render.
-    * The Project Settings disclosure body is the workspace editor
-      (`EvoDashWeb.ProjectComponents.project_settings_tab/1`): the project name
-      and description, the ORDERED member repositories (the first one is the
-      primary), its unresolved refs and its resolved `genesis.toml`. No
-      repository editor is keyed off the selection string itself, and no
-      `vct:` value is ever treated as an OS path.
+    * The Project Settings disclosure body is ONE inline mount of
+      `EvoDashWeb.WorkspaceSettingsComponent` (`dialog?={false}`, id
+      `#workspace-settings-inline`). The component owns the whole workspace
+      editor and loads its OWN state for `point`, so this panel forwards only
+      the identity it was given (`node`, `node_id`, the selection's workspace
+      POINT) and the display flags — it keeps no editor state of its own. After
+      a successful mutation the component notifies the page with
+      `:workspace_settings_saved`, which only refreshes the page CHROME.
   """
   use EvoDashWeb, :html
-  attr(:active_project_path, :string, required: true)
+
+  attr(:active_project_path, :string,
+    required: true,
+    doc:
+      "The selection's workspace POINT (`vct:///workspaces/<slug>`); the editor loads its own state from it."
+  )
+
+  attr(:node, :atom, default: node())
+  attr(:node_id, :string, default: nil)
   attr(:tauri_detected, :boolean, default: false)
   attr(:platform, :string, default: "linux")
   attr(:task_mode, :string, default: "genesis_new")
@@ -29,46 +39,13 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   attr(:persist_agent_state?, :boolean, default: true)
   attr(:build_systems, :list, default: [])
   attr(:task_build_system, :string, default: nil)
-  attr(:project_config, :map, default: nil)
-  attr(:worktree_script, :string, default: nil)
-  attr(:commands, :map, default: %{})
   attr(:remote, :boolean, default: false)
-  attr(:point, :string, default: nil, doc: "The selection's VCT link point, when known.")
-
-  attr(:physical_path, :string,
-    default: nil,
-    doc: "The core-resolved physical path of the link point; nil until it lands."
-  )
 
   attr(:inline, :boolean, default: false, doc: "Use the surrounding composer's section spacing.")
 
-  # ── Workspace (project) state ────────────────────────────────────────────
-  attr(:workspace, :map,
-    default: nil,
-    doc: "The loaded `EvoGit.VCT.workspace_entry()` for the selection, or nil."
-  )
-
-  attr(:workspace_name_input, :string,
-    default: nil,
-    doc: "The editable project name draft; nil means \"not edited yet\"."
-  )
-
-  attr(:workspace_description_input, :string, default: nil)
-  attr(:workspace_member_input, :string, default: "")
-
-  attr(:workspace_saving, :atom,
-    default: nil,
-    doc: ":details | :add_member | :remove_member | :reorder while a mutation runs."
-  )
-
-  attr(:project_root, :string,
-    default: nil,
-    doc: "The primary member's resolved OS path (the genesis.toml root), or nil."
-  )
-
   @doc """
   Renders visible Task Options and a collapsed Project Settings disclosure.
-  Both always render: the disclosure's body is the workspace editor.
+  Both always render: the disclosure's body is the inline workspace editor.
   """
   def task_configuration(assigns) do
     ~H"""
@@ -95,22 +72,17 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
         {gettext("Project Settings")}
       </summary>
       <div class="pb-4">
-        <EvoDashWeb.ProjectComponents.project_settings_tab
-          active_project={@active_project_path}
-          workspace={@workspace}
-          workspace_name_input={@workspace_name_input}
-          workspace_description_input={@workspace_description_input}
-          workspace_member_input={@workspace_member_input}
-          workspace_saving={@workspace_saving}
-          project_root={@project_root}
-          point={@point}
-          physical_path={@physical_path}
-          project_config={@project_config}
-          worktree_script={@worktree_script}
-          commands={@commands}
-          tauri_detected={@tauri_detected}
-          platform={@platform}
+        <.live_component
+          module={EvoDashWeb.WorkspaceSettingsComponent}
+          id="workspace-settings-inline"
+          dialog?={false}
+          node={@node}
+          node_id={@node_id}
+          point={@active_project_path}
+          notify={:workspace_settings_saved}
           remote={@remote}
+          platform={@platform}
+          tauri_detected={@tauri_detected}
         />
       </div>
     </details>

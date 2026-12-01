@@ -1769,3 +1769,96 @@
   align-items: start;
   gap: .6rem 1rem;
 }
+
+/* === Sidebar project affordances ===
+   A recent-project row (`div[data-workbench-project-row].workbench-project-entry`)
+   carries a settings button beside its link inside `.workbench-project-heading`.
+   The button is hidden by OPACITY ONLY — never `display: none` — so it keeps its
+   layout slot and stays in the tab order, and keyboard focus reveals it. A
+   coarse pointer has no hover to reveal it with, so that block below shows it
+   unconditionally at the shared 44 px touch floor. */
+.workbench-project-edit {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: var(--control-h-sm);
+  block-size: var(--control-h-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-selector);
+  background: transparent;
+  color: var(--workbench-text-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+.workbench-project-edit:is(:hover, :focus-visible) {
+  background: var(--workbench-hover);
+  color: var(--color-base-content);
+}
+.workbench-project-edit:focus-visible {
+  outline: 2px solid var(--color-primary-standalone);
+  outline-offset: -2px;
+}
+/* Revealed by the row itself (pointer hover or focus anywhere inside the row)
+   and by the button's own keyboard focus, so a tabbing user never lands on an
+   invisible control. */
+.workbench-project-entry:hover .workbench-project-edit,
+.workbench-project-entry:focus-within .workbench-project-edit,
+.workbench-project-edit:focus-visible {
+  opacity: 1;
+}
+
+@media (pointer: coarse) {
+  .workbench-project-edit {
+    min-inline-size: var(--touch-target);
+    min-block-size: var(--touch-target);
+    opacity: 1;
+  }
+}
+
+/* The section's project menu is an OVERLAY anchored by JS: the hook writes
+   inline `left`/`top` (hence `position: fixed`) and toggles the `hidden`
+   attribute. `display: flex` would otherwise defeat `hidden`, so the `[hidden]`
+   override below is load-bearing. `z-index: 40` is the next step above the
+   rail's own menus (`39`, `.workbench-create-menu`) and stays under the drawer
+   layers (`50`/`51`). */
+.workbench-project-menu {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 12rem;
+  padding-block: .3rem;
+  padding-inline: .3rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-field);
+  background: var(--color-base-100);
+  box-shadow: var(--elev-2);
+}
+.workbench-project-menu[hidden] { display: none; }
+
+/* One row recipe for both an `<a role="menuitem">` and a `<button
+   role="menuitem">`, so "Open" and "Project settings…" look identical: the row
+   owns the box and the native element brings no fill, border or type with it. */
+.workbench-project-menu [role="menuitem"] {
+  display: flex;
+  align-items: center;
+  inline-size: 100%;
+  min-block-size: var(--control-h-sm);
+  padding-inline: .5rem;
+  border: 0;
+  border-radius: var(--radius-selector);
+  background: transparent;
+  color: inherit;
+  font-size: var(--text-sm);
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+.workbench-project-menu [role="menuitem"]:is(:hover, :focus-visible) {
+  background: var(--workbench-hover);
+}
+.workbench-project-menu [role="menuitem"]:focus-visible {
+  outline: 2px solid var(--color-primary-standalone);
+  outline-offset: -2px;
+}

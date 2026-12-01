@@ -23,7 +23,6 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     Assigns,
     AsyncLoad,
     Attachments,
-    Commands,
     GitHub,
     ModelSelectionScope,
     Notifications,
@@ -375,71 +374,6 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     {:noreply, assign(socket, :config_status, config_status())}
   end
 
-  # Continuation of the ASYNC project command run (see the "run_command" event
-  # clause). Stale-guarded on the monotonic `:command_seq`, the project root the
-  # command was started for, and the node: a superseding run, a project switch
-  # or a node switch drops the result (the task's own output never lands on a
-  # different project/view).
-  def handle({{:command_result, seq, project_root, node, command}, result}, socket) do
-    if seq != socket.assigns.command_seq or
-         project_root != socket.assigns.active_project_path or
-         node != (socket.assigns[:current_node] || node()) do
-      {:noreply, socket}
-    else
-      socket = assign(socket, :command_running, nil)
-
-      case result do
-        {:ok, {:ok, output, 0}} ->
-          {:noreply,
-           put_flash(
-             socket,
-             :info,
-             gettext("Command '%{command}' completed:\n%{output}",
-               command: command,
-               output: Commands.truncate_output(output)
-             )
-           )}
-
-        {:ok, {:ok, output, exit_code}} ->
-          {:noreply,
-           put_flash(
-             socket,
-             :error,
-             gettext("Command '%{command}' failed (exit %{code}):\n%{output}",
-               command: command,
-               code: exit_code,
-               output: Commands.truncate_output(output)
-             )
-           )}
-
-        {:ok, {:error, error}} ->
-          {:noreply,
-           put_flash(
-             socket,
-             :error,
-             gettext("Error running '%{command}': %{error}",
-               command: command,
-               error: to_string(error)
-             )
-           )}
-
-        # The guarded call itself exited/raised inside the task (the OS work is
-        # already rescued in Commands.run/2, so this is the SafeCall
-        # boundary): report it as the same user-facing error.
-        {:error, reason} ->
-          {:noreply,
-           put_flash(
-             socket,
-             :error,
-             gettext("Error running '%{command}': %{error}",
-               command: command,
-               error: inspect(reason)
-             )
-           )}
-      end
-    end
-  end
-
   # Continuation of the ASYNC task launch (see do_task_submit/4): the start
   # call runs in a supervised task, so THIS is where the prompt, the staged
   # attachments and the printed form are finally cleared — never before the
@@ -652,42 +586,28 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     end
   end
 
-  def handle({{:workspace_saved, seq, node, point, action}, result}, socket) do
-    if seq != socket.assigns[:workspace_save_seq] or
-         node != socket.assigns[:current_node] or
+  # The INLINE workspace editor (`EvoDashWeb.WorkspaceSettingsComponent`) reports
+  # every SUCCESSFUL mutation of the composer's Project Settings body with the
+  # node and the workspace POINT it was written for. The component re-loads its
+  # OWN editor state from the store, so this clause owns the PAGE chrome only:
+  # the sidebar's workspace rows (mirroring the `{:vct_updated, node}` refresh
+  # below) plus ONE off-process roster reload, whose authoritative project list
+  # re-derives the active project's display name (header, palette row, top-bar
+  # context) on a LOCAL and a REMOTE node alike.
+  # Dropped for another node and for a selection that moved on: that save
+  # belongs to a view the user left. The message is generated INSIDE this
+  # LiveView process (the component sends it to its parent), so there is no
+  # pending-remote ambiguity to resolve — the sidebar refresh below is the same
+  # `send_update` the `{:vct_updated, node}` broadcast performs, and
+  # `reload_vct/1` is off-process on a LOCAL and a REMOTE node alike.
+  def handle({:workspace_settings_saved, node, point}, socket) do
+    send_update(EvoDashWeb.WorkbenchComponent, id: "workbench-projects", refresh: true)
+
+    if node != (socket.assigns[:current_node] || node()) or
          point != socket.assigns[:active_project_path] do
       {:noreply, socket}
     else
-      socket = assign(socket, :workspace_saving, nil)
-
-      case workspace_result(result) do
-        {:ok, entry} ->
-          socket =
-            socket
-            |> reload_vct()
-            |> refresh_active_project_name(entry, point)
-
-          case action do
-            :add_member ->
-              {:noreply, assign(socket, :workspace_member_input, "")}
-
-            :details ->
-              # A rename is already visible in `:active_project` (above), so the
-              # typed editor inputs can safely reset to the persisted values.
-              {:noreply,
-               socket
-               |> assign(:workspace_name_input, nil)
-               |> assign(:workspace_description_input, nil)}
-
-            _ ->
-              {:noreply, socket}
-          end
-
-        {:error, reason} ->
-          # Keep the typed editor inputs (and the pending member text) on
-          # screen so the refused value can be corrected and resubmitted.
-          {:noreply, put_flash(socket, :error, Workspace.error_message(reason))}
-      end
+      {:noreply, reload_vct(socket)}
     end
   end
 

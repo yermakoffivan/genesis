@@ -846,6 +846,44 @@ defmodule EvoDashWeb.ProjectComponentsTest do
       assert Floki.attribute(row, "data-workbench-project-point") == [entry.point]
     end
 
+    test "a nil target renders NO phx-target, so the events stay page-owned" do
+      entry = workspace_entry(members: [member("core", "primary", "/home/user/core")])
+      html = render_settings(entry)
+
+      assert attribute(html, "#workspace-details-form", "phx-target") == []
+      assert attribute(html, "#workspace-member-add", "phx-target") == []
+      assert attribute(html, "#workspace-member-browse", "phx-target") == []
+
+      assert attribute(
+               html,
+               "[data-workspace-member-id] button[phx-click=move_workspace_member][phx-value-direction=up]",
+               "phx-target"
+             ) == []
+    end
+
+    test "a CID target routes every control to that LiveComponent" do
+      # The attribute is rendered through `Phoenix.HTML.Safe`, and a bare PID has
+      # no such implementation (it would raise in a dead render) — a
+      # LiveComponent passes `@myself`, which IS a `%Phoenix.LiveComponent.CID{}`.
+      target = %Phoenix.LiveComponent.CID{cid: 42}
+
+      entry =
+        workspace_entry(members: [member("core", "primary", "/home/user/core")])
+
+      html = render_settings(entry, target: target, commands: %{"test" => "mix test"})
+
+      assert attribute(html, "#workspace-details-form", "phx-target") == ["42"]
+      assert attribute(html, "#workspace-member-add", "phx-target") == ["42"]
+      assert attribute(html, "#workspace-member-browse", "phx-target") == ["42"]
+      assert attribute(html, "button[phx-click=run_command]", "phx-target") == ["42"]
+
+      assert attribute(
+               html,
+               "[data-workspace-member-id] button[phx-click=remove_workspace_member]",
+               "phx-target"
+             ) == ["42"]
+    end
+
     test "a nil workspace renders the disabled loading state instead of crashing" do
       html = render_component(&ProjectComponents.project_settings_tab/1, active_project: nil)
 
@@ -1109,6 +1147,37 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
       assert Enum.all?(Floki.find(doc, "button[phx-click=move_workspace_member]"), &disabled?/1)
       assert Enum.all?(Floki.find(doc, "button[phx-click=remove_workspace_member]"), &disabled?/1)
+    end
+
+    test "the member-add Browse button renders only for a local workspace" do
+      # The roster (and therefore the Browse button) exists only once a
+      # workspace entry is loaded, so the fixture carries a real member.
+      entry = workspace_entry(members: [member("core", "primary", "/home/user/core")])
+      target = %Phoenix.LiveComponent.CID{cid: 42}
+
+      local = render_settings(entry, remote: false, target: target)
+
+      assert attribute(local, "#workspace-member-browse", "phx-hook") == ["DirectoryPicker"]
+
+      assert attribute(local, "#workspace-member-browse", "data-picker-id") == [
+               "workspace_member"
+             ]
+
+      assert attribute(local, "#workspace-member-browse", "phx-click") == [
+               "pick_member_directory"
+             ]
+
+      assert attribute(local, "#workspace-member-browse", "phx-value-picker-id") == [
+               "workspace_member"
+             ]
+
+      assert attribute(local, "#workspace-member-browse", "phx-target") == ["42"]
+
+      # A remote node must never pop a wx dialog: the button is GONE, while the
+      # hand-typed path input keeps working.
+      remote = render_settings(entry, remote: true, target: target)
+      assert Floki.find(parse(remote), "#workspace-member-browse") == []
+      assert Floki.find(parse(remote), "#workspace-member-input") != []
     end
   end
 

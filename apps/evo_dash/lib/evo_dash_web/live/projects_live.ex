@@ -126,16 +126,6 @@ defmodule EvoDashWeb.ProjectsLive do
           project_config_mtime: nil,
           worktree_script: nil,
           commands: %{},
-          # ONE workspace editor state (`EvoDashWeb.ProjectComponents` →
-          # project_settings): the pending name/description drafts (nil = use the
-          # stored value), the ordered-member input and the OFF-PROCESS save
-          # marker. `workspace_saving` is one of nil | :details | :add_member |
-          # :remove_member | :reorder and both disables the controls and names the
-          # action in flight.
-          workspace_name_input: nil,
-          workspace_description_input: nil,
-          workspace_member_input: "",
-          workspace_saving: nil,
           model_selection: nil,
           model_selection_scope: nil,
           model_selection_ready?: false,
@@ -161,27 +151,19 @@ defmodule EvoDashWeb.ProjectsLive do
           # Monotonic stale-guards for the async store reads.
           task_notifications_seq: 0,
           projects_seq: 0,
-          # Monotonic stale-guard for the ASYNC workspace editor mutations
-          # (details / add / remove / reorder). ONE seq for the whole editor:
-          # each spawn bumps it and every result is dropped unless it is the
-          # newest, so a burst of clicks can never apply an older shape.
-          workspace_save_seq: 0,
-          # Monotonic stale-guard + in-flight markers for the ASYNC open of a
+          # Monotonic stale-guard for the ASYNC open of a
           # typed/selected path or point. `workspace_open_requested` is the
           # VALUE whose `{:workspace_opened, …}` result is still wanted (nil
           # when nothing is in flight), and `remote_project_loading` the same
           # path for the remote-gate loading branch.
           workspace_open_seq: 0,
           workspace_open_requested: nil,
-          # Monotonic stale-guard for the async clear-history batch.
+          # Monotonic stale-guard + in-flight marker for the async clear-history
+          # batch.
           clear_history_seq: 0,
-          # Monotonic stale-guards + in-flight markers for the two async
-          # foreground operations the page no longer blocks on: a
-          # project-configured command (`run_command`, up to 30 s) and the
-          # task launch itself. Both results land as messages guarded by these
-          # seqs.
-          command_seq: 0,
-          command_running: nil,
+          # Monotonic stale-guard + in-flight marker for the async task launch:
+          # the page spawns the start call instead of blocking on it, and the
+          # result lands as a message guarded by this seq.
           task_launch_seq: 0,
           task_launching: false,
           # True when this handle_params run has no `?project=` and is on the
@@ -333,14 +315,9 @@ defmodule EvoDashWeb.ProjectsLive do
         # must never leak across node contexts).
         |> assign(:staged_attachments, [])
         |> assign(:remote_project_loading, nil)
-        # An in-flight open / workspace edit belongs to the previous node: its
-        # result must never activate a project (or rewrite a member list) on
-        # the newly viewed node.
+        # An in-flight open belongs to the previous node: its result must never
+        # activate a project on the newly viewed node.
         |> assign(:workspace_open_requested, nil)
-        |> assign(:workspace_saving, nil)
-        |> assign(:workspace_name_input, nil)
-        |> assign(:workspace_description_input, nil)
-        |> assign(:workspace_member_input, "")
         |> GitHub.maybe_reset(true)
       else
         socket
@@ -507,8 +484,8 @@ defmodule EvoDashWeb.ProjectsLive do
   #
   # The whole `handle_event/3` cluster lives in
   # `EvoDashWeb.ProjectsLive.Events`, which routes every event name to
-  # `Events.Project` (project/palette, workspace editor, remote node, project
-  # settings, path/directory pickers, `run_command`) or `Events.Task` (task
+  # `Events.Project` (project/palette, remote node, project settings,
+  # path/directory pickers) or `Events.Task` (task
   # form/mode/quality/agent/model selection, the task launch, task management
   # and the GitHub issue flows). This module keeps ONE delegating clause so the
   # page still answers every event through a single entry point.
