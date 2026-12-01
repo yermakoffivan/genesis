@@ -13,6 +13,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
   @moduletag :tmp_dir
 
   alias EvoGit.Adapters.Git
+  alias EvoGit.Agent.Completion
   alias EvoGit.Agent.ContextMerge.Report
   alias EvoGit.Agent.Result
   alias EvoGit.Agent.SubagentProcessing
@@ -770,9 +771,10 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
   end
 
-  describe "workspace parents (delegation by MEMBER, collect, never merge)" do
+  describe "workspace parents (delegation by MEMBER, merged per member)" do
     alias EvoGit.Agent.State
     @workspace_point "vct:///workspaces/demo"
+    @parent_branch "evogit-agent-T1-A1"
 
     test "children inherit ONLY the member worktrees their node path reaches", %{
       tmp_dir: tmp_dir,
@@ -842,29 +844,31 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       assert message =~ "Use a WORKSPACE-RELATIVE path instead"
     end
 
-    test "the result path COLLECTS: no merge, no branch deletion, no commit sync", %{
-      tmp_dir: tmp_dir,
-      merge_fixtures: fixtures,
-      git_template: template
-    } do
-      %{dir: dir, children: children} =
-        merge_repo!(fixtures, :clean, Path.join(tmp_dir, "workspace_no_merge"))
-
-      alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
-      beta = member_repo!(template, Path.join(tmp_dir, "beta"), "beta")
+    test "the result path MERGES per member: changed member only, merged HEADs recorded, landed branch deleted",
+         %{tmp_dir: tmp_dir, git_template: template} do
+      fixture = workspace_member_fixture!(tmp_dir, template)
       view = outside_repo_dir!("view")
-      File.mkdir_p!(view)
-      Process.put(:repo_path, view)
-      on_exit(fn -> Process.delete(:repo_path) end)
-      parent_head = rev_parse!(dir)
-      alpha_head = rev_parse!(alpha)
-      beta_head = rev_parse!(beta)
+      member_worktrees = %{"alpha" => fixture.parent_alpha, "beta" => fixture.parent_beta}
+      state = workspace_state(view, member_worktrees)
+      install_workspace_process!(view)
+
+      base_alpha = rev_parse!(fixture.parent_alpha)
+      base_beta = rev_parse!(fixture.parent_beta)
       test_pid = self()
 
-      results =
-        Enum.map(children, fn %{index: index, commit_sha: sha, branch: branch} ->
-          {:ok, %Result{result: "child #{index} done", commit_sha: sha, branch: branch}}
-        end)
+      # Child 0 committed its ONLY change in member ALPHA (member `beta` is
+      # recorded as unchanged — the `nil` spelling `Agent.Completion` uses);
+      # child 1 changed nothing at all.
+      results = [
+        {:ok,
+         %Result{
+           result: "child 0 done",
+           commit_sha: nil,
+           branch: "evogit-agent-T1-A2",
+           member_commits: %{"alpha" => fixture.child_alpha, "beta" => nil}
+         }},
+        {:ok, %Result{result: "child 1 done", commit_sha: nil, member_commits: %{}}}
+      ]
 
       spawn_fun = fn specs, :infinity ->
         send(test_pid, {:spawned, length(specs)})
@@ -876,9 +880,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         {call("./doc", "collect doc", "call_2"), 1}
       ]
 
-      state = workspace_state(view, %{"alpha" => alpha, "beta" => beta})
-
-      assert {indexed_results, note, usage} =
+      assert {indexed_results, note, %Usage{}} =
                SubagentProcessing.process_subagent_calls(
                  calls,
                  state,
@@ -888,18 +890,195 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
 
       assert_received {:spawned, 2}
       assert length(indexed_results) == 2
-      assert %Usage{} = usage
-      # A workspace parent merges PER MEMBER, never here: no merge note, no
-      # commit sync, and the children's branches are untouched.
-      assert note == nil
+
+      # The child's work was merged into member ALPHA's PARENT worktree (a
+      # fast-forward here, so the merged HEAD IS the child's commit) ...
+      head_alpha = rev_parse!(fixture.parent_alpha)
+      assert head_alpha == fixture.child_alpha
+      refute head_alpha == base_alpha
+      assert File.read!(Path.join(fixture.parent_alpha, "feature.txt")) == "from child\n"
+
+      # ... and its merged HEAD is recorded for the run's report. Member BETA
+      # was not changed by any child: no merge there, nothing recorded for it.
+      assert Process.get(:workspace_member_commits) == %{"alpha" => head_alpha}
+      assert rev_parse!(fixture.parent_beta) == base_beta
+      refute File.exists?(Path.join(fixture.parent_beta, "feature.txt"))
+
+      # ONLY the branch whose work LANDED was deleted — inside member ALPHA's
+      # own repository. The shared parent branch (one per member) is untouched.
+      refute Git.branch_exists?(fixture.alpha, "evogit-agent-T1-A2")
+      assert Git.branch_exists?(fixture.alpha, @parent_branch)
+      assert Git.branch_exists?(fixture.beta, @parent_branch)
+
+      # The note names exactly the member the work landed in.
+      assert note =~ "merged PER MEMBER"
+      assert note =~ "Member 'alpha':"
+      refute note =~ "Member 'beta':"
+
+      # The checkpoint is synced ONCE, because something merged.
+      assert_received :sync_called
       refute_received :sync_called
-      assert Git.branch_exists?(dir, "evogit-agent-T1-A0")
-      assert Git.branch_exists?(dir, "evogit-agent-T1-A1")
-      assert rev_parse!(dir) == parent_head
-      # The member repositories were left exactly as they were: the merge step
-      # neither committed in them nor in the parent.
-      assert rev_parse!(alpha) == alpha_head
-      assert rev_parse!(beta) == beta_head
+    end
+
+    test "a batch whose children changed no member is a no-op: no merge, no checkpoint sync",
+         %{tmp_dir: tmp_dir, git_template: template} do
+      fixture = workspace_member_fixture!(tmp_dir, template)
+      view = outside_repo_dir!("view")
+      member_worktrees = %{"alpha" => fixture.parent_alpha, "beta" => fixture.parent_beta}
+      state = workspace_state(view, member_worktrees)
+      install_workspace_process!(view)
+
+      base_alpha = rev_parse!(fixture.parent_alpha)
+      base_beta = rev_parse!(fixture.parent_beta)
+      test_pid = self()
+
+      results = [
+        {:ok,
+         %Result{result: "child 0 done", commit_sha: nil, member_commits: %{"alpha" => nil}}},
+        {:ok, %Result{result: "child 1 done", commit_sha: nil, member_commits: %{}}}
+      ]
+
+      assert {_indexed, nil, %Usage{}} =
+               SubagentProcessing.process_subagent_calls(
+                 [
+                   {call("./src", "noop src", "call_1"), 0},
+                   {call("./doc", "noop doc", "call_2"), 1}
+                 ],
+                 state,
+                 sync_commit_fn: fn _state -> send(test_pid, :sync_called) end,
+                 spawn_sub_agents_fun: fn _specs, :infinity -> results end
+               )
+
+      # Nothing merged anywhere: both member worktrees keep their HEADs, the
+      # member-commit slot stays empty and the checkpoint is never synced.
+      assert rev_parse!(fixture.parent_alpha) == base_alpha
+      assert rev_parse!(fixture.parent_beta) == base_beta
+      assert (Process.get(:workspace_member_commits) || %{}) == %{}
+      refute_received :sync_called
+    end
+
+    test "the collected member commits reach the parent's completion report", %{
+      tmp_dir: tmp_dir,
+      git_template: template
+    } do
+      fixture = workspace_member_fixture!(tmp_dir, template)
+      view = outside_repo_dir!("view")
+      member_worktrees = %{"alpha" => fixture.parent_alpha, "beta" => fixture.parent_beta}
+      state = workspace_state(view, member_worktrees)
+      install_workspace_process!(view)
+
+      # ONE child per member, each committing only inside its OWN member
+      # repository — the shape a workspace parent's batch produces.
+      results = [
+        {:ok,
+         %Result{
+           result: "alpha child done",
+           commit_sha: nil,
+           branch: "evogit-agent-T1-A2",
+           member_commits: %{"alpha" => fixture.child_alpha}
+         }},
+        {:ok,
+         %Result{
+           result: "beta child done",
+           commit_sha: nil,
+           branch: "evogit-agent-T1-A3",
+           member_commits: %{"beta" => fixture.child_beta}
+         }}
+      ]
+
+      assert {_indexed, note, %Usage{}} =
+               SubagentProcessing.process_subagent_calls(
+                 [
+                   {call("./src", "alpha src", "call_1"), 0},
+                   {call("./doc", "beta doc", "call_2"), 1}
+                 ],
+                 state,
+                 sync_commit_fn: fn _state -> :ok end,
+                 spawn_sub_agents_fun: fn _specs, :infinity -> results end
+               )
+
+      head_alpha = rev_parse!(fixture.parent_alpha)
+      head_beta = rev_parse!(fixture.parent_beta)
+      assert head_alpha == fixture.child_alpha
+      assert head_beta == fixture.child_beta
+
+      # EVERY member the batch landed work in is recorded on the parent ...
+      assert Process.get(:workspace_member_commits) == %{
+               "alpha" => head_alpha,
+               "beta" => head_beta
+             }
+
+      assert note =~ "Member 'alpha':"
+      assert note =~ "Member 'beta':"
+
+      # ... and the completion step reads that slot into the report it returns —
+      # the per-member facts the run's `repos` report is projected FROM.
+      result = Completion.complete(state.agent_id, "workspace done", head_alpha)
+      assert result.member_commits == %{"alpha" => head_alpha, "beta" => head_beta}
+
+      # Each landed child branch was deleted inside its OWN member repository.
+      refute Git.branch_exists?(fixture.alpha, "evogit-agent-T1-A2")
+      refute Git.branch_exists?(fixture.beta, "evogit-agent-T1-A3")
+    end
+
+    # The process-dictionary fact a WORKSPACE run's agent process carries into
+    # the collection path: its cwd is the VIEW directory (never a repository).
+    # The collection step records the merged member HEADs on this same process.
+    defp install_workspace_process!(view) do
+      Process.put(:repo_path, view)
+
+      on_exit(fn ->
+        for key <- [
+              :repo_path,
+              :workspace_view,
+              :workspace,
+              :member_worktrees,
+              :workspace_primary_worktree,
+              :workspace_member_commits
+            ] do
+          Process.delete(key)
+        end
+      end)
+    end
+
+    # A REAL workspace-member fixture: two member repositories, each carrying the
+    # PARENT's worktree on the run's shared branch plus a CHILD commit on its own
+    # branch — the shape `WorktreeManager` provisions for a workspace run.
+    defp workspace_member_fixture!(tmp_dir, template) do
+      alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
+      beta = member_repo!(template, Path.join(tmp_dir, "beta"), "beta")
+
+      %{
+        alpha: alpha,
+        beta: beta,
+        parent_alpha: parent_member_worktree!(alpha, tmp_dir, "parent_alpha"),
+        parent_beta: parent_member_worktree!(beta, tmp_dir, "parent_beta"),
+        child_alpha: child_commit!(alpha, "evogit-agent-T1-A2", "feature.txt", "from child\n"),
+        child_beta: child_commit!(beta, "evogit-agent-T1-A3", "lib/b.txt", "from beta child\n")
+      }
+    end
+
+    defp parent_member_worktree!(member_repo, tmp_dir, name) do
+      path = Path.join([tmp_dir, "worktrees", name])
+      File.mkdir_p!(Path.dirname(path))
+
+      {:ok, _output} =
+        Git.add_worktree(member_repo, path, rev_parse!(member_repo), @parent_branch)
+
+      path
+    end
+
+    # Commits the CHILD's work on its own branch INSIDE the member repository,
+    # then returns that repository to its base branch: git refuses to delete a
+    # branch checked out in a worktree, so the child's branch must be FREE before
+    # the merge lands and the landed branch is deleted.
+    defp child_commit!(member_repo, branch, file, content) do
+      base = rev_parse!(member_repo)
+      {:ok, default_branch} = Git.run(["symbolic-ref", "--short", "HEAD"], member_repo)
+      {:ok, _output} = Git.run(["checkout", "-q", "-B", branch, base], member_repo)
+      sha = commit_files(member_repo, [{file, content}], "child edit #{file}")
+      {:ok, _output} = Git.run(["checkout", "-q", default_branch], member_repo)
+      sha
     end
 
     # A WORKSPACE parent state: its own (already restricted) member facts, the
