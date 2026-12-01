@@ -5,10 +5,10 @@ defmodule EvoDashWeb.GitHubComponents do
   `issues_modal/1` is the custom fixed-overlay modal listing the active
   project's GitHub issues, with an open/closed/all state filter and a
   per-issue "Fix" button that launches an `:evolve` task. Rendered by
-  `EvoDashWeb.ProjectsLive` when `@github_modal_open` is true; all events
+  `EvoDashWeb.WorkbenchGitHub` while its modal is open; all events
   (`open_github_issues`, `close_github_modal`, `github_filter_state`,
-  `github_fix_issue`) are handled by the parent LiveView through
-  `EvoDashWeb.ProjectsLive.GitHub`.
+  `github_fix_issue`) are handled by that ONE component, the dashboard's
+  single owner of GitHub state.
 
   This module performs NO direct gh/git calls — the issue data arrives via
   the node-aware `EvoDash.NodeContext` and is passed in through assigns.

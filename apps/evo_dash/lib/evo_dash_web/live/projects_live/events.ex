@@ -8,8 +8,8 @@ defmodule EvoDashWeb.ProjectsLive.Events do
       project-settings, path/directory picker, `copied`/`tauri_detected`/
       `platform_info`, `restore_state` and `run_command`.
     * `Events.Task` — task form (mode/quality/agent/model selection), the task
-      launch, task management (cancel / clear history / delete) and the GitHub
-      issue flows, plus the overview → composer bridge (`compose_task`).
+      launch, task management (cancel / clear history / delete), plus the
+      overview → composer bridge (`compose_task`).
   The lists below are the ONLY place an event name is routed, so an event that
   matches neither list falls out of `handle/3` exactly as an unknown event did
   before the split (no catch-all clause is defined — the old code had none).
@@ -61,10 +61,6 @@ defmodule EvoDashWeb.ProjectsLive.Events do
     select_agent
     select_quality_level
     toggle_persist_agent_state
-    open_github_issues
-    close_github_modal
-    github_filter_state
-    github_fix_issue
     task_submit
     cancel_task
     clear_task_history
