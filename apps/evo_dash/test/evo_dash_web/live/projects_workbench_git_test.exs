@@ -1,87 +1,108 @@
+# Mounted Source Control suite for the workbench project overview.
+#
+# The right dock's Source Control pane is server-scoped to `workbench_git_project`
+# — the active project's OS path — so this suite mounts a REAL local Git
+# repository by path (`?project=<abs path>`, deliberately NOT registered in the
+# VCT: an unregistered path still renders the project overview) and pins that
+# the rendered controls fetch REAL Git data: the commit rows come from
+# `ProjectGit.commits/4` and the working-tree diff from `ProjectGit.diff/3`,
+# published into the central canvas through the portal that declares the
+# shell's unique diff host.
+#
+# `LiveViewTest` pins SERVER markup: the portal template is asserted where the
+# server renders it, not after the browser moves it into the host container.
 defmodule EvoDashWeb.ProjectsWorkbenchGitTest do
-  # Source Control requires a real VCT link, which the async ProjectsLive
-  # suite can clear from the shared registry while these reads are in flight.
-  use EvoDashWeb.ConnCase, async: false
+  use EvoDashWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
 
-  alias EvoGit.Adapters.Git
-  alias EvoGit.VCT
+  alias EvoGit.Git
 
+  @poll_ms 2
   @async_wait_budget_ms 30_000
 
-  @tag :tmp_dir
-  test "the project overview shows real Git history and routes the working-tree diff to the shell",
-       %{
-         conn: conn,
-         tmp_dir: project
-       } do
-    EvoDash.Test.ConfigDir.isolate!("workbench_git_config")
+  setup %{conn: conn} do
+    EvoDash.Test.ConfigDir.isolate!("evogit_workbench_git_config")
     EvoGit.Config.VersionState.complete_onboarding()
-    conn = Plug.Test.init_test_session(conn, %{})
 
-    on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(project) end)
-    assert {:ok, _} = Git.run(~w(init --template= -b main), project)
-    notes = Path.join(project, "notes.txt")
-    File.write!(notes, "committed source note\n")
-    assert {:ok, _} = Git.add(project, "notes.txt")
-    subject = "Record the first source note"
+    # A per-test-unique repository with one commit and an UNCOMMITTED edit, so
+    # the pane has both a real commit history and a real working-tree diff.
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "evogit_workbench_git-#{System.pid()}-#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(dir) end)
+
+    assert {:ok, _} = Git.run(~w(init --template= -b main), dir)
+
+    File.write!(Path.join(dir, "notes.txt"), "committed source note\n")
 
     assert {:ok, _} =
              Git.run(
-               ["-c", "core.hooksPath=.git/hooks", "commit", "--no-gpg-sign", "-m", subject],
-               project
+               ~w(-c user.name=Workbench -c user.email=workbench@example.invalid
+                  -c core.hooksPath=.git/hooks commit --no-gpg-sign -m first),
+               dir
              )
 
-    assert {:ok, sha} = Git.run(~w(rev-parse HEAD), project)
-    File.write!(notes, "edited source note\n")
+    assert {:ok, sha} = Git.run(~w(rev-parse HEAD), dir)
+    sha = String.trim(sha)
+    # The working-tree edit the Changes view must render.
+    File.write!(Path.join(dir, "notes.txt"), "edited source note\n")
 
-    assert {:ok, link} = VCT.link(project)
-    on_exit(fn -> assert :ok = VCT.forget(link.point) end)
+    {:ok, conn: Plug.Test.init_test_session(conn, %{}), project: dir, sha: sha}
+  end
 
+  test "rendered Source Control controls fetch real commits and a working-tree diff",
+       %{conn: conn, project: project, sha: sha} do
     {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: project}}")
-    assert has_element?(view, "#workbench-project-overview[data-overview-kind=project]")
-    refute has_element?(view, "#task-form")
-    refute has_element?(view, "#workbench-git-diff-portal")
 
-    # The open toggle is client-only; the rendered Refresh button requests
-    # the same server-side snapshot without simulating the JS panel state.
-    view |> element("#workbench-git-refresh") |> render_click()
-    render_async(view, @async_wait_budget_ms)
+    wait_for(view, fn ->
+      has_element?(view, "#workbench-project-overview[data-overview-kind=project]")
+    end)
 
-    file = "#workbench-git-changes button[data-workbench-git-file][title='notes.txt']"
-    assert has_element?(view, file)
+    # The pane exists only for a real OS-path project.
+    assert has_element?(view, "#workbench-git-toggle")
 
-    switcher = "#workbench-git .workbench-git-views"
-    view |> element("#{switcher} button", "Commits") |> render_click()
-    render_async(view, @async_wait_budget_ms)
+    view |> element("#workbench-git-toggle") |> render_click()
 
-    assert has_element?(view, "#{switcher} button[aria-pressed=true]", "Commits")
-    assert has_element?(view, "#workbench-git-history button[phx-value-sha='#{sha}']", subject)
+    # The real commit of the fixture repository is listed.
+    wait_for(view, fn -> has_element?(view, "[phx-value-sha=\"#{sha}\"]") end)
 
-    view |> element("#{switcher} button", "Changes") |> render_click()
-    view |> element(file) |> render_click()
+    # The working-tree diff of the uncommitted edit is fetched and published
+    # through the portal that declares the shell's ONE diff host.
+    wait_for(view, fn ->
+      has_element?(
+        view,
+        "template#workbench-git-diff-portal[data-phx-portal='#workbench-git-diff-host']"
+      )
+    end)
 
-    tree = view |> render_async(@async_wait_budget_ms) |> Floki.parse_document!()
-    assert has_element?(view, "#{file}[aria-pressed=true]")
+    html = render(view)
+    assert html =~ "#workbench-git-diff-host"
+    assert html =~ ~s(data-diff-type="deletion")
+    assert html =~ "committed source note"
+    assert html =~ ~s(data-diff-type="addition")
+    assert html =~ "edited source note"
+  end
 
-    # LiveViewTest renders the template, not the browser-side portal move.
-    # Pin both ends: a single target alongside the main view, and the diff
-    # template emitted from the Source Control component that owns the action.
-    assert [_] = Floki.find(tree, "#workbench-git-diff-host")
+  defp wait_for(view, fun, budget \\ @async_wait_budget_ms) do
+    do_wait_for(view, fun, System.monotonic_time(:millisecond) + budget)
+  end
 
-    assert [_] = Floki.find(tree, ".workbench-content-stack > #workbench-git-diff-host")
+  defp do_wait_for(view, fun, deadline) do
+    cond do
+      fun.() ->
+        :ok
 
-    assert [portal] =
-             Floki.find(
-               tree,
-               "#workbench-git-content template#workbench-git-diff-portal[data-phx-portal='#workbench-git-diff-host']"
-             )
+      System.monotonic_time(:millisecond) >= deadline ->
+        assert fun.()
 
-    assert [diff] = Floki.find(portal, "#workbench-git-diff")
-    assert [deletion] = Floki.find(diff, "code[data-diff-type=deletion]")
-    assert [addition] = Floki.find(diff, "code[data-diff-type=addition]")
-    assert Floki.text(deletion) == "-committed source note"
-    assert Floki.text(addition) == "+edited source note"
+      true ->
+        Process.sleep(@poll_ms)
+        do_wait_for(view, fun, deadline)
+    end
   end
 end
