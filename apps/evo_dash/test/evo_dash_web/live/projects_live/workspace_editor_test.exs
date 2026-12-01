@@ -1,13 +1,22 @@
 defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   @moduledoc """
   The MOUNTED half of the phase-2 WORKSPACE-AS-PROJECT surface: the Project
-  Settings workspace editor (`docs/workspace-model.md` §1/§2) rendered inside
-  the task composer's Project Settings disclosure.
+  Settings workspace editor (`docs/workspace-model.md` §1/§2) as it renders on
+  the /projects page — inside the task composer's Project Settings disclosure
+  (`#workspace-settings-inline`) and inside the GLOBAL settings dialog
+  (`#workspace-settings-dialog`) opened from a sidebar project row.
 
   A project IS a workspace, so the editor manages ONE workspace: the editable
   display `name` and `description` next to the PERMANENT `vct:///workspaces/<slug>`
   point, and the ORDERED member repository roster (first = primary) with
   move / remove / add controls.
+
+  The editor is NO LONGER page state: `EvoDashWeb.WorkspaceSettingsComponent`
+  owns the whole state machine, so every event is driven at the COMPONENT (the
+  element's own `phx-target`, or `with_target/2`), every written draft and every
+  flash is read from the component's own assigns, and the page only follows
+  through its `{:workspace_settings_saved, …}` / `{:vct_updated, node}`
+  refreshes (the sidebar rows, the loaded roster, the active display name).
 
   Every fixture is REAL and private: `EvoDash.Test.IsolatedVCT.isolate!/1`
   boots one `EvoGit.VCT` over its own store for the test, the repositories are
@@ -15,11 +24,10 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   the PERSISTED entry (`EvoDash.NodeContext.workspace_entries/1`) or the
   rendered markup of this test's own page.
 
-  Every editor write is OFF-PROCESS (`safe_call` → `WorkspaceEdit` →
+  Every editor write is OFF-PROCESS (`start_async` → `WorkspaceEdit` →
   `NodeContext`), so a test never asserts straight after a click: it first
-  polls the page's `workspace_saving` marker back to nil AND its own loaded
-  roster to the expected shape (`await_settled/3`), which is the settle of the
-  `{{:workspace_saved, seq, node, point, action}, result}` continuation.
+  polls the component's `saving` marker back to nil AND the reloaded entries to
+  the expected shape (`await_settled/4`).
 
   The pure half (palette rows, `Workspace.*/1` math, `error_message/1`) lives in
   `workspaces_test.exs`.
@@ -34,6 +42,13 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   alias EvoDashWeb.ProjectsLive.Workspace
   alias EvoDashWeb.ProjectsLive.WorkspaceEdit
   alias EvoGit.VCT
+
+  # The two mounts of ONE component: the composer's inline editor and the
+  # global dialog the sidebar rows open.
+  @inline "#workspace-settings-inline"
+  @inline_id "workspace-settings-inline"
+  @dialog "#workspace-settings-dialog"
+  @dialog_id "workspace-settings-dialog"
 
   @async_wait_budget_ms 30_000
   @assigns_timeout_ms 30_000
@@ -69,9 +84,9 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert ordered_member_ids(entry) == ordered_member_ids(before)
 
       # The rendered editor keeps showing the permanent point and the new name.
-      assert has_element?(view, "#workspace-name-input[value='Renamed project']")
-      assert has_element?(view, ~s{[data-workspace-point="#{point}"]})
-      assert has_element?(view, "[data-workspace-point]", point)
+      assert has_element?(view, "#{@inline} #workspace-name-input[value='Renamed project']")
+      assert has_element?(view, ~s{#{@inline} [data-workspace-point="#{point}"]})
+      assert has_element?(view, "#{@inline} [data-workspace-point]", point)
     end
 
     test "a description-only save persists the description", %{conn: conn} do
@@ -93,7 +108,12 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       # The name (and therefore the point/slug) is untouched by a description edit.
       assert entry.name == before.name
       assert entry.point == point
-      assert has_element?(view, "#workspace-description-input", "Two repos, one scope.")
+
+      assert has_element?(
+               view,
+               "#{@inline} #workspace-description-input",
+               "Two repos, one scope."
+             )
     end
 
     test "a blank name is refused: neither the name nor the description is written", %{conn: conn} do
@@ -104,7 +124,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
 
       submit_details(view, "   ", "nope")
 
-      # The settle of the REFUSED write: the page's roster still names the
+      # The settle of the REFUSED write: the reloaded rosters still name the
       # project by its stored name (the blank draft never became state).
       await_settled(view, point, &(WorkspaceView.name(&1) == before.name))
 
@@ -129,17 +149,18 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
                  WorkspaceView.name(before)
                )
 
-      # The refusal REACHES the page: the continuation unwraps ONE level of the
-      # `SafeCall` payload (`{:ok, {:error, :invalid_name}}`), so the error arm
-      # runs and flashes the mapped line …
-      assert assigns(view)[:flash]["error"] == "Enter a project name."
-      assert has_element?(view, "#flash-error", "Enter a project name.")
+      # The refusal REACHES the editor: its `handle_async(:save, …)` error arm
+      # unwraps ONE level of the `SafeCall` payload
+      # (`{:ok, {:error, :invalid_name}}`) and flashes the mapped line.
+      await_error(view, "Enter a project name.")
+      assert flash_error(view, @inline_id) == "Enter a project name."
 
-      # … and BOTH drafts stay on screen for the user to correct, instead of
-      # snapping back to the persisted values.
-      assert assigns(view)[:workspace_name_input] == "   "
-      assert assigns(view)[:workspace_description_input] == "nope"
-      assert has_element?(view, "#workspace-description-input", "nope")
+      # … and BOTH drafts stay in the editor for the user to correct, instead
+      # of snapping back to the persisted values.
+      editor = component_assigns(view, @inline_id)
+      assert editor[:name_input] == "   "
+      assert editor[:description_input] == "nope"
+      assert has_element?(view, "#{@inline} #workspace-description-input", "nope")
     end
   end
 
@@ -176,9 +197,9 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert last.point =~ "vct:///projects/"
       assert {:ok, _link} = VCT.resolve(last.point)
 
-      # The roster re-renders with the new row and the input is cleared.
-      assert has_element?(view, ~s{[data-workspace-member-id="#{last.id}"]})
-      assert has_element?(view, "#workspace-member-input[value='']")
+      # The editor re-renders with the new row and the input is cleared.
+      assert has_element?(view, ~s{#{@inline} [data-workspace-member-id="#{last.id}"]})
+      assert has_element?(view, "#{@inline} #workspace-member-input[value='']")
     end
 
     test "a project point adds that linked repository", %{conn: conn} do
@@ -238,22 +259,16 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert Workspace.error_message(:member_exists) ==
                "That repository is already part of this project."
 
-      # The refusal now REACHES the page: its `{{:workspace_saved, …}, result}`
-      # continuation unwraps ONE level of the `SafeCall` payload
-      # (`{:ok, {:error, :member_exists}}`), so the error arm runs and flashes
-      # the mapped line …
-      assert assigns(view)[:flash]["error"] == "That repository is already part of this project."
+      # The refusal REACHES the editor: its `handle_async(:save, …)` error arm
+      # unwraps ONE level of the `SafeCall` payload
+      # (`{:ok, {:error, :member_exists}}`) and flashes the mapped line …
+      await_error(view, "That repository is already part of this project.")
+      assert flash_error(view, @inline_id) == "That repository is already part of this project."
 
-      assert has_element?(
-               view,
-               "#flash-error",
-               "That repository is already part of this project."
-             )
-
-      # … and the typed value STAYS on screen so it can be corrected and
-      # resubmitted (only a successful add clears `workspace_member_input`).
-      assert assigns(view)[:workspace_member_input] == alpha.path
-      assert has_element?(view, "#workspace-member-input[value='#{alpha.path}']")
+      # … and the typed value STAYS in the editor so it can be corrected and
+      # resubmitted (only a successful add clears the member draft).
+      assert component_assigns(view, @inline_id)[:member_input] == alpha.path
+      assert has_element?(view, "#{@inline} #workspace-member-input[value='#{alpha.path}']")
     end
 
     test "a repository that is already a member is refused by its PROJECT POINT and by its absolute path",
@@ -286,17 +301,11 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert member_roles(entry) == member_roles(before)
       assert Enum.count(WorkspaceView.members(entry), &(&1.point == alpha.point)) == 1
 
-      # The refusal is USER-VISIBLE: the mapped line reaches the page and the
-      # typed value stays on screen so it can be corrected and resubmitted.
-      assert assigns(view)[:flash]["error"] == "That repository is already part of this project."
-
-      assert has_element?(
-               view,
-               "#flash-error",
-               "That repository is already part of this project."
-             )
-
-      assert assigns(view)[:workspace_member_input] == alpha.point
+      # The refusal is USER-VISIBLE in the editor and the typed value stays so
+      # it can be corrected and resubmitted.
+      await_error(view, "That repository is already part of this project.")
+      assert flash_error(view, @inline_id) == "That repository is already part of this project."
+      assert component_assigns(view, @inline_id)[:member_input] == alpha.point
 
       # … and the REVERSE direction is refused too: a workspace whose member
       # refs carry only their POINT still refuses the same repository added by
@@ -319,8 +328,8 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert ordered_member_ids(entry2) == ordered_member_ids(before2)
       assert Enum.count(WorkspaceView.members(entry2), &(&1.point == gamma.point)) == 1
 
-      assert assigns(view2)[:flash]["error"] == "That repository is already part of this project."
-      assert assigns(view2)[:workspace_member_input] == gamma.path
+      await_error(view2, "That repository is already part of this project.")
+      assert component_assigns(view2, @inline_id)[:member_input] == gamma.path
     end
 
     test "an absolute path that is not a directory on the node is refused with :repository_not_found",
@@ -354,13 +363,13 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       refute Enum.any?(NodeContext.projects(node()), &(Map.get(&1, :path) == missing))
       assert ordered_member_ids(persisted_entry(point)) == ordered_member_ids(before)
 
-      # The page flashes that refusal (whatever its exact copy — the
-      # `:repository_not_found` line is owned by the workspace error table) and
-      # KEEPS the typed value on screen.
-      assert is_binary(assigns(view)[:flash]["error"])
-      assert assigns(view)[:flash]["error"] != ""
-      assert assigns(view)[:workspace_member_input] == missing
-      assert has_element?(view, "#workspace-member-input[value='#{missing}']")
+      # The editor flashes that refusal (the `:repository_not_found` line is
+      # owned by the workspace error table) and KEEPS the typed value.
+      await_error(view, Workspace.error_message(:repository_not_found))
+      assert is_binary(flash_error(view, @inline_id))
+      assert flash_error(view, @inline_id) != ""
+      assert component_assigns(view, @inline_id)[:member_input] == missing
+      assert has_element?(view, "#{@inline} #workspace-member-input[value='#{missing}']")
 
       # The refusal is NOT the project-gone line any more: a repository that
       # does not exist on the node is a different problem.
@@ -436,7 +445,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
                {gamma.id, "member"}
              ]
 
-      refute has_element?(view, ~s{[data-workspace-member-id="#{beta.id}"]})
+      refute has_element?(view, ~s{#{@inline} [data-workspace-member-id="#{beta.id}"]})
     end
 
     test "removing the PRIMARY promotes the first remaining member", %{conn: conn} do
@@ -458,8 +467,15 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
              ]
 
       # … and the rendered badge follows the persisted role.
-      assert has_element?(view, ~s{[data-workspace-member-id="#{beta.id}"] .badge-primary})
-      assert has_element?(view, ~s{[data-workspace-member-id="#{gamma.id}"] .badge-ghost})
+      assert has_element?(
+               view,
+               ~s{#{@inline} [data-workspace-member-id="#{beta.id}"] .badge-primary}
+             )
+
+      assert has_element?(
+               view,
+               ~s{#{@inline} [data-workspace-member-id="#{gamma.id}"] .badge-ghost}
+             )
     end
 
     test "removing the LAST member is refused and leaves the roster alone", %{conn: conn} do
@@ -477,12 +493,12 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
 
       assert has_element?(
                view,
-               ~s{[data-workspace-member-id="#{alpha.id}"] button[phx-click=remove_workspace_member][disabled]}
+               ~s{#{@inline} [data-workspace-member-id="#{alpha.id}"] button[phx-click=remove_workspace_member][disabled]}
              )
 
       # … and the SERVER refuses it too (the disabled control is not the
       # contract): a project needs at least one repository.
-      render_click(view, "remove_workspace_member", %{"member-id" => alpha.id})
+      click_member_action(view, alpha.id, "remove_workspace_member")
 
       await_settled(view, point, &(ordered_member_ids(&1) == [alpha.id]))
 
@@ -527,8 +543,15 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
 
       # The badge follows POSITION: the new first member renders as primary and
       # the demoted one as a plain member.
-      assert has_element?(view, ~s{[data-workspace-member-id="#{beta.id}"] .badge-primary})
-      assert has_element?(view, ~s{[data-workspace-member-id="#{alpha.id}"] .badge-ghost})
+      assert has_element?(
+               view,
+               ~s{#{@inline} [data-workspace-member-id="#{beta.id}"] .badge-primary}
+             )
+
+      assert has_element?(
+               view,
+               ~s{#{@inline} [data-workspace-member-id="#{alpha.id}"] .badge-ghost}
+             )
 
       click_member_action(view, gamma.id, "move_workspace_member", %{"direction" => "up"})
 
@@ -546,12 +569,12 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
 
       assert has_element?(
                view,
-               ~s{[data-workspace-member-id="#{beta.id}"] button[phx-value-direction=up][disabled]}
+               ~s{#{@inline} [data-workspace-member-id="#{beta.id}"] button[phx-value-direction=up][disabled]}
              )
 
       assert has_element?(
                view,
-               ~s{[data-workspace-member-id="#{alpha.id}"] button[phx-value-direction=down][disabled]}
+               ~s{#{@inline} [data-workspace-member-id="#{alpha.id}"] button[phx-value-direction=down][disabled]}
              )
     end
 
@@ -570,8 +593,8 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert {:ok, nil} = WorkspaceEdit.move_member(node(), point, "no-such-member", "up", ids)
       assert {:ok, nil} = WorkspaceEdit.move_member(node(), point, alpha.id, "up", [])
 
-      # … and the mounted handler still routes both clamped clicks through the
-      # one async path, so the in-flight marker behaves like any other move.
+      # … and the component's handler still routes both clamped clicks through
+      # the one async path, so the in-flight marker behaves like any other move.
       click_member_action(view, alpha.id, "move_workspace_member", %{"direction" => "up"})
       await_settled(view, point, &(ordered_member_ids(&1) == ids))
       click_member_action(view, gamma.id, "move_workspace_member", %{"direction" => "down"})
@@ -611,11 +634,11 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert WorkspaceView.ref_string(missing) == ghost_point
 
       # … and the editor says so in its own row.
-      assert has_element?(view, ~s{[data-workspace-missing="#{ghost_point}"]})
+      assert has_element?(view, ~s{#{@inline} [data-workspace-missing="#{ghost_point}"]})
 
       assert has_element?(
                view,
-               ~s{[data-workspace-missing="#{ghost_point}"]},
+               ~s{#{@inline} [data-workspace-missing="#{ghost_point}"]},
                "Repository unavailable"
              )
 
@@ -625,23 +648,179 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
 
       assert has_element?(
                view,
-               ~s{[data-workspace-member-id="#{member.id}"] .badge-primary}
+               ~s{#{@inline} [data-workspace-member-id="#{member.id}"] .badge-primary}
              )
 
       # A MISSING ref is not editable membership: it has no member id to act
       # on, so its row carries NO move/remove controls — only the unavailable
       # badge — while a real member row right next to it does.
-      refute has_element?(view, ~s{[data-workspace-missing="#{ghost_point}"] button})
+      refute has_element?(view, ~s{#{@inline} [data-workspace-missing="#{ghost_point}"] button})
 
       refute has_element?(
                view,
-               ~s{[data-workspace-missing="#{ghost_point}"] [phx-click]}
+               ~s{#{@inline} [data-workspace-missing="#{ghost_point}"] [phx-click]}
              )
 
       assert has_element?(
                view,
-               ~s{[data-workspace-member-id="#{member.id}"] button[phx-click=remove_workspace_member]}
+               ~s{#{@inline} [data-workspace-member-id="#{member.id}"] button[phx-click=remove_workspace_member]}
              )
+    end
+  end
+
+  describe "the project settings dialog, opened from a sidebar row" do
+    test "a rename from the row's window refreshes the row, the overview and the top-bar title",
+         %{conn: conn} do
+      root = tmp_root!()
+      {point, _links} = workspace!(root, ["alpha", "beta"])
+      before = persisted_entry(point)
+      old_name = WorkspaceView.name(before)
+
+      view = mount_overview(conn, point)
+      await_sidebar_row(view, point, old_name)
+
+      # The row's own edit button is what the Workbench hook delegates to, and
+      # it carries the point the hook pushes to the global dialog as `prepare`.
+      button = row_settings_button(view, point)
+
+      assert button != nil
+      assert Floki.attribute(button, "data-workbench-project-point") == [point]
+      assert Floki.attribute(button, "data-workbench-project-name") == [old_name]
+
+      # Nothing is mounted in the dialog before the push (the global mount
+      # renders its chrome only, so the inline composer body never collides).
+      refute has_element?(view, "#{@dialog} #workspace-details-form")
+
+      prepare_dialog(view, point)
+
+      # The SAME editor body, inside the dialog chrome, loaded for this point.
+      wait_until("the dialog loaded this workspace", fn ->
+        has_element?(view, "#{@dialog} #workspace-name-input[value='#{old_name}']")
+      end)
+
+      assert has_element?(view, "#{@dialog} #workbench-project-settings-window")
+      assert has_element?(view, "#{@dialog} [data-workspace-point='#{point}']")
+
+      submit_dialog_details(view, "Sidebar renamed", "Renamed from the dialog")
+
+      await_settled(view, point, &(WorkspaceView.name(&1) == "Sidebar renamed"), @dialog_id)
+
+      entry = persisted_entry(point)
+      assert entry.name == "Sidebar renamed"
+      assert entry.description == "Renamed from the dialog"
+      # Only the display facts changed: the identity and the order did not.
+      assert entry.point == before.point
+      assert entry.slug == before.slug
+      assert ordered_member_ids(entry) == ordered_member_ids(before)
+
+      # The dialog keeps editing the SAME workspace (its own reload landed).
+      assert has_element?(view, "#{@dialog} #workspace-name-input[value='Sidebar renamed']")
+
+      # WITHOUT a remount the chrome follows: the sidebar row …
+      await_sidebar_row(view, point, "Sidebar renamed")
+      assert has_element?(view, "#workbench-projects .workbench-project-name", "Sidebar renamed")
+
+      # … the overview header …
+      assert has_element?(view, "#overview-title[data-overview-name='Sidebar renamed']")
+      assert has_element?(view, "#overview-title", "Sidebar renamed")
+
+      # … and the top-bar context title, all still scoped by the SAME point.
+      assert has_element?(view, ~s{#app-layout[data-workbench-project="#{point}"]})
+
+      assert has_element?(
+               view,
+               ~s{#app-layout[data-workbench-project="#{point}"] .workbench-context-title},
+               "Sidebar renamed"
+             )
+
+      # The page never remounted or lost its selection: the roster reload only
+      # re-derived the active display name.
+      assert assigns(view)[:active_project_path] == point
+      assert assigns(view)[:active_project].point == point
+      assert assigns(view)[:active_project].name == "Sidebar renamed"
+    end
+
+    test "members add, remove and move through the dialog and the row + editor follow",
+         %{conn: conn} do
+      root = tmp_root!()
+      {point, _links} = workspace!(root, ["alpha", "beta"])
+      before = persisted_entry(point)
+      [alpha, beta] = WorkspaceView.members(before)
+      name = WorkspaceView.name(before)
+
+      view = mount_overview(conn, point)
+      await_sidebar_row(view, point, name)
+      assert sidebar_row_members(view, point) == "2"
+
+      prepare_dialog(view, point)
+
+      wait_until("the dialog loaded this workspace", fn ->
+        has_element?(view, "#{@dialog} [data-workspace-member-id='#{beta.id}']")
+      end)
+
+      # ADD — an absolute directory path becomes the LAST member, as a plain one.
+      new_path = Path.join(root, "gamma")
+      File.mkdir_p!(new_path)
+      add_form = element(view, "#{@dialog} #workspace-member-add")
+      render_change(add_form, %{"member" => new_path})
+      render_submit(add_form, %{"member" => new_path})
+
+      await_settled(view, point, &(length(WorkspaceView.members(&1)) == 3), @dialog_id)
+
+      entry = persisted_entry(point)
+      gamma = entry |> WorkspaceView.members() |> List.last()
+
+      assert gamma.path == new_path
+      assert WorkspaceView.member_role(gamma) == "member"
+      assert ordered_member_ids(entry) == [alpha.id, beta.id, gamma.id]
+      # The dialog's own roster re-rendered with the new row and cleared input.
+      assert has_element?(view, ~s{#{@dialog} [data-workspace-member-id="#{gamma.id}"]})
+      assert has_element?(view, "#{@dialog} #workspace-member-input[value='']")
+      # … and the sidebar row's member COUNT follows the stored roster.
+      await_sidebar_members(view, point, "3")
+
+      # REMOVE — the plain member's row goes away and the count follows.
+      view
+      |> with_target(@dialog)
+      |> render_click("remove_workspace_member", %{"member-id" => beta.id})
+
+      await_settled(view, point, &(ordered_member_ids(&1) == [alpha.id, gamma.id]), @dialog_id)
+
+      assert ordered_member_ids(persisted_entry(point)) == [alpha.id, gamma.id]
+      refute has_element?(view, ~s{#{@dialog} [data-workspace-member-id="#{beta.id}"]})
+      await_sidebar_members(view, point, "2")
+
+      # MOVE — the primary is POSITIONAL, so moving the last member up promotes
+      # it and demotes the previous primary in both the dialog and the row.
+      view
+      |> with_target(@dialog)
+      |> render_click("move_workspace_member", %{
+        "member-id" => gamma.id,
+        "direction" => "up"
+      })
+
+      await_settled(view, point, &(ordered_member_ids(&1) == [gamma.id, alpha.id]), @dialog_id)
+
+      entry = persisted_entry(point)
+
+      assert member_roles(entry) == [
+               {gamma.id, "primary"},
+               {alpha.id, "member"}
+             ]
+
+      assert has_element?(
+               view,
+               ~s{#{@dialog} [data-workspace-member-id="#{gamma.id}"] .badge-primary}
+             )
+
+      assert has_element?(
+               view,
+               ~s{#{@dialog} [data-workspace-member-id="#{alpha.id}"] .badge-ghost}
+             )
+
+      # The row is still ONE workspace row keyed by the point: membership never
+      # splits it into per-repository rows.
+      assert Floki.attribute(sidebar_row(view, point), "data-workbench-project-members") == ["2"]
     end
   end
 
@@ -822,6 +1001,10 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
     {workspace.point, links}
   end
 
+  ## Mounting the two hosts
+
+  # The COMPOSER host: the inline mount lives in its Project Settings
+  # disclosure and prepares itself from `@active_project_path`.
   defp mount_editor(conn, point) do
     {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: point, wb_task: "1"}}")
 
@@ -831,13 +1014,30 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       Workspace.entry(assigns(view)[:projects] || [], point) != nil
     end)
 
+    # … and the component then loads its OWN state in a second async pass.
+    wait_until("the inline editor loaded this workspace", fn ->
+      has_element?(view, "#{@inline} [data-workspace-point='#{point}']")
+    end)
+
     view
   end
 
-  ## Driving the editor
+  # The PAGE host the sidebar rows open the DIALOG from: a workspace selection
+  # with no compose intent, so the overview header is rendered too.
+  defp mount_overview(conn, point) do
+    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: point}}")
+
+    wait_until("the page loaded this test's workspace", fn ->
+      Workspace.entry(assigns(view)[:projects] || [], point) != nil
+    end)
+
+    view
+  end
+
+  ## Driving the inline editor
 
   defp submit_details(view, name, description) do
-    form = element(view, "#workspace-details-form")
+    form = element(view, "#{@inline} #workspace-details-form")
     params = %{"name" => name, "description" => description}
 
     # The submit handler acts on the ASSIGNS the change event seeds, so the
@@ -847,13 +1047,16 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   end
 
   defp submit_member(view, value) do
-    form = element(view, "#workspace-member-add")
+    form = element(view, "#{@inline} #workspace-member-add")
     params = %{"member" => value}
 
     render_change(form, params)
     render_submit(form, params)
   end
 
+  # Both buttons carry `phx-target={@myself}` in the shared body, so the event
+  # belongs to the component — this helper bypasses the UI (the disabled
+  # control is not the contract) and names the component explicitly.
   defp click_member_action(view, member_id, event, extra \\ %{}) do
     values =
       case event do
@@ -861,21 +1064,101 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
         _other -> %{"member-id" => member_id}
       end
 
-    render_click(view, event, values)
+    view
+    |> with_target(@inline)
+    |> render_click(event, values)
+  end
+
+  ## Driving the dialog
+
+  # What the Workbench JS hook does on the row's edit button:
+  # `pushEventTo("#workspace-settings-dialog", "prepare", {mode: "settings",
+  # point: row.dataset.workbenchProjectPoint})`.
+  defp prepare_dialog(view, point) do
+    view
+    |> with_target(@dialog)
+    |> render_click("prepare", %{"mode" => "settings", "point" => point})
+  end
+
+  defp submit_dialog_details(view, name, description) do
+    form = element(view, "#{@dialog} #workspace-details-form")
+    params = %{"name" => name, "description" => description}
+
+    render_change(form, params)
+    render_submit(form, params)
   end
 
   ## Assertions helpers
 
-  # The settle of ONE editor write: the page's `workspace_saving` marker is
-  # cleared AND its own loaded roster satisfies `fun` (the write's
-  # `reload_vct/1` continuation applies asynchronously).
-  defp await_settled(view, point, fun) do
+  # The settle of ONE editor write: the component's in-flight marker is cleared,
+  # its `:load` pass is done, AND both reloaded rosters (the component's own
+  # entry and the page's `projects`) satisfy `fun`. The page roster follows the
+  # component's notify / the store's `{:vct_updated, node}` refresh.
+  defp await_settled(view, point, fun, component_id \\ @inline_id) do
     wait_until("the workspace editor settled", fn ->
-      state = assigns(view)
+      editor = component_assigns(view, component_id)
+      roster = Workspace.entry(assigns(view)[:projects] || [], point)
 
-      state[:workspace_saving] == nil and
-        fun.(Workspace.entry(state[:projects] || [], point))
+      editor[:saving] == nil and editor[:loading] == false and
+        not is_nil(editor[:workspace]) and fun.(editor[:workspace]) and fun.(roster)
     end)
+  end
+
+  defp await_error(view, message, component_id \\ @inline_id) do
+    wait_until("the editor flashed #{inspect(message)}", fn ->
+      flash_error(view, component_id) == message
+    end)
+  end
+
+  defp await_sidebar_row(view, point, name) do
+    wait_until("the sidebar row for #{point} shows #{inspect(name)}", fn ->
+      sidebar_row_name(view, point) == name
+    end)
+  end
+
+  defp await_sidebar_members(view, point, count) do
+    wait_until("the sidebar row for #{point} lists #{count} members", fn ->
+      sidebar_row_members(view, point) == count
+    end)
+  end
+
+  # The sidebar row itself: the ONE `[data-workbench-project-row]` block whose
+  # inner link carries this workspace POINT (rows are keyed by the point, never
+  # by a member repository).
+  defp sidebar_row(view, point) do
+    view
+    |> render()
+    |> Floki.parse_document!()
+    |> Floki.find("[data-workbench-project-row]")
+    |> Enum.find(fn row ->
+      Enum.any?(Floki.find(row, "[data-workbench-project-point='#{point}']"))
+    end)
+  end
+
+  defp sidebar_row_name(view, point) do
+    case sidebar_row(view, point) do
+      nil -> nil
+      row -> row |> Floki.find(".workbench-project-name") |> Floki.text() |> String.trim()
+    end
+  end
+
+  defp sidebar_row_members(view, point) do
+    case sidebar_row(view, point) do
+      nil -> nil
+      row -> row |> Floki.attribute("data-workbench-project-members") |> List.first()
+    end
+  end
+
+  defp row_settings_button(view, point) do
+    case sidebar_row(view, point) do
+      nil ->
+        nil
+
+      row ->
+        row
+        |> Floki.find(~s{button[data-workbench-project-window="settings"]})
+        |> List.first()
+    end
   end
 
   defp persisted_entry(point) when is_binary(point) do
@@ -892,6 +1175,24 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
 
   defp assigns(view) do
     :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns
+  end
+
+  # A LiveComponent's OWN assigns: `:sys.get_state/1` keeps them in the
+  # LiveView's component table, keyed by the component id — NOT at the top
+  # level of the LiveView's socket assigns.
+  defp component_assigns(view, component_id) do
+    %{components: {cids, _ids, _uuids}} = :sys.get_state(view.pid, @assigns_timeout_ms)
+
+    Enum.find_value(cids, %{}, fn {_cid, {_module, id, assigns, _private, _prints}} ->
+      if id == component_id, do: assigns
+    end)
+  end
+
+  defp flash_error(view, component_id) do
+    case component_assigns(view, component_id) do
+      %{flash: %{"error" => message}} -> message
+      _none -> nil
+    end
   end
 
   defp wait_until(description, fun, budget_ms \\ @async_wait_budget_ms) do
