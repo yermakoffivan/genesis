@@ -173,9 +173,8 @@ defmodule EvoDashWeb.ProjectsLive.RemoteViewTest do
       assert Floki.find(doc, "#workspace-settings-dialog") == []
       assert Floki.find(doc, "#workbench-project-settings-window") == []
 
-      # The inline BODY carries no read-only link-identity row: that row belongs
-      # to `ProjectComponents.project_settings_tab/1` (pinned below), so the
-      # composer's disclosure cannot repeat the page's identity block.
+      # The inline BODY carries no read-only link-identity row of its own, so
+      # the composer's disclosure cannot repeat the page's identity block.
       assert Floki.find(doc, "#project-link-identity") == []
 
       # The permanent VCT point row carries the point and says it cannot change.
@@ -444,20 +443,19 @@ defmodule EvoDashWeb.ProjectsLive.RemoteViewTest do
     end
   end
 
-  # `project_settings_tab/1` still exists (`ProjectComponents.ProjectSettings.tab/1`,
-  # re-exported through `defdelegate`), and it is the ONLY render site that also
-  # carries the read-only link-identity row.
-  describe "ProjectComponents.project_settings_tab/1 (direct render)" do
+  # `project_settings_body/1` is the ONLY editor markup source: the inline
+  # disclosure renders it through `WorkspaceSettingsComponent`, so a direct
+  # render carries no identity row of its own.
+  describe "ProjectComponents.project_settings_body/1 (direct render)" do
     test "renders the same workspace editor as the inline disclosure body", %{root: root} do
       workspace = workspace!(root, ["original", "helper"], name: "Group")
       entry = entry!(workspace.point)
 
       html =
-        render_component(&ProjectComponents.project_settings_tab/1,
+        render_component(&ProjectComponents.project_settings_body/1,
           active_project: workspace.point,
           workspace: entry,
-          project_root: Workspace.primary_path(entry),
-          point: workspace.point
+          project_root: Workspace.primary_path(entry)
         )
 
       doc = Floki.parse_document!(html)
@@ -478,9 +476,8 @@ defmodule EvoDashWeb.ProjectsLive.RemoteViewTest do
       assert length(Floki.find(doc, "[data-workspace-member-id]")) == 2
       assert [_] = Floki.find(doc, "#workspace-member-add")
 
-      # The read-only link identity row is part of the tab too.
-      assert [identity] = Floki.find(doc, "#project-link-identity")
-      assert Floki.text(identity) =~ workspace.point
+      # The body carries NO read-only identity row of its own.
+      assert Floki.find(doc, "#project-link-identity") == []
 
       assert Floki.find(doc, "form[phx-submit=add_foreign_repo]") == []
       assert Floki.find(doc, "#project-settings-virtual-node") == []
@@ -488,7 +485,7 @@ defmodule EvoDashWeb.ProjectsLive.RemoteViewTest do
 
     test "degrades to the same loading state when the workspace entry is unknown" do
       html =
-        render_component(&ProjectComponents.project_settings_tab/1,
+        render_component(&ProjectComponents.project_settings_body/1,
           active_project: "vct:///workspaces/group",
           workspace: nil
         )

@@ -2,7 +2,7 @@
 
 ## Intent
 
-The Projects page's picker and settings surfaces: ONE command palette over the workspace roster, the project-settings tab that edits one workspace, and the pure readers that make a flat workspace entry safe to render.
+The Projects page's picker and settings surfaces: ONE command palette over the workspace roster, the project-settings body that edits one workspace, and the pure readers that make a flat workspace entry safe to render.
 Every module here is presentational — the hosting LiveView (or `EvoDashWeb.WorkspaceSettingsComponent`, which reuses the same body markup) owns the state, the mode assign and every `handle_event/3` these components fire.
 
 ## Routing Table
@@ -14,7 +14,7 @@ This directory has no child subdirectories: `palette.ex` (`EvoDashWeb.ProjectCom
 ### `project_components.ex` — the façade
 
 `project_omnibox/1` renders the trigger, the `#project-omnibox` wrapper and, while `@palette_open`, the `.project-palette-backdrop` (`phx-click="close_project_palette"`) plus `#project-palette` (`.project-palette-overlay`, `phx-keydown="palette_keydown"`, `phx-click-away="close_project_palette"`) around a re-keyed `#palette-body-<mode>` column that replays the entrance animation on a mode switch.
-Public re-exports: `filter_projects/2`, `project_link_identity/1` (`ProjectSettings.link_identity/1`), `project_settings_tab/1`, `project_settings_body/1`, `project_settings_panel/1`.
+Public re-exports: `filter_projects/2`, `project_settings_body/1`.
 
 ### `Palette` — search, rows, actions
 
@@ -34,7 +34,7 @@ Public re-exports: `filter_projects/2`, `project_link_identity/1` (`ProjectSetti
 - `#workspace-member-browse` (the "Browse…" button inside `#workspace-member-add`) renders ONLY when `remote` is false — a remote node must never pop a wx dialog — and carries `phx-hook="DirectoryPicker"`, `data-picker-id="workspace_member"`, `phx-value-picker-id="workspace_member"` and `phx-click="pick_member_directory"`; the hand-typed member input stays the fallback and nothing is auto-submitted.
   Unlike the hook-only palette buttons, this one also carries `phx-click`, so the `DirectoryPicker` hook still pushes its own `directory_pick` on the same click: only `pick_member_directory` is handled (by `WorkspaceSettingsComponent`), and that clause does not exist on the /projects page.
 - An unloaded roster renders the disabled "Loading project…" state instead of raising; every attribute carries a safe default.
-- `#project-link-identity` (`[data-project-link-point]`, `[data-project-physical-path]`) renders the point with its resolved physical path; `toggle_project_settings` opens the tab.
+- The permanent point renders in the `[data-workspace-point]` row of `#project-workspace-details`; there is no separate read-only identity row.
 - The legacy `genesis.toml` status, project-root and dev-command sections (`run_command` + `phx-value-command`) stay scoped to the PRIMARY member's repository.
 - There is no foreign-repository editor, no `writable` flag and no per-repo `base_sha` input.
 

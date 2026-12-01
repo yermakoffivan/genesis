@@ -17,8 +17,7 @@ defmodule EvoDashWeb.ProjectComponents do
   There is no separate repo-link project list and no separate read-only
   "Workspaces" section any more — ONE list, ONE row per project.
 
-  `project_settings_panel/1`, `project_settings_tab/1` and
-  `project_settings_body/1` are the project SETTINGS components: the editable
+  `project_settings_body/1` is the project SETTINGS component: the editable
   display name/description, the permanent point and the ordered member
   repository editor, followed by the primary member's `genesis.toml` status,
   worktree init script and dev commands.
@@ -35,10 +34,7 @@ defmodule EvoDashWeb.ProjectComponents do
   alias EvoDashWeb.ProjectComponents.Workspace
 
   defdelegate filter_projects(entries, search), to: Palette
-  defdelegate project_link_identity(assigns), to: ProjectSettings, as: :link_identity
-  defdelegate project_settings_tab(assigns), to: ProjectSettings, as: :tab
   defdelegate project_settings_body(assigns), to: ProjectSettings, as: :body
-  defdelegate project_settings_panel(assigns), to: ProjectSettings, as: :panel
 
   # ---------------------------------------------------------------------------
   # project_omnibox/1 — Command Palette trigger + overlay

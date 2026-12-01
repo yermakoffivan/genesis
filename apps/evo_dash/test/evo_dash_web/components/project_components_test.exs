@@ -653,114 +653,6 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
   end
 
-  # ONE disclosure vocabulary across the task form and the project settings
-  # panel: a leading right-chevron that rotates open. The panel only renders
-  # while open, so it keeps the rotated chevron and never carries a second
-  # (cog/up-chevron) icon in front of its label.
-  describe "project_settings_panel/1 disclosure" do
-    test "an open panel leads with the shared right-chevron, not a cog or an up-chevron" do
-      html =
-        render_component(&ProjectComponents.project_settings_panel/1,
-          active_project: "vct:///workspaces/project",
-          show: true
-        )
-
-      doc = parse(html)
-      assert [header] = Floki.find(doc, "[phx-click=toggle_project_settings]")
-
-      # The disclosure icon is the FIRST element of the header row, ahead of
-      # the label.
-      assert [first_element | _] = header |> Floki.children() |> Enum.reject(&is_binary/1)
-      first_classes = classes(first_element)
-      assert "hero-chevron-right" in first_classes
-      assert "size-4" in first_classes
-      assert "shrink-0" in first_classes
-
-      # The icons this row used to carry must never come back.
-      assert Floki.find(doc, "span.hero-cog-6-tooth") == []
-      assert Floki.find(doc, "span.hero-chevron-up") == []
-
-      # The row still names the panel it opens.
-      assert header |> Floki.text() =~ "Project Settings"
-    end
-
-    test "a closed panel renders nothing" do
-      html =
-        render_component(&ProjectComponents.project_settings_panel/1,
-          active_project: "vct:///workspaces/project",
-          show: false
-        )
-
-      assert String.trim(html) == ""
-    end
-  end
-
-  # The project-settings identity rows: the VCT LINK POINT (registry-owned,
-  # `vct:///workspaces/<slug>` under the workspace model) and the
-  # core-resolved PHYSICAL PATH. Link vocabulary only — the retired "mount"
-  # word never appears — and both rows degrade to rendering nothing.
-  describe "project_settings_tab/1 VCT link identity" do
-    test "renders the link point and the physical path as compact read-only rows" do
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "vct:///workspaces/project",
-          point: "vct:///workspaces/project",
-          physical_path: "/home/user/.local/share/genesis/vct/workspaces/project"
-        )
-
-      doc = parse(html)
-      assert [_] = Floki.find(doc, "#project-link-identity")
-
-      assert [point_row] = Floki.find(doc, "#project-link-identity [data-project-link-point]")
-      assert Floki.text(point_row) =~ "vct:///workspaces/project"
-
-      assert attribute(html, "[data-project-link-point]", "title") == [
-               "vct:///workspaces/project"
-             ]
-
-      assert [path_row] = Floki.find(doc, "[data-project-physical-path]")
-
-      assert Floki.text(path_row) =~ "/home/user/.local/share/genesis/vct/workspaces/project"
-
-      assert attribute(html, "[data-project-physical-path]", "title") == [
-               "/home/user/.local/share/genesis/vct/workspaces/project"
-             ]
-
-      text = Floki.text(doc)
-      assert text =~ "Link point"
-      assert text =~ "Physical path"
-      refute String.downcase(text) =~ "mount"
-    end
-
-    test "renders nothing at all without a point (no placeholder, no stray label)" do
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "vct:///workspaces/project"
-        )
-
-      doc = parse(html)
-      assert Floki.find(doc, "#project-link-identity") == []
-      assert Floki.find(doc, "[data-project-link-point]") == []
-      assert Floki.find(doc, "[data-project-physical-path]") == []
-      refute Floki.text(doc) =~ "Link point"
-      refute Floki.text(doc) =~ "Physical path"
-    end
-
-    test "a failed/unavailable physical-path read omits only the physical-path row" do
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "vct:///workspaces/project",
-          point: "vct:///workspaces/project",
-          physical_path: nil
-        )
-
-      doc = parse(html)
-      assert [_] = Floki.find(doc, "[data-project-link-point]")
-      assert Floki.find(doc, "[data-project-physical-path]") == []
-      refute Floki.text(doc) =~ "Physical path"
-    end
-  end
-
   # The editable half of the project surface: the workspace's display NAME and
   # DESCRIPTION. Saving them changes only those — the point (and therefore the
   # slug, the storage keys and the draft scope) is permanent.
@@ -885,7 +777,8 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
 
     test "a nil workspace renders the disabled loading state instead of crashing" do
-      html = render_component(&ProjectComponents.project_settings_tab/1, active_project: nil)
+      html =
+        render_component(&ProjectComponents.project_settings_body/1, active_project: nil)
 
       doc = parse(html)
       assert Floki.text(doc) =~ "Loading project…"
@@ -1181,6 +1074,74 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
   end
 
+  # `project_settings_body/1` is the ONE live markup source of the editor,
+  # rendered by `WorkspaceSettingsComponent`: the workspace details + ordered
+  # member editor, then the PRIMARY member's genesis.toml/project-root/
+  # worktree-script/dev-command facts.
+  describe "project_settings_body/1 primary-member facts" do
+    test "renders the workspace details and member editor in ONE body" do
+      entry =
+        workspace_entry(
+          members: [
+            member("core", "primary", "/home/user/core"),
+            member("docs", "member", "/home/user/docs")
+          ]
+        )
+
+      html = render_settings(entry)
+      doc = parse(html)
+      assert [_] = Floki.find(doc, "#project-workspace-details")
+      assert attribute(html, "#workspace-name-input", "name") == ["name"]
+      assert attribute(html, "#workspace-description-input", "name") == ["description"]
+      assert attribute(html, "[data-workspace-point]", "data-workspace-point") == [entry.point]
+      assert [_] = Floki.find(doc, "#project-workspace-members")
+      assert attribute(html, "#workspace-member-add", "phx-submit") == ["add_workspace_member"]
+      assert attribute(html, "#workspace-member-input", "name") == ["member"]
+    end
+
+    test "renders the primary member's config facts and the dev commands" do
+      entry = workspace_entry()
+
+      html =
+        render_settings(entry,
+          project_config: %{},
+          project_root: "/home/user/core",
+          worktree_script: "mix deps.get",
+          commands: %{"test" => "mix test", "build" => "mix compile"}
+        )
+
+      doc = parse(html)
+      text = Floki.text(doc)
+      assert text =~ "genesis.toml found"
+      assert text =~ "Project Root"
+      assert text =~ "/home/user/core"
+      assert text =~ "Worktree Init Script"
+      assert text =~ "mix deps.get"
+      assert text =~ "Dev Commands"
+      # Commands render in a stable (sorted) order, each with its Run action.
+      runs = Floki.find(doc, "button[phx-click=run_command]")
+
+      assert Enum.map(runs, &Floki.attribute(&1, "phx-value-command")) == [
+               ["build"],
+               ["test"]
+             ]
+
+      assert text =~ "mix compile"
+      assert text =~ "mix test"
+    end
+
+    test "degrades to the global-defaults facts without config, root, script or commands" do
+      html = render_settings(workspace_entry())
+      doc = parse(html)
+      text = Floki.text(doc)
+      assert text =~ "No genesis.toml"
+      assert text =~ "Not available"
+      assert Floki.find(doc, "[phx-click=run_command]") == []
+      refute text =~ "Dev Commands"
+      refute text =~ "Worktree Init Script"
+    end
+  end
+
   # `foreign_repos` is RETIRED, not deprecated in parallel
   # (`docs/workspace-model.md` §4): the workspace member list is its only
   # replacement, so the project-settings surface carries NO foreign-repo
@@ -1309,7 +1270,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
   defp render_settings(entry, opts \\ []) do
     render_component(
-      &ProjectComponents.project_settings_tab/1,
+      &ProjectComponents.project_settings_body/1,
       Keyword.merge([active_project: entry.point, workspace: entry], opts)
     )
   end
@@ -1378,9 +1339,4 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
   # Floki's find/2 + attribute/2 require a parsed tree, not a raw binary.
   defp parse(html), do: Floki.parse_document!(html)
-
-  # A rendered element's class attribute split into its individual tokens.
-  defp classes(element) do
-    element |> Floki.attribute("class") |> List.first() |> to_string() |> String.split()
-  end
 end

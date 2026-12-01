@@ -20,7 +20,7 @@ Everything else here is presentational: assigns in, HEEx out, no LiveView state 
 
 ### Modules
 
-Modules whose whole contract is a child file: `ProjectComponents` (palette, project settings, `project_link_identity/1`) → `project_components/CONTEXT.md`; `SettingsComponents` → `settings_components/CONTEXT.md`; `ReviewComponents` (incl. `page_tabs/1` and `archive_review_section/1`) → `review_components/CONTEXT.md`; `TaskCardComponents.task_card/1` → `task_card_components/CONTEXT.md`; `AgentsComponents.CommitGraphView` → `agents_components/CONTEXT.md`; `WorkbenchActiveTasks` and `WorkbenchComponent` → §Workbench chrome below.
+Modules whose whole contract is a child file: `ProjectComponents` (palette, project settings) → `project_components/CONTEXT.md`; `SettingsComponents` → `settings_components/CONTEXT.md`; `ReviewComponents` (incl. `page_tabs/1` and `archive_review_section/1`) → `review_components/CONTEXT.md`; `TaskCardComponents.task_card/1` → `task_card_components/CONTEXT.md`; `AgentsComponents.CommitGraphView` → `agents_components/CONTEXT.md`; `WorkbenchActiveTasks` and `WorkbenchComponent` → §Workbench chrome below.
 
 | Module | File | Contract |
 |--------|------|----------|

@@ -40,8 +40,7 @@ Both designations are per-process, never BEAM-global, so a page suite that touch
 - `../components/`, `../live_hooks/`, `../controllers/` → sibling suites documented in their own CONTEXT.md (read-only from this node).
 
 ## Known Issues
-- The shell's `aside#workbench-git` is mounted on `:if={@workbench_project}`, which is now the workspace POINT, while its `#workbench-git-toggle` requires the OS-path `workbench_git_project` (`nil` for a workspace): a workspace selection renders a permanently hidden, unopenable Source Control pane bound to `project: nil` ("No project") that still emits `ProjectGit`'s GitHub block from `@github_status`.
-  The page tests pin that current markup honestly (toggle absent, `#workbench-git-content` visible in the fragment); a fix belongs in `lib/evo_dash_web/components/layouts.ex`.
+- The shell's `aside#workbench-git` mounts exactly when `@workbench_git_project` is present — the real OS path, never a `vct:` value — while `@workbench_project` remains the workspace POINT used for navigation and identity.
 - The /projects create/open actions live in `#workbench-projects .workbench-project-actions` (`#workbench-new-project`, `#workbench-open-directory`), not the rail's plus menu, and the composer frame no longer renders `[data-workspace-point]` — the workspace identity pins read `#app-layout[data-workbench-project]` and `#dashboard-root[data-project]`.
 
 ## Notes for Agents — deterministic waits (the single rule future edits must not break)

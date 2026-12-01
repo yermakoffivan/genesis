@@ -124,9 +124,8 @@ defmodule EvoDashWeb.ProjectsLive.InlineSettingsTest do
     await_workspace_details(view)
 
     # The workspace identity is the activated selection's OWN point (`vct:///…`,
-    # from the registry) — never a member repository path. The read-only
-    # `#project-link-identity` row that `project_settings_tab/1` used to render
-    # here went away with that pass-through; the component's point row is the
+    # from the registry) — never a member repository path. There is no
+    # read-only identity row any more; the component's point row is the
     # identity now, and it exists only after its async load.
     assert has_element?(view, "#project-workspace-details [data-workspace-point]", point)
 

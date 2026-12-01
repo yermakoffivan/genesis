@@ -10,10 +10,9 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
     * the legacy `genesis.toml` / project-root / dev-command sections, scoped
       to the PRIMARY member's repository (`@project_root`).
 
-  Public entry points: `tab/1` (composer + settings-window body, re-exported
-  as `project_settings_tab/1`), `body/1` (`project_settings_body/1`) and the
-  legacy accordion `panel/1` (`project_settings_panel/1`). `link_identity/1`
-  is the read-only point/physical-path row (`project_link_identity/1`).
+  Public entry point: `body/1` (re-exported as `project_settings_body/1`), the
+  ONE live editor markup source, rendered by
+  `EvoDashWeb.WorkspaceSettingsComponent` with `target={@myself}`.
 
   Every attribute carries a safe default, so a page that has not loaded the
   workspace roster yet renders the disabled "Loading project…" state instead
@@ -38,142 +37,12 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
     tauri_detected: false,
     platform: nil,
     remote: false,
-    point: nil,
-    physical_path: nil,
     target: nil
   ]
 
   # ---------------------------------------------------------------------------
-  # panel/1 — legacy collapsible settings accordion (renders only while open)
-  # ---------------------------------------------------------------------------
-
-  attr(:active_project, :string, default: nil)
-  attr(:show, :boolean, default: false)
-  attr(:project_config, :map, default: nil)
-  attr(:project_config_mtime, :any, default: nil)
-
-  def panel(assigns) do
-    assigns = with_defaults(assigns)
-
-    ~H"""
-    <%= if @show do %>
-      <div class="rounded-xl bg-base-100 border border-base-300 shadow-sm overflow-hidden">
-        <div
-          class="p-3.5 cursor-pointer hover:bg-base-200/30 transition-colors flex items-center gap-2"
-          phx-click="toggle_project_settings"
-          phx-value-project={@active_project}
-        >
-          <%!-- Same disclosure chevron as Task Options' Advanced options; the
-               panel only renders while open, so it keeps the open rotation. --%>
-          <.icon name="hero-chevron-right" class="size-4 shrink-0 rotate-90" />
-          <span class="text-base font-semibold flex-1">{gettext("Project Settings")}</span>
-          <!-- Config status indicator -->
-          <%= if @project_config do %>
-            <span class="badge badge-success badge-xs gap-0.5">
-              <.icon name="hero-check-circle" class="size-3" /> {gettext("genesis.toml")}
-            </span>
-          <% else %>
-            <span class="badge badge-ghost badge-xs gap-0.5">
-              <.icon name="hero-document-text" class="size-3" /> {gettext("Defaults")}
-            </span>
-          <% end %>
-        </div>
-
-        <div class="p-4 pt-2 space-y-4 border-t border-base-300">
-          <.body {assigns} />
-        </div>
-      </div>
-    <% end %>
-    """
-  end
-
-  # ---------------------------------------------------------------------------
-  # tab/1 — "Project Settings" tab content for the config dropdown. Renders the
-  # same body as panel/1 but WITHOUT the collapsible accordion header (the
-  # dropdown tab provides the framing).
-  # ---------------------------------------------------------------------------
-
-  attr(:active_project, :string, default: nil)
-  attr(:workspace, :map, default: nil)
-  attr(:workspace_name_input, :string, default: nil)
-  attr(:workspace_description_input, :string, default: nil)
-  attr(:workspace_member_input, :string, default: "")
-  attr(:workspace_saving, :atom, default: nil)
-  attr(:project_root, :string, default: nil)
-  attr(:project_config, :map, default: nil)
-  attr(:project_config_mtime, :any, default: nil)
-  attr(:worktree_script, :string, default: nil)
-  attr(:commands, :map, default: %{})
-  attr(:tauri_detected, :boolean, default: false)
-  attr(:platform, :string, default: nil)
-  attr(:remote, :boolean, default: false)
-  attr(:point, :string, default: nil)
-  attr(:physical_path, :string, default: nil)
-  attr(:target, :any, default: nil)
-
-  def tab(assigns) do
-    assigns = with_defaults(assigns)
-
-    ~H"""
-    <.link_identity point={@point} physical_path={@physical_path} />
-    <div class="space-y-4">
-      <.body {assigns} />
-    </div>
-    """
-  end
-
-  @doc """
-  Compact, read-only VCT identity for the active selection: its link point
-  (`vct:///…`, from the VCT registry — never computed here) and its physical
-  path (`<data_dir>/vct/…`, resolved by the CORE through
-  `EvoDash.NodeContext.physical_path/2`).
-
-  Degrades to rendering NOTHING: no point means no row at all (an unlinked
-  project or an older remote node), and a failed/unavailable physical-path read
-  renders no physical-path row — never a placeholder or a stray label.
-  """
-  attr(:point, :string, default: nil)
-  attr(:physical_path, :string, default: nil)
-
-  def link_identity(assigns) do
-    ~H"""
-    <div
-      :if={is_binary(@point) and @point != ""}
-      id="project-link-identity"
-      class="space-y-1.5"
-    >
-      <div class="bg-base-200/40 rounded-lg p-2.5 border border-base-300">
-        <%!-- zh_CN: 链接点 = 该项目的 VCT 链接地址（vct:///…），规范的规范化位置名 --%>
-        <p class="text-2xs text-base-content/70 font-medium uppercase tracking-wide">
-          {gettext("Link point")}
-        </p>
-        <p data-project-link-point class="text-xs font-mono mt-0.5 truncate" title={@point}>
-          {@point}
-        </p>
-      </div>
-      <div
-        :if={is_binary(@physical_path) and @physical_path != ""}
-        class="bg-base-200/40 rounded-lg p-2.5 border border-base-300"
-      >
-        <%!-- zh_CN: 物理路径 = 链接点在磁盘上的实际位置（由核心解析，前端不拼接） --%>
-        <p class="text-2xs text-base-content/70 font-medium uppercase tracking-wide">
-          {gettext("Physical path")}
-        </p>
-        <p
-          data-project-physical-path
-          class="text-xs font-mono mt-0.5 truncate"
-          title={@physical_path}
-        >
-          {@physical_path}
-        </p>
-      </div>
-    </div>
-    """
-  end
-
-  # ---------------------------------------------------------------------------
   # body/1 — the shared settings body (workspace details, members, legacy repo
-  # facts). Public: the settings window renders it directly.
+  # facts). Public: the settings component renders it directly.
   # ---------------------------------------------------------------------------
 
   attr(:active_project, :string, default: nil)
@@ -534,8 +403,8 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
     end
   end
 
-  # Every non-retired settings attribute, so `panel/1` can render `body/1`
-  # without threading each one by hand.
+  # Every settings attribute, so `body/1` can render without threading each
+  # optional assign by hand.
   defp with_defaults(assigns) do
     Enum.reduce(@settings_attrs, assigns, fn {key, default}, acc ->
       case Map.fetch(acc, key) do
