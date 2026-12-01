@@ -120,6 +120,7 @@ defmodule EvoDashWeb.ReviewLive do
         # workspace-CONTEXT commit it recorded in the VCT root repository.
         # Neutral defaults keep a legacy task on the ordinary path.
         vct_point: nil,
+        workspace_name: nil,
         vct_commit_sha: nil,
         # DERIVED-ONCE assigns over @review_repos / @review_status
         # (`EvoDashWeb.ReviewLive.Aggregates`): recomputed by LoadData on a load
@@ -364,6 +365,7 @@ defmodule EvoDashWeb.ReviewLive do
               is_no_changes: false,
               # A failed load has no subject to describe as a workspace run.
               vct_point: nil,
+              workspace_name: nil,
               vct_commit_sha: nil
             )
             # Back to the mount defaults: nothing on screen is derived from a

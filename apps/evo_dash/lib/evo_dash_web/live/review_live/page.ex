@@ -142,6 +142,8 @@ defmodule EvoDashWeb.ReviewLive.Page do
                   finished_at={@finished_at}
                   node_name={@current_node_name}
                   vct_point={@vct_point}
+                  workspace_name={@workspace_name}
+                  context_commit={@vct_commit_sha}
                   show_review_status={@outcome != :failed}
                   stats={if EvoDashWeb.ReviewLive.Outcome.show_stats?(@stats, @outcome), do: @stats}
                 />
@@ -293,7 +295,6 @@ defmodule EvoDashWeb.ReviewLive.Page do
                         active_repo_id={@active_repo_id}
                         task_id={@task_id}
                         node_id={@current_node_id}
-                        vct_point={@vct_point}
                       />
                     <% @review_tab == :archive -> %>
                       <%!-- Lazy, PAGED archive: the page load is LITE (no

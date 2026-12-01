@@ -253,6 +253,7 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
       # result's `vct` entry) and the workspace-context commit the run recorded
       # in the VCT root repository.
       vct_point: vct_point,
+      workspace_name: WorkspaceFacts.name(task),
       vct_commit_sha: WorkspaceFacts.vct_root_commit(task.result)
     }
   end
