@@ -107,6 +107,88 @@ defmodule EvoDashWeb.TasksLiveTest do
     id
   end
 
+  # --- workspace-run fixtures (`docs/workspace-model.md` §1/§3) --------------
+
+  # A workspace IS the project unit: one immutable `vct:///workspaces/<slug>`
+  # point, one editable display `name` and an ORDERED member list (the FIRST
+  # member is the primary). These fixtures seed a task admitted on that point —
+  # a WORKSPACE RUN — carrying the STRING-keyed `EvoGit.Core.Workspace.to_map/1`
+  # value the core persists under the `:workspace` opt (plus the same point
+  # under `:workspace_point`/`:vct_point`).
+  @workspace_slug "demo"
+  @workspace_point "vct:///workspaces/demo"
+  @workspace_name "Demo workspace"
+
+  # The ONE page-side pause refusal (`EvoDashWeb.TasksLive.Pause`): a workspace
+  # run cannot be frozen in this version.
+  @pause_refusal "This task can't be paused — workspace runs and interactive sessions are not pausable."
+
+  defp workspace_members do
+    [
+      %{
+        "id" => "app",
+        "role" => "primary",
+        "name" => "app",
+        "path" => "/tmp/ws/app",
+        "point" => "vct:///projects/app"
+      },
+      %{
+        "id" => "legacy-api",
+        "role" => "member",
+        "name" => "legacy-api",
+        "path" => "/tmp/ws/legacy-api",
+        "point" => nil
+      }
+    ]
+  end
+
+  defp workspace_map(members) do
+    %{
+      "point" => @workspace_point,
+      "slug" => @workspace_slug,
+      "name" => @workspace_name,
+      "description" => "two member repositories",
+      "path" => "/tmp/vct/workspaces/demo",
+      "members" => members
+    }
+  end
+
+  # Inserts a WORKSPACE RUN. `overrides` replaces any task field (exactly like
+  # `insert_fixture!/1`); `:members` swaps the ordered roster.
+  defp insert_workspace_fixture!(overrides) do
+    members = Keyword.get(overrides, :members, workspace_members())
+
+    workspace_opts = [
+      prompt: "workspace run",
+      path: "/tmp/vct/workspaces/demo",
+      workspace: workspace_map(members),
+      workspace_point: @workspace_point,
+      vct_point: @workspace_point
+    ]
+
+    overrides
+    |> Keyword.delete(:members)
+    |> Keyword.put(:opts, Keyword.merge(workspace_opts, Keyword.get(overrides, :opts, [])))
+    |> insert_fixture!()
+  end
+
+  # The run's result: one `repos` entry per MEMBER id (STRING keys, the primary
+  # member mirrored into the top-level `commit_sha`/`branch_name`) plus the
+  # workspace-context commit in the VCT root repository.
+  defp workspace_result do
+    {:ok,
+     %{
+       result: "workspace work done",
+       commit_sha: "aaaaaaa1111111",
+       branch_name: "genesis/agent_1",
+       repos: %{
+         "app" => %{"commit_sha" => "aaaaaaa1111111", "branch_name" => "genesis/agent_1"},
+         "legacy-api" => %{"commit_sha" => "bbbbbbb2222222", "branch_name" => "genesis/agent_1"}
+       },
+       vct: %{"point" => @workspace_point, "commit_sha" => "ddddddd4444444"}
+     }}
+  end
+
   test "a workbench task link shows the requested card and opens its existing details", %{
     conn: conn
   } do
@@ -2478,64 +2560,49 @@ defmodule EvoDashWeb.TasksLiveTest do
   end
 
   describe "task result repos dimension" do
-    # Multi-repo results carry a top-level `repos` map (STRING keys):
-    # `%{repo_id => %{"commit_sha" => sha, "branch_name" => branch | nil}}` —
-    # `"primary"` ALWAYS present (branch_name nil when the primary produced no
-    # changes), writable foreign repos with commits present, read-only repos
-    # absent. Legacy results have NO `repos` key and must render unchanged.
-    # The Store Codec keeps the top-level `repos` key STRING-keyed after the
-    # round trip (unknown result keys are never atomized), so fixtures pass
-    # through the same shape the core produces.
-    test "collapsed card shows the compact per-repo indicator", %{conn: conn} do
-      # From a SUMMARY row a task is "multi-repo" only through
-      # `opts[:foreign_repos]` — the result's `repos` map lives in the lazy
-      # per-card detail. The summary-derived indicator therefore lists every
-      # configured repo id plus the primary repo's short sha.
+    # A WORKSPACE RUN's result carries the per-member `repos` map (STRING keys):
+    # `%{member_id => %{"commit_sha" => sha, "branch_name" => branch | nil}}`,
+    # the primary member mirrored into the top-level `commit_sha`/`branch_name`
+    # (`docs/workspace-model.md` §3). Legacy results have NO `repos` key and
+    # must render unchanged. The Store Codec keeps the top-level `repos` key
+    # STRING-keyed after the round trip (unknown result keys are never
+    # atomized), so fixtures pass through the same shape the core produces.
+    test "collapsed card lists every workspace member, enriched by the lazy detail", %{
+      conn: conn
+    } do
+      # From the SUMMARY row alone the workspace ROSTER is known but no
+      # member's outcome is — the result's `repos` map lives in the lazy
+      # per-card detail. The collapsed indicator therefore lists every member
+      # as a bare name chip first (never a sha, never a claimed "no changes"),
+      # and shows the per-member shas once that detail has landed.
       id =
-        insert_fixture!(
+        insert_workspace_fixture!(
+          status: :completed,
           commit_sha: "aaaaaaa1111111",
           branch_name: "genesis/agent_1",
-          opts: [
-            prompt: "multi-repo work",
-            foreign_repos: [
-              %{id: "legacy-api", root: "/tmp/legacy", description: "x", writable: true},
-              %{id: "readme-tools", root: "/tmp/readme", description: "y", writable: false}
-            ]
-          ],
-          result:
-            {:ok,
-             %{
-               result: "multi-repo work done",
-               commit_sha: "aaaaaaa1111111",
-               branch_name: "genesis/agent_1",
-               repos: %{
-                 "primary" => %{commit_sha: "aaaaaaa1111111", branch_name: "genesis/agent_1"},
-                 "legacy-api" => %{commit_sha: "bbbbbbb2222222", branch_name: "genesis/agent_1"},
-                 "readme-tools" => %{commit_sha: "ccccccc3333333", branch_name: "genesis/agent_1"}
-               }
-             }}
+          result: workspace_result()
         )
 
       {:ok, view, _html} = live(conn, ~p"/tasks")
       html = flush_tasks_load(view)
 
-      # Collapsed indicator: repo ids + the primary short sha (first 7 chars)
-      # visible without expanding. The foreign shas are NOT part of the
-      # summary projection.
-      assert html =~ "legacy-api:"
-      assert html =~ "readme-tools:"
-      assert html =~ "aaaaaaa"
+      summary_card = card_text(html, id)
+      assert summary_card =~ "app"
+      assert summary_card =~ "legacy-api"
+      # Unknown is never rendered as an outcome: no ":" separator, no sha.
+      refute summary_card =~ "legacy-api:"
+      refute summary_card =~ "bbbbbbb"
 
       # Once the lazy detail has landed, collapsing again renders the ENRICHED
-      # indicator from the result's `repos` map (the cache survives a collapse).
+      # indicator from the result's per-member `repos` map (member order).
       _expanded = expand_card(view, id)
       collapsed = render_hook(view, "toggle_task_details", %{"task_id" => id})
+      collapsed_card = card_text(collapsed, id)
 
-      assert collapsed =~ "legacy-api:"
-      assert collapsed =~ "readme-tools:"
-      assert collapsed =~ "aaaaaaa"
-      assert collapsed =~ "bbbbbbb"
-      assert collapsed =~ "ccccccc"
+      assert collapsed_card =~ "legacy-api:"
+      assert collapsed_card =~ "bbbbbbb"
+      assert collapsed_card =~ "aaaaaaa"
+      assert collapsed_card =~ "genesis/agent_1"
     end
 
     test "expanded card renders the per-repo Repositories section", %{conn: conn} do
@@ -4125,6 +4192,32 @@ defmodule EvoDashWeb.TasksLiveTest do
     _, _ -> :ok
   end
 
+  # Runs one pause REQUEST and proves it never reached the core.
+  #
+  # `NodeContext.pause_task/2` runs inside an `EvoDash.SafeCall` child of
+  # `EvoDash.TaskSupervisor`, and a local pause is a `GenServer.call` on the
+  # isolated `EvoGit.TaskRegistry`: SUSPENDING the registry means such a child
+  # would sit blocked under the supervisor — so "no child spawned by this view"
+  # is a deterministic proof the core was never called, with no sleeps. The
+  # registry is resumed before returning and in `on_exit` too, so a failed
+  # assertion can never wedge the suite's registry.
+  defp refute_core_pause!(view, request) do
+    :sys.suspend(EvoGit.TaskRegistry)
+    on_exit(fn -> resume_registry_quietly() end)
+
+    html = request.()
+
+    spawned = view_async_task_pids(view.pid)
+    resume_registry_quietly()
+
+    assert spawned == [],
+           "a refused pause must never spawn a SafeCall child (NodeContext.pause_task/2)"
+
+    assert :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns.action_busy == %{}
+
+    html
+  end
+
   # --- task detail view helpers ---
 
   # Extracts the first matching element's attribute (Floki), mirroring the
@@ -4140,6 +4233,25 @@ defmodule EvoDashWeb.TasksLiveTest do
     value
   end
 
+  # The visible TEXT of ONE task card (`#task-<id>`), so per-card assertions
+  # never match the sidebar or a neighbouring card.
+  defp card_text(html, task_id) do
+    html
+    |> Floki.parse_document!()
+    |> Floki.find("#task-#{task_id}")
+    |> Floki.text()
+  end
+
+  # The visible text of the page's flash region (Floki decodes the HTML
+  # entities), so a refusal can be pinned to its EXACT copy.
+  defp flash_text(html) do
+    html
+    |> Floki.parse_document!()
+    |> Floki.find("#flash-group")
+    |> Floki.text()
+    |> String.trim()
+  end
+
   # The trimmed text of every <h4> on the page — used to pin the flattened
   # card headers ("Objective"/"Agent Message") and refute the old nested
   # "Options"/"Result" card headers.
@@ -4150,53 +4262,100 @@ defmodule EvoDashWeb.TasksLiveTest do
     |> Enum.map(fn el -> Floki.text(el) |> String.trim() end)
   end
 
-  # VCT VIRTUAL-NODE tasks: started on a workspace point
-  # (`vct:///workspaces/<slug>`), they own no git repository — no branch, no
-  # worktree, no repos — so the card shows the point's PHYSICAL OS path (resolved
-  # off-process by `EvoDashWeb.TasksLive.VirtualNodePaths`) and the page REFUSES
-  # pause without any core call.
-  describe "VCT virtual-node tasks" do
-    test "opening the pause modal on a virtual-node task is refused on the page", %{conn: conn} do
-      id =
+  # WORKSPACE RUNS: a task admitted on a workspace point
+  # (`vct:///workspaces/<slug>`) runs ONE agent scope over its ORDERED member
+  # repositories (`docs/workspace-model.md` §3). This version cannot freeze a
+  # workspace run, so its card offers NO Pause control and BOTH pause entry
+  # points refuse it ON THE PAGE — no confirmation modal, no core call and no
+  # `:action_busy` marker (`EvoDashWeb.TasksLive.Pause`).
+  describe "workspace runs (never pausable)" do
+    test "the card offers NO Pause control, unlike an ordinary repo task", %{conn: conn} do
+      workspace_id =
+        insert_workspace_fixture!(
+          status: :running,
+          finished_at: nil,
+          opts: [prompt: "workspace run"]
+        )
+
+      ordinary_id =
         insert_fixture!(
           status: :running,
           finished_at: nil,
-          opts: [
-            prompt: "workspace node",
-            virtual_node: true,
-            vct_point: "vct:///workspaces/demo"
-          ]
+          opts: [prompt: "ordinary running task"]
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      html = flush_tasks_load(view)
+
+      pause_buttons = action_buttons(html, "open_pause_modal")
+
+      # Exactly ONE Pause control on the page — the ordinary repo task's.
+      assert length(pause_buttons) == 1
+      assert hd(pause_buttons) =~ ordinary_id
+      refute Enum.any?(pause_buttons, &(&1 =~ workspace_id))
+
+      # The workspace card carries its OWN facts instead (display name, member
+      # count, VCT point), and none of the retired read-only / virtual-node
+      # vocabulary.
+      workspace_card = card_text(html, workspace_id)
+      assert workspace_card =~ @workspace_name
+      assert workspace_card =~ "2 repos"
+      assert workspace_card =~ @workspace_point
+      refute workspace_card =~ "Virtual node"
+      refute workspace_card =~ "Read-only"
+
+      # …while the ordinary repo task keeps its Pause control and shows no
+      # workspace facts (guards against over-deleting the control).
+      ordinary_card = card_text(html, ordinary_id)
+      assert ordinary_card =~ "Pause"
+      refute ordinary_card =~ "VCT point"
+
+      flush_tasks_load(view)
+    end
+
+    test "opening the pause modal on a workspace run is refused on the page (no core call)", %{
+      conn: conn
+    } do
+      id =
+        insert_workspace_fixture!(
+          status: :running,
+          finished_at: nil,
+          opts: [prompt: "workspace run"]
         )
 
       {:ok, view, _html} = live(conn, ~p"/tasks")
       flush_tasks_load(view)
 
-      html = render_click(view, "open_pause_modal", %{"task_id" => id})
+      html =
+        refute_core_pause!(view, fn ->
+          render_click(view, "open_pause_modal", %{"task_id" => id})
+        end)
 
-      # The refusal flash, and NO pause confirmation modal.
-      assert html =~ "This task runs on a VCT virtual node"
+      # The PAGE's own refusal line — the core's `:not_pausable` flash
+      # ("This task cannot be paused (…)") would prove a core call was made —
+      # and NO pause confirmation modal.
+      assert flash_text(html) =~ @pause_refusal
+      refute flash_text(html) =~ "This task cannot be paused"
       refute html =~ "Pause task?"
 
       assigns = :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns
       assert assigns.confirm_pause_task_id == nil
       assert assigns.action_busy == %{}
 
-      # No core call happened: the task is untouched.
-      assert EvoGit.Store.get_task(EvoGit.Store, id).status == :running
+      # The row is untouched: still running, no pause marker of any kind.
+      task = EvoGit.Store.get_task(EvoGit.Store, id)
+      assert task.status == :running
+      assert task.pause_kind == nil
 
       flush_tasks_load(view)
     end
 
-    test "confirming a pause for a virtual-node task never reaches the core", %{conn: conn} do
+    test "confirming a pause for a workspace run never reaches the core", %{conn: conn} do
       id =
-        insert_fixture!(
+        insert_workspace_fixture!(
           status: :running,
           finished_at: nil,
-          opts: [
-            prompt: "workspace node",
-            virtual_node: true,
-            vct_point: "vct:///workspaces/demo"
-          ]
+          opts: [prompt: "workspace run"]
         )
 
       {:ok, view, _html} = live(conn, ~p"/tasks")
@@ -4206,7 +4365,7 @@ defmodule EvoDashWeb.TasksLiveTest do
       noop = render_click(view, "confirm_pause_task", %{"task_id" => id})
       refute noop =~ "Failed to pause task"
 
-      # The defensive twin of the open-time gate: a virtual-node id named by the
+      # The defensive twin of the open-time gate: a workspace-run id named by the
       # modal assign never spawns `NodeContext.pause_task/2`.
       :sys.replace_state(view.pid, fn state ->
         socket = %{
@@ -4217,34 +4376,76 @@ defmodule EvoDashWeb.TasksLiveTest do
         %{state | socket: socket}
       end)
 
-      html = render_click(view, "confirm_pause_task", %{"task_id" => id})
+      html =
+        refute_core_pause!(view, fn ->
+          render_click(view, "confirm_pause_task", %{"task_id" => id})
+        end)
 
-      assert html =~ "This task runs on a VCT virtual node"
+      assert flash_text(html) =~ @pause_refusal
+      refute flash_text(html) =~ "This task cannot be paused"
       refute html =~ "Failed to pause task"
+      refute html =~ "Pause task?"
 
       assigns = :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns
       assert assigns.confirm_pause_task_id == nil
       assert assigns.action_busy == %{}
 
+      task = EvoGit.Store.get_task(EvoGit.Store, id)
+      assert task.status == :running
+      assert task.pause_kind == nil
+
+      flush_tasks_load(view)
+    end
+
+    test "a legacy :virtual_node task still refuses pause and shows no read-only wording", %{
+      conn: conn
+    } do
+      # A task created by an OLDER build on a workspace point carries the
+      # historical `:virtual_node` flag instead of the `:workspace` roster. It
+      # keeps rendering safely (the VCT point line, never the retired
+      # "Virtual node"/"Read-only" badges) and is STILL not pausable.
+      id =
+        insert_fixture!(
+          status: :running,
+          finished_at: nil,
+          opts: [prompt: "legacy workspace node", virtual_node: true, vct_point: @workspace_point]
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      html = flush_tasks_load(view)
+
+      refute Enum.any?(action_buttons(html, "open_pause_modal"), &(&1 =~ id))
+
+      legacy_card = card_text(html, id)
+      assert legacy_card =~ @workspace_point
+      refute legacy_card =~ "Virtual node"
+      refute legacy_card =~ "Read-only"
+
+      refused =
+        refute_core_pause!(view, fn ->
+          render_click(view, "open_pause_modal", %{"task_id" => id})
+        end)
+
+      assert flash_text(refused) =~ @pause_refusal
+      refute flash_text(refused) =~ "This task cannot be paused"
+      refute refused =~ "Pause task?"
       assert EvoGit.Store.get_task(EvoGit.Store, id).status == :running
 
       flush_tasks_load(view)
     end
 
-    test "the virtual node's physical path reaches the card through :virtual_node_path", %{
-      conn: conn
-    } do
-      point = "vct:///workspaces/demo"
-      physical = "/tmp/vct-physical/workspaces/demo"
-
-      id =
-        insert_fixture!(
+    test "an ordinary repo task still opens its pause modal beside a workspace run", %{conn: conn} do
+      # The refusal is SCOPED to workspace rows: an ordinary repo task on the
+      # same page keeps the unchanged pause flow (modal opens, no core call
+      # yet — the confirm posts it).
+      workspace_id =
+        insert_workspace_fixture!(
           status: :running,
           finished_at: nil,
-          opts: [prompt: "workspace node", virtual_node: true, vct_point: point]
+          opts: [prompt: "workspace run"]
         )
 
-      other =
+      ordinary_id =
         insert_fixture!(
           status: :running,
           finished_at: nil,
@@ -4254,42 +4455,23 @@ defmodule EvoDashWeb.TasksLiveTest do
       {:ok, view, _html} = live(conn, ~p"/tasks")
       flush_tasks_load(view)
 
-      # The page load seeded ONE lookup for the point and the real spawn settled
-      # it off-process (the VCT answers for a workspace point without needing it
-      # to exist, so it lands :ok or :error — either way it left :loading).
-      wait_until(fn ->
-        match?(
-          %{^point => %{state: state}} when state != :loading,
-          :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns.virtual_node_paths
-        )
-      end)
+      html = render_click(view, "open_pause_modal", %{"task_id" => ordinary_id})
 
-      seq =
-        :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns.virtual_node_paths[point].seq
+      assert html =~ "Pause task?"
+      assert html =~ "Task: #{ordinary_id}"
+      assert html =~ "Keep Running"
+      refute html =~ "not pausable"
 
-      send(view.pid, {{:virtual_node_path, point, seq, node()}, {:ok, {:ok, physical}}})
+      assigns = :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns
+      assert assigns.confirm_pause_task_id == ordinary_id
+      assert assigns.action_busy == %{}
 
-      wait_until(fn ->
-        :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns.virtual_node_paths[point].path ==
-          physical
-      end)
+      # Closing the modal leaves BOTH rows untouched — no pause was requested.
+      render_click(view, "close_pause_modal", %{})
+      refute render(view) =~ "Pause task?"
 
-      html = render_tasks_list(view)
-
-      assert html =~ physical
-      assert html =~ ">Path<"
-
-      # An ordinary task's card carries NO physical-path row.
-      card_text =
-        html
-        |> Floki.parse_document!()
-        |> Floki.find("#task-#{other}")
-        |> Floki.text()
-
-      refute card_text =~ "Path"
-      refute card_text =~ "VCT point"
-
-      assert has_element?(view, "#tasks-list #task-#{id}")
+      assert EvoGit.Store.get_task(EvoGit.Store, ordinary_id).status == :running
+      assert EvoGit.Store.get_task(EvoGit.Store, workspace_id).status == :running
 
       flush_tasks_load(view)
     end

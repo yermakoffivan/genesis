@@ -96,11 +96,14 @@ defmodule EvoDashWeb.TaskExportControllerTest do
           objective: "Build the feature",
           role: :manager,
           status: :completed,
-          # The export-only settings columns: requested from the store AND
-          # shipped verbatim in the document.
+          # The export-only settings columns are requested from the store AND
+          # shipped verbatim in the document, next to a plain mapped column.
+          # Per-agent columns only — repository facts never come from here
+          # (`docs/workspace-model.md` §3/§4: the document head's
+          # `workspace.repos` is the ONE repo source).
           llm_settings: %{model: "test-model"},
           agent_settings: %{max_turns: 10},
-          foreign_repos: [%{repo_id: "docs", writable: true}]
+          compression_count: 2
         },
         %{
           agent_id: "T2_A1",
@@ -133,6 +136,10 @@ defmodule EvoDashWeb.TaskExportControllerTest do
                  ~w(task_id task_type repo_path status started_at finished_at agent_count usage archive_records)
                )
 
+      # A LEGACY task (no `:workspace` opt) adds NO workspace key: the document
+      # keeps exactly its historical shape (`docs/workspace-model.md` §3).
+      refute Map.has_key?(decoded, "workspace")
+
       assert decoded["task_id"] == task.id
       assert decoded["task_type"] == "genesis"
       assert decoded["repo_path"] == "/tmp/test"
@@ -152,13 +159,113 @@ defmodule EvoDashWeb.TaskExportControllerTest do
       assert first["parent_id"] == nil
       assert first["llm_settings"] == %{"model" => "test-model"}
       assert first["agent_settings"] == %{"max_turns" => 10}
-      assert first["foreign_repos"] == [%{"repo_id" => "docs", "writable" => true}]
+      assert first["compression_count"] == 2
 
       second = Enum.find(exported, fn record -> record["agent_id"] == "T2_A1" end)
       assert second["parent_id"] == "T1_A1"
       assert second["objective"] == "Implement module X"
 
       # The temp file is deleted once the adapter has written the body.
+      assert tmp_archive_files(task.id) == []
+    end
+
+    # `docs/workspace-model.md` §1/§3: a task admitted on a
+    # `vct:///workspaces/<slug>` point is a WORKSPACE run — one git repository
+    # per member, one result `repos` entry per member and a workspace-context
+    # commit in the VCT root repository. The export head carries that as ONE
+    # `workspace` block: display name, point, context commit and ONE repo entry
+    # per member IN MEMBER ORDER (primary first).
+    test "a workspace run exports one repo entry per member, in member order", %{conn: conn} do
+      {task, expected} = workspace_task_fixture()
+
+      stub_task_runner(fn _node, _task_id -> task end)
+
+      # Per-agent archive rows NEVER supply repo facts (§4): the retired
+      # repo-column values below are deliberately contradictory and must not
+      # leak into the workspace block.
+      stub_archive_runner(fn _node, _task_id, _opts ->
+        %{
+          entries: [
+            %{
+              agent_id: "T1_A1",
+              branch_name: "archive-branch-must-not-leak",
+              repo_path: "/archive/path/must-not-leak",
+              repo_id: "archive-repo-must-not-leak"
+            }
+          ],
+          total: 1
+        }
+      end)
+
+      decoded = Jason.decode!(response(get(conn, ~p"/tasks/#{task.id}/export"), 200))
+
+      # The workspace facts are ADDED to the flat head, never replace it.
+      assert MapSet.new(Map.keys(decoded)) ==
+               MapSet.new(
+                 ~w(task_id task_type repo_path status started_at finished_at agent_count usage workspace archive_records)
+               )
+
+      assert decoded["task_id"] == task.id
+      # A workspace owns no OS path of its own: only its members do (§1).
+      assert decoded["repo_path"] == nil
+
+      workspace = decoded["workspace"]
+      assert is_map(workspace)
+      assert MapSet.new(Map.keys(workspace)) == MapSet.new(~w(name point context_commit repos))
+
+      assert workspace["name"] == expected.name
+      assert workspace["point"] == expected.point
+      assert workspace["context_commit"] == expected.context_commit
+
+      entries = workspace["repos"]
+      assert is_list(entries)
+
+      # ONE entry per member, in MEMBER order (primary first) — the fixture ids
+      # are deliberately NOT alphabetical, so a sort would fail this.
+      assert Enum.map(entries, & &1["id"]) == expected.member_ids
+      assert Enum.map(entries, & &1["role"]) == ["primary", "member", "member"]
+
+      for entry <- entries do
+        assert MapSet.new(Map.keys(entry)) ==
+                 MapSet.new(~w(id name role point path commit_sha branch_name base_sha changed))
+      end
+
+      [primary, unchanged, unresolved] = entries
+
+      # The changed member: a branch exists, so `changed` is true.
+      assert primary["name"] == "Zeta Core"
+      assert primary["point"] == expected.primary_point
+      assert primary["path"] == "/repos/zeta-core"
+      assert primary["commit_sha"] == expected.primary_commit
+      assert primary["branch_name"] == expected.primary_branch
+      assert primary["base_sha"] == expected.primary_base
+      assert primary["changed"] == true
+
+      # An UNCHANGED member keeps its entry with a nil branch; its commit is
+      # the base it started from (nothing was committed there).
+      assert unchanged["name"] == "Alpha Docs"
+      assert unchanged["path"] == "/repos/alpha-docs"
+      assert unchanged["branch_name"] == nil
+      assert unchanged["commit_sha"] == expected.unchanged_base
+      assert unchanged["base_sha"] == expected.unchanged_base
+      assert unchanged["changed"] == false
+
+      # An UNRESOLVED member (its repository ref no longer resolves) keeps its
+      # entry with a nil path and no repo facts at all.
+      assert unresolved["name"] == "Mid Lib"
+      assert unresolved["path"] == nil
+      assert unresolved["point"] == nil
+      assert unresolved["commit_sha"] == nil
+      assert unresolved["branch_name"] == nil
+      assert unresolved["base_sha"] == nil
+      assert unresolved["changed"] == false
+
+      # The archive still streams verbatim — the record's repo columns are
+      # carried as data, and the workspace block above is unchanged by them.
+      [record] = decoded["archive_records"]
+      assert record["agent_id"] == "T1_A1"
+      assert record["branch_name"] == "archive-branch-must-not-leak"
+
       assert tmp_archive_files(task.id) == []
     end
 
@@ -477,6 +584,114 @@ defmodule EvoDashWeb.TaskExportControllerTest do
     ]
 
     struct(TaskInfo, Keyword.merge(defaults, overrides))
+  end
+
+  # A completed WORKSPACE run (`docs/workspace-model.md` §1, §3), in the shape
+  # a real task row DECODES to:
+  #
+  #   * `opts[:workspace]` is the STRING-keyed `EvoGit.Core.Workspace.to_map/1`
+  #     value (`:workspace` is one of the atomized opt keys), whose members are
+  #     ordered — primary first — and whose ids are deliberately NOT alphabetical
+  #     so an accidental sort is caught;
+  #   * the result's `repos` / `vct` keys stay STRING-keyed (they are not in the
+  #     result-field whitelist), exactly like the decoded store row.
+  #
+  # Returns `{task, expected}` where `expected` is the fixture's own ground
+  # truth, so the assertions never restate a value they also built.
+  defp workspace_task_fixture do
+    unique = System.unique_integer([:positive])
+
+    slug = "export-ws-#{unique}"
+    point = "vct:///workspaces/#{slug}"
+    context_commit = "context#{unique}"
+
+    primary_commit = "zeta-commit-#{unique}"
+    primary_branch = "evogit-agent-export-#{unique}"
+    primary_base = "zeta-base-#{unique}"
+    unchanged_base = "alpha-base-#{unique}"
+
+    workspace = %{
+      "point" => point,
+      "slug" => slug,
+      "name" => "Export Workspace #{unique}",
+      "description" => "Two repositories and one missing member",
+      "path" => nil,
+      "members" => [
+        %{
+          "id" => "zeta-core",
+          "role" => "primary",
+          "name" => "Zeta Core",
+          "path" => "/repos/zeta-core",
+          "point" => "vct:///projects/zeta-core"
+        },
+        %{
+          "id" => "alpha-docs",
+          "role" => "member",
+          "name" => "Alpha Docs",
+          "path" => "/repos/alpha-docs",
+          "point" => "vct:///projects/alpha-docs"
+        },
+        # A member whose repository ref no longer resolves: kept in the roster
+        # with a nil path, contributing NO repo facts.
+        %{
+          "id" => "mid-lib",
+          "role" => "member",
+          "name" => "Mid Lib",
+          "path" => nil,
+          "point" => nil
+        }
+      ]
+    }
+
+    task =
+      task_fixture(
+        type: :evolve,
+        # A workspace run has NO `:path` opt — the workspace itself owns no OS
+        # path, only its members do.
+        opts: [
+          workspace: workspace,
+          workspace_point: point,
+          vct_point: point
+        ],
+        result:
+          {:ok,
+           %{
+             # The result's `repos` / `vct` keys stay STRING-keyed (they are not
+             # in the decoded result-data whitelist); the top-level facts are
+             # atoms, exactly like a decoded row.
+             "repos" => %{
+               # The changed member: its own branch at its own commit.
+               "zeta-core" => %{
+                 "commit_sha" => primary_commit,
+                 "branch_name" => primary_branch,
+                 "base_sha" => primary_base
+               },
+               # The unchanged member: a nil branch and the base sha as its head.
+               "alpha-docs" => %{
+                 "commit_sha" => unchanged_base,
+                 "branch_name" => nil,
+                 "base_sha" => unchanged_base
+               }
+             },
+             "vct" => %{"point" => point, "commit_sha" => context_commit},
+             commit_sha: primary_commit,
+             branch_name: primary_branch
+           }}
+      )
+
+    expected = %{
+      name: workspace["name"],
+      point: point,
+      context_commit: context_commit,
+      member_ids: ["zeta-core", "alpha-docs", "mid-lib"],
+      primary_point: "vct:///projects/zeta-core",
+      primary_commit: primary_commit,
+      primary_branch: primary_branch,
+      primary_base: primary_base,
+      unchanged_base: unchanged_base
+    }
+
+    {task, expected}
   end
 
   # The controller's temp-file name is `archive-<task_id>-<unique>.json`; a

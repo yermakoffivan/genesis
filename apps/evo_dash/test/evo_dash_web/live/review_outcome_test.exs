@@ -4,8 +4,8 @@
 # (it accepts any term), so the first module below is `async: true` with
 # nothing to isolate. The PAGE-level consequences (banner, withheld actions,
 # per-repo wording) are pinned in review_live_test.exs's outcome module, and
-# this file additionally pins the VCT VIRTUAL-NODE consequence of a FAILED
-# task (the second module, which mounts the real page).
+# this file additionally pins the WORKSPACE consequence of a FAILED task (the
+# second module, which mounts the real page).
 Code.require_file("review_test_helper.exs", __DIR__)
 
 defmodule EvoDashWeb.ReviewLive.OutcomeTest do
@@ -109,10 +109,21 @@ defmodule EvoDashWeb.ReviewLive.OutcomeTest do
   end
 end
 
-# Page-level pin on the SAME file: a FAILED VCT VIRTUAL-NODE task keeps its
-# terminal-outcome banner and offers none of the merge machinery. Mounts the
-# real `/review` page; the `Outcome` classification itself is unit-pinned above.
-defmodule EvoDashWeb.ReviewLiveVirtualNodeOutcomeTest do
+# Page-level pin on the SAME file: a FAILED WORKSPACE RUN keeps its
+# terminal-outcome banner and offers none of the merge machinery.
+#
+# A project IS a workspace (`docs/workspace-model.md` §1): one
+# `vct:///workspaces/<slug>` point over an ORDERED member list of git
+# repositories, run as ONE agent scope. Review therefore renders ONE CARD PER
+# MEMBER, in roster order — the roster is the source of the entries, so a run
+# whose result recorded no `repos` map at all (a failure) still shows every
+# member. And a FAILED run is a diagnostics record, not a mergeable change set:
+# `EvoDashWeb.ReviewLive.Outcome.actions_allowed?/1` is false, so no per-member
+# merge/reject form, no batch merge and no PR/Extract-Skills/auto-resolve
+# control renders — and there is no "Mark as read" dismissal either (that is
+# reserved for a COMPLETED run with no changes). Mounts the real `/review`
+# page; the `Outcome` classification itself is unit-pinned above.
+defmodule EvoDashWeb.ReviewLiveWorkspaceOutcomeTest do
   use EvoDashWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
@@ -126,25 +137,36 @@ defmodule EvoDashWeb.ReviewLiveVirtualNodeOutcomeTest do
     :ok
   end
 
-  test "a failed virtual-node task keeps its outcome banner and offers no merge controls", %{
+  test "a failed workspace run keeps its outcome banner and offers no merge controls", %{
     conn: conn
   } do
+    primary = workspace_repo!("Agent change commit")
+    second = workspace_repo!("Member change commit")
+
+    # The roster ORDER is what the page must preserve: "api" sorts BEFORE "web"
+    # alphabetically, so a page that ordered by id would fail below.
+    members = [
+      workspace_member("web", "web", primary, role: "primary"),
+      workspace_member("api", "api", second)
+    ]
+
     task_id =
-      seed_virtual_node_task!(
+      seed_workspace_task!(members, %{},
         status: :failed,
         error: %{
           kind: :error,
           source: :result_handler,
           message: "boom: provider exploded"
         },
-        result: nil
+        # A failed run recorded no result, so the card entries come from the
+        # OPTIONS' roster alone.
+        overrides: %{result: nil}
       )
 
     {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
     html = flush_review_load(view)
 
     assert assigns(view)[:outcome] == :failed
-    assert assigns(view)[:is_virtual_node] == true
 
     # The terminal-outcome banner is the page's statement for a failed run.
     assert html =~ ~s(id="review-task-outcome")
@@ -152,14 +174,28 @@ defmodule EvoDashWeb.ReviewLiveVirtualNodeOutcomeTest do
     assert html =~ "This task failed"
     assert html =~ "boom: provider exploded"
 
-    # The honest virtual-node statement STILL renders (in place of repo cards).
-    assert has_element?(view, "#review-virtual-node")
-    assert html =~ "This task ran on a VCT virtual node — nothing to merge."
+    # ONE card per member, in ROSTER order (primary first).
+    assert card_ids(html) == ["repo-card-web", "repo-card-api"]
 
-    # No repo cards, no batch merge, no per-repo merge form.
-    refute has_element?(view, "#review-repo-cards")
+    # No member recorded changes (the result is nil), so each card states that
+    # for ITS repository — the per-member "no changes" wording, never the
+    # legacy single-repo outcome sentence (that one belongs to a task with no
+    # member roster).
+    for member <- ["web", "api"] do
+      assert has_element?(view, "#repo-card-#{member}", "No changes in this repository")
+
+      refute has_element?(
+               view,
+               "#repo-card-#{member}",
+               "This repository produced no changes — the task failed."
+             )
+    end
+
+    # No per-repo merge form and no batch merge toolbar.
+    refute has_element?(view, "#merge-form-web")
+    refute has_element?(view, "#merge-form-api")
     refute has_element?(view, "#merge-all-repositories")
-    refute has_element?(view, "#merge-form-primary")
+    refute has_element?(view, "#merge-all-toolbar")
     refute html =~ "Merge into"
 
     # No PR / Extract-Skills / auto-resolve / reject control either.
@@ -168,7 +204,50 @@ defmodule EvoDashWeb.ReviewLiveVirtualNodeOutcomeTest do
     refute html =~ "Auto-resolve conflict"
 
     for event <- ~w(merge merge_all reject auto_resolve create_pr) do
-      refute html =~ ~s(phx-click="#{event}"), "found a #{event} control on a failed virtual node"
+      refute html =~ ~s(phx-click="#{event}"),
+             "found a #{event} control on a failed workspace run"
     end
+
+    # A failed run is never dismissed as "no changes": there is no "Mark as
+    # read" action (only a completed, change-free run offers it).
+    refute html =~ "Mark as read"
+  end
+
+  # The rendered `repo-card-<member_id>` ids in DOM order — the roster order the
+  # page must preserve (nested card ids such as `repo-resolution-<id>` are
+  # filtered out).
+  defp card_ids(html) do
+    html
+    |> Floki.parse_document!()
+    |> Floki.find("#review-repo-cards [id]")
+    |> Floki.attribute("id")
+    |> Enum.filter(&String.starts_with?(&1, "repo-card-"))
+  end
+
+  # A REAL git repository so a member's repo reads (branch listing, default
+  # merge target) resolve instead of degrading as a missing path would. No task
+  # branch exists: the run failed before recording any change.
+  defp workspace_repo!(subject) do
+    repo = review_tmp_path("review-workspace-outcome-")
+
+    on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(repo) end)
+    File.mkdir_p!(repo)
+    git!(repo, ~w(init --template= --initial-branch=main))
+
+    command = [
+      "-c",
+      "user.name=Test User",
+      "-c",
+      "user.email=test@example.com",
+      "-c",
+      "core.hooksPath=.git/hooks",
+      "commit",
+      "--no-gpg-sign"
+    ]
+
+    File.write!(Path.join(repo, "feature.txt"), subject <> "\n")
+    git!(repo, ~w(add --force -- feature.txt))
+    git!(repo, command ++ ["-m", subject])
+    repo
   end
 end
