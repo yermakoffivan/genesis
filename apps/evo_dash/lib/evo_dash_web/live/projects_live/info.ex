@@ -652,6 +652,31 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     end
   end
 
+  # The INLINE workspace editor (`EvoDashWeb.WorkspaceSettingsComponent`) reports
+  # every SUCCESSFUL mutation of the composer's Project Settings body with the
+  # node and the workspace POINT it was written for. The component re-loads its
+  # OWN editor state from the store, so this clause owns the PAGE chrome only:
+  # the sidebar's workspace rows (mirroring the `{:vct_updated, node}` refresh
+  # below) plus ONE off-process roster reload, whose authoritative project list
+  # re-derives the active project's display name (header, palette row, top-bar
+  # context) on a LOCAL and a REMOTE node alike.
+  # Dropped for another node and for a selection that moved on: that save
+  # belongs to a view the user left. The message is generated INSIDE this
+  # LiveView process (the component sends it to its parent), so there is no
+  # pending-remote ambiguity to resolve — the sidebar refresh below is the same
+  # `send_update` the `{:vct_updated, node}` broadcast performs, and
+  # `reload_vct/1` is off-process on a LOCAL and a REMOTE node alike.
+  def handle({:workspace_settings_saved, node, point}, socket) do
+    send_update(EvoDashWeb.WorkbenchComponent, id: "workbench-projects", refresh: true)
+
+    if node != (socket.assigns[:current_node] || node()) or
+         point != socket.assigns[:active_project_path] do
+      {:noreply, socket}
+    else
+      {:noreply, reload_vct(socket)}
+    end
+  end
+
   # The remote activation guard lives in the `{{:workspace_opened, …}, result}`
   # continuation above: `ProjectFlow.request_open/3` records the in-flight value
   # in `@remote_project_loading` (plus its `@workspace_open_seq`), and a result
