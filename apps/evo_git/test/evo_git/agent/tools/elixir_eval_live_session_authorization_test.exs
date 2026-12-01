@@ -134,7 +134,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.LiveSessionAuthorizationTest do
     refute Keyword.has_key?(opts, :task_id)
     assert meta.spec.agent_module == EvoGit.Agents.SelfReflective
     assert meta.spec.repo_id == "primary"
-    assert meta.spec.foreign_repos == []
     assert meta.spec.phylo_node == nil
 
     assert [{^agent_id, %EvoGit.AgentScheduler.AgentState{} = summary}] =
@@ -142,7 +141,6 @@ defmodule EvoGit.Agent.Tools.ElixirEval.LiveSessionAuthorizationTest do
 
     assert summary.parent_id == nil
     assert summary.repo_id == "primary"
-    assert summary.foreign_repos == []
   end
 
   # --- scripted LLM turns -----------------------------------------------------

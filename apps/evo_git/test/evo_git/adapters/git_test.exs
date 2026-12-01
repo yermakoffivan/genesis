@@ -966,4 +966,73 @@ defmodule EvoGit.Adapters.GitTest do
       assert File.read(foreign) == {:ok, "SENTINEL OWNED BY ANOTHER BEAM\n"}
     end
   end
+
+  describe "commit_paths/3 in a VCT root" do
+    # POSIX assumption, like the other VCT suites: this host must be able to
+    # create symlinks (`File.ln_s/2`), which is also what the materialized VCT
+    # tree itself depends on.
+    test "commits a workspace's own CONTEXT.md while its member symlinks stay untracked", %{
+      tmp_dir: tmp_dir
+    } do
+      slug = "demo"
+      ctx_rel = "workspaces/#{slug}/CONTEXT.md"
+      member_rel = seed_vct_workspace!(tmp_dir, slug)
+
+      # The production VCT root `.gitignore`, with the negation AFTER the
+      # workspace ignore (a later pattern wins).
+      :ok = EvoGit.VCT.Root.ensure_gitignore(tmp_dir)
+      lines = gitignore_lines!(tmp_dir)
+      ws_index = line_index(lines, "workspaces/*/*")
+      ctx_index = line_index(lines, "!workspaces/*/CONTEXT.md")
+      assert is_integer(ws_index) and is_integer(ctx_index)
+      assert ws_index < ctx_index
+
+      # Give the repo a HEAD: the `.gitignore` alone is the first commit.
+      {:ok, _} = Git.add(tmp_dir, ".gitignore")
+      {:ok, _} = Git.commit(tmp_dir, "VCT root .gitignore")
+
+      # `-f` beats the `workspaces/*/*` ignore rule only through the negation:
+      # while still untracked, the context file is already NOT ignored.
+      assert {:ok, []} = Git.check_ignore(tmp_dir, [ctx_rel])
+      assert {:ok, _} = Git.commit_paths(tmp_dir, ctx_rel, "workspace context")
+      assert ctx_rel in tracked_files!(tmp_dir)
+
+      File.write!(Path.join(tmp_dir, ctx_rel), "Updated body.\n")
+      assert {:ok, _} = Git.commit_paths(tmp_dir, ctx_rel, "update workspace context")
+      assert {:ok, "Updated body."} = Git.show(tmp_dir, "HEAD:#{ctx_rel}")
+      assert ctx_rel in tracked_files!(tmp_dir)
+
+      # The member symlink is materialized but never committed.
+      refute member_rel in tracked_files!(tmp_dir)
+      assert {:ok, [^member_rel]} = Git.check_ignore(tmp_dir, [member_rel])
+    end
+
+    # A workspace directory is a REAL directory holding `CONTEXT.md` plus one
+    # symlink per resolved member; the symlink targets live outside the
+    # workspace (here inside the repo, but ignored — and never staged).
+    defp seed_vct_workspace!(root, slug) do
+      member_id = "member-#{slug}"
+      member_rel = "workspaces/#{slug}/#{member_id}"
+      target = Path.join(root, "member-targets/#{member_id}")
+      File.mkdir_p!(target)
+
+      ws_dir = Path.join(root, "workspaces/#{slug}")
+      File.mkdir_p!(ws_dir)
+      File.write!(Path.join(ws_dir, "CONTEXT.md"), "# Workspace #{slug}\n")
+      :ok = File.ln_s(target, Path.join(ws_dir, member_id))
+
+      member_rel
+    end
+
+    defp gitignore_lines!(root) do
+      root |> Path.join(".gitignore") |> File.read!() |> String.split("\n", trim: true)
+    end
+
+    defp line_index(lines, entry), do: Enum.find_index(lines, &(&1 == entry))
+
+    defp tracked_files!(root) do
+      {:ok, output} = Git.run(["ls-files"], root)
+      String.split(output, "\n", trim: true)
+    end
+  end
 end

@@ -15,6 +15,14 @@ defmodule EvoGit.AgentScheduler.InteractiveRoot do
 
   Both call the predicates below, so the shape is defined exactly once.
 
+  A SECOND legitimate shape shares it: the project-scoped Assistant of
+  `docs/workspace-model.md` §3 — a repo-less SelfReflective session started on
+  a VCT workspace point, admitted READ-ONLY (it sees the workspace point, the
+  member table and read access to the member repositories, and gets no
+  worktrees of its own). `EvoGit.Agent.WorkspaceScope.read_only_session?/1`
+  decides it; the WRITABLE workspace run (member worktrees, no `repo_less`)
+  never matches, so it is refused here.
+
   ## Purity and failure isolation
 
   Every predicate here is a TOTAL read of the scheduler's ETS tables
@@ -30,8 +38,10 @@ defmodule EvoGit.AgentScheduler.InteractiveRoot do
   two reads is refused, exactly like the authorization gate's double read.
   """
 
+  alias EvoGit.Agent.WorkspaceScope
   alias EvoGit.AgentScheduler.{AgentState, ControlPlane, SchedMeta}
   alias EvoGit.AgentSpec
+  alias EvoGit.Core.Workspace
 
   # SchedMeta statuses of a live interactive root: `:running` (an exchange is in
   # flight), `:blocked` (parked in a slot queue) and `:awaiting_input` (an idle
@@ -52,11 +62,14 @@ defmodule EvoGit.AgentScheduler.InteractiveRoot do
   # sent, in `:interactive` mode, carrying this very task id, owned by a LIVE
   # session pid (the expected owner when one is supplied), in an admitted
   # status, running the repo-less SelfReflective agent on the primary repo with
-  # no foreign repo, phylo node or custom-agent identity — and the forwarded
-  # opts must agree (repo-less, interactive, NO `:task_id` key at all, no
-  # foreign or custom identity), so a forged or half-migrated row cannot borrow
-  # this branch. `expected_owner` is a pid to pin the row's session, or `:any`
-  # to check liveness only.
+  # no phylo node or custom-agent identity — and the forwarded opts must agree
+  # (repo-less, interactive, NO `:task_id` key at all, no custom identity), so a
+  # forged or half-migrated row cannot borrow this branch. The workspace half
+  # admits exactly two shapes: the plain repo-less `/assistant` (NO workspace facts anywhere) and the READ-ONLY
+  # project-scoped Assistant of `docs/workspace-model.md` §3 (`repo_less` plus
+  # workspace facts and no member worktree); a writable workspace run carries
+  # member worktrees and no `repo_less`, so it is refused. `expected_owner` is a
+  # pid to pin the row's session, or `:any` to check liveness only.
   @spec session_meta?(term(), String.t() | nil, pid() | :any) :: boolean()
   def session_meta?(meta, task_id, expected_owner \\ :any)
 
@@ -69,13 +82,13 @@ defmodule EvoGit.AgentScheduler.InteractiveRoot do
           task_id: task_id,
           session_pid: session_pid,
           status: status,
-          spec: %AgentSpec{
-            agent_module: EvoGit.Agents.SelfReflective,
-            repo_id: "primary",
-            foreign_repos: [],
-            phylo_node: nil,
-            opts: opts
-          }
+          spec:
+            %AgentSpec{
+              agent_module: EvoGit.Agents.SelfReflective,
+              repo_id: "primary",
+              phylo_node: nil,
+              opts: opts
+            } = spec
         },
         task_id,
         expected_owner
@@ -85,11 +98,11 @@ defmodule EvoGit.AgentScheduler.InteractiveRoot do
     Keyword.keyword?(opts) and Keyword.get(opts, :repo_less) == true and
       Keyword.get(opts, :session_mode) == :interactive and
       not Keyword.has_key?(opts, :task_id) and
-      Keyword.get(opts, :foreign_repos, []) == [] and
       Keyword.get(opts, :custom_agent_id) == nil and
       Keyword.get(opts, :agent) == nil and
       is_pid(session_pid) and Process.alive?(session_pid) and
-      owner_matches?(session_pid, expected_owner)
+      owner_matches?(session_pid, expected_owner) and
+      workspace_admits?(spec, opts)
   end
 
   def session_meta?(_meta, _task_id, _expected_owner), do: false
@@ -100,8 +113,8 @@ defmodule EvoGit.AgentScheduler.InteractiveRoot do
   # Reads the scheduler tables directly (no registry call, no approval-service
   # round trip) and checks, in this order: a usable agent/task identity pair, ONE
   # exact SchedMeta row, the interactive-root shape for that very task id, the
-  # summary row's primary/nil-parent/no-foreign-repos state with no cancellation
-  # flag, then the SAME SchedMeta row and summary state again. Every failure,
+  # summary row's primary/nil-parent identity with no cancellation flag, then
+  # the SAME SchedMeta row and summary state again. Every failure,
   # race or missing table answers `false`. `expected_owner` is a pid to pin the
   # session, or `:any` to check liveness only.
   @spec live?(term(), String.t() | nil, pid() | :any) :: boolean()
@@ -130,8 +143,24 @@ defmodule EvoGit.AgentScheduler.InteractiveRoot do
   defp owner_matches?(_session_pid, :any), do: true
   defp owner_matches?(session_pid, expected_owner), do: session_pid == expected_owner
 
+  # The workspace half of the session shape: EITHER the READ-ONLY
+  # project-scoped Assistant (`docs/workspace-model.md` §3 — decided once by
+  # `WorkspaceScope.read_only_session?/1`), OR the plain repo-less
+  # `/assistant`, which carries NO workspace facts on either channel. A
+  # writable workspace run carries facts but not `repo_less`, so both clauses
+  # answer false and the row is refused.
+  defp workspace_admits?(spec, opts) do
+    WorkspaceScope.read_only_session?(spec) or
+      (Workspace.from_opts(spec.workspace) == nil and
+         Workspace.from_opts(Keyword.get(opts, :workspace)) == nil)
+  end
+
   # Project inside ETS: copy only the role/ownership fields of the summary row.
   # A missing table, missing row or missing field never grants access.
+  #
+  # The summary row needs NO workspace field: membership rests on the SchedMeta
+  # spec shape above, while this check only pins the identity (parent nil,
+  # `repo_id` `"primary"`, no cancellation flag).
   #
   # The cancellation flag is read from the CONTROL PLANE (its single writer is
   # the scheduler's `Store.set_cancel_requested/1`); the summary row does not
@@ -142,8 +171,7 @@ defmodule EvoGit.AgentScheduler.InteractiveRoot do
        %{
          __struct__: AgentState,
          parent_id: nil,
-         repo_id: "primary",
-         foreign_repos: []
+         repo_id: "primary"
        }}
 
     :ets.whereis(:evogit_agent_summary) != :undefined and

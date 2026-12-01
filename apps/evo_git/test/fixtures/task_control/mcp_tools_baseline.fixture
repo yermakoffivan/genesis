@@ -4,9 +4,14 @@ defmodule EvoGit.TestSupport.MCPToolsBaseline do
   @path %{
     type: "string",
     description:
-      "Absolute project directory on the Genesis host, or a vct:/// link point (a workspace point runs as a read-only virtual node)."
+      "Absolute project directory on the Genesis host, or a vct:/// link point (a workspace point runs a writable multi-repo evolve task over every member; a genesis task on a workspace runs in its primary member only)."
   }
   @id %{type: "string", description: "Task ID returned by Genesis."}
+  @session_mode %{
+    type: "string",
+    description:
+      "Session driver: \"oneshot\" (default) or \"interactive\" (a workspace point runs an interactive workspace session that stays alive across messages)."
+  }
   @tools [
     {"genesis_check", :check,
      "Check Genesis version, model readiness, configuration file paths on the Genesis host and optional project path or link point. Does not test provider connectivity or apply file edits.",
@@ -15,7 +20,7 @@ defmodule EvoGit.TestSupport.MCPToolsBaseline do
      "Reload Genesis configuration through the existing scheduler API, then return configuration readiness. Takes no secrets or file contents. Does not restart existing agents or test provider connectivity; node distribution changes require a service restart.",
      %{}, [], false},
     {"genesis_start_task", :start,
-     "Start background development; returns a task ID immediately. Existing Genesis Git behavior applies. Poll genesis_get_task for the actual result. To continue a finished task, use evolve with resume_from in the same project. Set persistent_state false to skip agent-state checkpoints for this task.",
+     "Start background development; returns a task ID immediately. Existing Genesis Git behavior applies. On a workspace point an evolve task is a writable multi-repo run, while a genesis task runs in the workspace's primary member only. Poll genesis_get_task for the actual result. To continue a finished task, use evolve with resume_from in the same project. Set persistent_state false to skip agent-state checkpoints for this task.",
      %{
        path: @path,
        objective: %{
@@ -31,6 +36,7 @@ defmodule EvoGit.TestSupport.MCPToolsBaseline do
        },
        resume_from: @id,
        model_id: %{type: "string", description: "Optional configured Genesis model profile ID."},
+       session_mode: @session_mode,
        persistent_state: %{
          type: "boolean",
          default: true,

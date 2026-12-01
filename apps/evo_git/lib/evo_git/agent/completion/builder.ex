@@ -14,8 +14,9 @@ defmodule EvoGit.Agent.Completion.Builder do
     1. commit any pending worktree work
        (`EvoGit.AgentScheduler.Dispatch.commit_pending_in_worktree/0`) so the
        reported sha is reviewable;
-    2. read the POST-commit worktree HEAD (repo-less agents and VCT virtual
-       nodes have none → `nil`, with NO `git rev-parse`);
+    2. read the POST-commit worktree HEAD (repo-less agents have none → `nil`,
+       with NO `git rev-parse`; a WORKSPACE agent reads its PRIMARY member's
+       worktree HEAD, and `nil` when that worktree is unreadable);
     3. refresh that sha against the live worktree HEAD
        (`EvoGit.Agent.Runner.refresh_commit_sha/1`);
     4. build the `%Result{}` and write the completion side effects once.
@@ -80,17 +81,21 @@ defmodule EvoGit.Agent.Completion.Builder do
   # --- steps ---
 
   # Reads the current commit for the completion payload (no ETS write). Repo-less
-  # agents and VCT virtual nodes have no worktree and no commit of their own;
-  # completion receives a `nil` sha. A virtual node MUST short-circuit here: its
-  # physical directory may live INSIDE the VCT root git repository, so a
-  # `rev-parse` would answer the VCT root's HEAD (and never raise either way).
+  # agents have no worktree and no commit of their own, so completion receives a
+  # `nil` sha for them.
+  #
+  # A WORKSPACE agent's `:repo_path` is its synthetic VIEW directory, which is
+  # not a git repository: its commit is the PRIMARY member's worktree HEAD,
+  # installed as `:workspace_primary_worktree` by the per-member commit step.
+  # A missing/unreadable worktree answers `nil` instead of raising — the report
+  # carries the per-member facts (`repos`), never a single HEAD.
   defp sync_and_get_current_commit do
     cond do
       Process.get(:repo_less) == true ->
         nil
 
-      Process.get(:virtual_node) == true ->
-        nil
+      workspace_agent?() ->
+        read_head(workspace_primary_worktree())
 
       true ->
         repo_path = Process.get(:repo_path) || raise "repo_path not in process dictionary"
@@ -99,6 +104,28 @@ defmodule EvoGit.Agent.Completion.Builder do
           {:ok, sha} -> sha
           {:error, reason} -> raise_rev_parse_error(reason)
         end
+    end
+  end
+
+  # A workspace agent is identified by the members' worktree facts the scheduler
+  # installs, never by the view directory (which is not a repository).
+  defp workspace_agent? do
+    is_binary(workspace_primary_worktree()) or is_map(Process.get(:workspace))
+  end
+
+  defp workspace_primary_worktree do
+    case Process.get(:workspace_primary_worktree) do
+      path when is_binary(path) and path != "" -> path
+      _absent -> nil
+    end
+  end
+
+  defp read_head(nil), do: nil
+
+  defp read_head(path) when is_binary(path) do
+    case Git.rev_parse(path) do
+      {:ok, sha} when is_binary(sha) and sha != "" -> sha
+      _unreadable -> nil
     end
   end
 
@@ -156,11 +183,12 @@ defmodule EvoGit.Agent.Completion.Builder do
   # byte-identical. No conversation/loop value is read from ETS here — notably
   # `compression_count` comes from the owned state.
   defp complete(%State{} = state, result_text, commit_sha, agent_state, meta) do
-    # Repo-less agents and VCT virtual nodes have no spec phylo node — passing
-    # nil base_commit is safe: Completion.complete/4 guards git-note/archive
-    # writes on base_commit being truthy, so both are skipped for them.
+    # Repo-less agents and WORKSPACE agents have no single
+    # spec phylo node whose base commit describes the run — passing nil
+    # base_commit is safe: Completion.complete/4 guards git-note/archive writes
+    # on base_commit being truthy, so they are skipped for those runs.
     base_commit =
-      if Process.get(:repo_less) == true or Process.get(:virtual_node) == true,
+      if Process.get(:repo_less) == true or workspace_agent?(),
         do: nil,
         else: meta.spec.phylo_node && meta.spec.phylo_node.base_commit
 
@@ -184,7 +212,6 @@ defmodule EvoGit.Agent.Completion.Builder do
       max_turns: agent_state.max_turns,
       max_retries: agent_state.max_retries,
       max_agent_depth: agent_state.max_depth,
-      foreign_repos: agent_state.foreign_repos,
       compression_threshold:
         Threshold.for_model(agent_state.llm_model,
           context_window: Map.get(agent_state, :llm_context_window)

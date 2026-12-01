@@ -324,20 +324,17 @@ defmodule EvoGit.Agent.Resume.RosterBatch do
          agent_id when is_integer(agent_id) and agent_id > 0 <- record_agent_id(record) do
       repo_id = Map.get(fields, :repo_id) || state.repo_id || "primary"
       redispatch_opts = Redispatch.to_spec_opts(Map.get(fields, :redispatch))
-      foreign_repos = Keyword.get(redispatch_opts, :foreign_repos) || state.foreign_repos || []
       node_path = Keyword.get(redispatch_opts, :node_path) || Map.get(fields, :node_path) || "./"
 
-      context_node =
-        ContextNode.load(node_path, repo_root(repo_id, state, foreign_repos), repo_id)
+      context_node = ContextNode.load(node_path, repo_root(state), repo_id)
 
-      phylo_node = phylo_node(record, repo_root(repo_id, state, foreign_repos))
+      phylo_node = phylo_node(record, repo_root(state))
 
       opts =
         redispatch_opts
         |> Keyword.drop([:parent_id, :depth, :agent_type, :delegation_level])
         |> Keyword.merge(
           repo_id: repo_id,
-          foreign_repos: foreign_repos,
           repo_notes: state.repo_notes,
           archive: Map.get(fields, :archive),
           persistent_state: true,
@@ -420,20 +417,10 @@ defmodule EvoGit.Agent.Resume.RosterBatch do
     %PhyloGraphNode{repo: repo_root, base_commit: base, current_commit: base}
   end
 
-  # A same-repo child loads against the PARENT's checkout (exactly like the
-  # ordinary spawn path); a cross-repo child loads against its own foreign root.
-  defp repo_root(repo_id, state, foreign_repos) do
-    if repo_id == (state.repo_id || "primary") do
-      state.repo_path || Process.get(:repo_path) || state.repo_root
-    else
-      foreign_root(repo_id, foreign_repos)
-    end
-  end
-
-  defp foreign_root(repo_id, foreign_repos) do
-    Enum.find_value(foreign_repos, fn repo ->
-      if Map.get(repo, :id) == repo_id, do: Map.get(repo, :root)
-    end)
+  # A re-attached child loads against the PARENT's checkout (exactly like the
+  # ordinary spawn path).
+  defp repo_root(state) do
+    state.repo_path || Process.get(:repo_path) || state.repo_root
   end
 
   ## Accessors

@@ -75,7 +75,7 @@ defmodule EvoGit.Agents.TaskScheduler do
 
       ## Delegation
 
-      In a foreign repository (your context node's repo_id is not "primary") you are read-only **unless the repo is writable for this task** (`writable = true` in `genesis.toml` `[foreign_repos.<id>]`). In a writable foreign repo, `:read_write` agents may be spawned to modify files — their changes are committed to `evogit-agent-*` branches and tracked by the task, but never merged back into the foreign repo's default branch by the task. Read the root CONTEXT.md to understand the project structure before planning; when the objective already tells you the repo's structure, plan subagent paths at the appropriate level rather than defaulting to the root.
+      Read the root CONTEXT.md to understand the project structure before planning; when the objective already tells you the repo's structure, plan subagent paths at the appropriate level rather than defaulting to the root.
 
       ## Examples
 

@@ -27,7 +27,7 @@ defmodule EvoGit.VCT.ExecutableLocationTest do
   @unresolvable {:error, :vct_link_unresolvable}
 
   describe "workspace points" do
-    test "resolve to the workspace's physical directory as a virtual node", %{tmp_dir: tmp} do
+    test "resolve to the workspace's physical directory as a workspace run", %{tmp_dir: tmp} do
       stack = start_stack(tmp)
       member = dir!(Path.join(tmp, "member-app"))
       assert {:ok, member_link} = VCT.link(member)
@@ -36,9 +36,9 @@ defmodule EvoGit.VCT.ExecutableLocationTest do
       path = Path.join([stack.vct_dir, "workspaces", "team"])
 
       assert VCT.executable_location(workspace.point) ==
-               {:ok, %{point: "vct:///workspaces/team", path: path, virtual_node?: true}}
+               {:ok, %{point: "vct:///workspaces/team", path: path, workspace?: true}}
 
-      # The tree is reconciled before the node is handed over: the physical
+      # The tree is reconciled before the run is handed over: the physical
       # directory exists as a REAL directory holding one member symlink.
       assert File.dir?(path)
       assert {:ok, ^member} = File.read_link(Path.join(path, "member-app"))
@@ -53,7 +53,7 @@ defmodule EvoGit.VCT.ExecutableLocationTest do
       assert {:ok, _workspace} = VCT.create_workspace("team", [%{point: member_link.point}])
 
       path = Path.join([stack.vct_dir, "workspaces", "team"])
-      expected = %{point: "vct:///workspaces/team", path: path, virtual_node?: true}
+      expected = %{point: "vct:///workspaces/team", path: path, workspace?: true}
 
       assert VCT.executable_location("vct:////workspaces//team/") == {:ok, expected}
       assert VCT.executable_location("vct:///workspaces/team") == {:ok, expected}
@@ -69,7 +69,7 @@ defmodule EvoGit.VCT.ExecutableLocationTest do
       project = dir!(Path.join(tmp, "project"))
       assert {:ok, link} = VCT.link(project)
 
-      expected = %{point: link.point, path: project, virtual_node?: false}
+      expected = %{point: link.point, path: project, workspace?: false}
       assert VCT.executable_location(link.point) == {:ok, expected}
       # The parsed value object is the same point term.
       assert VCT.executable_location(VctPath.parse!(link.point)) == {:ok, expected}
@@ -82,7 +82,7 @@ defmodule EvoGit.VCT.ExecutableLocationTest do
       assert {:ok, _link} = VCT.ensure_link("vct:///genesis-source", source)
 
       assert VCT.executable_location("vct:///genesis-source") ==
-               {:ok, %{point: "vct:///genesis-source", path: source, virtual_node?: false}}
+               {:ok, %{point: "vct:///genesis-source", path: source, workspace?: false}}
     end
   end
 

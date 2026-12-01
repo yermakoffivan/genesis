@@ -216,7 +216,7 @@ defmodule EvoGit.Store.TaskPageApiTest do
     ordinary_dir = "/workspaces/projects/ordinary"
     base = ~U[2026-02-01 00:00:00.000Z]
 
-    # A VIRTUAL-NODE row: the resolved physical directory is the maintained
+    # A WORKSPACE row: the resolved physical directory is the maintained
     # `project_path` column, while `opts` carries the point it was started on.
     :ok =
       Store.put_task(
@@ -225,9 +225,9 @@ defmodule EvoGit.Store.TaskPageApiTest do
           project_path: physical,
           opts: [
             path: physical,
-            objective: "virtual node task",
+            objective: "workspace task",
             vct_point: point,
-            virtual_node: true
+            workspace_point: point
           ]
         )
       )
@@ -241,7 +241,7 @@ defmodule EvoGit.Store.TaskPageApiTest do
         )
       )
 
-    # 1. The POINT spelling finds exactly the virtual-node row (through
+    # 1. The POINT spelling finds exactly the workspace row (through
     #    `opts.vct_point`), and the filtered total agrees.
     assert %{rows: [vct_row], total: 1} =
              TaskRegistry.list_tasks_page(project_path: point, limit: 50)
@@ -256,7 +256,7 @@ defmodule EvoGit.Store.TaskPageApiTest do
              Store.select_tasks_page(store, project_path: point, limit: 50)
 
     # 2. The ordinary path filter is unchanged: exact `project_path` equality
-    #    finds the virtual-node row by its resolved physical directory…
+    #    finds the workspace row by its resolved physical directory…
     assert %{rows: [by_physical], total: 1} =
              TaskRegistry.list_tasks_page(project_path: physical, limit: 50)
 
@@ -318,6 +318,9 @@ defmodule EvoGit.Store.TaskPageApiTest do
 
     assert with_settings["llm_settings"] == %{"model_id" => "deepseek-chat"}
     assert with_settings["usage"] == %{"input_tokens" => 2}
+    # The RETIRED `foreign_repos` column is unmapped: not even the widest
+    # projection carries the key (nothing selects, writes or reads it).
+    refute Map.has_key?(with_settings, "foreign_repos")
 
     # …and the default roster carries neither settings key.
     assert %{entries: [lean]} = Store.list_task_archives(store, "t-roster", limit: 1)

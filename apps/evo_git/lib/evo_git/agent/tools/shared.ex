@@ -23,6 +23,7 @@ defmodule EvoGit.Agent.Tools.Shared do
   ]
 
   alias EvoGit.Agent.Tools.Failure
+  alias EvoGit.Agent.Tools.WorkspaceScope
   alias EvoGit.Platform
 
   @doc """
@@ -432,16 +433,15 @@ defmodule EvoGit.Agent.Tools.Shared do
   Returns :ok if valid, {:error, message} if the path is outside the scope
   or is an absolute path outside the repository root.
 
-  Also rejects (defense-in-depth, behind the dispatch-level gate in
-  `EvoGit.Agent.Tools`) any path that resolves to a READ-ONLY foreign repo —
-  read-only foreign repos are for investigation only.
+  A WORKSPACE agent (`Process.get(:member_worktrees)` a non-empty map) is
+  scoped to the member worktrees THIS agent owns — see
+  `EvoGit.Agent.Tools.WorkspaceScope`; that check REPLACES the node/repo math.
+  Every other agent is unaffected, byte-identically.
 
   The optional `formatter` (arity 2: `(target_path, node_path)`) renders the
-  out-of-node rejection message. It defaults to `format_scope_error/2`, which is
-  the wording the file-mutating tools use; a caller whose target is not a plain
-  file (e.g. a DIRECTORY whose CONTEXT.md is being written) passes its own
-  formatter so the rejection teaches the right remedy. The scope math itself
-  lives ONLY here — never duplicate it in a caller.
+  out-of-node rejection message and defaults to `format_scope_error/2`; a caller
+  whose target is a DIRECTORY whose CONTEXT.md is being written passes its own so
+  the rejection teaches the right remedy. The scope math lives ONLY here.
   """
   def validate_file_scope(
         expanded_path,
@@ -452,89 +452,104 @@ defmodule EvoGit.Agent.Tools.Shared do
 
   def validate_file_scope(expanded_path, node_path, repo_path, formatter)
       when is_binary(node_path) do
-    # A VIRTUAL context-tree node is READ-ONLY and owns no repository: the
-    # context-tool pair is the only writer allowed there, and even that may
-    # never leave the node's own physical directory. Checked BEFORE the
-    # ordinary node/repo scope rules (which would otherwise accept a lexical
-    # child that is really a member symlink into a linked project).
-    case virtual_node_escape_error(expanded_path) do
-      nil -> validate_node_scope(expanded_path, node_path, repo_path, formatter)
-      message -> {:error, message}
+    # A WORKSPACE agent is scoped to THIS agent's member worktrees — decided
+    # FIRST, because its view directory is `:repo_path` and the ordinary
+    # node-scope math would reject a real member path. The member-root check IS
+    # the decision.
+    case WorkspaceScope.check_scope(expanded_path) do
+      :workspace_allowed ->
+        :ok
+
+      {:workspace_denied, message} ->
+        {:error, message}
+
+      :not_workspace ->
+        validate_node_scope(expanded_path, node_path, repo_path, formatter)
     end
   end
 
   def validate_file_scope(expanded_path, node_path, _repo_path, _formatter)
       when not is_binary(node_path) do
     # If no node_path assigned, allow all (backward compatibility) — EXCEPT a
-    # virtual node, which is still confined to its own physical directory.
-    case virtual_node_escape_error(expanded_path) do
-      nil -> :ok
-      message -> {:error, message}
-    end
-  end
+    # workspace agent, which is member-root scoped.
+    case WorkspaceScope.check_scope(expanded_path) do
+      :workspace_allowed ->
+        :ok
 
-  # The ordinary (non-virtual) node/repo scope math, unchanged.
-  defp validate_node_scope(expanded_path, node_path, repo_path, formatter) do
-    case read_only_foreign_repo_error(expanded_path) do
-      nil ->
-        # Get the relative path from repo_path.
-        # If expanded_path is outside repo_path, Path.relative_to/2 returns it
-        # unchanged (still absolute) — detect that and return a clear error.
-        relative_path = Path.relative_to(expanded_path, repo_path)
-
-        cond do
-          # Path is outside the repository root (Path.relative_to returned it
-          # unchanged and it's still absolute).
-          EvoGit.Platform.absolute_path?(relative_path) ->
-            {:error, format_outside_repo_error(expanded_path)}
-
-          true ->
-            # Normalize for comparison. normalize_relpath may return {:error, _}
-            # for any remaining absolute path edge cases — propagate it.
-            with normalized_target when is_binary(normalized_target) <-
-                   normalize_relpath(relative_path),
-                 normalized_node when is_binary(normalized_node) <-
-                   normalize_relpath(node_path) do
-              if is_child_or_same_node?(normalized_node, normalized_target) do
-                :ok
-              else
-                {:error, formatter.(relative_path, node_path)}
-              end
-            else
-              {:error, _message} = error -> error
-            end
-        end
-
-      message ->
+      {:workspace_denied, message} ->
         {:error, message}
+
+      :not_workspace ->
+        :ok
     end
   end
 
-  # Path-level confinement for a VIRTUAL context-tree node
-  # (`Process.get(:virtual_node) == true`): the node's ONE writable area is its
-  # own physical directory (`Process.get(:repo_path)`), so a target must stay
-  # inside it. Both the LEXICAL path (`Path.expand/1`) and the RESOLVED path are
-  # compared: a member symlink inside the node points into a linked project, and
-  # only a realpath check catches that. A target that does not exist yet is
-  # resolved through its nearest existing ancestor (the deepest prefix that
-  # exists) with the remaining components appended. Returns a message when the
-  # target escapes, `nil` otherwise (normal agents and missing markers degrade
-  # to `nil`, keeping the ordinary rules byte-identical).
-  defp virtual_node_escape_error(path) do
-    with true <- Process.get(:virtual_node) == true,
-         root when is_binary(root) <- Process.get(:repo_path),
-         path when is_binary(path) <- path,
-         false <- path_inside_real_root?(path, root) do
-      "Path '#{path}' is outside this virtual node's own directory ('#{root}'). " <>
-        "A virtual context-tree node is READ-ONLY: it owns no repository, so only CONTEXT.md " <>
-        "inside '#{root}' may be changed, and writes to linked projects must go through " <>
-        "each project's own point/task."
-    else
-      _inside_or_not_applicable -> nil
+  @doc """
+  Validates a CONTEXT.md target for a WORKSPACE agent, and everything else.
+
+  A workspace agent's anchor is `Process.get(:workspace_context_root)` (its
+  physical dir, inside the VCT root repository), NOT its view directory, and the
+  target must RESOLVE under it — see `EvoGit.Agent.Tools.WorkspaceScope`.
+  Otherwise the ordinary `validate_file_scope/4` rules apply byte-identically.
+  """
+  def validate_workspace_context_scope(
+        expanded_path,
+        node_path,
+        formatter,
+        repo_path \\ nil
+      ) do
+    case Process.get(:workspace_context_root) do
+      root when is_binary(root) and root != "" ->
+        WorkspaceScope.validate_context_scope(expanded_path, root)
+
+      _absent ->
+        validate_file_scope(
+          expanded_path,
+          node_path,
+          repo_path || Process.get(:repo_path),
+          formatter
+        )
     end
   end
 
-  defp path_inside_real_root?(path, root) do
+  # The ordinary node/repo scope math, unchanged.
+  defp validate_node_scope(expanded_path, node_path, repo_path, formatter) do
+    # Get the relative path from repo_path.
+    # If expanded_path is outside repo_path, Path.relative_to/2 returns it
+    # unchanged (still absolute) — detect that and return a clear error.
+    relative_path = Path.relative_to(expanded_path, repo_path)
+
+    cond do
+      # Path is outside the repository root (Path.relative_to returned it
+      # unchanged and it's still absolute).
+      EvoGit.Platform.absolute_path?(relative_path) ->
+        {:error, format_outside_repo_error(expanded_path)}
+
+      true ->
+        # Normalize for comparison. normalize_relpath may return {:error, _}
+        # for any remaining absolute path edge cases — propagate it.
+        with normalized_target when is_binary(normalized_target) <-
+               normalize_relpath(relative_path),
+             normalized_node when is_binary(normalized_node) <-
+               normalize_relpath(node_path) do
+          if is_child_or_same_node?(normalized_node, normalized_target) do
+            :ok
+          else
+            {:error, formatter.(relative_path, node_path)}
+          end
+        else
+          {:error, _message} = error -> error
+        end
+    end
+  end
+
+  @doc """
+  True when `path` RESOLVES inside `root`: both are expanded, every symlink
+  component followed through the ONE realpath walk in this module, then compared
+  with `EvoGit.Platform.path_under?/2` — shared with
+  `EvoGit.Agent.Tools.WorkspaceScope`, never re-implemented elsewhere.
+  """
+  def path_inside_real_root?(path, root) do
     expanded = Path.expand(path)
     expanded_root = Path.expand(root)
 
@@ -587,37 +602,6 @@ defmodule EvoGit.Agent.Tools.Shared do
   rescue
     _error -> :error
   end
-
-  # Returns an error message string when `path` resolves to a READ-ONLY foreign
-  # repo, or nil otherwise (primary repo, writable foreign repo, or no repo
-  # match). Defense-in-depth behind the dispatch-level write gate in
-  # `EvoGit.Agent.Tools` — the target of a file write must never live inside a
-  # read-only foreign repo (investigation only). Foreign repos take precedence
-  # over the primary repo in `resolve_path/2` (paths overlap is unlikely but
-  # possible), matching the resolve order used everywhere else.
-  defp read_only_foreign_repo_error(path) when is_binary(path) do
-    foreign_repos =
-      Process.get(:foreign_repos, [])
-      |> Enum.map(&EvoGit.Core.ForeignRepo.normalize/1)
-      |> Enum.reject(&is_nil/1)
-
-    case EvoGit.Core.ForeignRepo.resolve_path(foreign_repos, path) do
-      {:ok, repo_id, _rel} ->
-        case Enum.find(foreign_repos, fn repo -> repo.id == repo_id end) do
-          %EvoGit.Core.ForeignRepo{writable: false, root: root} ->
-            "Path '#{path}' is inside a read-only foreign repository ('#{root}'). " <>
-              "Read-only foreign repos are for investigation only — modifications are not permitted."
-
-          _ ->
-            nil
-        end
-
-      {:error, :not_in_any_repo} ->
-        nil
-    end
-  end
-
-  defp read_only_foreign_repo_error(_path), do: nil
 
   defp format_outside_repo_error(path) do
     display = if is_binary(path), do: path, else: inspect(path)

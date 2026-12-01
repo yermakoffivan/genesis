@@ -12,6 +12,13 @@ defmodule EvoGit.Agent.SessionWorkspacePointTest do
     the workspace REPLACES the selection and starts an exchange; at `:running`
     the TAGGED identities (`{:vct_point, canonical}` vs `{:os_path, expanded}`)
     must match or the send is `{:error, :workspace_changed}` with NOTHING queued;
+  * `EvoGit.AgentScheduler.SessionOpts.build/1` — a WORKSPACE point builds the
+    WRITABLE workspace-run shape (no phylo node, the context node at the
+    workspace's physical directory, the canonical `:workspace_point`/
+    `:vct_point` plus the STRING-keyed `:workspace` map, `:persistent_state`
+    forced `false`, no `:repo_less`), equivalently for every spelling of the
+    one point, while a project point and a plain directory stay ordinary
+    sessions;
   * the dashboard's end-to-end flow — a repo-less `EvoGit.Agents.SelfReflective`
     interactive session started with a point already selected, resumed by
     `send_message_with_workspace/4` and answering a second reply.
@@ -194,6 +201,100 @@ defmodule EvoGit.Agent.SessionWorkspacePointTest do
       # A relative path is never a workspace.
       assert {:error, :invalid_workspace} =
                Session.update_assistant_workspace(pid, %{path: "relative"})
+    end
+  end
+
+  describe "SessionOpts.build/1 — a workspace point opens a writable workspace session" do
+    test "builds the writable workspace shape for every spelling of the point",
+         %{workspace: workspace} do
+      # A WORKSPACE point is a WORKSPACE RUN: the session works one level above
+      # its member repositories, so it builds the SAME writable shape a one-shot
+      # workspace run uses — the context node at the workspace's PHYSICAL
+      # directory, no phylo node, and the workspace facts in the spec opts.
+      canonical = workspace.point
+      {:ok, workspace_path} = EvoGit.VCT.physical_path(canonical)
+
+      # Both spellings of the ONE point build an identical spec: the canonical
+      # point (and the trailing-slash form that denotes it) is what the built
+      # spec carries, never the caller's spelling.
+      for spelling <- [canonical, canonical <> "/"] do
+        assert {:ok, %EvoGit.AgentSpec{} = spec} =
+                 EvoGit.AgentScheduler.SessionOpts.build(
+                   agent_module: EvoGit.Agents.SelfReflective,
+                   objective: "workspace session",
+                   path: spelling,
+                   node_path: "./"
+                 )
+
+        assert spec.phylo_node == nil
+        assert spec.context_node.repo == workspace_path
+
+        assert spec.opts[:workspace_point] == canonical
+        assert spec.opts[:vct_point] == canonical
+
+        workspace_map = spec.opts[:workspace]
+        assert is_map(workspace_map)
+        assert workspace_map["point"] == canonical
+        # STRING-keyed throughout, so the map is JSON-safe.
+        assert Enum.all?(Map.keys(workspace_map), &is_binary/1)
+        assert is_list(workspace_map["members"])
+        assert workspace_map["members"] != []
+
+        # Persistence is FORCED off: a workspace run owns one worktree per
+        # member, so it has no single restorable run.
+        assert spec.opts[:persistent_state] == false
+
+        # The writable (not the repo-less) workspace arm: no `:repo_less` key
+        # is installed on the spec.
+        refute Keyword.has_key?(spec.opts, :repo_less)
+      end
+    end
+
+    test "forces persistent_state off even when explicitly requested",
+         %{workspace: workspace} do
+      canonical = workspace.point
+      {:ok, workspace_path} = EvoGit.VCT.physical_path(canonical)
+
+      assert {:ok, %EvoGit.AgentSpec{} = spec} =
+               EvoGit.AgentScheduler.SessionOpts.build(
+                 agent_module: EvoGit.Agents.SelfReflective,
+                 objective: "workspace session, durable?",
+                 path: canonical,
+                 node_path: "./",
+                 persistent_state: true
+               )
+
+      assert spec.opts[:persistent_state] == false
+      assert spec.phylo_node == nil
+      assert spec.context_node.repo == workspace_path
+      assert spec.opts[:workspace_point] == canonical
+      assert spec.opts[:vct_point] == canonical
+      assert spec.opts[:workspace]["point"] == canonical
+      refute Keyword.has_key?(spec.opts, :repo_less)
+    end
+
+    test "a project point and a plain directory still open an ordinary session",
+         %{unique: unique, member: member} do
+      # A PROJECT point for that member's repository opens an ordinary repo
+      # session, so the workspace shape above is workspace-specific.
+      assert {:ok, %EvoGit.AgentSpec{}} =
+               EvoGit.AgentScheduler.SessionOpts.build(
+                 agent_module: EvoGit.Agents.SelfReflective,
+                 objective: "project session",
+                 path: "vct:///projects/session-ws-member-#{unique}",
+                 node_path: "./",
+                 repo_less: true
+               )
+
+      # And the member directory itself (a plain OS path) stays admissible.
+      assert {:ok, %EvoGit.AgentSpec{}} =
+               EvoGit.AgentScheduler.SessionOpts.build(
+                 agent_module: EvoGit.Agents.SelfReflective,
+                 objective: "plain session",
+                 path: member,
+                 node_path: "./",
+                 repo_less: true
+               )
     end
   end
 

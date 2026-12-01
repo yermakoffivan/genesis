@@ -156,7 +156,6 @@ defmodule EvoGit.AgentScheduler.StoreTest do
           model_spec: heavy,
           provider_profile_id: "account",
           llm_generation_params: [temperature: 0.2, max_tokens: 1000],
-          foreign_repos: [],
           archive: true,
           objective: String.duplicate("x", 5_000),
           objective_preview: String.duplicate("x", 4_096)

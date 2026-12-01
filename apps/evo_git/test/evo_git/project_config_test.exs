@@ -93,109 +93,187 @@ defmodule EvoGit.ProjectConfigTest do
     end
   end
 
-  describe "foreign_repos/1" do
-    test "returns empty list when no config file exists", %{tmp_dir: tmp_dir} do
-      assert ProjectConfig.foreign_repos(tmp_dir) == []
+  describe "retired [foreign_repos] section" do
+    setup %{tmp_dir: tmp_dir} do
+      # The deprecation latch is per config PATH and lives in `:persistent_term`
+      # — clear it so a later case that reuses this path still sees a warning.
+      on_exit(fn -> ProjectConfig.reset_foreign_repos_warning(tmp_dir) end)
+      :ok
     end
 
-    test "returns empty list when no foreign_repos section exists", %{tmp_dir: tmp_dir} do
-      toml_content = """
+    test "a config carrying [foreign_repos.x] yields the SAME settings as one without it",
+         %{tmp_dir: tmp_dir} do
+      # Byte-for-byte the same file, with the retired section appended.
+      base = """
       [worktree]
       script = "scripts/setup_worktree.sh"
+      timeout = 30
+
+      [commands]
+      dev = "npm run dev"
+      test = "mix test"
       """
 
-      File.write!(Path.join(tmp_dir, "genesis.toml"), toml_content)
+      with_retired =
+        base <>
+          """
 
-      assert ProjectConfig.foreign_repos(tmp_dir) == []
+          [foreign_repos.original]
+          path = "/Source/original-proj"
+          description = "Legacy Project"
+          writable = true
+          base_sha = "abc123"
+
+          [foreign_repos.reference]
+          path = "/Source/rust-rewrite-proj"
+          """
+
+      File.write!(Path.join(tmp_dir, "genesis.toml"), with_retired)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          config_with = ProjectConfig.read(tmp_dir)
+          # The retired section is NEVER forwarded to a caller …
+          refute Map.has_key?(config_with, "foreign_repos")
+          refute Map.has_key?(config_with, :foreign_repos)
+          assert Enum.sort(Map.keys(config_with)) == ["commands", "worktree"]
+          # … and it never reaches the section readers either.
+          assert ProjectConfig.commands(tmp_dir) == %{
+                   "dev" => "npm run dev",
+                   "test" => "mix test"
+                 }
+
+          assert ProjectConfig.worktree_script(tmp_dir, :linux) ==
+                   "scripts/setup_worktree.sh"
+
+          # The SAME file without the section parses to the SAME map.
+          File.write!(Path.join(tmp_dir, "genesis.toml"), base)
+          config_without = ProjectConfig.read(tmp_dir)
+          refute Map.has_key?(config_without, "foreign_repos")
+          assert config_without == config_with
+        end)
+
+      # Exactly ONE deprecation warning, however many reads it took.
+      assert log =~ "[foreign_repos]"
+      assert log =~ "RETIRED"
+      assert count_occurrences(log, "RETIRED") == 1
     end
 
-    test "parses multiple foreign repo entries", %{tmp_dir: tmp_dir} do
-      toml_content = """
-      [foreign_repos.original]
-      path = "/Source/original-proj"
-
-      [foreign_repos.reference]
-      path = "/Source/rust-rewrite-proj"
-      """
-
-      File.write!(Path.join(tmp_dir, "genesis.toml"), toml_content)
-
-      repos = ProjectConfig.foreign_repos(tmp_dir)
-
-      assert length(repos) == 2
-
-      ids = Enum.map(repos, & &1.id) |> Enum.sort()
-      assert ids == ["original", "reference"]
-
-      roots = Enum.map(repos, & &1.root) |> Enum.sort()
-      assert roots == ["/Source/original-proj", "/Source/rust-rewrite-proj"]
-    end
-
-    test "handles optional description field", %{tmp_dir: tmp_dir} do
-      toml_content = """
-      [foreign_repos.original]
-      path = "/Source/original-proj"
-      description = "Legacy Project"
-
-      [foreign_repos.reference]
-      path = "/Source/rust-rewrite-proj"
-      """
-
-      File.write!(Path.join(tmp_dir, "genesis.toml"), toml_content)
-
-      repos = ProjectConfig.foreign_repos(tmp_dir)
-
-      original = Enum.find(repos, &(&1.id == "original"))
-      reference = Enum.find(repos, &(&1.id == "reference"))
-
-      # Explicit description is used when provided
-      assert original.description == "Legacy Project"
-      # Defaults to nil when description is omitted
-      assert reference.description == nil
-    end
-
-    test "parses writable and base_sha keys", %{tmp_dir: tmp_dir} do
-      toml_content = """
-      [foreign_repos.original]
-      path = "/Source/original-proj"
-      writable = true
-      base_sha = "abc123"
-
-      [foreign_repos.reference]
-      path = "/Source/rust-rewrite-proj"
-      """
-
-      File.write!(Path.join(tmp_dir, "genesis.toml"), toml_content)
-
-      repos = ProjectConfig.foreign_repos(tmp_dir)
-
-      original = Enum.find(repos, &(&1.id == "original"))
-      reference = Enum.find(repos, &(&1.id == "reference"))
-
-      assert original.writable == true
-      assert original.base_sha == "abc123"
-      # Defaults when keys are absent
-      assert reference.writable == false
-      assert reference.base_sha == nil
-    end
-
-    test "returns empty list and logs warning for invalid foreign_repos config", %{
-      tmp_dir: tmp_dir
-    } do
+    test "a malformed or non-table [foreign_repos] value never raises", %{tmp_dir: tmp_dir} do
       toml_content = """
       [foreign_repos.broken]
       missing_path = "oops"
+
+      [commands]
+      dev = "mix test"
       """
 
       File.write!(Path.join(tmp_dir, "genesis.toml"), toml_content)
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
-          assert ProjectConfig.foreign_repos(tmp_dir) == []
+          assert %{"commands" => %{"dev" => "mix test"}} = ProjectConfig.read(tmp_dir)
         end)
 
-      assert log =~ "Failed to parse foreign_repos"
+      assert log =~ "[foreign_repos]"
+      assert count_occurrences(log, "RETIRED") == 1
+
+      # A scalar under the key is equally harmless (no `path` key to parse, no
+      # TOML table, nothing to raise about).
+      File.write!(Path.join(tmp_dir, "genesis.toml"), "foreign_repos = \"oops\"\n")
+      ProjectConfig.reset_foreign_repos_warning(tmp_dir)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert ProjectConfig.read(tmp_dir) == %{}
+        end)
+
+      assert log =~ "[foreign_repos]"
     end
+
+    test "the deprecation warning is memoized: reading twice warns once", %{tmp_dir: tmp_dir} do
+      File.write!(
+        Path.join(tmp_dir, "genesis.toml"),
+        """
+        [foreign_repos.original]
+        path = "/Source/original-proj"
+        """
+      )
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert ProjectConfig.read(tmp_dir) == %{}
+          assert ProjectConfig.read(tmp_dir) == %{}
+          assert ProjectConfig.commands(tmp_dir) == %{}
+          assert ProjectConfig.worktree_script(tmp_dir, :linux) == nil
+        end)
+
+      assert count_occurrences(log, "RETIRED") == 1
+    end
+
+    test "the latch is per config path: another path warns on its own", %{tmp_dir: tmp_dir} do
+      other_dir = Path.join(tmp_dir, "other")
+      File.mkdir_p!(other_dir)
+      on_exit(fn -> ProjectConfig.reset_foreign_repos_warning(other_dir) end)
+
+      toml_content = """
+      [foreign_repos.original]
+      path = "/Source/original-proj"
+      """
+
+      File.write!(Path.join(tmp_dir, "genesis.toml"), toml_content)
+      File.write!(Path.join(other_dir, "genesis.toml"), toml_content)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert ProjectConfig.read(tmp_dir) == %{}
+          # Same path again: already latched.
+          assert ProjectConfig.read(tmp_dir) == %{}
+          # Different path: its OWN one-time warning.
+          assert ProjectConfig.read(other_dir) == %{}
+        end)
+
+      assert count_occurrences(log, "RETIRED") == 2
+    end
+
+    test "reset_foreign_repos_warning/1 re-arms the warning for the same path", %{
+      tmp_dir: tmp_dir
+    } do
+      File.write!(
+        Path.join(tmp_dir, "genesis.toml"),
+        """
+        [foreign_repos.original]
+        path = "/Source/original-proj"
+        """
+      )
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert ProjectConfig.read(tmp_dir) == %{}
+        end)
+
+      assert count_occurrences(log, "RETIRED") == 1
+
+      assert :ok = ProjectConfig.reset_foreign_repos_warning(tmp_dir)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert ProjectConfig.read(tmp_dir) == %{}
+        end)
+
+      assert count_occurrences(log, "RETIRED") == 1
+    end
+
+    test "foreign_repos/1 is gone from the module's public API" do
+      refute function_exported?(ProjectConfig, :foreign_repos, 1)
+    end
+  end
+
+  defp count_occurrences(text, needle) do
+    text
+    |> String.split(needle)
+    |> length()
+    |> Kernel.-(1)
   end
 
   describe "worktree_script/2 (OS variants)" do
@@ -369,8 +447,12 @@ defmodule EvoGit.ProjectConfigTest do
       """
 
       File.write!(Path.join(tmp_dir, "genesis.toml"), toml_content)
+      on_exit(fn -> ProjectConfig.reset_foreign_repos_warning(tmp_dir) end)
 
-      assert :ok == ProjectConfig.write_worktree_script(tmp_dir, @scripts)
+      # The retired section warns during the parse-modify-serialize round trip.
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert :ok == ProjectConfig.write_worktree_script(tmp_dir, @scripts)
+      end)
 
       # The script is readable
       assert ProjectConfig.worktree_script(tmp_dir, :linux) == @scripts.linux
@@ -378,7 +460,10 @@ defmodule EvoGit.ProjectConfigTest do
       # Other sections preserved
       config = ProjectConfig.read(tmp_dir)
       assert config["commands"]["dev"] == "mix test"
-      assert config["foreign_repos"]["original"]["path"] == "/Source/original-proj"
+      # The retired section is READ AND IGNORED: never returned, and therefore
+      # not carried over by a rewrite either.
+      refute Map.has_key?(config, "foreign_repos")
+      refute File.read!(Path.join(tmp_dir, "genesis.toml")) =~ "[foreign_repos.original]"
     end
 
     test "preserves existing non-script keys in [worktree] section", %{tmp_dir: tmp_dir} do

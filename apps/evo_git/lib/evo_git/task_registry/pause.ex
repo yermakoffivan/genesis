@@ -127,10 +127,10 @@ defmodule EvoGit.TaskRegistry.Pause do
       — IDEMPOTENT: no write, no scheduler call, and the caller must not
       broadcast;
     * `:awaiting_input`, a task whose persisted `:session_mode` is
-      `"interactive"`, or a VIRTUAL NODE task (`:virtual_node`, a task running on
-      a workspace point) → `{:error, :not_pausable}` (an interactive session has
-      no resumable one-shot run and its lifecycle is user-driven; a virtual node
-      has no worktree and no branch to freeze or restore);
+      `"interactive"`, or a WORKSPACE RUN (`:workspace`, a task running on a
+      workspace point) → `{:error, :not_pausable}` (an interactive session has
+      no resumable one-shot run and its lifecycle is user-driven; a workspace
+      run owns one worktree per member and no single run to freeze or restore);
     * `:persistent_state` stored as `false` (or as any non-boolean) →
       `{:error, :not_resumable}` (nothing durable to restore; read the RAW value,
       never `RuntimeOpts.persistent_state/1`, which raises);
@@ -167,7 +167,7 @@ defmodule EvoGit.TaskRegistry.Pause do
   defp classify(store, task_id, :running, opts) do
     cond do
       interactive?(opts) -> {:error, :not_pausable}
-      virtual_node?(opts) -> {:error, :not_pausable}
+      workspace_run?(opts) -> {:error, :not_pausable}
       persistent_state_on?(opts) -> request_pause(store, task_id)
       true -> {:error, :not_resumable}
     end
@@ -221,9 +221,12 @@ defmodule EvoGit.TaskRegistry.Pause do
   On a paused row it re-runs the SAME admission `start_task/2` runs
   (`RuntimeOpts.admit_task_path/1`, `admit_model_selection/2` against the CURRENT
   config, `admit_session_mode/1`, `admit_persistent_state/1`); a failed admission
-  answers that `{:error, reason}` and leaves the row `:paused`. It then requires
-  the task's durable ROOT row, resolved from the durable TREE snapshot
-  (`read_snapshot/2`: ONE bounded, offloaded
+  answers that `{:error, reason}` and leaves the row `:paused`. A WORKSPACE RUN
+  (`:workspace`, a task admitted on a workspace point) is refused with
+  `{:error, :not_pausable}` — it owns one worktree per member and no single run
+  to restore, so pause never parks one and a manually-paused one must not be
+  resumable. It then requires the task's durable ROOT row, resolved from the
+  durable TREE snapshot (`read_snapshot/2`: ONE bounded, offloaded
   `EvoGit.TaskRegistry.AgentStateRead.roster/2` read split by the pure
   `EvoGit.AgentState.Snapshot.build/2`), because a resume with nothing to restore
   — no durable row at all, or a roster holding only child rows — would silently
@@ -311,9 +314,18 @@ defmodule EvoGit.TaskRegistry.Pause do
          {:ok, opts} <-
            EvoGit.TaskRegistry.RuntimeOpts.admit_model_selection(opts, EvoGit.Config.resolve()),
          {:ok, opts} <- EvoGit.TaskRegistry.RuntimeOpts.admit_session_mode(opts),
+         :ok <- ensure_not_workspace_run(opts),
          {:ok, opts} <- EvoGit.TaskRegistry.RuntimeOpts.admit_persistent_state(opts) do
       {:ok, opts}
     end
+  end
+
+  # A WORKSPACE RUN owns one worktree per member and no single run to restore, so
+  # it is never resumable — the SAME verdict `pause/2` answers. A pause never
+  # parks one, but a row that carries the marker anyway (a manual/legacy row, or
+  # a workspace task admitted before this gate existed) must not be re-enqueued.
+  defp ensure_not_workspace_run(opts) do
+    if workspace_run?(opts), do: {:error, :not_pausable}, else: :ok
   end
 
   # The durable-tree gate: the ROOT row, not "any durable row". A resume with no
@@ -455,11 +467,11 @@ defmodule EvoGit.TaskRegistry.Pause do
   `true` when a task that lost its wrapper is RESUMABLE from durable state:
   `:persistent_state` is on for it (`true`/absent/`nil`; `false` or any
   non-boolean refuses), it is NOT an interactive session (`interactive?/1`) and
-  NOT a VIRTUAL NODE (`virtual_node?/1`) — the SAME rules the clean pause
+  NOT a WORKSPACE RUN (`workspace_run?/1`) — the SAME rules the clean pause
   refuses with `:not_pausable`, because an interactive session's lifecycle is
-  user-driven (a resumed one would have no client) and a virtual node has no
-  worktree to restore — AND the durable tree snapshot holds a ROOT run for the
-  task (`read_snapshot/2`: ONE bounded, offloaded
+  user-driven (a resumed one would have no client) and a workspace run has no
+  single worktree to restore — AND the durable tree snapshot holds a ROOT run for
+  the task (`read_snapshot/2`: ONE bounded, offloaded
   `EvoGit.TaskRegistry.AgentStateRead.roster/2` read, so this classification can
   never block the registry).
 
@@ -481,20 +493,20 @@ defmodule EvoGit.TaskRegistry.Pause do
   @doc """
   The ONE pure RESUMABILITY rule: `durable_root?` (whether the task's durable
   ROOT agent run exists) AND `:persistent_state` on AND not an interactive
-  session AND not a virtual node.
+  session AND not a workspace run.
 
   This is the in-memory half of `dirty_pausable?/1`, split out for
   `EvoGit.TaskRegistry.Restart.classify/2`, which resolves `durable_root?` for
   MANY tasks in one batched durable read and then classifies each row here —
   so the rule itself is never re-derived. The three option predicates are the
-  SAME ones `pause/2` refuses with (`interactive?/1`, `virtual_node?/1`,
+  SAME ones `pause/2` refuses with (`interactive?/1`, `workspace_run?/1`,
   `persistent_state_on?/1`).
   """
   @spec dirty_pausable?(map(), boolean()) :: boolean()
   def dirty_pausable?(%{id: _id} = task, true) do
     opts = Map.get(task, :opts)
 
-    persistent_state_on?(opts) and not interactive?(opts) and not virtual_node?(opts)
+    persistent_state_on?(opts) and not interactive?(opts) and not workspace_run?(opts)
   end
 
   def dirty_pausable?(_task, _durable_root?), do: false
@@ -643,22 +655,24 @@ defmodule EvoGit.TaskRegistry.Pause do
 
   defp interactive?(_opts), do: false
 
-  # `:virtual_node` marks a task running on a WORKSPACE point
-  # (`RuntimeOpts.admit_task_path/1`): it owns no worktree and no branch, so
-  # there is nothing to freeze and nothing to restore — the SAME
+  # `:workspace` marks a WORKSPACE RUN — a task admitted on a workspace point
+  # (`RuntimeOpts.admit_task_path/1`), whose root agent works ONE level above
+  # every member repository with one worktree per member. There is no single
+  # worktree and no single branch to freeze or restore, so it gets the SAME
   # `:not_pausable` verdict an interactive session gets. Both key spellings are
   # accepted: the atom form is what `admit_task_path/1` writes and what a DECODED
-  # row carries too (`:virtual_node` IS in `EvoGit.Store.Codec`'s atomized set),
+  # row carries too (`:workspace` IS in `EvoGit.Store.Codec`'s atomized set),
   # while the string fallback stays harmless (unlike `:session_mode` above, which
-  # really is string-keyed on decode).
-  defp virtual_node?(opts) when is_list(opts) do
+  # really is string-keyed on decode). Any non-nil value counts, so a malformed
+  # workspace map still refuses the pause.
+  defp workspace_run?(opts) when is_list(opts) do
     Enum.find_value(opts, false, fn
-      {key, value} when key in [:virtual_node, "virtual_node"] -> value == true
+      {key, value} when key in [:workspace, "workspace"] -> not is_nil(value) and value != false
       _other -> nil
     end)
   end
 
-  defp virtual_node?(_opts), do: false
+  defp workspace_run?(_opts), do: false
 
   # `:persistent_state` is absent by default and then means TRUE. `nil` means
   # "unset" as well. The admission would reject a non-boolean at start time, so a

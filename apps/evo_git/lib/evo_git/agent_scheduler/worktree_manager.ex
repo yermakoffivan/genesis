@@ -60,16 +60,32 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
       defensive via `:ets.whereis` (a missing table means "uninitialized").
     * The destructive steps (rm_rf workers base + orphaned `evogit-agent-*`
       branch cleanup) run for the PRIMARY repo only (`primary?` flag, derived
-      at the call sites from `spec.repo_id` via `ForeignRepo.primary?/1`).
-      Foreign repos — which may be writable per-task and hold real
-      `evogit-agent-*` task branches — get only the non-destructive prune +
-      workers-dir ensure + init marker.
+      at the call sites from `spec.repo_id == "primary"`). A WORKSPACE member
+      repository may already hold real `evogit-agent-*` task branches, so it
+      gets only the non-destructive prune + workers-dir ensure + init marker.
     * On restart, live agents are re-monitored from their scheduler ETS rows
       (`:evogit_sched_meta` worktree + `session_pid`, `:evogit_agent_summary`
       repo_root + task_local_id), so `:DOWN`-driven cleanup keeps working for
       agents whose worktrees predate the crash.
 
   The AgentScheduler itself never touches worktree I/O.
+
+  ## One agent, one OR MANY worktrees
+
+  An ordinary agent tracks exactly ONE worktree. A WORKSPACE run
+  (`docs/workspace-model.md` §3) creates one ordinary git worktree per member
+  repository, all on the task's one shared branch name, so the manager tracks
+  EVERY one of them for the same agent id.
+
+  Each `agents` entry is therefore `%{worktree_path, repo_root, branch_name,
+  base_sha, status, monitor_ref, worktrees}` where `worktrees` is the list of
+  every tracked worktree, `%{worktree_path, repo_root, branch_name, base_sha}`
+  each, PRIMARY first — and the four scalar keys MIRROR the primary element, so
+  salvage, checkpoint and every single-worktree caller keeps its exact
+  behaviour. `create_worktree_for_agent/6` registers the primary entry;
+  `register_worktrees/3` appends a workspace run's member worktrees. EVERY
+  teardown path (`:DOWN`, `salvage_for_retry/2`, deferred cleanup after a create
+  finished, the crash-restart rebuild) iterates over ALL of them.
   """
 
   use GenServer
@@ -77,6 +93,7 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   alias EvoGit.Adapters.Git
   alias EvoGit.AgentScheduler.Salvage
   alias EvoGit.AgentScheduler.Store
+  alias EvoGit.AgentScheduler.WorktreeRegistry
   alias EvoGit.AgentScheduler.WorktreeRetry
   alias EvoGit.AgentScheduler.Worktrees
   alias EvoGit.BackgroundJobs
@@ -101,6 +118,11 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   # only, while the offloaded create keeps grinding and the crash-retry re-runs
   # the same (slow) copy.
   @worktree_call_timeout :infinity
+
+  # Registration is a pure in-memory state append, so it gets a FINITE bound
+  # (unlike a create, which must never be aborted): a wedged manager answers
+  # `:ok` on timeout and the durable row still carries the worktrees.
+  @register_call_timeout 30_000
 
   # --- Client API ---
 
@@ -147,6 +169,81 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
       @worktree_call_timeout
     )
   end
+
+  @doc """
+  Registers ADDITIONAL worktrees for an agent that already tracks one — the
+  member worktrees of a workspace run, created by
+  `EvoGit.AgentScheduler.WorkspaceWorktrees.ensure_all/5` after the primary
+  worktree went through `create_worktree_for_agent/6`.
+
+  `worktrees` is a list of `%{worktree_path, repo_root, branch_name, base_sha}`
+  maps (or `{worktree_path, repo_root, branch_name[, base_sha]}` tuples). They
+  are APPENDED to the agent's entry, which keeps its `:status`, its monitor and
+  its primary mirror; the primary worktree of a workspace run is the one
+  `create_worktree_for_agent/6` registered. A path already tracked for this
+  agent is not added twice, so a retried registration cannot double-destroy.
+
+  An absent entry (a manager restart that lost the registration while the agent
+  kept running) is created with `status: :live` and NO monitor — the worktrees
+  are then still torn down by the normal paths, exactly like a rebuilt entry.
+
+  `owner_pid` is the process whose death reclaims these worktrees (the agent's
+  SESSION, on the workspace setup path). When the agent's entry has no monitor
+  yet, one is established on `owner_pid` — mirroring `accept_request/8` — so
+  the entry's worktrees are torn down when it exits. A `nil`/already-monitored
+  entry is left exactly as it was.
+
+  `opts[:keep_on_exit]` (default `false`) marks the entry as KEPT on a NORMAL
+  owner exit: the registration is dropped (monitor + entry) WITHOUT touching the
+  worktrees, which is what a WORKSPACE run needs — its member worktrees and the
+  one shared branch on them ARE the deliverable the report names, so a completed
+  run must leave them in place. An ABNORMAL exit (crash, kill, shutdown) is
+  reclaimed exactly as before, and the default keeps every ordinary run's
+  teardown byte-identical.
+
+  Answers `:ok`; a manager restart/timeout answers `:ok` as well (the worktrees
+  exist on disk either way and the durable row carries them for the next
+  rebuild), so registration can never wedge or crash the caller.
+  """
+  @spec register_worktrees(pos_integer(), [map() | tuple()], pid() | nil, keyword()) :: :ok
+  def register_worktrees(agent_id, worktrees, owner_pid \\ nil, opts \\ [])
+
+  def register_worktrees(agent_id, worktrees, owner_pid, opts)
+      when is_integer(agent_id) and is_list(worktrees) do
+    GenServer.call(
+      __MODULE__,
+      {:register_worktrees, agent_id, worktrees, owner_pid, opts},
+      @register_call_timeout
+    )
+  catch
+    :exit, _reason -> :ok
+  end
+
+  def register_worktrees(_agent_id, _worktrees, _owner_pid, _opts), do: :ok
+
+  @doc """
+  The agent id of the LIVE registration flagged `keep_on_exit: true` that owns
+  `worktree_path`, or `{:ok, nil}` when no such registration exists.
+
+  A KEPT registration is a workspace run's deliverable: its member worktrees and
+  the one shared branch on them are what the run's report names, so a create
+  pipeline must never destroy such a path while the registration still stands.
+  This is an ADVISORY read for that guard — disk evidence (the worker dir /
+  branch task number) stays authoritative, because `release_live_agent/5` DROPS
+  the entry on a normal kept exit and the registry is empty after a restart.
+
+  TOTAL by construction: a downed or wedged manager is caught exactly like
+  `register_worktrees/4` and answered `{:ok, nil}`, so a create is never wedged.
+  """
+  @spec kept_registration_owner(String.t()) :: {:ok, pos_integer() | nil}
+  def kept_registration_owner(worktree_path)
+      when is_binary(worktree_path) and worktree_path != "" do
+    GenServer.call(__MODULE__, {:kept_registration_owner, worktree_path}, @register_call_timeout)
+  catch
+    :exit, _reason -> {:ok, nil}
+  end
+
+  def kept_registration_owner(_worktree_path), do: {:ok, nil}
 
   @doc """
   Salvages (and reclaims) a crashed agent's worktree and answers the sha of the
@@ -291,11 +388,11 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
         # Worktree live but the old agent's :DOWN hasn't been processed yet
         # (retry-after-crash race). Drop the stale monitor; the new create
         # task's destroy-before-create handles the old worktree.
-        Process.demonitor(old_ref, [:flush])
+        demonitor(old_ref)
         state = %{state | monitors: Map.delete(state.monitors, old_ref)}
 
         state =
-          maybe_init_repo(state, repo_root, EvoGit.Core.ForeignRepo.primary?(spec.repo_id))
+          maybe_init_repo(state, repo_root, spec.repo_id == "primary")
 
         state =
           accept_request(state, agent_id, repo_root, worktree_path, spec, meta, agent_pid, from)
@@ -304,13 +401,27 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
 
       nil ->
         state =
-          maybe_init_repo(state, repo_root, EvoGit.Core.ForeignRepo.primary?(spec.repo_id))
+          maybe_init_repo(state, repo_root, spec.repo_id == "primary")
 
         state =
           accept_request(state, agent_id, repo_root, worktree_path, spec, meta, agent_pid, from)
 
         {:noreply, state}
     end
+  end
+
+  # APPENDS a workspace run's member worktrees to an agent's entry (or creates
+  # the entry when a manager restart lost it while the agent kept running).
+  # `WorktreeRegistry.register/3` is the PURE transform: it keeps the entry's
+  # status/monitor and its primary mirror, and never tracks a path twice.
+  # An entry that carries NO monitor yet gets one on `owner_pid`, so the agent's
+  # death tears down every member worktree through the ordinary `:DOWN` path.
+  def handle_call({:register_worktrees, agent_id, worktrees, owner_pid, opts}, _from, state) do
+    {:reply, :ok, register_agent_worktrees(state, agent_id, worktrees, owner_pid, opts)}
+  end
+
+  def handle_call({:kept_registration_owner, worktree_path}, _from, state) do
+    {:reply, {:ok, kept_registration_owner(state.agents, worktree_path)}, state}
   end
 
   # Salvages the crashed run's work NOW (the scheduler asked before its own
@@ -379,15 +490,12 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
         state =
           cond do
             MapSet.member?(state.pending_cleanup, agent_id) ->
-              # The agent died while its create was in flight — the worktree is
-              # now settled (the task has finished), so clean it up inline.
-              destroy_worktree(
-                agent_info.worktree_path,
-                agent_info.repo_root,
-                agent_info.branch_name
-              )
+              # The agent died while its create was in flight — its worktrees
+              # are now settled (the task has finished), so clean them up
+              # inline (EVERY tracked worktree of a workspace run).
+              destroy_tracked_worktrees(agent_info)
 
-              Process.demonitor(agent_info.monitor_ref, [:flush])
+              demonitor(agent_info.monitor_ref)
 
               state = %{
                 state
@@ -404,7 +512,7 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
               # any queued :DOWN for the dead agent) and start the pending
               # create — its destroy-before-create cleans the just-created
               # worktree.
-              Process.demonitor(agent_info.monitor_ref, [:flush])
+              demonitor(agent_info.monitor_ref)
               state = %{state | monitors: Map.delete(state.monitors, agent_info.monitor_ref)}
               maybe_start_pending_request(state, agent_id)
 
@@ -516,9 +624,11 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
           %{status: :live, monitor_ref: ^ref} = info ->
             # Agent exited. An ABNORMAL death first salvages the crashed run's
             # dirty work and retains its sha for the crash retry; either way the
-            # worktree is then destroyed and the registration dropped.
+            # worktree is then destroyed and the registration dropped — EXCEPT a
+            # workspace registration kept on a normal exit (see
+            # `release_live_agent/5`).
             state = retain_salvage(state, agent_id, info, reason)
-            state = reclaim_live_agent(state, agent_id, ref, info)
+            state = release_live_agent(state, agent_id, ref, info, reason)
 
             {:noreply, state}
 
@@ -531,12 +641,101 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
 
   # --- Private Helpers ---
 
+  # The `{:register_worktrees, ...}` state update: append first, then make sure
+  # the resulting entry is MONITORED by the owner process (when one is given and
+  # the entry has no monitor yet), so teardown-on-exit is the ordinary `:DOWN`
+  # path rather than a special case. `opts[:keep_on_exit]` marks the entry as
+  # KEPT on a NORMAL owner exit (see `register_worktrees/4`). `:ok` on every
+  # input shape.
+  defp register_agent_worktrees(state, agent_id, worktrees, owner_pid, opts) do
+    agents = WorktreeRegistry.register(state.agents, agent_id, worktrees)
+    state = %{state | agents: agents}
+
+    case {Map.get(agents, agent_id), owner_pid} do
+      {%{monitor_ref: ref}, _owner} when is_reference(ref) ->
+        mark_keep_on_exit(state, agent_id, opts)
+
+      {%{} = info, owner} when is_pid(owner) ->
+        ref = Process.monitor(owner)
+        info = Map.put(info, :monitor_ref, ref)
+
+        %{
+          state
+          | agents: Map.put(agents, agent_id, info),
+            monitors: Map.put(state.monitors, ref, agent_id)
+        }
+        |> mark_keep_on_exit(agent_id, opts)
+
+      {_absent_or_ownerless, _owner} ->
+        mark_keep_on_exit(state, agent_id, opts)
+    end
+  end
+
+  # Flags an entry as kept on a NORMAL owner exit. A `false`/absent option
+  # changes nothing, so every ordinary registration keeps its exact entry shape.
+  defp mark_keep_on_exit(state, _agent_id, opts) when not is_list(opts), do: state
+
+  defp mark_keep_on_exit(state, agent_id, opts) do
+    if Keyword.get(opts, :keep_on_exit, false) == true do
+      agents =
+        Map.update(state.agents, agent_id, %{}, &Map.put(&1, :keep_on_exit, true))
+
+      %{state | agents: agents}
+    else
+      state
+    end
+  end
+
+  # An owner exited. A WORKSPACE registration marked `keep_on_exit` that ended
+  # NORMALLY is DROPPED, never destroyed: its member worktrees and the one
+  # shared branch on them are the deliverable the task report names, so a
+  # completed run leaves them in place (the next run of the same task-scoped
+  # path destroys them as leftovers). Any abnormal exit — and every ordinary
+  # registration — reclaims exactly as before.
+  defp release_live_agent(state, agent_id, ref, info, reason) do
+    if keep_on_exit?(info) and not Salvage.abnormal_exit?(reason) do
+      demonitor(ref)
+
+      %{
+        state
+        | agents: Map.delete(state.agents, agent_id),
+          monitors: Map.delete(state.monitors, ref)
+      }
+    else
+      reclaim_live_agent(state, agent_id, ref, info)
+    end
+  end
+
+  defp keep_on_exit?(info) when is_map(info), do: Map.get(info, :keep_on_exit) == true
+  defp keep_on_exit?(_info), do: false
+
+  # The `{:kept_registration_owner, path}` state read: the FIRST agent id whose
+  # entry is LIVE, flagged `keep_on_exit: true`, and tracks `path`. An entry
+  # without a `:status` (a hand-built/legacy row) is read as `:live`; every
+  # other shape answers `nil` (no kept registration).
+  defp kept_registration_owner(agents, worktree_path) when is_map(agents) do
+    Enum.find_value(agents, fn {agent_id, info} ->
+      if keep_on_exit?(info) and live_registration?(info) and tracks_path?(info, worktree_path) do
+        agent_id
+      end
+    end)
+  end
+
+  defp kept_registration_owner(_agents, _worktree_path), do: nil
+
+  # Reached only after `keep_on_exit?/1` proved the entry is a map.
+  defp live_registration?(info), do: Map.get(info, :status, :live) == :live
+
+  defp tracks_path?(info, worktree_path) do
+    Enum.any?(WorktreeRegistry.all(info), &(&1.worktree_path == worktree_path))
+  end
+
   # Destroys a live agent's worktree and drops its registration + monitor.
   # Shared by the `:DOWN` path and `salvage_for_retry/2` so reclaim is identical
   # wherever it is driven from.
   defp reclaim_live_agent(state, agent_id, ref, info) do
-    destroy_worktree(info.worktree_path, info.repo_root, info.branch_name)
-    Process.demonitor(ref, [:flush])
+    destroy_tracked_worktrees(info)
+    demonitor(ref)
 
     %{
       state
@@ -621,13 +820,13 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   #   do not start the app) → treated as marker absent → full wipe, mirroring
   #   the `:evogit_cancelling_tasks` defensive pattern.
   #
-  # `primary?` scopes the DESTRUCTIVE steps to the primary repo: writable
-  # foreign repos may hold REAL task work (`evogit-agent-*` branches + live
-  # worktrees from previous runs), so their lazy init must never rm_rf the
+  # `primary?` scopes the DESTRUCTIVE steps to the primary repo: a WORKSPACE
+  # member repository may hold REAL task work (`evogit-agent-*` branches + live
+  # worktrees from previous runs), so its lazy init must never rm_rf the
   # workers base nor delete orphaned agent branches. The non-destructive
   # `Git.prune_worktrees` (admin metadata only), the loud workers-dir ensure,
-  # and the per-repo init marker run for BOTH primary and foreign repos —
-  # lazy init + the marker-gated skip path are still needed for foreign repos.
+  # and the per-repo init marker run for EVERY repo — lazy init + the
+  # marker-gated skip path are needed for primary and member repos alike.
   defp maybe_init_repo(state, repo_root, primary?) do
     worker_base = workers_dir(repo_root)
 
@@ -660,7 +859,7 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
         end
 
         # Clean up orphaned evogit-agent branches from previous runs — PRIMARY
-        # repos only: foreign repos may carry real task branches.
+        # repos only: a workspace member may carry real task branches.
         clean_orphaned_branches(repo_root)
       end
 
@@ -740,14 +939,21 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
         state = %{
           state
           | agents:
-              Map.put(state.agents, agent_id, %{
-                worktree_path: worktree_path,
-                repo_root: repo_root,
-                branch_name: branch_name,
-                base_sha: meta_base_sha(meta),
-                status: :queued,
-                monitor_ref: ref
-              }),
+              Map.put(
+                state.agents,
+                agent_id,
+                WorktreeRegistry.put(
+                  %{status: :queued, monitor_ref: ref},
+                  [
+                    WorktreeRegistry.worktree(
+                      worktree_path,
+                      repo_root,
+                      branch_name,
+                      meta_base_sha(meta)
+                    )
+                  ]
+                )
+              ),
             monitors: Map.put(state.monitors, ref, agent_id),
             admission_queue:
               :queue.in(
@@ -916,43 +1122,33 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   # Main-HEAD-leak safety: `Git.prune_worktrees` runs ONLY after the dir is
   # actually gone. A dir that survives rm_rf WITH its `.git` file +
   # registration is a SAFE registered worktree; pruning it away would turn it
-  # into a PLAIN unregistered dir — the foreign-repo main-HEAD leak
-  # precondition. So on rm_rf failure we log at ERROR level and skip BOTH the
-  # prune and the branch delete, keeping the dir+registration pair consistent
-  # for a later create/cleanup to rm_rf properly.
+  # into a PLAIN unregistered dir — the main-HEAD leak precondition. So on
+  # rm_rf failure we log at ERROR level and skip BOTH the prune and the branch
+  # delete, keeping the dir+registration pair consistent for a later
+  # create/cleanup to rm_rf properly.
   defp destroy_worktree(worktree_path, repo_root, branch_name) do
     # A detached background job whose cwd is inside this directory must never
     # outlive it — a still-running job would hold the dir open and break rm_rf.
     safe_reap(worktree_path)
 
-    case WorktreeRetry.rm_rf_retry(worktree_path) do
-      {:ok, _} ->
-        # Dir is gone — safe to prune stale registrations and delete the
-        # branch.
-        WorktreeRetry.retry_on_transient(fn -> Git.prune_worktrees(repo_root) end)
-
-        case WorktreeRetry.retry_on_transient(fn ->
-               Worktrees.delete_branch_tolerant(repo_root, branch_name)
-             end) do
-          :ok ->
-            :ok
-
-          {:error, output} ->
-            Logger.warning(
-              "WorktreeManager: Failed to delete branch #{branch_name}: #{inspect(output)}"
-            )
-        end
-
-      {:error, reason, path} ->
-        Logger.error(
-          "WorktreeManager: Failed to remove worktree #{worktree_path}: " <>
-            "#{inspect(reason)} at #{path} — not pruning (dir still present; " <>
-            "keeping dir+registration consistent)"
-        )
-    end
-
-    :ok
+    # rm_rf → worktree prune → branch delete live in `Worktrees.destroy/3` so
+    # the workspace member cleanup uses the SAME teardown.
+    Worktrees.destroy(repo_root, worktree_path, branch_name)
   end
+
+  # Tears down EVERY worktree an agent tracks: one for an ordinary agent, one
+  # per member repository for a workspace run. The primary is destroyed first,
+  # preserving the single-worktree behaviour/order exactly.
+  defp destroy_tracked_worktrees(agent_info) do
+    Enum.each(WorktreeRegistry.all(agent_info), fn worktree ->
+      destroy_worktree(worktree.worktree_path, worktree.repo_root, worktree.branch_name)
+    end)
+  end
+
+  # A monitor ref may be ABSENT on an entry built from a durable rebuild or from
+  # a registration whose agent process is unknown — demonitoring `nil` raises.
+  defp demonitor(ref) when is_reference(ref), do: Process.demonitor(ref, [:flush])
+  defp demonitor(_ref), do: :ok
 
   # Reaps detached background jobs rooted in a worktree before its directory is
   # removed. `reap_under/1` is documented total, but it crosses a
@@ -1031,10 +1227,12 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   end
 
   # Re-monitors a single live agent. The rebuilt entry shape EXACTLY matches
-  # what `handle_info({:DOWN, ...})` and `destroy_worktree/3` expect on the
-  # normal path: `%{worktree_path, repo_root, branch_name, base_sha,
-  # status: :live, monitor_ref}` plus the reverse `monitors` map entry — so
-  # cleanup after the restart is identical to the normal path.
+  # what `handle_info({:DOWN, ...})` and `destroy_tracked_worktrees/1` expect on
+  # the normal path: the primary `%{worktree_path, repo_root, branch_name,
+  # base_sha}` mirror, `status: :live`, `monitor_ref` and the `:worktrees` list
+  # (primary first, then every member worktree the durable `member_worktrees`
+  # map records) plus the reverse `monitors` map entry — so cleanup after the
+  # restart is identical to the normal path.
   defp rebuild_monitor(state, agent_id, meta) do
     with %{worktree: worktree, session_pid: session_pid, task_number: task_number}
          when is_binary(worktree) and is_pid(session_pid) and is_integer(task_number) <- meta,
@@ -1044,17 +1242,24 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
          false <- Map.has_key?(state.agents, agent_id) do
       ref = Process.monitor(session_pid)
 
+      primary =
+        WorktreeRegistry.worktree(
+          worktree,
+          repo_root || Worktrees.repo_root_from_worktree(worktree),
+          Worktrees.branch_for(meta, task_local_id, meta.spec),
+          meta_base_sha(meta)
+        )
+
+      members = WorktreeRegistry.workspace_worktrees(meta, task_local_id)
+
       %{
         state
         | agents:
-            Map.put(state.agents, agent_id, %{
-              worktree_path: worktree,
-              repo_root: repo_root || Worktrees.repo_root_from_worktree(worktree),
-              branch_name: Worktrees.branch_for(meta, task_local_id, meta.spec),
-              base_sha: meta_base_sha(meta),
-              status: :live,
-              monitor_ref: ref
-            }),
+            Map.put(
+              state.agents,
+              agent_id,
+              WorktreeRegistry.put(%{status: :live, monitor_ref: ref}, [primary | members])
+            ),
           monitors: Map.put(state.monitors, ref, agent_id)
       }
     else

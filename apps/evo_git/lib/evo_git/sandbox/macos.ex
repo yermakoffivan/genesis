@@ -32,6 +32,9 @@ defmodule EvoGit.Sandbox.MacOS do
   restricted to the worktree, tmp paths, genesis dirs, and
   package-manager/toolchain cache dirs, with deny-write rules for sensitive
   dirs as defense in depth.
+  A VCT WORKSPACE spec (`Spec.workspace_write_paths` non-nil) narrows the
+  genesis (config/data) grant to the workspace's OWN context path, keeping every
+  other file under `data_dir` unwritable through a shell.
 
   ## Spellings, credential carveouts, fcntl
 
@@ -119,8 +122,8 @@ defmodule EvoGit.Sandbox.MacOS do
   Runs command via sandbox-exec, narrowing the profile with spec inputs.
 
   OPTIONAL capability (like `run_with_partial/7`), used by
-  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a VCT virtual
-  node): `opts` carries `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
+  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a read-only
+  working directory): `opts` carries `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
   (plus `generate_profile/3`'s own `:host_tmpdir` / `:tmpdir` / `:task_tmpdir` /
   `:alias_fun` seams) and is forwarded to the profile build. Absent keys keep the
   profile byte-for-byte; the disabled (non-sandbox) path ignores them exactly as
@@ -244,7 +247,8 @@ defmodule EvoGit.Sandbox.MacOS do
           :task_tmpdir,
           :write_roots,
           :read_only_cwd,
-          :git_metadata_dir
+          :git_metadata_dir,
+          :workspace_write_paths
         ])
 
     spec = Spec.build(:macos, spec_opts)
@@ -265,7 +269,7 @@ defmodule EvoGit.Sandbox.MacOS do
     # the deny-read rules below (SBPL deny precedence: denies win over
     # allows).
     #
-    # A READ-ONLY working directory (a VCT virtual node) is NOT one of the
+    # A READ-ONLY working directory (a read-only working directory) is NOT one of the
     # spec's write roots, so its cwd joins THIS group and gets no read+write
     # pair below: nothing may be created or written inside the node, while
     # reads stay allowed. The root-wide rule already covers it — the explicit
@@ -312,14 +316,15 @@ defmodule EvoGit.Sandbox.MacOS do
       end)
       |> Enum.join("\n    ")
 
-    # Repo access: the git metadata dir (the worktree/cwd is the write root
+    # Repo access: every git metadata dir (the worktree/cwd is the write root
     # above). Resolved by `EvoGit.Sandbox.Spec` through
     # `Helpers.git_metadata_dir/2`, which follows linked-worktree `gitdir:`
     # pointer files so the common git dir is covered even when the caller
-    # passes a worktree root or nil repo_root. Read+write pair per spelling.
+    # passes a worktree root or nil repo_root. A multi-repo agent supplies
+    # several (one per member worktree); each gets a read+write pair per
+    # spelling.
     git_metadata_rules =
-      spec.git_metadata_dir
-      |> List.wrap()
+      spec.git_metadata_dirs
       |> Enum.flat_map(&spellings(&1, spellings_fun))
       |> Enum.map_join("\n    ", &rw_rule/1)
 
@@ -363,8 +368,16 @@ defmodule EvoGit.Sandbox.MacOS do
     # Genesis config/data dirs (e.g. `~/Library/Application Support/genesis`
     # on macOS — NOT under /tmp or the repo): the runtime reads and writes
     # config, credentials, state, and logs there.
+    #
+    # A VCT WORKSPACE spec (`spec.workspace_write_paths` non-nil) NARROWS this
+    # group to exactly the paths it carries — the workspace's own CONTEXT.md
+    # anchor — so a shell in a workspace run can reach that one context path but
+    # NOT the rest of `data_dir` (every other task's state and every other
+    # workspace's CONTEXT.md stay unwritable). An ordinary spec
+    # (`workspace_write_paths == nil`) renders `[config_dir, data_dir]` exactly
+    # as before, byte-identically.
     genesis_rw_rules =
-      [spec.config_dir, spec.data_dir]
+      genesis_write_paths(spec)
       |> Enum.reject(&is_nil/1)
       |> Enum.flat_map(&spellings(&1, spellings_fun))
       |> Enum.map_join("\n    ", &rw_rule/1)
@@ -515,6 +528,14 @@ defmodule EvoGit.Sandbox.MacOS do
     |> String.trim()
   end
 
+  # The genesis-scoped (config/data) write paths of the profile: the FULL
+  # config/data dirs for an ordinary spec, or EXACTLY the workspace's own paths
+  # for a VCT WORKSPACE spec — see `Spec.workspace_write_paths`.
+  defp genesis_write_paths(%Spec{workspace_write_paths: nil} = spec),
+    do: [spec.config_dir, spec.data_dir]
+
+  defp genesis_write_paths(%Spec{workspace_write_paths: paths}), do: paths
+
   # One read+write allowance pair for a structural path (every group grants
   # both: a sandboxed command reads back what it writes).
   defp rw_rule(path) do
@@ -639,7 +660,7 @@ defmodule EvoGit.Sandbox.MacOS do
   record and `:record_exit_status` (default true) suppresses the terminal-fact
   recording for a command that will be re-run (the unverified-rule retry uses
   internally). It also carries the profile's spec inputs (`:write_roots`,
-  `:read_only_cwd`, `:git_metadata_dir` — a VCT virtual node's read-only
+  `:read_only_cwd`, `:git_metadata_dir` — a read-only working directory's read-only
   narrowing rides here — plus `:host_tmpdir` / `:tmpdir` / `:task_tmpdir`),
   forwarded to `generate_profile/3`; absent keys keep the profile
   byte-for-byte. Both paths spawn the child through a directly owned port (the

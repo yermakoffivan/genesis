@@ -530,7 +530,6 @@ defmodule EvoGit.AgentScheduler.TaskPauseTest do
 
       assert {:ok, parent_meta} = Store.get_sched_meta(parent)
       assert parent_meta.sub_agent_results == %{}
-      assert parent_meta.foreign_repo_commits == %{}
       assert parent_meta.status == :waiting
       assert :queue.to_list(state.queue) == []
 
@@ -571,7 +570,6 @@ defmodule EvoGit.AgentScheduler.TaskPauseTest do
       # Nothing lands in the parent batch, nothing is merged, nobody is resumed.
       assert {:ok, parent_meta} = Store.get_sched_meta(parent)
       assert parent_meta.sub_agent_results == %{}
-      assert parent_meta.foreign_repo_commits == %{}
       assert parent_meta.sub_agent_from == nil
       assert parent_meta.status == :running
       assert :queue.to_list(pending_state.queue) == []
@@ -657,11 +655,10 @@ defmodule EvoGit.AgentScheduler.TaskPauseTest do
                Lifecycle.handle_session_result(unique_agent_id(), {:paused, %{}}, state)
     end
 
-    test "the result injectors pass a paused term through unchanged" do
+    test "the result injector passes a paused term through unchanged" do
       info = %{agent_id: 1, task_id: "t", checkpoint: "c", branch: "b", reason: :task_pause}
       paused = {:paused, info}
 
-      assert Lifecycle.inject_foreign_repo_commits(paused, %{"foreign1" => "sha-1"}) == paused
       assert Lifecycle.inject_agent_count(paused, 3) == paused
     end
   end

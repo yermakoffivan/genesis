@@ -104,13 +104,33 @@ defmodule EvoGit.Agent.Tools.ElixirEval.Validation do
     path = Keyword.get(opts, :path)
     new_repo? = type == :genesis and Keyword.get(opts, :mode) == "new"
 
-    if valid_string?(path, 1_024) and Path.type(path) == :absolute and
-         (new_repo? or File.dir?(path)) do
-      {:ok, Keyword.put(opts, :path, Path.expand(path))}
-    else
-      {:error, "This task type requires an absolute path (at most 1024 bytes)."}
+    cond do
+      not valid_string?(path, 1_024) ->
+        {:error, path_error()}
+
+      # A VCT link point is a LOCATION NAME, not an OS path: it passes through
+      # UNCHANGED (never expanded) and `EvoGit.TaskRegistry.start_task/2`
+      # resolves it at admission — the ONE rule that a `vct:///…` point is a
+      # path on every entry point. Absolute-path handling is unchanged.
+      vct_point?(path) ->
+        {:ok, opts}
+
+      Path.type(path) == :absolute and (new_repo? or File.dir?(path)) ->
+        {:ok, Keyword.put(opts, :path, Path.expand(path))}
+
+      true ->
+        {:error, path_error()}
     end
   end
+
+  defp path_error,
+    do: "This task type requires an absolute path or a vct:/// link point (at most 1024 bytes)."
+
+  # The ONE spelling of "this binary is a VCT link point" shared with the core
+  # entry points: the canonical `vct:` scheme prefix. Prefix-based on purpose,
+  # not parse-based, so an unparseable `"vct:garbage"` still reaches the
+  # registry's resolver (which refuses it) instead of being read as an OS path.
+  defp vct_point?(path), do: is_binary(path) and String.starts_with?(path, "vct:")
 
   defp validate_mode(type, opts) do
     {default, allowed} =

@@ -2,8 +2,8 @@ defmodule EvoGit.Store.Types.ArchiveColumns do
   @moduledoc """
   Plain-JSON wire helpers for the `task_agent_archives` JSON TEXT columns.
 
-  The per-agent archive table stores four JSON payloads (`usage`,
-  `llm_settings`, `agent_settings`, `foreign_repos`). They are deliberately
+  The per-agent archive table maps three JSON payloads (`usage`,
+  `llm_settings`, `agent_settings`). They are deliberately
   NOT routed through `EvoGit.Store.Codec` (which owns the legacy `tasks`
   wire format and its atom whitelists) and
   deliberately NOT modeled as domain structs:
@@ -163,26 +163,6 @@ defmodule EvoGit.Store.Types.ArchiveAgentSettingsJson do
   use JsonColumn,
     shape: :lenient,
     cast_guard: is_map(value) or is_list(value),
-    encoder: {ArchiveColumns, :dump_json},
-    decoder: {ArchiveColumns, :load_json}
-end
-
-defmodule EvoGit.Store.Types.ArchiveForeignReposJson do
-  @moduledoc """
-  `Ecto.Type` for `task_agent_archives.foreign_repos` — the foreign repos the
-  archived agent worked with, as a plain JSON ARRAY of objects (never a list
-  of `%EvoGit.Core.ForeignRepo{}` structs: the archive records the data, not
-  the domain value).
-
-  See `EvoGit.Store.Types.ArchiveColumns` for the wire contract.
-  """
-
-  alias EvoGit.Store.Types.ArchiveColumns
-  alias EvoGit.Store.Types.JsonColumn
-
-  use JsonColumn,
-    shape: :lenient,
-    cast_guard: is_list(value) or is_map(value),
     encoder: {ArchiveColumns, :dump_json},
     decoder: {ArchiveColumns, :load_json}
 end

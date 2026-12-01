@@ -30,7 +30,6 @@ defmodule EvoGit.Runtime.RootAgentHelpersTest do
       DefaultRoot,
       "do the thing",
       opts,
-      [],
       nil
     )
   end
@@ -103,7 +102,7 @@ defmodule EvoGit.Runtime.RootAgentHelpersTest do
     end
   end
 
-  describe "build_root_agent_spec/7 — :quality_level threading" do
+  describe "build_root_agent_spec/6 — :quality_level threading" do
     test "threads :quality_level from the runtime opts into spec.opts" do
       spec =
         Helpers.build_root_agent_spec(
@@ -112,7 +111,6 @@ defmodule EvoGit.Runtime.RootAgentHelpersTest do
           DefaultRoot,
           "do the thing",
           [quality_level: "fast"],
-          [],
           nil
         )
 
@@ -128,7 +126,6 @@ defmodule EvoGit.Runtime.RootAgentHelpersTest do
           DefaultRoot,
           "do the thing",
           [],
-          [],
           nil
         )
 
@@ -136,7 +133,7 @@ defmodule EvoGit.Runtime.RootAgentHelpersTest do
     end
   end
 
-  describe "build_root_agent_spec/7 — :persistent_state threading" do
+  describe "build_root_agent_spec/6 — :persistent_state threading" do
     test "an absent :persistent_state defaults to true and the key is PRESENT" do
       spec = root_agent_spec([])
 
@@ -168,7 +165,7 @@ defmodule EvoGit.Runtime.RootAgentHelpersTest do
     end
   end
 
-  describe "build_root_agent_spec/7 — pause-resume facts" do
+  describe "build_root_agent_spec/6 — pause-resume facts" do
     test "the default (simple-evolve) root carries all five facts" do
       spec = root_agent_spec(@resume_facts)
 

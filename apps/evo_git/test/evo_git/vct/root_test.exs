@@ -158,5 +158,73 @@ defmodule EvoGit.VCT.RootTest do
         assert Enum.count(lines, &(&1 == entry)) == 1, "expected one #{inspect(entry)} line"
       end
     end
+
+    test "the workspace CONTEXT.md NEGATION comes after the ignore rule it overrides",
+         %{tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "vct")
+      assert Root.ensure(root) == :ok
+
+      lines = lines(gitignore(root))
+      ignore_index = Enum.find_index(lines, &(&1 == "workspaces/*/*"))
+      negation_index = Enum.find_index(lines, &(&1 == "!workspaces/*/CONTEXT.md"))
+
+      assert is_integer(ignore_index), "expected a `workspaces/*/*` line"
+      assert is_integer(negation_index), "expected a `!workspaces/*/CONTEXT.md` line"
+      assert negation_index > ignore_index
+    end
+
+    test "an existing user .gitignore is preserved verbatim and only missing entries are appended IN ORDER",
+         %{tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "vct")
+      File.mkdir_p!(root)
+
+      # `projects/` is already there, so only the OTHER entries are appended.
+      user = "# my own line\n*.log\nprojects/\n"
+      File.write!(gitignore(root), user)
+
+      assert Root.ensure_gitignore(root) == :ok
+
+      content = File.read!(gitignore(root))
+      assert String.starts_with?(content, user)
+
+      # The user's own lines stay at the TOP, unchanged and in order.
+      user_lines = user |> String.split("\n") |> Enum.drop(-1)
+      lines = String.split(content, "\n")
+      assert Enum.take(lines, length(user_lines)) == user_lines
+
+      appended = Enum.drop(lines, length(user_lines))
+
+      assert appended == [
+               "# link targets are machine-local; only CONTEXT.md files are tracked",
+               "genesis-source",
+               "workspaces/*/*",
+               "!workspaces/*/CONTEXT.md",
+               "*.tmp",
+               "*.tmp.*",
+               ""
+             ]
+
+      # Idempotent: a second pass leaves the file byte-identical.
+      assert Root.ensure_gitignore(root) == :ok
+      assert File.read!(gitignore(root)) == content
+    end
+
+    test "a user .gitignore without a trailing newline never gains a joined line",
+         %{tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "vct")
+      File.mkdir_p!(root)
+      File.write!(gitignore(root), "*.log")
+
+      assert Root.ensure_gitignore(root) == :ok
+
+      lines = lines(gitignore(root))
+      assert hd(lines) == "*.log"
+
+      for entry <- @required_entries do
+        assert Enum.count(lines, &(&1 == entry)) == 1, "expected one #{inspect(entry)} line"
+      end
+
+      assert Enum.count(lines, &(&1 == "!workspaces/*/CONTEXT.md")) == 1
+    end
   end
 end

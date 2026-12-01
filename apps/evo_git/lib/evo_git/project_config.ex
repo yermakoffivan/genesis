@@ -24,11 +24,6 @@ defmodule EvoGit.ProjectConfig do
 
     Resolution order: `script.<current_os>` → `script` (fallback). If neither exists, returns nil.
 
-  - `foreign_repos` — A map of foreign repository references. Each entry is a
-    TOML table with `path` (required), `description` (optional),
-    `writable` (optional boolean, default `false`), and `base_sha` (optional
-    string, default `nil` = HEAD) keys.
-
   - `commands` — User-defined command shortcuts for the dashboard. Each entry
     is a name-command pair:
     ```toml
@@ -37,18 +32,35 @@ defmodule EvoGit.ProjectConfig do
     test = "mix test"
     build = "mix compile"
     ```
+
+  ## Retired section: `[foreign_repos]`
+
+  Foreign repositories are RETIRED (`docs/workspace-model.md` §4): a
+  workspace's ordered member list is their only replacement, so the section is
+  UNKNOWN-KEY TOLERANT — read and IGNORED. `read/1` is the ONE parse funnel,
+  so it drops the key from the returned map before any caller sees it: the
+  section is never forwarded, never merged into a task, and never a raise (a
+  `[foreign_repos]` that is malformed, empty or absent is equally harmless).
+
+  Exactly ONE `Logger.warning/1` is emitted per config PATH, latched in
+  `:persistent_term` under `{#{inspect(__MODULE__)}, :foreign_repos_warned,
+  path}` — so the many `read/1` calls behind `worktree_script/1,2`,
+  `commands/1` and `write_worktree_script/2` do not spam the log for the same
+  file. The latch is best-effort at-most-once (two processes parsing a file
+  for the very first time concurrently may both warn); it is never erased in
+  production, and `reset_foreign_repos_warning/1` is the test-only seam.
+  A `write_worktree_script/2` round trip therefore rewrites the file WITHOUT
+  the retired section (it was never returned by `read/1` in the first place).
   """
 
   require Logger
-
-  alias EvoGit.Core.ForeignRepo
 
   @config_filename "genesis.toml"
 
   @top_level_comment """
   # genesis.toml — Genesis project configuration file.
   # This file controls per-project settings for Genesis agents, including worktree
-  # initialization scripts, foreign repository references, and dashboard commands.
+  # initialization scripts and dashboard commands.
   # Genesis agents read this file automatically; most users do not need to edit it.
   """
 
@@ -73,6 +85,10 @@ defmodule EvoGit.ProjectConfig do
   Reads and parses `genesis.toml` from the given repo root.
   Returns a map of the parsed config, or nil if no config file exists.
   Logs a warning if the file exists but cannot be parsed.
+
+  This is the ONE parse funnel: the retired `[foreign_repos]` section is
+  dropped here (with ONE warning per config path — see the moduledoc), so no
+  caller can ever see it.
   """
   @spec read(String.t()) :: map() | nil
   def read(repo_root) when is_binary(repo_root) do
@@ -81,7 +97,49 @@ defmodule EvoGit.ProjectConfig do
   end
 
   defp read_config_file(path) do
-    EvoGit.Config.read_toml_file(path, nil, description: "project config")
+    case EvoGit.Config.read_toml_file(path, nil, description: "project config") do
+      %{"foreign_repos" => _retired} = config -> drop_retired_foreign_repos(config, path)
+      other -> other
+    end
+  end
+
+  # The `[foreign_repos]` section is RETIRED (`docs/workspace-model.md` §4): a
+  # workspace's ordered member list replaces it, so it is read and IGNORED.
+  # Dropping the key HERE is what keeps it out of every caller — the dashboard,
+  # `RemoteAPI.read_project_config/1` and the task admission path all read this
+  # map. The warning is latched per config PATH so a file that several entry
+  # points parse (worktree script + commands + a merge write) warns once.
+  defp drop_retired_foreign_repos(config, path) do
+    warn_retired_foreign_repos(path)
+    Map.delete(config, "foreign_repos")
+  end
+
+  defp warn_retired_foreign_repos(path) do
+    key = retired_warning_key(path)
+
+    if :persistent_term.get(key, false) do
+      :ok
+    else
+      :persistent_term.put(key, true)
+
+      Logger.warning(
+        "ProjectConfig: #{path} declares a [foreign_repos] section, which is RETIRED " <>
+          "and IGNORED — a workspace's ordered member list replaces foreign repositories " <>
+          "(docs/workspace-model.md §4). Remove the section to silence this warning."
+      )
+    end
+  end
+
+  defp retired_warning_key(path), do: {__MODULE__, :foreign_repos_warned, path}
+
+  @doc false
+  # Clears the once-per-config-path deprecation latch for `repo_root`; tests
+  # only (a latched warning must not leak across test cases, and it must not
+  # hide the warning of a later parse of the SAME path).
+  @spec reset_foreign_repos_warning(String.t()) :: :ok
+  def reset_foreign_repos_warning(repo_root) when is_binary(repo_root) do
+    :persistent_term.erase(retired_warning_key(Path.join(repo_root, @config_filename)))
+    :ok
   end
 
   @doc """
@@ -127,6 +185,9 @@ defmodule EvoGit.ProjectConfig do
     under `[worktree]` are removed so the OS-variant form takes precedence.
 
   Returns `:ok` on success or `{:error, reason}` on failure.
+
+  The retired `[foreign_repos]` section is NOT preserved: `read/1` never
+  returns it (see the moduledoc), so a rewrite drops it.
 
   ## Implementation: parse-modify-serialize
 
@@ -235,7 +296,8 @@ defmodule EvoGit.ProjectConfig do
           worktree_header <> non_script_lines <> "\n" <> Enum.join(script_lines, "\n") <> "\n"
       end
 
-    # Remaining sections (commands, foreign_repos, etc.) via TomlElixir.
+    # Remaining sections (commands, etc.) via TomlElixir. The retired
+    # `[foreign_repos]` section never reaches this point: `read/1` drops it.
     remaining_section =
       if map_size(remaining) == 0 do
         ""
@@ -272,61 +334,6 @@ defmodule EvoGit.ProjectConfig do
     else
       "'''" <> content <> "'''"
     end
-  end
-
-  @doc """
-  Reads foreign repo configurations from genesis.toml.
-
-  Returns a list of `EvoGit.Core.ForeignRepo` structs, or an empty list if none configured.
-  Each entry under `[foreign_repos]` is a table with:
-
-  - `path` (required) - absolute path to the foreign repo
-  - `description` (optional) - human-readable description of the repo
-  - `writable` (optional) - boolean, whether the repo is writable (default `false`)
-  - `base_sha` (optional) - per-repo starting commit string, `nil` (= HEAD) by default
-  """
-  @spec foreign_repos(String.t()) :: [EvoGit.Core.ForeignRepo.t()]
-  def foreign_repos(repo_root) when is_binary(repo_root) do
-    case read(repo_root) do
-      %{"foreign_repos" => repos} when is_map(repos) ->
-        repos
-        |> Enum.flat_map(fn {id_str, config} ->
-          case build_foreign_repo(id_str, config) do
-            {:ok, repo} ->
-              [repo]
-
-            {:error, reason} ->
-              Logger.warning("Failed to parse foreign_repos '#{id_str}': #{reason}")
-              []
-          end
-        end)
-
-      _ ->
-        []
-    end
-  end
-
-  defp build_foreign_repo(id_str, config) when is_map(config) do
-    case Map.fetch(config, "path") do
-      {:ok, path} ->
-        description = Map.get(config, "description")
-        writable = Map.get(config, "writable", false)
-        base_sha = Map.get(config, "base_sha")
-
-        {:ok,
-         ForeignRepo.new(id_str, path,
-           description: description,
-           writable: writable,
-           base_sha: base_sha
-         )}
-
-      :error ->
-        {:error, "missing required 'path' key"}
-    end
-  end
-
-  defp build_foreign_repo(_id_str, _config) do
-    {:error, "invalid config (expected a TOML table)"}
   end
 
   @doc """

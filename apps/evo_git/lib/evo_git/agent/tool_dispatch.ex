@@ -153,23 +153,60 @@ defmodule EvoGit.Agent.ToolDispatch do
   # (`:evogit_current_commit`), which `continue_after_tools/7` moves onto the
   # owned `%State{}` at the turn checkpoint — no ETS write happens here.
   def sync_current_commit_after_tools(%State{}) do
-    # Repo-less agents have no worktree and no commit — skip git entirely. A VCT
-    # VIRTUAL NODE has no repository of its own either: its physical directory
-    # may live INSIDE the VCT root git repository, so a `rev-parse` here would
-    # record the VCT ROOT's HEAD as this agent's commit. Skip git for both.
-    if Process.get(:repo_less) == true or Process.get(:virtual_node) == true do
-      :ok
-    else
-      repo_path = Process.get(:repo_path) || raise "repo_path not in process dictionary"
+    cond do
+      # Repo-less agents have no worktree and no commit — skip git entirely.
+      Process.get(:repo_less) == true ->
+        :ok
 
-      case Git.rev_parse(repo_path) do
-        {:ok, current_sha} ->
-          Process.put(:evogit_current_commit, current_sha)
-          :ok
+      workspace_agent?() ->
+        # A WORKSPACE agent's `:repo_path` is its VIEW directory, which is NOT a
+        # git repository: a `rev-parse` there would raise (or, worse, answer a
+        # repository that merely CONTAINS the view dir). Its commit is the
+        # PRIMARY member's worktree HEAD, and a run whose member worktree cannot
+        # be read leaves the checkpoint untouched instead of failing a turn.
+        sync_workspace_commit()
 
-        {:error, reason} ->
-          raise_rev_parse_error(reason)
-      end
+      true ->
+        repo_path = Process.get(:repo_path) || raise "repo_path not in process dictionary"
+        record_worktree_head(repo_path)
+    end
+  end
+
+  # One HEAD read recorded as the per-process checkpoint value; the ORDINARY
+  # path keeps its descriptive raise (a vanished worktree must be reported).
+  defp record_worktree_head(repo_path) do
+    case Git.rev_parse(repo_path) do
+      {:ok, current_sha} ->
+        Process.put(:evogit_current_commit, current_sha)
+        :ok
+
+      {:error, reason} ->
+        raise_rev_parse_error(reason)
+    end
+  end
+
+  # A workspace agent is identified by the member facts the scheduler installed,
+  # never by the view directory (which is not a repository).
+  defp workspace_agent? do
+    is_binary(Process.get(:workspace_primary_worktree)) or is_map(Process.get(:workspace))
+  end
+
+  # Best-effort: a workspace run's commit is the per-member commit step's job,
+  # so an unreadable member worktree records nothing rather than failing a turn.
+  defp sync_workspace_commit do
+    case Process.get(:workspace_primary_worktree) do
+      path when is_binary(path) and path != "" ->
+        case Git.rev_parse(path) do
+          {:ok, current_sha} when is_binary(current_sha) and current_sha != "" ->
+            Process.put(:evogit_current_commit, current_sha)
+            :ok
+
+          _unreadable ->
+            :ok
+        end
+
+      _absent ->
+        :ok
     end
   end
 
@@ -1095,8 +1132,8 @@ defmodule EvoGit.Agent.ToolDispatch do
             # subagent tools this role can actually spawn (its
             # `subagent_modules/0`).
             state.agent_module,
-            # …and the OWNED state, so the VCT virtual-node role markers reach
-            # every tool task explicitly.
+            # …and the OWNED state, so the role markers reach every tool task
+            # explicitly.
             state
           )
 
@@ -1115,21 +1152,99 @@ defmodule EvoGit.Agent.ToolDispatch do
     end
   end
 
-  # One VCT virtual-node role marker: the OWNED state wins (a turn-loop caller),
+  # The VCT point role marker: the OWNED state wins (a turn-loop caller),
   # else this process's dictionary (a direct caller — `execute_batch/2` folds it
   # in as well, so both channels agree).
-  defp virtual_role_marker(%State{} = state, :virtual_node),
-    do: Map.get(state, :virtual_node) == true
+  defp point_role_marker(%State{} = state, :vct_point), do: Map.get(state, :vct_point)
+  defp point_role_marker(_state, :vct_point), do: Process.get(:vct_point)
 
-  defp virtual_role_marker(%State{} = state, :vct_point), do: Map.get(state, :vct_point)
-  defp virtual_role_marker(_state, :virtual_node), do: Process.get(:virtual_node) == true
-  defp virtual_role_marker(_state, :vct_point), do: Process.get(:vct_point)
+  # The WORKSPACE-run role facts. All are ABSENT for an ordinary agent (the
+  # `%State{}` fields arrive with the workspace run, a parallel change), so every
+  # reader below degrades to `nil`/`%{}` through `Map.get/2` and the ordinary
+  # role is byte-identical. The OWNED state wins; a direct/unit caller with no
+  # struct falls back to this process's dictionary (which
+  # `EvoGit.ToolRuntime.execute_batch/2` folds in anyway).
+  defp workspace_fact(role_state, key) do
+    case role_state do
+      %State{} = state ->
+        case Map.get(state, key) do
+          nil -> Process.get(key)
+          %{} = empty when map_size(empty) == 0 -> Process.get(key) || empty
+          value -> value
+        end
+
+      _direct ->
+        Process.get(key)
+    end
+  end
+
+  defp workspace_role_map(role_state) do
+    case workspace_fact(role_state, :workspace) do
+      workspace when is_map(workspace) -> workspace
+      _absent -> nil
+    end
+  end
+
+  defp workspace_member_worktrees(role_state) do
+    case workspace_fact(role_state, :member_worktrees) do
+      worktrees when is_map(worktrees) -> worktrees
+      _absent -> %{}
+    end
+  end
+
+  defp workspace_role_path(role_state, key) do
+    case workspace_fact(role_state, key) do
+      path when is_binary(path) and path != "" -> path
+      _absent -> nil
+    end
+  end
+
+  # The workspace's own CONTEXT anchor: its physical `"path"` from the workspace
+  # map (the plain string-keyed facts installed in the process dictionary).
+  defp workspace_context_root(role_state) do
+    workspace_map_path(workspace_role_map(role_state), "path")
+  end
+
+  defp workspace_map_path(%{} = workspace, key) do
+    case Map.get(workspace, key) do
+      path when is_binary(path) and path != "" -> path
+      _absent -> nil
+    end
+  end
+
+  defp workspace_map_path(_workspace, _key), do: nil
+  # The PRIMARY member's worktree: the entry whose role is `"primary"`, else the
+  # FIRST member, resolved through the agent's own `member_worktrees` map (ids
+  # are stable per membership), with the lexicographically-first worktree as the
+  # last resort so the fact is never `nil` when any worktree exists.
+  defp workspace_primary_worktree(role_state) do
+    worktrees = workspace_member_worktrees(role_state)
+
+    if map_size(worktrees) > 0 do
+      Map.get(worktrees, primary_member_id(workspace_role_map(role_state))) ||
+        worktrees |> Map.values() |> Enum.sort() |> List.first()
+    end
+  end
+
+  defp primary_member_id(%{"members" => members}) when is_list(members) do
+    primary =
+      Enum.find(members, fn member ->
+        is_map(member) and Map.get(member, "role") == "primary"
+      end) || List.first(members)
+
+    case primary do
+      %{"id" => id} when is_binary(id) and id != "" -> id
+      _absent -> nil
+    end
+  end
+
+  defp primary_member_id(_workspace), do: nil
 
   @doc false
   # `role_state` is the caller's OWNED `%EvoGit.Agent.State{}` when there is one
-  # (the turn loop always passes it): the VCT virtual-node role markers are then
-  # taken from the struct instead of this process's dictionary, so a tool task
-  # inherits the read-only node even if the caller's process context was rebuilt.
+  # (the turn loop always passes it): the role markers are then taken from the
+  # struct instead of this process's dictionary, so a tool task inherits them
+  # even if the caller's process context was rebuilt.
   # Direct/unit callers pass nothing and keep the process-dictionary value, which
   # `EvoGit.ToolRuntime.execute_batch/2` folds in anyway.
   def batch_execute_tools(
@@ -1184,16 +1299,24 @@ defmodule EvoGit.Agent.ToolDispatch do
         delegation_level: delegation_level,
         agent_module: agent_module,
         # The ROLE-GUARD inputs `EvoGit.Agent.Tools.execute/5` consults; the
-        # runtime re-installs them in every tool task. The VCT virtual-node
-        # markers are copied from the OWNED state (not only from this process's
-        # dictionary): the role is what a tool task inherits, so a read-only node
-        # stays read-only even if a caller's process context was rebuilt.
+        # runtime re-installs them in every tool task. The VCT point marker is
+        # copied from the OWNED state (not only from this process's dictionary):
+        # the role is what a tool task inherits, so it survives a rebuilt caller
+        # process context.
+        # The WORKSPACE-run facts ride along the same way: absent for an
+        # ordinary agent (nil / %{}), so its tool tasks are unchanged.
         role: %{
           repo_less: Process.get(:repo_less) == true,
-          foreign_repos: Process.get(:foreign_repos, []),
           repo_id: Process.get(:evogit_repo_id),
-          virtual_node: virtual_role_marker(role_state, :virtual_node),
-          vct_point: virtual_role_marker(role_state, :vct_point)
+          vct_point: point_role_marker(role_state, :vct_point),
+          workspace: workspace_role_map(role_state),
+          workspace_view: workspace_role_path(role_state, :workspace_view),
+          member_worktrees: workspace_member_worktrees(role_state),
+          workspace_context_root: workspace_context_root(role_state),
+          workspace_primary_worktree: workspace_primary_worktree(role_state),
+          workspace_point:
+            workspace_role_path(role_state, :workspace_point) ||
+              workspace_map_path(workspace_role_map(role_state), "point")
         }
       })
 

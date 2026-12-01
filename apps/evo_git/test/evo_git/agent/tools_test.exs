@@ -1032,111 +1032,6 @@ defmodule EvoGit.Agent.ToolsTest do
     end
   end
 
-  describe "CONTEXT.md node scope - repo role interaction" do
-    test "a read-only foreign repo is still rejected at the PATH level for both tools", %{
-      tmp_dir: tmp_dir
-    } do
-      foreign_root = Path.join(tmp_dir, "foreign")
-
-      # The AGENT is a primary-repo agent (so the dispatch-level gate lets the
-      # call through); the TARGET directory lives inside the read-only foreign
-      # repo. Only `validate_file_scope/4`'s path-level check can catch this —
-      # and it does, before the node-scope comparison.
-      with_repo_role(
-        [%EvoGit.Core.ForeignRepo{id: "orig", root: foreign_root, writable: false}],
-        EvoGit.Core.ForeignRepo.primary_id(),
-        tmp_dir,
-        fn _repo_path ->
-          foreign_dir = Path.join(foreign_root, "src")
-
-          write_result =
-            Tools.execute(
-              "write_context",
-              %{"dir_path" => foreign_dir, "content" => "foreign context", "commit" => false},
-              tmp_dir,
-              nil,
-              "./src"
-            )
-
-          edit_result =
-            Tools.execute(
-              "edit_context",
-              %{
-                "dir_path" => foreign_dir,
-                "old_string" => "a",
-                "new_string" => "b",
-                "commit" => false
-              },
-              tmp_dir,
-              nil,
-              "./src"
-            )
-
-          for result <- [write_result, edit_result] do
-            assert String.starts_with?(result, "Error: ")
-            assert result =~ "read-only foreign repository"
-            refute result =~ "outside your scope"
-          end
-
-          refute File.exists?(Path.join(foreign_dir, "CONTEXT.md"))
-        end
-      )
-    end
-
-    test "a writable foreign repo still accepts an in-node CONTEXT.md write", %{
-      tmp_dir: tmp_dir
-    } do
-      with_foreign_repo(tmp_dir, [writable: true], fn repo_path ->
-        result =
-          Tools.execute(
-            "write_context",
-            %{"dir_path" => "./src", "content" => "foreign context", "commit" => false},
-            repo_path,
-            nil,
-            "./src"
-          )
-
-        assert result == "Successfully updated CONTEXT.md for directory './src'"
-        assert File.read!(Path.join(repo_path, "src/CONTEXT.md")) == "foreign context"
-      end)
-    end
-
-    test "a primary repo with a read-only foreign repo registered still writes its own subtree",
-         %{tmp_dir: tmp_dir} do
-      with_primary_repo(tmp_dir, fn repo_path ->
-        write_result =
-          Tools.execute(
-            "write_context",
-            %{"dir_path" => "./src", "content" => "primary context", "commit" => false},
-            repo_path,
-            nil,
-            "./src"
-          )
-
-        File.mkdir_p!(Path.join(tmp_dir, "doc"))
-        File.write!(Path.join(tmp_dir, "doc/CONTEXT.md"), "old")
-
-        edit_result =
-          Tools.execute(
-            "edit_context",
-            %{
-              "dir_path" => "./doc",
-              "old_string" => "old",
-              "new_string" => "new",
-              "commit" => false
-            },
-            repo_path,
-            nil,
-            "./"
-          )
-
-        assert write_result == "Successfully updated CONTEXT.md for directory './src'"
-        assert edit_result =~ "has been updated successfully"
-        assert File.read!(Path.join(tmp_dir, "doc/CONTEXT.md")) == "new"
-      end)
-    end
-  end
-
   describe "execute/4 - unknown tool" do
     # Both tests below also pin the generic "Unknown tool" shape, so no separate
     # generic-unknown test is needed.
@@ -1274,152 +1169,87 @@ defmodule EvoGit.Agent.ToolsTest do
     end
   end
 
-  describe "execute/5 - read-only foreign repo write gate" do
-    test "blocks write tools inside a read-only foreign repo", %{tmp_dir: tmp_dir} do
-      with_read_only_foreign_repo(tmp_dir, fn repo_path ->
-        # The guard classifies an ALIAS-AWARE tool name and blocks BEFORE any
-        # tool runs, so the argument values below are never interpreted — the
-        # fixture is about the SPELLING (model-facing names such as `write` /
-        # `edit` / `bash` alongside the internal dispatch keys).
-        for {name, args} <- [
-              {"write_file", %{"file_path" => "test.txt", "content" => "x"}},
-              {"write", %{"file_path" => "test.txt", "content" => "x"}},
-              {"edit_file",
-               %{"file_path" => "test.txt", "old_string" => "a", "new_string" => "b"}},
-              {"edit", %{"file_path" => "test.txt", "old_string" => "a", "new_string" => "b"}},
-              {"create_files", %{"paths" => [%{"path" => "test.txt", "content" => "x"}]}},
-              {"make_dir", %{"path" => "sub"}},
-              {"write_context", %{"dir_path" => "lib", "content" => "x"}},
-              {"edit_context", %{"dir_path" => "lib", "old_string" => "a", "new_string" => "b"}},
-              {"run_bash", %{"command" => "echo hi"}},
-              {"Bash", %{"command" => "echo hi"}},
-              {"run_git", %{"args" => ["status"]}}
-            ] do
-          result = Tools.execute(name, args, repo_path)
-
-          assert result =~ "read-only foreign repository",
-                 "expected #{inspect(name)} to be blocked in a read-only foreign repo, got: #{inspect(result)}"
-        end
-      end)
-    end
-
-    test "blocks the JSON-encoded whole-args form inside a read-only foreign repo", %{
-      tmp_dir: tmp_dir
-    } do
-      with_read_only_foreign_repo(tmp_dir, fn repo_path ->
-        result =
-          Tools.execute(
-            "write_file",
-            Jason.encode!(%{"file_path" => "test.txt", "content" => "x"}),
-            repo_path
-          )
-
-        assert result =~ "read-only foreign repository"
-      end)
-    end
-
-    test "allows write tools unless the target repo is a READ-ONLY foreign repo", %{
-      tmp_dir: tmp_dir
-    } do
-      # Same call under every non-blocking repo role: a writable foreign repo, the
-      # primary repo (with a read-only foreign repo registered), and no foreign
-      # repos at all.
-      write = fn repo_path ->
-        Tools.execute("write_file", %{"file_path" => "sub/file.txt", "content" => "x"}, repo_path)
-      end
-
-      with_foreign_repo(tmp_dir, [writable: true], fn repo_path ->
-        assert write.(repo_path) =~ "Successfully wrote to"
-      end)
-
-      with_primary_repo(tmp_dir, fn repo_path ->
-        assert write.(repo_path) =~ "Successfully wrote to"
-      end)
-
-      with_no_foreign_repos(tmp_dir, fn repo_path ->
-        assert write.(repo_path) =~ "Successfully wrote to"
-      end)
-    end
-  end
-
-  describe "execute/5 - virtual node write gate" do
+  describe "execute/5 - workspace write allowance (writable member worktrees)" do
     setup %{tmp_dir: tmp_dir} do
-      Process.put(:virtual_node, true)
-      Process.put(:vct_point, "vct:///workspaces/demo")
-      # The node's own physical dir (what `Shared.validate_file_scope/4`
-      # confines context writes to).
-      Process.put(:repo_path, tmp_dir)
+      member_a = Path.join(tmp_dir, "member_a")
+      member_b = Path.join(tmp_dir, "member_b")
+      view = Path.join(tmp_dir, "view")
+      workspace_root = Path.join(tmp_dir, "workspace")
+      Enum.each([member_a, member_b, view, workspace_root], &File.mkdir_p!/1)
 
-      on_exit(fn ->
-        Process.delete(:virtual_node)
-        Process.delete(:vct_point)
-        Process.delete(:repo_path)
-      end)
+      # The facts the workspace runner installs on the agent's process: one
+      # worktree per member, the workspace's physical context root, and the view
+      # directory as the cwd (`:repo_path`). Every test process is fresh, so no
+      # cleanup is needed.
+      Process.put(:member_worktrees, %{"a" => member_a, "b" => member_b})
+      Process.put(:workspace_context_root, workspace_root)
+      Process.put(:repo_path, view)
 
-      :ok
+      %{member_a: member_a, member_b: member_b, view: view, workspace_root: workspace_root}
     end
 
-    test "blocks every write tool with one error naming the node's point", %{tmp_dir: tmp_dir} do
-      # The guard classifies an ALIAS-AWARE name and blocks BEFORE any tool
-      # runs, so the argument values are never interpreted.
-      for {name, args} <- [
-            {"write", %{"file_path" => "test.txt", "content" => "x"}},
-            {"write_file", %{"file_path" => "test.txt", "content" => "x"}},
-            {"edit", %{"file_path" => "test.txt", "old_string" => "a", "new_string" => "b"}},
-            {"create_files", %{"paths" => [%{"path" => "test.txt", "content" => "x"}]}},
-            {"make_dir", %{"path" => "sub"}},
-            {"run_git", %{"args" => ["status"]}},
-            {"run_bash", %{"command" => "echo hi"}},
-            {"Bash", %{"command" => "echo hi"}},
-            {"skill_add", %{"name" => "demo"}}
-          ] do
-        result = Tools.execute(name, args, tmp_dir, tmp_dir, ".")
+    test "allows a write tool inside one of this agent's member worktrees", %{
+      member_a: member_a,
+      view: view
+    } do
+      target = Path.join([member_a, "sub", "file.txt"])
 
-        assert is_binary(result),
-               "expected #{inspect(name)} to be refused with a string, got: #{inspect(result)}"
+      result =
+        Tools.execute("write_file", %{"file_path" => target, "content" => "x"}, view, view, ".")
 
-        assert result =~ "vct:///workspaces/demo",
-               "expected the point in the refusal, got: #{inspect(result)}"
+      assert result =~ "Successfully wrote to"
+      assert File.read!(target) == "x"
+    end
 
-        assert result =~ "READ-ONLY"
-        assert result =~ "write_context"
-        assert result =~ "edit_context"
+    test "refuses a write outside every member worktree (including the view dir)", %{view: view} do
+      inside_view = Path.join(view, "nope.txt")
+
+      outside =
+        Path.join(System.tmp_dir!(), "evogit_ws_out_#{System.unique_integer([:positive])}.txt")
+
+      for target <- [inside_view, outside] do
+        result =
+          Tools.execute("write_file", %{"file_path" => target, "content" => "x"}, view, view, ".")
+
+        assert result =~ "Error: "
+        assert result =~ "only write inside the member repositories"
+        refute File.exists?(target)
       end
     end
 
-    test "names the context tools generically when the point is absent", %{tmp_dir: tmp_dir} do
-      Process.delete(:vct_point)
-
-      result = Tools.execute("write", %{"file_path" => "x.txt", "content" => "x"}, tmp_dir)
-
-      assert result =~ "virtual context-tree node"
-      assert result =~ "READ-ONLY"
-      assert result =~ "write_context"
-    end
-
-    test "allows read tools", %{tmp_dir: tmp_dir} do
-      File.write!(Path.join(tmp_dir, "visible.txt"), "read-only still reads")
-
-      result = Tools.execute("read", %{"file_path" => "visible.txt"}, tmp_dir, tmp_dir, ".")
-
-      assert result =~ "read-only still reads"
-      refute result =~ "READ-ONLY"
-    end
-
-    test "allows write_context and edit_context inside the node's own directory", %{
+    test "refuses a symlink escape out of a member worktree", %{
+      member_a: member_a,
+      view: view,
       tmp_dir: tmp_dir
+    } do
+      escaping = Path.join(tmp_dir, "escaping")
+      File.mkdir_p!(escaping)
+      File.ln_s!(escaping, Path.join(member_a, "escape"))
+      target = Path.join([member_a, "escape", "file.txt"])
+
+      result =
+        Tools.execute("write_file", %{"file_path" => target, "content" => "x"}, view, view, ".")
+
+      assert result =~ "Error: "
+      assert result =~ "RESOLVE"
+      refute File.exists?(Path.join(escaping, "file.txt"))
+    end
+
+    test "allows write_context and edit_context for the WORKSPACE's own context", %{
+      workspace_root: workspace_root,
+      view: view
     } do
       write_result =
         Tools.execute(
           "write_context",
           %{"dir_path" => "src", "content" => "# Src\n\nHello\n", "commit" => false},
-          tmp_dir,
-          tmp_dir,
+          view,
+          view,
           "."
         )
 
       assert write_result =~ "Successfully updated CONTEXT.md"
-      assert File.read!(Path.join([tmp_dir, "src", "CONTEXT.md"])) =~ "Hello"
+      assert File.read!(Path.join([workspace_root, "src", "CONTEXT.md"])) =~ "Hello"
 
       edit_result =
         Tools.execute(
@@ -1430,14 +1260,65 @@ defmodule EvoGit.Agent.ToolsTest do
             "new_string" => "Hello there",
             "commit" => false
           },
-          tmp_dir,
-          tmp_dir,
+          view,
+          view,
           "."
         )
 
       assert edit_result =~ "successfully"
-      refute edit_result =~ "READ-ONLY"
-      assert File.read!(Path.join([tmp_dir, "src", "CONTEXT.md"])) =~ "Hello there"
+      assert File.read!(Path.join([workspace_root, "src", "CONTEXT.md"])) =~ "Hello there"
+    end
+
+    test "refuses write_context on a MEMBER repository path", %{
+      member_a: member_a,
+      view: view
+    } do
+      File.mkdir_p!(Path.join(member_a, "lib"))
+
+      result =
+        Tools.execute(
+          "write_context",
+          %{
+            "dir_path" => Path.join(member_a, "lib"),
+            "content" => "# lib\n",
+            "commit" => false
+          },
+          view,
+          view,
+          "."
+        )
+
+      assert result =~ "Error: "
+      assert result =~ "workspace's own context"
+      refute File.exists?(Path.join([member_a, "lib", "CONTEXT.md"]))
+    end
+
+    test "a workspace agent may still read anything", %{member_a: member_a, view: view} do
+      File.write!(Path.join(member_a, "visible.txt"), "readable in a member")
+
+      result =
+        Tools.execute(
+          "read",
+          %{"file_path" => Path.join(member_a, "visible.txt")},
+          view,
+          view,
+          "."
+        )
+
+      assert result =~ "readable in a member"
+    end
+
+    test "an ordinary (non-workspace) agent keeps the pre-existing scope rules", %{view: view} do
+      Process.delete(:member_worktrees)
+      Process.delete(:workspace_context_root)
+
+      target = Path.join(view, "ordinary.txt")
+
+      result =
+        Tools.execute("write_file", %{"file_path" => target, "content" => "x"}, view, view, ".")
+
+      assert result =~ "Successfully wrote to"
+      assert File.read!(target) == "x"
     end
   end
 
@@ -1550,73 +1431,6 @@ defmodule EvoGit.Agent.ToolsTest do
       schema2 = EvoGit.Agent.Tools.WebSearch.schema(some: :opts)
       assert schema1.name == schema2.name
     end
-  end
-
-  # Runs `fun` with the process-dict keys that `maybe_block_read_only_foreign_repo/5`
-  # reads (`:foreign_repos`, `:evogit_repo_id`, `:repo_path`) set to the given
-  # values. Restores any prior values on exit (the test process's dictionary
-  # dies with the test anyway; this is belt-and-braces).
-  defp with_repo_role(foreign_repos, repo_id, repo_path, fun) do
-    prior = {Process.get(:foreign_repos), Process.get(:evogit_repo_id), Process.get(:repo_path)}
-
-    on_exit(fn ->
-      {prior_foreign, prior_id, prior_path} = prior
-      restore_process_key(:foreign_repos, prior_foreign)
-      restore_process_key(:evogit_repo_id, prior_id)
-      restore_process_key(:repo_path, prior_path)
-    end)
-
-    Process.put(:foreign_repos, foreign_repos)
-    Process.put(:evogit_repo_id, repo_id)
-    Process.put(:repo_path, repo_path)
-
-    fun.(repo_path)
-  end
-
-  defp restore_process_key(_key, nil), do: :ok
-  defp restore_process_key(key, value), do: Process.put(key, value)
-
-  # Agent operating inside a READ-ONLY foreign repo: the id matches the foreign
-  # repo entry and the repo_path lives under the foreign root's workers dir.
-  defp with_read_only_foreign_repo(tmp_dir, fun) do
-    foreign_root = Path.join(tmp_dir, "foreign")
-    repo_path = Path.join([foreign_root, ".genesis", "workers", "worker_T1_A1"])
-
-    with_repo_role(
-      [%EvoGit.Core.ForeignRepo{id: "orig", root: foreign_root, writable: false}],
-      "orig",
-      repo_path,
-      fun
-    )
-  end
-
-  defp with_foreign_repo(tmp_dir, opts, fun) do
-    foreign_root = Path.join(tmp_dir, "foreign")
-    repo_path = Path.join([foreign_root, ".genesis", "workers", "worker_T1_A1"])
-
-    with_repo_role(
-      [%EvoGit.Core.ForeignRepo{id: "orig", root: foreign_root, writable: opts[:writable]}],
-      "orig",
-      repo_path,
-      fun
-    )
-  end
-
-  # Primary-repo agent: repo_id is the primary id and repo_path sits OUTSIDE the
-  # foreign root, so the resolve_path fallback cannot re-match the foreign repo.
-  defp with_primary_repo(tmp_dir, fun) do
-    with_repo_role(
-      [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: Path.join(tmp_dir, "foreign"), writable: false}
-      ],
-      EvoGit.Core.ForeignRepo.primary_id(),
-      tmp_dir,
-      fun
-    )
-  end
-
-  defp with_no_foreign_repos(tmp_dir, fun) do
-    with_repo_role([], EvoGit.Core.ForeignRepo.primary_id(), tmp_dir, fun)
   end
 
   # Initializes a git repository in `dir` with a single "init commit". Mirrors

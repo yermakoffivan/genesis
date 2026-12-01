@@ -20,6 +20,7 @@ defmodule EvoGit.AgentScheduler.Subagents do
   alias EvoGit.AgentScheduler.SchedMeta
   alias EvoGit.AgentScheduler.State
   alias EvoGit.AgentScheduler.Store
+  alias EvoGit.AgentScheduler.WorkspaceDispatch
   alias EvoGit.AgentScheduler.SubagentReattach
   alias EvoGit.AgentScheduler.Dispatch
 
@@ -64,70 +65,40 @@ defmodule EvoGit.AgentScheduler.Subagents do
         state = SubagentReattach.discard_waiter(state, parent_id)
 
         # Single reduce: validate, register, and build all collections in one pass.
-        # `writable_accepted` tracks whether a writable-foreign-repo subagent was
-        # already accepted in THIS batch — writable foreign spawns are serialized
-        # (one per batch; the parent blocks until all batch subagents complete, so
-        # one-per-batch == one-at-a-time). The 2nd+ accepted writable foreign spec
-        # in the same batch is rejected with `:foreign_repo_write_serialized`.
-        {sub_ids_rev, sub_agent_indices, invalid_results, _writable_accepted, state} =
+        {sub_ids_rev, sub_agent_indices, invalid_results, state} =
           specs
           |> Enum.with_index()
-          |> Enum.reduce({[], %{}, %{}, false, state}, fn {spec, idx},
-                                                          {sub_ids_rev, sub_agent_indices_acc,
-                                                           invalid_acc, writable_accepted,
-                                                           state_acc} ->
+          |> Enum.reduce({[], %{}, %{}, state}, fn {spec, idx},
+                                                   {sub_ids_rev, sub_agent_indices_acc,
+                                                    invalid_acc, state_acc} ->
             case validate_single_subagent(parent_id, parent, spec, parent_agent_state, state) do
               :ok ->
-                parent_repo_id = parent_agent_state.repo_id
-
-                cond do
-                  # A writable-foreign-repo subagent was already accepted in this
-                  # batch — writable foreign spawns run one at a time; keep the
-                  # first accepted spec and reject the 2nd+ with the serialization
-                  # error.
-                  writable_accepted && writable_foreign_repo_spec?(parent_repo_id, spec) ->
-                    reason =
-                      {:foreign_repo_write_serialized,
-                       foreign_repo_write_serialized_msg(spec.repo_id)}
-
-                    Logger.warning(
-                      "AgentScheduler: Subagent #{idx} failed validation: #{inspect(reason)}"
-                    )
-
+                case Dispatch.register_agent(
+                       state_acc,
+                       spec,
+                       _from = nil,
+                       parent_id,
+                       parent.depth + 1,
+                       parent.task_id,
+                       parent.task_number,
+                       # Spawn FACTS of this child: its position in the
+                       # parent's tool batch (`idx`, from `with_index/1`)
+                       # and the turn that issued it (threaded by
+                       # `SubagentProcessing`). `:agent_id` is a
+                       # fail-closed pass-through for a whole-tree resume —
+                       # an id a LIVE run still holds is refused — and is
+                       # `nil` today, so behaviour is unchanged.
+                       spawn_index: idx,
+                       spawn_turn: Keyword.get(spec.opts, :spawn_turn),
+                       agent_id: Keyword.get(spec.opts, :agent_id)
+                     ) do
+                  {:error, reason} ->
                     {sub_ids_rev, sub_agent_indices_acc,
-                     Map.put(invalid_acc, idx, {:error, reason}), true, state_acc}
+                     Map.put(invalid_acc, idx, {:error, reason}), state_acc}
 
-                  true ->
-                    case Dispatch.register_agent(
-                           state_acc,
-                           spec,
-                           _from = nil,
-                           parent_id,
-                           parent.depth + 1,
-                           parent.task_id,
-                           parent.task_number,
-                           # Spawn FACTS of this child: its position in the
-                           # parent's tool batch (`idx`, from `with_index/1`)
-                           # and the turn that issued it (threaded by
-                           # `SubagentProcessing`). `:agent_id` is a
-                           # fail-closed pass-through for a whole-tree resume —
-                           # an id a LIVE run still holds is refused — and is
-                           # `nil` today, so behaviour is unchanged.
-                           spawn_index: idx,
-                           spawn_turn: Keyword.get(spec.opts, :spawn_turn),
-                           agent_id: Keyword.get(spec.opts, :agent_id)
-                         ) do
-                      {:error, reason} ->
-                        {sub_ids_rev, sub_agent_indices_acc,
-                         Map.put(invalid_acc, idx, {:error, reason}), writable_accepted,
-                         state_acc}
-
-                      {sub_id, state_acc} ->
-                        {[sub_id | sub_ids_rev], Map.put(sub_agent_indices_acc, sub_id, idx),
-                         invalid_acc,
-                         writable_accepted || writable_foreign_repo_spec?(parent_repo_id, spec),
-                         state_acc}
-                    end
+                  {sub_id, state_acc} ->
+                    {[sub_id | sub_ids_rev], Map.put(sub_agent_indices_acc, sub_id, idx),
+                     invalid_acc, state_acc}
                 end
 
               {:error, reason} ->
@@ -136,7 +107,7 @@ defmodule EvoGit.AgentScheduler.Subagents do
                 )
 
                 {sub_ids_rev, sub_agent_indices_acc, Map.put(invalid_acc, idx, {:error, reason}),
-                 writable_accepted, state_acc}
+                 state_acc}
             end
           end)
 
@@ -198,7 +169,7 @@ defmodule EvoGit.AgentScheduler.Subagents do
     with :ok <- validate_subagent_depth(parent_id, subagent_depth, state),
          :ok <- validate_subagent_not_ignored(spec),
          :ok <-
-           validate_spatial_contract_for_spec(parent_id, parent_agent_state, spec, parent.depth) do
+           validate_spatial_contract_for_spec(parent_id, parent_agent_state, spec, parent) do
       :ok
     end
   end
@@ -252,19 +223,19 @@ defmodule EvoGit.AgentScheduler.Subagents do
   @doc """
   Validates that a subagent spec obeys spatial contract rules.
 
-  Cross-repo delegation: `:read` agent types are always allowed in foreign
-  repos at any depth. `:read_write` agent types require the target repo's
-  task-level entry to be explicitly writable in `spec.foreign_repos`, the
-  spawning parent to be the ROOT agent (depth 0), and writable foreign
-  spawns to be serialized one at a time (enforced by the caller,
-  `spawn_validated_subagents/5`). Same-repo delegation checks that the
-  child node is a descendant of (or same as) the parent node when the
-  child is a read-write agent.
+  A spec targets the parent's OWN repository: same-repo delegation checks that
+  the child node is a descendant of (or same as) the parent node when the child
+  is a read-write agent.
 
-  The 3-arity form treats the parent as the ROOT agent (depth 0) — it
-  exists for backward compatibility; the full depth-aware validation runs
-  through `validate_single_subagent/5`, which passes the parent's real
-  depth.
+  A **WORKSPACE** child (`spec.opts[:workspace]`, `docs/workspace-model.md` §3)
+  is scoped BY MEMBER, never by repo ownership: its member ids must be a SUBSET
+  of the parent's, and no other repo rule applies at all. The parent's authority
+  is its OWN live `%AgentSpec{}` (`parent_workspace/1`), never the summary row.
+
+  `parent` is the parent's `%EvoGit.AgentScheduler.SchedMeta{}` (the row the
+  scheduler holds, whose `spec` is the `%AgentSpec{}` the agent was spawned
+  from); the 3-arity form passes none, i.e. "no workspace facts known", which
+  refuses a workspace child.
   """
   @spec validate_spatial_contract_for_spec(
           pos_integer(),
@@ -272,130 +243,149 @@ defmodule EvoGit.AgentScheduler.Subagents do
           EvoGit.AgentSpec.t()
         ) :: :ok | {:error, term()}
   def validate_spatial_contract_for_spec(parent_id, parent_agent_state, spec) do
-    validate_spatial_contract_for_spec(parent_id, parent_agent_state, spec, 0)
+    validate_spatial_contract_for_spec(parent_id, parent_agent_state, spec, nil)
   end
 
   @spec validate_spatial_contract_for_spec(
           pos_integer(),
           AgentState.t(),
           EvoGit.AgentSpec.t(),
-          non_neg_integer()
+          SchedMeta.t() | EvoGit.AgentSpec.t() | nil
         ) :: :ok | {:error, term()}
   def validate_spatial_contract_for_spec(
         _parent_id,
-        %{context_node: parent_context, repo_id: parent_repo_id},
+        %{context_node: parent_context} = _parent_agent_state,
         spec,
-        parent_depth
+        parent
       ) do
-    cond do
-      # Cross-repo delegation: read-write agents may only be spawned into
-      # foreign repos whose TASK-LEVEL entry is explicitly marked writable.
-      # The target repo's role is resolved from spec.foreign_repos (the
-      # task-level list of %ForeignRepo{} structs carried into subagent specs),
-      # never from the path alone — an unknown repo id is read-only by default.
-      # Writable cross-repo spawns are additionally ROOT-ONLY (depth 0) and
-      # serialized one at a time (the serialization is enforced by the caller,
-      # see spawn_validated_subagents/5). Same-repo spawns within a foreign
-      # repo are unrestricted.
-      spec.repo_id != parent_repo_id ->
-        if spec.agent_module.agent_type() == :read_write do
-          case foreign_repo_entry(spec) do
-            %{writable: true} ->
-              if parent_depth == 0 do
-                :ok
-              else
-                {:error,
-                 {:foreign_repo_write_not_root,
-                  foreign_repo_write_not_root_msg(parent_depth, parent_repo_id)}}
-              end
-
-            _ ->
-              {:error,
-               {:foreign_repo_read_only,
-                """
-                This foreign repository is read-only for this task. Foreign repos
-                may be writable for a task — changes are committed to
-                evogit-agent-* branches, tracked by the task, and never merged
-                back by the task — but this particular repo is not marked writable.
-
-                Use read-only agent types instead:
-                - subagent_investigator — for investigating and analyzing code
-                - subagent_task_scheduler — for planning and scheduling tasks
-
-                If your objective requires changes in this foreign repo, report
-                back to the user or parent agent instead of writing directly.
-                """}}
-          end
-        else
-          :ok
-        end
-
+    if workspace_spec?(spec) do
+      # A WORKSPACE child is scoped by MEMBER, not by repo ownership: it may only
+      # reach members its parent already holds.
+      validate_workspace_member_scope(parent_workspace(parent), spec)
+    else
       # Same-repo delegation: enforce spatial hierarchy for read-write agents
-      true ->
-        parent_path = EvoGit.Agent.Tools.Shared.normalize_relpath(parent_context.path)
-        child_type = spec.agent_module.agent_type()
-        child_path = EvoGit.Agent.Tools.Shared.normalize_relpath(spec.context_node.path)
-        validate_spawn_spatiality(:read_write, parent_path, child_type, child_path)
+      parent_path = EvoGit.Agent.Tools.Shared.normalize_relpath(parent_context.path)
+      child_type = spec.agent_module.agent_type()
+      child_path = EvoGit.Agent.Tools.Shared.normalize_relpath(spec.context_node.path)
+      validate_spawn_spatiality(:read_write, parent_path, child_type, child_path)
     end
   end
 
-  # --- Foreign Repo Writable Delegation Helpers ---
-
-  # The task-level foreign repo entry for this spec's target repo id, or nil
-  # when the repo id is absent from spec.foreign_repos (unknown → read-only).
-  defp foreign_repo_entry(spec) do
-    Enum.find(spec.foreign_repos || [], fn
-      %{id: id} -> id == spec.repo_id
-      _ -> false
-    end)
-  end
+  # --- Workspace Delegation Helpers ---
 
   @doc """
-  Returns `true` when `spec` is an agent authorized to advance a foreign repo's
-  tracked working commit — i.e. it is ITSELF running in a foreign repo as a
-  WRITABLE agent.
+  Returns `true` when `spec` belongs to a VCT WORKSPACE run: its opts carry the
+  parent's `:workspace` facts (`docs/workspace-model.md` §3).
 
-  All of the following must hold:
-
-  - its `repo_id` is a binary other than `"primary"`;
-  - its `agent_module` is non-nil and `agent_module.agent_type()` is `:read_write`;
-  - the task-level `foreign_repos` entry matching `repo_id` is `writable: true`.
-
-  Local/primary agents and read-only agents (in any repo) are never authorized.
-  Uses the same `spec.foreign_repos` id-matching source as the spawn gate.
-
-  Never raises — any non-`%EvoGit.AgentSpec{}` input returns `false`.
+  A workspace child is scoped BY MEMBER — never by repo ownership — so only
+  `validate_workspace_member_scope/2` applies to it.
+  Never raises: any non-`%EvoGit.AgentSpec{}` input returns `false`.
   """
-  @spec writable_foreign_repo_agent?(term()) :: boolean()
-  def writable_foreign_repo_agent?(%EvoGit.AgentSpec{} = spec) do
-    is_binary(spec.repo_id) and spec.repo_id != "primary" and
-      not is_nil(spec.agent_module) and spec.agent_module.agent_type() == :read_write and
-      match?(%{writable: true}, foreign_repo_entry(spec))
+  @spec workspace_spec?(term()) :: boolean()
+  def workspace_spec?(%EvoGit.AgentSpec{opts: opts}) when is_list(opts),
+    do: is_map(Keyword.get(opts, :workspace))
+
+  def workspace_spec?(_spec), do: false
+
+  @doc """
+  The PARENT'S actual workspace authority: the `%EvoGit.Core.Workspace{}` facts
+  of the spec the parent agent was spawned from, or `nil` when the parent is not
+  a workspace run.
+
+  A workspace run's `%EvoGit.AgentScheduler.AgentState{}` SUMMARY row carries NO
+  workspace field (and `Agent.Session.Summary.apply_updates/2` drops keys it does
+  not know), so `Store.get_agent_state/1` can NEVER be the source here — the
+  live spec is. Both channels of a spec are honoured by
+  `EvoGit.AgentScheduler.WorkspaceDispatch.spec/1`: the promoted `workspace`
+  field `AgentSpec.new/5` sets from the `:workspace` opt (the channel
+  `Runtime.Helpers.build_root_agent_spec/6` forwards at spawn time, and the one
+  `SubagentProcessing` gives every workspace CHILD), and a hand-built spec's own
+  opt.
+
+  TOTAL: a `%SchedMeta{}`, a bare `%AgentSpec{}`, an already-built
+  `%EvoGit.Core.Workspace{}`, its STRING-keyed facts map, `nil` and garbage all
+  answer the facts or `nil`, never a raise.
+  """
+  @spec parent_workspace(SchedMeta.t() | EvoGit.AgentSpec.t() | map() | term()) ::
+          EvoGit.Core.Workspace.t() | map() | nil
+  def parent_workspace(%SchedMeta{spec: spec}), do: parent_workspace(spec)
+  def parent_workspace(%EvoGit.AgentSpec{} = spec), do: WorkspaceDispatch.spec(spec)
+  def parent_workspace(%EvoGit.Core.Workspace{} = workspace), do: workspace
+
+  def parent_workspace(%{} = facts) do
+    if Map.has_key?(facts, "members") or Map.has_key?(facts, :members), do: facts, else: nil
   end
 
-  def writable_foreign_repo_agent?(_spec), do: false
+  def parent_workspace(_parent), do: nil
 
-  # A spec is a "writable foreign repo spawn" when it is a CROSS-repo
-  # (different repo id than the parent) `:read_write` spec whose target is
-  # marked writable at the task level. Same-repo spawns within a foreign repo
-  # are never restricted.
-  defp writable_foreign_repo_spec?(parent_repo_id, spec) do
-    spec.repo_id != parent_repo_id and
-      spec.agent_module.agent_type() == :read_write and
-      match?(%{writable: true}, foreign_repo_entry(spec))
+  @doc """
+  Validates that a WORKSPACE child only reaches members its parent already holds.
+
+  `parent` is the parent's OWN workspace authority, normalized by
+  `parent_workspace/1` — its live `%AgentSpec{}`/`%SchedMeta{}` (the real source,
+  see `parent_workspace/1`), its `%EvoGit.Core.Workspace{}`, or a STRING-keyed
+  facts map — already restricted to the members it may touch; a child may narrow
+  that list (its requested node path scopes it to one member or to all of the
+  parent's members), never widen it. A child naming a member outside the parent's
+  list — or naming none at all — is refused with
+  `{:error, {:workspace_member_out_of_scope, msg}}`, and so is ANY workspace
+  child of a parent that is not itself a workspace run.
+  """
+  @spec validate_workspace_member_scope(map() | term(), EvoGit.AgentSpec.t()) ::
+          :ok | {:error, term()}
+  def validate_workspace_member_scope(parent, %EvoGit.AgentSpec{} = spec) do
+    parent_ids = workspace_member_ids(parent_workspace(parent))
+    child_ids = workspace_member_ids(WorkspaceDispatch.spec(spec))
+    out_of_scope = Enum.reject(child_ids, &(&1 in parent_ids))
+
+    cond do
+      child_ids == [] ->
+        {:error, {:workspace_member_out_of_scope, workspace_out_of_scope_msg([], parent_ids)}}
+
+      out_of_scope == [] ->
+        :ok
+
+      true ->
+        {:error,
+         {:workspace_member_out_of_scope, workspace_out_of_scope_msg(out_of_scope, parent_ids)}}
+    end
   end
 
-  defp foreign_repo_write_not_root_msg(parent_depth, parent_repo_id) do
-    """
-    Only the ROOT agent may spawn write-capable subagents in a foreign repository. You are a nested agent (depth #{parent_depth}) in '#{parent_repo_id}'. Your write scope is your assigned node inside your own repository.
+  # The member ids of a workspace authority: a `%EvoGit.Core.Workspace{}` (the
+  # live spec's facts) or a string-keyed facts map (`EvoGit.Core.Workspace.to_map/1`
+  # and every live caller's shape); `nil`/garbage answers `[]`.
+  defp workspace_member_ids(%EvoGit.Core.Workspace{} = workspace),
+    do: EvoGit.Core.Workspace.member_ids(workspace)
 
-    Alternatives: (a) spawn read-only agents (subagent_investigator / subagent_task_scheduler) into the foreign repo — read-only access is unrestricted; or (b) if changes ARE required in the foreign repo, report the needed change back up to the root agent, which will spawn the writable subagent (one at a time).
-    """
+  defp workspace_member_ids(%{} = workspace) do
+    case Map.get(workspace, "members") || Map.get(workspace, :members) do
+      members when is_list(members) -> members |> Enum.map(&member_id/1) |> Enum.reject(&is_nil/1)
+      _ -> []
+    end
   end
 
-  defp foreign_repo_write_serialized_msg(repo_id) do
+  defp workspace_member_ids(_workspace), do: []
+
+  defp member_id(%EvoGit.Core.Workspace.Member{id: id}), do: id
+  defp member_id(%{} = member), do: Map.get(member, "id") || Map.get(member, :id)
+  defp member_id(_member), do: nil
+
+  defp workspace_out_of_scope_msg(out_of_scope, parent_ids) do
+    claimed =
+      case out_of_scope do
+        [] -> "its workspace names no member at all"
+        ids -> "it names member(s) #{Enum.join(Enum.map(ids, &"'#{&1}'"), ", ")}"
+      end
+
+    reachable =
+      case parent_ids do
+        [] -> "You are not running in a workspace."
+        ids -> "Your workspace holds: #{Enum.join(Enum.map(ids, &"'#{&1}'"), ", ")}."
+      end
+
     """
-    Only ONE write-capable subagent may run in a foreign repository at a time. You attempted to spawn several in parallel (targeting '#{repo_id}'). Parallel writes to a foreign repo create merge conflicts you cannot resolve (the sandbox restricts write access to your local path, not the foreign repo path). Spawn ONE writable foreign-repo subagent, wait for it to complete, then spawn the next. Let the Manager inside the foreign repo handle its own parallelism — it knows that repo and can serialize its own work.
+    A workspace subagent may only be scoped to the members its parent already holds, but #{claimed}. #{reachable}
+    Spawn the subagent with a path inside one of YOUR members ('./<member-id>' or './<member-id>/<path>'), or at './' to reach every member you own. Writing into a member outside your scope is a cross-boundary write — report the needed change back to the user or parent agent instead.
     """
   end
 
@@ -476,13 +466,6 @@ defmodule EvoGit.AgentScheduler.Subagents do
   @doc """
   Stores a subagent result at the correct index in the parent's results map.
 
-  The completing child's `%EvoGit.AgentSpec{}` (when known — passed as the 4th
-  arg) gates foreign-repo commit tracking: only a child that is ITSELF a writable
-  agent running in a foreign repo (`writable_foreign_repo_agent?/1`) may advance
-  that repo's tracked working commit. A local/primary or read-only child
-  contributes nothing — its result's foreign commits are ignored, so a stale SHA
-  can never overwrite a newer one recorded by a writable foreign agent.
-
   A PAUSED child NEVER reaches this function: a task pause freezes the whole
   tree, so the parent's batch is parked and cleared by `park_for_pause/2` and
   every agent's `{:paused, info}` is reported to the task freeze
@@ -490,21 +473,14 @@ defmodule EvoGit.AgentScheduler.Subagents do
   `sub_agent_results` slot, merges nothing and narrates no completion.
   """
   @spec store_sub_result(pos_integer(), pos_integer(), term(), EvoGit.AgentSpec.t() | nil) :: :ok
-  def store_sub_result(parent_id, sub_id, result, child_spec \\ nil) do
+  def store_sub_result(parent_id, sub_id, result, _child_spec \\ nil) do
     # Parent entry may be reaped by cancel_agent while a subagent completes in flight
     case Store.get_sched_meta(parent_id) do
       {:ok, parent} ->
         idx = Map.get(parent.sub_agent_indices, sub_id)
         results = Map.put(parent.sub_agent_results, idx, result)
 
-        writable? = not is_nil(child_spec) and writable_foreign_repo_agent?(child_spec)
-        foreign_repo_commits = roll_up_foreign_repo_commits(parent, result, writable?)
-
-        Store.put_sched_meta(parent_id, %{
-          parent
-          | sub_agent_results: results,
-            foreign_repo_commits: foreign_repo_commits
-        })
+        Store.put_sched_meta(parent_id, %{parent | sub_agent_results: results})
 
       :error ->
         Logger.warning(
@@ -512,35 +488,6 @@ defmodule EvoGit.AgentScheduler.Subagents do
         )
 
         :ok
-    end
-  end
-
-  # Authority-gated foreign-repo working-commit roll-up. A child authorized by
-  # `writable_foreign_repo_agent?/1` may advance a repo's tracked commit two
-  # ways: (1) its result carries the subtree's per-repo commits (injected by
-  # Lifecycle at completion), which merge child-wins over the parent's map; and
-  # (2) its own `commit_sha` on a foreign `repo_id` is recorded directly so
-  # subsequent subagents start from it instead of HEAD. Any other child leaves
-  # the parent's map EXACTLY as-is (no merge, no put).
-  defp roll_up_foreign_repo_commits(parent, _result, false), do: parent.foreign_repo_commits
-
-  defp roll_up_foreign_repo_commits(parent, result, true) do
-    subtree_commits =
-      case result do
-        {:ok, %EvoGit.Agent.Result{} = res} ->
-          Map.merge(parent.foreign_repo_commits, Map.get(res, :foreign_repo_commits, %{}))
-
-        _ ->
-          parent.foreign_repo_commits
-      end
-
-    case result do
-      {:ok, %EvoGit.Agent.Result{commit_sha: sha, repo_id: repo_id}}
-      when is_binary(sha) and not is_nil(repo_id) and repo_id != "primary" ->
-        Map.put(subtree_commits, repo_id, sha)
-
-      _ ->
-        subtree_commits
     end
   end
 

@@ -1,54 +1,23 @@
 defmodule EvoGit.Runtime.Helpers do
   @moduledoc "Shared helper functions for runtime phases."
   alias EvoGit.Adapters.Git
-  alias EvoGit.Agent.Result
   alias EvoGit.AgentSpec
-  alias EvoGit.Core.ForeignRepo
   require Logger
 
   @doc """
   Merges agent output and reports results. Creates a branch if changes were made.
   The `phase` argument should be "genesis" or "evolve" for logging and branch naming.
 
-  The 3-arity variant is a delegating clause: it reports the primary repo only
-  (equivalent to `merge_and_report/4` with an empty `foreign_repos` list).
+  The returned report carries a `repos` map with the PRIMARY repo's entry only:
+  `%{"primary" => %{commit_sha, branch_name}}`.
 
   A `nil` repo path means the phase ran WITHOUT a repository (the interactive
   `EvoGit.Runtime.Assistant` session): there is no HEAD to compare and no branch
   to create, so nothing is merged and the report keeps the repo-less shape
   `EvoGit.Runtime.SelfReflective.run/2` returns.
   """
-  def merge_and_report(nil, agent_output, phase) when is_binary(phase) do
-    merge_and_report(nil, agent_output, phase, [])
-  end
-
-  def merge_and_report(repo_path, %Result{} = agent_output, phase) when is_binary(phase) do
-    merge_and_report(repo_path, agent_output, phase, [])
-  end
-
-  @doc """
-  Merges agent output and reports results, including per-repo branches for
-  WRITABLE foreign repos.
-
-  `agent_output` is a `%EvoGit.Agent.Result{}` (or a map-shaped result — Genesis
-  Mode B merges two results and augments the struct with `foreign_repo_commits`
-  via `Map.put`, which yields a plain map). `foreign_repos` is a list of
-  `%EvoGit.Core.ForeignRepo{}` structs. ONE branch name is generated per task
-  (via `generate_branch_name/1`) and REUSED for the primary repo AND every
-  writable foreign repo that produced commits (per-repo data source:
-  `result.foreign_repo_commits`, a map `repo_id => latest commit SHA in that
-  repo` — read defensively with `Map.get/3`, the field may be absent). Branches
-  are created with `Git.create_branch/3` — NEVER merged into a foreign repo's
-  default branch. Read-only/unknown repo ids produce no entries. Branch-creation
-  failure is tolerated (logged, `branch_name: nil`, entry kept) — same tolerance
-  as the primary path. The returned report map carries a `repos` key (see
-  `report_map/5`).
-
-  A `nil` repo path is the repo-less finalization (see `merge_and_report/3`):
-  no HEAD resolution, no branch creation, no git call of any kind.
-  """
-  def merge_and_report(nil, agent_output, _phase, foreign_repos)
-      when is_list(foreign_repos) and is_map(agent_output) do
+  def merge_and_report(nil, agent_output, phase)
+      when is_binary(phase) and is_map(agent_output) do
     {:ok,
      %{
        result: Map.get(agent_output, :result),
@@ -58,8 +27,8 @@ defmodule EvoGit.Runtime.Helpers do
      }}
   end
 
-  def merge_and_report(repo_path, agent_output, phase, foreign_repos)
-      when is_binary(phase) and is_list(foreign_repos) and is_map(agent_output) do
+  def merge_and_report(repo_path, agent_output, phase)
+      when is_binary(phase) and is_map(agent_output) do
     final_sha = agent_output.commit_sha
 
     Logger.info("#{String.capitalize(phase)}: Finalizing repo '#{repo_path}': resolving HEAD")
@@ -71,7 +40,6 @@ defmodule EvoGit.Runtime.Helpers do
         )
 
         branch_name = generate_branch_name(phase)
-        foreign_entries = build_foreign_branch_entries(agent_output, foreign_repos, branch_name)
 
         Logger.info(
           "#{String.capitalize(phase)}: Creating branch '#{branch_name}' at #{binary_part(final_sha, 0, 7)}"
@@ -83,7 +51,7 @@ defmodule EvoGit.Runtime.Helpers do
               "#{String.capitalize(phase)}: Created branch '#{branch_name}' at #{binary_part(final_sha, 0, 7)}"
             )
 
-            {:ok, report_map(agent_output, final_sha, branch_name, false, foreign_entries)}
+            {:ok, report_map(agent_output, final_sha, branch_name, false)}
 
           error ->
             Logger.error(
@@ -92,44 +60,29 @@ defmodule EvoGit.Runtime.Helpers do
 
             # Still return success — the agent's work is committed, we just couldn't
             # create a named branch. The commit_sha is still valid.
-            {:ok, report_map(agent_output, final_sha, nil, false, foreign_entries)}
+            {:ok, report_map(agent_output, final_sha, nil, false)}
         end
       else
         Logger.info(
           "#{String.capitalize(phase)}: No changes detected (base and final commit are the same)"
         )
 
-        # The primary produced no changes (no primary branch), but writable
-        # foreign repos may still have commits — process them under a freshly
-        # generated branch name when any foreign commits exist.
-        foreign_entries =
-          foreign_entries_for_unchanged_primary(agent_output, foreign_repos, phase)
-
-        {:ok, report_map(agent_output, final_sha || base_sha, nil, true, foreign_entries)}
+        {:ok, report_map(agent_output, final_sha || base_sha, nil, true)}
       end
     else
       error ->
         Logger.error("#{String.capitalize(phase)}: Failed to resolve base SHA: #{inspect(error)}")
         # Return the agent's result anyway — the work IS done, we just couldn't
         # do post-processing. Mark commit_sha as the agent's final_sha.
-        foreign_entries =
-          foreign_entries_for_unchanged_primary(agent_output, foreign_repos, phase)
-
-        {:ok, report_map(agent_output, final_sha, nil, false, foreign_entries)}
+        {:ok, report_map(agent_output, final_sha, nil, false)}
     end
   end
 
-  # Builds the `repos` report map. The primary entry is ALWAYS present (even in
-  # the no-changes path — branch_name nil); `foreign_entries` are merged in
-  # under their string repo ids. All keys are strings so the in-memory and
-  # post-Codec (JSON) shapes match — plain maps only, no structs inside.
-  defp report_map(
-         agent_output,
-         commit_sha,
-         branch_name,
-         no_changes,
-         foreign_entries
-       ) do
+  # Builds the `repos` report map. The PRIMARY entry is the only one (a
+  # single-repo run has no other members) and is ALWAYS present (even in the
+  # no-changes path — branch_name nil). All keys are strings so the in-memory
+  # and post-Codec (JSON) shapes match — plain maps only, no structs inside.
+  defp report_map(agent_output, commit_sha, branch_name, no_changes) do
     base = %{
       commit_sha: commit_sha,
       result: agent_output.result,
@@ -139,68 +92,216 @@ defmodule EvoGit.Runtime.Helpers do
       pr_title: nil,
       usage: agent_output.usage,
       agent_count: agent_output.agent_count,
-      repos:
-        Map.put(
-          foreign_entries,
-          ForeignRepo.primary_id(),
-          %{commit_sha: commit_sha, branch_name: branch_name}
-        )
+      repos: %{
+        "primary" => %{commit_sha: commit_sha, branch_name: branch_name}
+      }
     }
 
     if no_changes, do: Map.put(base, :no_changes, true), else: base
   end
 
-  # Foreign-repo branch entries for the no-changes / rev_parse-error paths: a
-  # branch name is generated ONLY when at least one foreign repo has a tracked
-  # commit (the primary keeps branch_name nil / no primary branch). No foreign
-  # commits → no entries.
-  defp foreign_entries_for_unchanged_primary(agent_output, foreign_repos, phase) do
-    if map_size(Map.get(agent_output, :foreign_repo_commits, %{})) > 0 do
-      build_foreign_branch_entries(agent_output, foreign_repos, generate_branch_name(phase))
-    else
-      %{}
+  @doc """
+  Composes the REPORT of a WORKSPACE run (`docs/workspace-model.md` §3): a
+  writable multi-repository run whose per-member facts no single-repo report can
+  express.
+
+  Returns `{:ok, report}` with
+
+    * `repos: %{member_id => %{commit_sha, branch_name, base_sha}}` for EVERY
+      member of the workspace. A member whose committed sha
+      (`agent_output.member_commits[member_id]`) differs from its `base_sha` is
+      CHANGED: ONE branch named with the SHARED branch name is created in that
+      member's repository at that sha (`Git.create_branch/3`), and the entry
+      carries it (`branch_name: nil` when the branch cannot be established). An
+      unchanged (or unreadable) member reports `commit_sha: base_sha` and no
+      branch;
+    * top-level `commit_sha`/`branch_name` MIRRORING the PRIMARY member's entry,
+      plus `result`, `tag`, `usage` and `agent_count` from the `%Result{}`;
+    * `vct: %{point: point, commit_sha: short_sha | nil}` — the abbreviated
+      sha of the best-effort VCT-root context commit
+      (`EvoGit.Runtime.Workspace.ContextCommit`), or `nil`.
+
+  The SHARED branch name is `agent_output.branch` when it is a binary (the
+  scheduler's task-scoped `evogit-agent-T<n>-A<m>`); otherwise it falls back to
+  `"evogit-agent-" <> <8 hex>` derived deterministically from `opts[:task_id]`,
+  so a retried report names the SAME branch (or `"workspace"` when no task id is
+  available).
+
+  TOTAL: a `nil` workspace (no facts) answers an empty `repos` map and a `vct`
+  entry with a `nil` point, never a raise.
+  """
+  @spec workspace_report(map(), EvoGit.Core.Workspace.t() | map() | nil, map(), keyword()) ::
+          {:ok, map()}
+  def workspace_report(agent_output, workspace, bases, opts \\ [])
+      when is_map(agent_output) and is_list(opts) do
+    workspace = EvoGit.Core.Workspace.from_opts(workspace)
+    bases = normalize_workspace_bases(bases)
+    branch_name = shared_branch_name(agent_output, opts)
+
+    repos =
+      build_workspace_member_repos(
+        workspace,
+        bases,
+        workspace_member_commits(agent_output),
+        branch_name
+      )
+
+    primary = workspace_primary_entry(workspace, repos)
+
+    {:ok,
+     %{
+       result: Map.get(agent_output, :result),
+       commit_sha: Map.get(primary, :commit_sha),
+       branch_name: Map.get(primary, :branch_name),
+       tag: Map.get(agent_output, :tag),
+       repos: repos,
+       vct: workspace_vct_report(workspace, opts)
+     }
+     |> maybe_put_usage(Map.get(agent_output, :usage))
+     |> maybe_put_agent_count(Map.get(agent_output, :agent_count))}
+  end
+
+  defp normalize_workspace_bases(bases) when is_map(bases), do: bases
+  defp normalize_workspace_bases(_bases), do: %{}
+
+  # The agent's OWN per-member commits (`%Result{}.member_commits`, collected in
+  # the agent process at completion) — read defensively, the field may be
+  # absent.
+  defp workspace_member_commits(agent_output) do
+    case Map.get(agent_output, :member_commits) do
+      commits when is_map(commits) -> commits
+      _absent -> %{}
     end
   end
 
-  # Creates branches for every WRITABLE foreign repo that has a tracked commit
-  # in `result.foreign_repo_commits` (map repo_id => latest commit SHA in that
-  # repo). One branch name is REUSED across all repos (uniform dashboard
-  # merge/reject broadcast). Read-only or unknown repo ids produce no entries;
-  # branch-creation failure keeps the entry with `branch_name: nil` (logged).
-  defp build_foreign_branch_entries(agent_output, foreign_repos, branch_name) do
-    commits = Map.get(agent_output, :foreign_repo_commits, %{})
+  defp build_workspace_member_repos(
+         %EvoGit.Core.Workspace{} = workspace,
+         bases,
+         commits,
+         branch_name
+       ) do
+    Enum.reduce(workspace.members, %{}, fn member, acc ->
+      entry =
+        workspace_member_entry(
+          member,
+          Map.get(bases, member.id),
+          Map.get(commits, member.id),
+          branch_name
+        )
 
-    Enum.reduce(foreign_repos, %{}, fn %ForeignRepo{} = repo, acc ->
-      case {repo.writable, Map.get(commits, repo.id)} do
-        {true, sha} when is_binary(sha) ->
-          Map.put(acc, repo.id, create_foreign_branch(repo, branch_name, sha))
-
-        _ ->
-          acc
-      end
+      Map.put(acc, member.id, entry)
     end)
   end
 
-  defp create_foreign_branch(%ForeignRepo{} = repo, branch_name, sha) do
-    Logger.info("Creating branch '#{branch_name}' in foreign repo '#{repo.id}' at '#{repo.root}'")
+  defp build_workspace_member_repos(_workspace, _bases, _commits, _branch_name), do: %{}
 
-    case Git.create_branch(repo.root, branch_name, sha) do
-      {:ok, _} ->
+  defp workspace_member_entry(member, base_sha, committed_sha, branch_name) do
+    if is_binary(committed_sha) and committed_sha != base_sha do
+      %{
+        commit_sha: committed_sha,
+        branch_name: create_workspace_member_branch(member, branch_name, committed_sha),
+        base_sha: base_sha
+      }
+    else
+      %{commit_sha: base_sha, branch_name: nil, base_sha: base_sha}
+    end
+  end
+
+  # One branch, the SAME name as every other member's, created inside the
+  # member's own repository at its committed sha.
+  defp create_workspace_member_branch(
+         %EvoGit.Core.Workspace.Member{path: path} = member,
+         branch_name,
+         sha
+       )
+       when is_binary(path) and path != "" and is_binary(branch_name) and branch_name != "" do
+    Logger.info(
+      "Workspace: Creating branch '#{branch_name}' in member '#{member.id}' at '#{path}'"
+    )
+
+    case Git.create_branch(path, branch_name, sha) do
+      {:ok, _output} ->
         Logger.info(
-          "Created branch '#{branch_name}' in foreign repo '#{repo.id}' at #{binary_part(sha, 0, 7)}"
+          "Workspace: Created branch '#{branch_name}' in member '#{member.id}' at #{short_sha(sha)}"
         )
 
-        %{commit_sha: sha, branch_name: branch_name}
+        branch_name
 
       error ->
         Logger.error(
-          "Failed to create branch '#{branch_name}' in foreign repo '#{repo.id}' " <>
-            "at '#{repo.root}': #{inspect(error)}"
+          "Workspace: Failed to create branch '#{branch_name}' in member '#{member.id}' " <>
+            "at '#{path}': #{inspect(error)}"
         )
 
-        %{commit_sha: sha, branch_name: nil}
+        existing_workspace_member_branch(path, branch_name, sha)
     end
   end
+
+  defp create_workspace_member_branch(_member, _branch_name, _sha), do: nil
+
+  # `Git.create_branch/3` is a plain `git branch <name> <sha>`, which fails when
+  # the branch already exists — and in a workspace run the shared branch name IS
+  # the branch every member's worktree was created on, so "already exists" is
+  # the normal answer. The name is still the honest report when the branch
+  # points at exactly the committed sha; every other failure stays `nil`.
+  defp existing_workspace_member_branch(path, branch_name, sha) do
+    case Git.rev_parse(path, branch_name) do
+      {:ok, existing} when is_binary(existing) and existing == sha -> branch_name
+      _unresolvable -> nil
+    end
+  end
+
+  defp workspace_primary_entry(%EvoGit.Core.Workspace{} = workspace, repos) do
+    case EvoGit.Core.Workspace.primary(workspace) do
+      %EvoGit.Core.Workspace.Member{id: id} -> Map.get(repos, id, %{})
+      _no_primary -> %{}
+    end
+  end
+
+  defp workspace_primary_entry(_workspace, _repos), do: %{}
+
+  defp workspace_vct_report(%EvoGit.Core.Workspace{} = workspace, opts) do
+    %{
+      point: workspace.point,
+      commit_sha:
+        EvoGit.Runtime.Workspace.ContextCommit.commit(workspace.point, workspace.path, opts)
+    }
+  end
+
+  defp workspace_vct_report(_workspace, _opts), do: %{point: nil, commit_sha: nil}
+
+  # The scheduler's task-scoped branch when the result carries one; otherwise a
+  # deterministic fallback (see `workspace_report/4`).
+  defp shared_branch_name(agent_output, opts) do
+    case Map.get(agent_output, :branch) do
+      branch when is_binary(branch) and branch != "" -> branch
+      _absent -> fallback_workspace_branch_name(Keyword.get(opts, :task_id))
+    end
+  end
+
+  defp fallback_workspace_branch_name(task_id) do
+    seed = if is_binary(task_id) and task_id != "", do: task_id, else: "workspace"
+
+    suffix =
+      seed
+      |> then(&:crypto.hash(:sha256, &1))
+      |> Base.encode16(case: :lower)
+      |> binary_part(0, 8)
+
+    "evogit-agent-" <> suffix
+  end
+
+  defp short_sha(sha) when is_binary(sha), do: binary_part(sha, 0, min(7, byte_size(sha)))
+
+  # `usage`/`agent_count` are optional on a `%Result{}` (`nil` for backward
+  # compat), and the report omits them rather than publishing a `nil`.
+  defp maybe_put_usage(map, nil), do: map
+  defp maybe_put_usage(map, usage), do: Map.put(map, :usage, usage)
+
+  defp maybe_put_agent_count(map, count) when is_integer(count),
+    do: Map.put(map, :agent_count, count)
+
+  defp maybe_put_agent_count(map, _count), do: map
 
   def notify_finalizing(nil), do: :ok
 
@@ -252,33 +353,6 @@ defmodule EvoGit.Runtime.Helpers do
   end
 
   @doc """
-  Merges two foreign repo lists. Task-opt repos take precedence over TOML repos
-  when there's an id conflict.
-
-  Both lists are normalized via `EvoGit.Core.ForeignRepo.normalize/1` before
-  merging — entries may arrive as `%ForeignRepo{}` structs, atom-keyed maps, or
-  string-keyed maps (opts persisted to SQLite round-trip through JSON via
-  `EvoGit.Store.Codec`, which turns structs into string-keyed maps), and
-  dot-accessing `.id` on raw map entries would crash. Unparseable entries are
-  dropped.
-  """
-  def merge_foreign_repos(toml_repos, cli_repos) do
-    toml_repos = normalize_foreign_repos(toml_repos)
-    cli_repos = normalize_foreign_repos(cli_repos)
-    toml_map = Map.new(toml_repos, &{&1.id, &1})
-    cli_map = Map.new(cli_repos, &{&1.id, &1})
-    Map.merge(toml_map, cli_map) |> Map.values()
-  end
-
-  defp normalize_foreign_repos(repos) when is_list(repos) do
-    repos
-    |> Enum.map(&ForeignRepo.normalize/1)
-    |> Enum.reject(&is_nil/1)
-  end
-
-  defp normalize_foreign_repos(_other), do: []
-
-  @doc """
   Raises `ArgumentError` when `repo_path` is a UNC / network-share root.
 
   Git worktrees — and therefore all worktree-based EvoGit tasks — are
@@ -292,8 +366,8 @@ defmodule EvoGit.Runtime.Helpers do
   repo to a local drive, `subst X: \\\\server\\share\\proj` on Windows, or run
   inside WSL at the native Linux path).
 
-  Spec-error style (raise, no `try/rescue`) — mirrors `validate_foreign_repo!/1`
-  and `resolve_root_agent/2`. Returns `:ok` for non-UNC paths.
+  Spec-error style (raise, no `try/rescue`) — mirrors `resolve_root_agent/2`.
+  Returns `:ok` for non-UNC paths.
   """
   @spec validate_repo_path!(String.t()) :: :ok
   def validate_repo_path!(repo_path) when is_binary(repo_path) do
@@ -309,70 +383,6 @@ defmodule EvoGit.Runtime.Helpers do
               "WSL at the native Linux path."
     else
       :ok
-    end
-  end
-
-  @doc """
-  Loads foreign repos for a runtime phase: `genesis.toml` defaults merged with
-  task-opt repos (task opts take precedence).
-
-  Every merged entry is validated UP FRONT (spec-error style, no `try/rescue` —
-  this runs in the task process before any agent spawns, mirroring
-  `resolve_root_agent/2`'s raise): the path must exist AND be a git repository,
-  and a non-nil `base_sha` must resolve in that repository. A UNC / network-share
-  root is rejected early via `validate_repo_path!/1` (worktree-unsupported
-  diagnostic). On failure an `ArgumentError` is raised naming the repo id, the
-  path, and the problem.
-
-  After validation the persistent worktrees of all WRITABLE non-primary repos
-  are provisioned/reset (`EvoGit.AgentScheduler.ForeignWorktree.ensure_all/1`,
-  best-effort — it never raises), so agents can read the foreign code through
-  `<root>/.genesis/foreign_repos/<id>` for the whole task.
-
-  Returns the validated (normalized) list of
-  `%EvoGit.Core.ForeignRepo{}`.
-  """
-  def load_foreign_repos(repo_path, opts) do
-    toml_repos = EvoGit.ProjectConfig.foreign_repos(repo_path)
-    cli_repos = Keyword.get(opts, :foreign_repos, [])
-    repos = merge_foreign_repos(toml_repos, cli_repos)
-    validate_foreign_repos!(repos)
-    EvoGit.AgentScheduler.ForeignWorktree.ensure_all(repos)
-    repos
-  end
-
-  defp validate_foreign_repos!(repos) do
-    Enum.each(repos, &validate_foreign_repo!/1)
-    repos
-  end
-
-  defp validate_foreign_repo!(%ForeignRepo{} = repo) do
-    # UNC / network-share roots are unsupported for worktree-based tasks —
-    # reject early with the actionable diagnostic instead of a rev-parse failure.
-    validate_repo_path!(repo.root)
-
-    case Git.rev_parse(repo.root) do
-      {:ok, _} ->
-        validate_foreign_repo_base_sha!(repo)
-
-      error ->
-        raise ArgumentError,
-              "Foreign repo '#{repo.id}' at '#{repo.root}' is not a valid git repository: " <>
-                inspect(error)
-    end
-  end
-
-  defp validate_foreign_repo_base_sha!(%ForeignRepo{base_sha: nil}), do: :ok
-
-  defp validate_foreign_repo_base_sha!(%ForeignRepo{} = repo) do
-    case Git.rev_parse(repo.root, repo.base_sha) do
-      {:ok, _} ->
-        :ok
-
-      error ->
-        raise ArgumentError,
-              "Foreign repo '#{repo.id}' at '#{repo.root}': base_sha '#{repo.base_sha}' " <>
-                "does not resolve in the repository (#{inspect(error)})"
     end
   end
 
@@ -507,25 +517,6 @@ defmodule EvoGit.Runtime.Helpers do
   defp git_error_output(error), do: inspect(error)
 
   @doc """
-  Resolves the per-repo starting commit for a foreign repo entry.
-
-  Returns `{:ok, sha}` where `sha` is:
-  - the commit `entry.base_sha` resolves to when `base_sha` is set — up-front
-    validation in `load_foreign_repos/2` guarantees it exists; or
-  - the repo's HEAD (`EvoGit.Core.PhyloGraphNode.current_head/1`) when
-    `base_sha` is `nil` (default — start from the foreign repo's current tip).
-
-  Delegates to `resolve_starting_commit/2`: a non-resolving `base_sha` or an
-  unborn HEAD yields the structured `{:error, {:invalid_starting_commit, ref,
-  repo_root, git_output}}` instead of the raw git tuple.
-  """
-  @spec resolve_foreign_repo_starting_commit(EvoGit.Core.ForeignRepo.t(), String.t()) ::
-          {:ok, String.t()} | {:error, term()}
-  def resolve_foreign_repo_starting_commit(%ForeignRepo{} = entry, repo_root) do
-    resolve_starting_commit(repo_root, entry.base_sha)
-  end
-
-  @doc """
   Resolves the root-agent module and opts for a runtime phase.
 
   - `:agent` absent (nil) or an empty string → `{default_module, []}` — the
@@ -623,7 +614,9 @@ defmodule EvoGit.Runtime.Helpers do
   (`:pause_commit`, `:resume_agent_id`, `:resume_current_commit`,
   `:resume_branch`, `:resume_anchor_ref`) — each presence-based, `nil` included,
   so the scheduler can restore the persisted identity and worktree base without
-  a durable read of its own.
+  a durable read of its own. The WORKSPACE facts (`:workspace`,
+  `:workspace_point`) are forwarded the same presence-based way, so an ordinary
+  run's `spec.opts` stay byte-identical.
   """
   @spec build_root_agent_spec(
           EvoGit.Core.ContextNode.t(),
@@ -631,7 +624,6 @@ defmodule EvoGit.Runtime.Helpers do
           module(),
           String.t(),
           keyword(),
-          [ForeignRepo.t()],
           String.t() | nil
         ) :: AgentSpec.t()
   def build_root_agent_spec(
@@ -640,7 +632,6 @@ defmodule EvoGit.Runtime.Helpers do
         default_module,
         objective,
         opts,
-        foreign_repos,
         repo_notes
       ) do
     {agent_module, agent_opts} = resolve_root_agent(opts, default_module)
@@ -654,7 +645,6 @@ defmodule EvoGit.Runtime.Helpers do
 
     spec_opts =
       [
-        foreign_repos: foreign_repos,
         repo_notes: repo_notes,
         archive: Keyword.get(opts, :archive, false),
         task_id: Keyword.get(opts, :task_id),
@@ -670,7 +660,8 @@ defmodule EvoGit.Runtime.Helpers do
       |> maybe_put_attachments(attachments)
       |> maybe_put_resume_kind(Keyword.get(opts, :resume_kind))
       |> maybe_put_resume_facts(opts)
-      |> maybe_put_virtual_opts(opts)
+      |> maybe_put_linked_opts(opts)
+      |> maybe_put_workspace_opts(opts)
       |> Kernel.++(agent_opts)
 
     # Priority: explicit/locked task > script > default_model_spec > legacy
@@ -732,16 +723,35 @@ defmodule EvoGit.Runtime.Helpers do
     end)
   end
 
-  # Virtual-node facts (`EvoGit.Runtime.VirtualNode` is the only producer).
-  # Forwarded PRESENCE-AND-NON-NIL-based so a normal run's `spec.opts` stay
-  # byte-identical; `linked_roots`/`linked_missing` are forwarded even when
-  # empty, because an explicitly empty list is a resolved answer. A VCT point
-  # also reaches a normal project task's spec opts this way (`docs/vct-links.md`
-  # §7 teaching section).
-  @virtual_spec_keys [:virtual_node, :vct_point, :linked_roots, :linked_missing]
+  # Linked-project facts: the VCT point a task was started from
+  # (`docs/vct-links.md` §7 teaching section) and the read-only roster derived
+  # from its workspace members. Forwarded PRESENCE-AND-NON-NIL
+  # based so a normal run's `spec.opts` stay byte-identical; `linked_roots` and
+  # `linked_missing` are forwarded even when empty, because an explicitly empty
+  # list is a resolved answer.
+  @linked_spec_keys [:vct_point, :linked_roots, :linked_missing]
 
-  defp maybe_put_virtual_opts(spec_opts, opts) do
-    Enum.reduce(@virtual_spec_keys, spec_opts, fn key, acc ->
+  defp maybe_put_linked_opts(spec_opts, opts) do
+    Enum.reduce(@linked_spec_keys, spec_opts, fn key, acc ->
+      case Keyword.fetch(opts, key) do
+        {:ok, nil} -> acc
+        {:ok, value} -> Keyword.put(acc, key, value)
+        :error -> acc
+      end
+    end)
+  end
+
+  # Workspace facts (`EvoGit.Runtime.Workspace` is the only producer, and it
+  # also puts them itself through this same builder). Forwarded PRESENCE-AND-
+  # NON-NIL-based, exactly like the linked-project facts above, so an ordinary
+  # run's `spec.opts` stay byte-identical while a workspace run hands the
+  # scheduler and the prompt assembly its `:workspace` map
+  # (`EvoGit.Core.Workspace.to_map/1`, STRING-keyed) and canonical
+  # `:workspace_point`.
+  @workspace_spec_keys [:workspace, :workspace_point]
+
+  defp maybe_put_workspace_opts(spec_opts, opts) do
+    Enum.reduce(@workspace_spec_keys, spec_opts, fn key, acc ->
       case Keyword.fetch(opts, key) do
         {:ok, nil} -> acc
         {:ok, value} -> Keyword.put(acc, key, value)

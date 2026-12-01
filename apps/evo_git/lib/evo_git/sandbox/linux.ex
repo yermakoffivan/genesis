@@ -73,8 +73,8 @@ defmodule EvoGit.Sandbox.Linux do
   Runs command via systemd-run, narrowing the sandbox policy with spec inputs.
 
   OPTIONAL capability (like `run_with_partial/7`), used by
-  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a VCT virtual
-  node): `opts` carries `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
+  `EvoGit.Sandbox.run/4` for a process it must keep READ-ONLY (a read-only
+  working directory): `opts` carries `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`
   and is forwarded to `args/5`, whose `Spec` then renders them. Absent keys keep
   the historical argv byte-for-byte; the disabled (non-sandbox) path ignores
   them exactly as `run/4` always has, because no renderer runs there.
@@ -248,11 +248,11 @@ defmodule EvoGit.Sandbox.Linux do
       end)
 
     # Add the spec's structural write roots (the worktree cwd by default, `[]`
-    # for a read-only working directory such as a VCT virtual node, or a
+    # for a read-only working directory such as a read-only working directory, or a
     # caller-supplied list), the system temp folders, the resolved
     # `[sandbox] write_paths` cache dirs, nix store/var, the managed per-task
     # tmpdir (when installed — an ADDITIONAL writable path alongside the
-    # always-present system tmp dirs) and the git metadata dir. The "-" prefix
+    # always-present system tmp dirs) and every git metadata dir. The "-" prefix
     # ensures systemd won't crash if a directory doesn't exist yet.
     read_write_paths =
       spec.write_roots ++
@@ -260,7 +260,7 @@ defmodule EvoGit.Sandbox.Linux do
         spec.cache_write_paths ++
         spec.nix_paths ++
         List.wrap(spec.task_tmpdir) ++
-        List.wrap(spec.git_metadata_dir)
+        spec.git_metadata_dirs
 
     read_write_args =
       Enum.flat_map(read_write_paths, fn path ->
@@ -472,7 +472,7 @@ defmodule EvoGit.Sandbox.Linux do
   that live execution, while the non-sandbox path attaches a pid-less `:posix`
   handle (see the comment at the attach point). It also carries the spec inputs
   `:write_roots`, `:read_only_cwd` and `:git_metadata_dir`, forwarded verbatim to
-  `args/5` (a VCT virtual node's read-only narrowing rides here); absent keys
+  `args/5` (a read-only working directory's read-only narrowing rides here); absent keys
   keep the historical argv byte-for-byte.
 
   Returns:

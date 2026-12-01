@@ -44,9 +44,12 @@ defmodule EvoGit.TaskTmpdir do
 
   Modes `:system`/`:custom` share automatically across all agents of a task
   (the path depends only on `task_id`). `:per_repo` depends on the TASK's
-  primary repository, not the individual agent's repo — subagents working in a
-  foreign repository must still receive the SAME directory, which the caller
-  achieves by threading the primary repo path (or the resolved dir) down.
+  primary repository, not the individual agent's repository: it is ONE
+  directory per task, so a subagent — which may run in a different repository
+  (a workspace member) — must still receive the SAME directory rather than
+  rooting it at its own repo. The caller achieves that by threading the primary
+  repo path (or the resolved dir) down. A repo-less or WORKSPACE run has no
+  primary root to root at and resolves the system directory instead.
   """
 
   require Logger

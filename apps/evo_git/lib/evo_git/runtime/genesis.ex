@@ -43,15 +43,12 @@ defmodule EvoGit.Runtime.Genesis do
   defp run_existing_codebase(objective, repo_path, current_sha, opts) do
     Logger.info("Genesis: Running Mode A (Existing Codebase)")
 
-    foreign_repos = Helpers.load_foreign_repos(repo_path, opts)
-
-    spec =
-      build_phase_spec(objective, repo_path, current_sha, opts, foreign_repos, ContextExtractor)
+    spec = build_phase_spec(objective, repo_path, current_sha, opts, ContextExtractor)
 
     case AgentScheduler.run_agent(spec) do
       {:ok, agent_output} ->
         Helpers.notify_finalizing(Keyword.get(opts, :task_id))
-        Helpers.merge_and_report(repo_path, agent_output, "genesis", foreign_repos)
+        Helpers.merge_and_report(repo_path, agent_output, "genesis")
 
       error ->
         Logger.error("Genesis Mode A failed: #{inspect(error)}")
@@ -92,11 +89,8 @@ defmodule EvoGit.Runtime.Genesis do
           scripts
       end
 
-    foreign_repos = Helpers.load_foreign_repos(repo_path, opts)
-
     # --- Phase 1: Architecture (Architect as root agent) ---
-    architect_spec =
-      build_phase_spec(objective, repo_path, current_sha, opts, foreign_repos, Architect)
+    architect_spec = build_phase_spec(objective, repo_path, current_sha, opts, Architect)
 
     case AgentScheduler.run_agent(architect_spec) do
       {:ok, architect_output} ->
@@ -108,7 +102,6 @@ defmodule EvoGit.Runtime.Genesis do
           current_sha,
           architect_output,
           opts,
-          foreign_repos,
           task_id,
           scripts
         )
@@ -126,7 +119,6 @@ defmodule EvoGit.Runtime.Genesis do
          base_sha,
          architect_output,
          opts,
-         foreign_repos,
          task_id,
          scripts
        ) do
@@ -158,8 +150,7 @@ defmodule EvoGit.Runtime.Genesis do
     Finish only when the codebase is complete, functional, and polished — when you can confidently say the original objective has been 100% delivered. To finish, reply with your final report: a reply with no tool calls ends the run and its text IS the report.
     """
 
-    manager_spec =
-      build_phase_spec(impl_objective, repo_path, architect_commit, opts, foreign_repos, Manager)
+    manager_spec = build_phase_spec(impl_objective, repo_path, architect_commit, opts, Manager)
 
     case AgentScheduler.run_agent(manager_spec) do
       {:ok, manager_output} ->
@@ -174,24 +165,16 @@ defmodule EvoGit.Runtime.Genesis do
         combined_agent_count =
           (architect_output.agent_count || 0) + (manager_output.agent_count || 0)
 
-        merged_result =
-          %Result{
-            result:
-              "## Architecture Phase\n#{architect_report}\n\n## Implementation Phase\n#{manager_output.result || "(No report)"}",
-            commit_sha: manager_output.commit_sha,
-            tag: manager_output.tag || architect_output.tag,
-            usage: combined_usage,
-            agent_count: combined_agent_count
-          }
-          |> Map.put(
-            :foreign_repo_commits,
-            Map.merge(
-              Map.get(architect_output, :foreign_repo_commits, %{}),
-              Map.get(manager_output, :foreign_repo_commits, %{})
-            )
-          )
+        merged_result = %Result{
+          result:
+            "## Architecture Phase\n#{architect_report}\n\n## Implementation Phase\n#{manager_output.result || "(No report)"}",
+          commit_sha: manager_output.commit_sha,
+          tag: manager_output.tag || architect_output.tag,
+          usage: combined_usage,
+          agent_count: combined_agent_count
+        }
 
-        Helpers.merge_and_report(repo_path, merged_result, "genesis", foreign_repos)
+        Helpers.merge_and_report(repo_path, merged_result, "genesis")
 
       error ->
         Logger.warning(
@@ -200,17 +183,15 @@ defmodule EvoGit.Runtime.Genesis do
         )
 
         Helpers.notify_finalizing(task_id)
-        Helpers.merge_and_report(repo_path, architect_output, "genesis", foreign_repos)
+        Helpers.merge_and_report(repo_path, architect_output, "genesis")
     end
   end
 
   # Shared prologue for the three root-agent phases (Mode A existing, Mode B
   # architecture, Mode B implementation): builds the phylo/context nodes at
   # `tip_sha`, loads the repo-notes block at that tree, and builds the resolved
-  # root-agent spec. Foreign repos are loaded by each caller — the
-  # implementation phase reuses the architecture phase's list (repo-state
-  # changes between the two roots never re-trigger validation).
-  defp build_phase_spec(objective, repo_path, tip_sha, opts, foreign_repos, default_module) do
+  # root-agent spec.
+  defp build_phase_spec(objective, repo_path, tip_sha, opts, default_module) do
     phylo_node = PhyloGraphNode.new(repo_path, tip_sha)
     context_node = ContextNode.load("./", repo_path)
     repo_notes = Helpers.load_repo_notes(repo_path, tip_sha)
@@ -221,7 +202,6 @@ defmodule EvoGit.Runtime.Genesis do
       default_module,
       objective,
       opts,
-      foreign_repos,
       repo_notes
     )
   end

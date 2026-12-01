@@ -139,7 +139,11 @@ defmodule EvoGit.VCT.TableWorkspaceTest do
       assert link.name == "Frontend"
       assert link.description == "desc"
       assert link.last_opened_at == @now
-      assert link.members == [%{"point" => nil, "path" => "/p/a"}]
+
+      assert link.members == [
+               %{"id" => "a", "role" => "primary", "point" => nil, "path" => "/p/a"}
+             ]
+
       assert Link.workspace?(link)
     end
 
@@ -169,8 +173,13 @@ defmodule EvoGit.VCT.TableWorkspaceTest do
       assert link.last_opened_at == later
 
       assert link.members == [
-               %{"point" => "vct:///projects/last", "path" => nil},
-               %{"point" => nil, "path" => "/p/first"}
+               %{
+                 "id" => "last",
+                 "role" => "primary",
+                 "point" => "vct:///projects/last",
+                 "path" => nil
+               },
+               %{"id" => "first", "role" => "member", "point" => nil, "path" => "/p/first"}
              ]
     end
 

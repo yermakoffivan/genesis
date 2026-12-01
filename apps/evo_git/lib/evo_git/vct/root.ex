@@ -13,11 +13,16 @@ defmodule EvoGit.VCT.Root do
 
   alias EvoGit.Adapters.Git
 
+  # ORDER MATTERS: the `!workspaces/*/CONTEXT.md` negation must come AFTER
+  # `workspaces/*/*`, because a later gitignore pattern wins — it un-ignores the
+  # workspace's OWN context file, the only committed content of a workspace
+  # directory, while every member symlink stays ignored.
   @gitignore_entries [
     "# link targets are machine-local; only CONTEXT.md files are tracked",
     "projects/",
     "genesis-source",
     "workspaces/*/*",
+    "!workspaces/*/CONTEXT.md",
     "*.tmp",
     "*.tmp.*"
   ]

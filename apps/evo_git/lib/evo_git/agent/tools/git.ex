@@ -22,7 +22,7 @@ defmodule EvoGit.Agent.Tools.Git do
       description:
         "Use the run_git tool to run a read-only git command. " <>
           "Arguments are a list of strings without the `git` prefix (e.g. [\"status\"], [\"diff\", \"--stat\"], [\"log\", \"-1\"]); the working directory is already the repository. " <>
-          "Mutating subcommands are classified as write operations, so they are rejected for read-only agents and for read-only foreign repositories. " <>
+          "Mutating subcommands are classified as write operations, so they are rejected for read-only agents and for paths outside the agent's writable scope. " <>
           "Never update the git config and never run destructive commands (push --force, reset --hard, checkout ., restore ., clean -f, branch -D) unless the user explicitly asks for them. " <>
           "Never use interactive commands (-i, or --no-edit with rebase). " <>
           "Tips: git status shows the working tree, git diff shows the unstaged changes, git log shows the commit history.\n" <>

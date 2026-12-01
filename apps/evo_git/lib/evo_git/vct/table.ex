@@ -745,6 +745,17 @@ defmodule EvoGit.VCT.Table do
     if workspace_point?(point), do: :ok, else: {:error, :invalid_point}
   end
 
+  @doc false
+  @spec put_workspace([Link.t()], Link.t()) :: [Link.t()]
+  def put_workspace(links, %Link{point: point} = link) when is_list(links) do
+    case find_by_point(links, point) do
+      %Link{} = existing -> replace(links, existing, link)
+      nil -> links ++ [link]
+    end
+  end
+
+  def put_workspace(links, _link) when is_list(links), do: links
+
   defp do_ensure_link(links, point, normalized, name) do
     case find_by_point(links, point) do
       %Link{} = existing ->
@@ -888,6 +899,9 @@ defmodule EvoGit.VCT.Table do
   defp safe_format(path) do
     VctPath.format(path)
   rescue
+    # `VctPath.format/1` validates its segments and RAISES on garbage; this is a
+    # best-effort display formatter over possibly-unparseable stored points, so
+    # a raise there must answer `nil` instead of killing the caller's table read.
     ArgumentError -> nil
   end
 

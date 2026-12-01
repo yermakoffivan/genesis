@@ -173,7 +173,8 @@ defmodule EvoGit.AgentScheduler.SpawnFacts do
     ]
     |> put_resume_kind(plan.resume_kind)
     |> append_repo_less_ctx(spec, repo_root)
-    |> append_virtual_node_ctx(spec)
+    |> append_point_ctx(spec)
+    |> append_workspace_ctx(meta)
     |> append_notify_ctx(spec)
   end
 
@@ -224,43 +225,92 @@ defmodule EvoGit.AgentScheduler.SpawnFacts do
     end
   end
 
-  # A VCT VIRTUAL NODE carries the same marker shape as a repo-less agent: the
-  # session must never create a worktree, and `repo_root` (already the node's
-  # physical directory, from `Dispatch.resolve_agent_repo_root/2`) is the read
-  # root. The canonical VCT point travels along for display/prompt purposes.
-  # `nil` never becomes a MISSING key: `virtual_node: true` is always present
-  # and `:vct_point` is present with its (possibly nil) value.
-  defp append_virtual_node_ctx(ctx, spec) do
-    if virtual_node_spec?(spec) do
-      ctx ++ [virtual_node: true, vct_point: spec_vct_point(spec)]
-    else
-      ctx
+  # The canonical VCT point a task was started from (a project/reserved link's
+  # OS target, or a workspace point) travels along for display/prompt purposes
+  # only: it never changes how the worktree is provisioned. Absent for every
+  # other run, so an ordinary agent's dispatch ctx is byte-identical.
+  defp append_point_ctx(ctx, spec) do
+    case spec_opt(spec, :vct_point) do
+      point when is_binary(point) and point != "" -> ctx ++ [vct_point: point]
+      _no_point -> ctx
     end
   end
 
-  # The two flag channels a child spec may carry (its spec opt in atom OR
-  # string form, or the struct field set by `AgentSpec.new/5`).
-  defp virtual_node_spec?(%AgentSpec{} = spec) do
-    spec.virtual_node == true or option_true?(spec.opts, :virtual_node)
-  end
+  # A spec opt under either spelling (atom, else string key).
+  defp spec_opt(%{opts: opts}, key) when is_list(opts), do: option_value(opts, key)
+  defp spec_opt(_spec, _key), do: nil
 
-  defp virtual_node_spec?(%{opts: opts}), do: option_true?(opts, :virtual_node)
-  defp virtual_node_spec?(_spec), do: false
+  # A WORKSPACE run carries its own facts into the dispatch ctx: the
+  # STRING-keyed workspace map (the prompt/context and the tool layer read that
+  # spelling), the agent's private view directory, its `member_id =>
+  # worktree_path` map and the primary member's worktree. EVERY other spec's ctx
+  # is returned unchanged, so an ordinary agent's dispatch ctx is byte-identical.
+  defp append_workspace_ctx(ctx, meta) do
+    case workspace_facts(Map.get(meta, :spec)) do
+      nil ->
+        ctx
 
-  defp option_true?(opts, key) when is_list(opts) do
-    Keyword.get(opts, key) == true or :proplists.get_value(to_string(key), opts, nil) == true
-  end
+      workspace ->
+        member_worktrees = member_worktrees(meta)
 
-  defp option_true?(_opts, _key), do: false
-
-  defp spec_vct_point(%{opts: opts}) when is_list(opts) do
-    case Keyword.fetch(opts, :vct_point) do
-      {:ok, point} -> point
-      :error -> :proplists.get_value("vct_point", opts, nil)
+        ctx ++
+          [
+            workspace: EvoGit.Core.Workspace.to_map(workspace),
+            workspace_view: Map.get(meta, :workspace_view) || workspace_view(meta),
+            member_worktrees: member_worktrees,
+            workspace_primary_worktree: primary_member_worktree(workspace, member_worktrees)
+          ]
     end
   end
 
-  defp spec_vct_point(_spec), do: nil
+  # The `%EvoGit.Core.Workspace{}` facts of a workspace spec (its struct field
+  # or its `:workspace` opt), or `nil`. `Workspace.from_opts/1` is TOTAL.
+  defp workspace_facts(%AgentSpec{} = spec) do
+    EvoGit.Core.Workspace.from_opts(spec.workspace) ||
+      EvoGit.Core.Workspace.from_opts(Keyword.get(spec.opts, :workspace))
+  end
+
+  defp workspace_facts(%{opts: opts}),
+    do: EvoGit.Core.Workspace.from_opts(option_value(opts, :workspace))
+
+  defp workspace_facts(_spec), do: nil
+
+  # The spec's own view directory, when the meta row does not carry one (a
+  # hand-built ctx in a unit test).
+  defp workspace_view(%SchedMeta{spec: %AgentSpec{workspace_view: view}}) when is_binary(view),
+    do: view
+
+  defp workspace_view(_meta), do: nil
+
+  defp member_worktrees(meta) do
+    case Map.get(meta, :member_worktrees) do
+      %{} = worktrees -> worktrees
+      _absent -> %{}
+    end
+  end
+
+  # The PRIMARY member's worktree (role `"primary"`, else the first member),
+  # falling back to the lexicographically first tracked worktree.
+  defp primary_member_worktree(workspace, member_worktrees) do
+    primary_id =
+      case EvoGit.Core.Workspace.primary(workspace) do
+        %{id: id} -> id
+        _none -> nil
+      end
+
+    Map.get(member_worktrees, primary_id) ||
+      member_worktrees |> Map.values() |> Enum.sort() |> List.first()
+  end
+
+  # The value of a spec opt under either spelling (atom, else string key).
+  defp option_value(opts, key) when is_list(opts) do
+    case Keyword.get(opts, key) do
+      nil -> :proplists.get_value(to_string(key), opts, nil)
+      value -> value
+    end
+  end
+
+  defp option_value(_opts, _key), do: nil
 
   # An optional `:notify` sink for the session's non-terminal control messages
   # (`{:agent_session_closed, tag, result}`): carried ONLY when the spec opt is

@@ -1,7 +1,7 @@
 defmodule EvoGit.Agent.SubagentProcessingTest do
   @moduledoc """
-  `async: true` — the two `build_subagent_specs/3` describes insert/delete ONE
-  parent `AgentState` row apiece in the app-owned BEAM-global
+  `async: true` — every `build_subagent_specs/2` describe inserts and deletes
+  its own parent `AgentState` row in the app-owned BEAM-global
   `:evogit_agent_summary` ETS table, under a per-test unique agent id from this
   file's own id range (deleted on exit). Nothing is asserted about either table
   as a whole, so the writes are concurrent-safe; the remaining tests use
@@ -13,88 +13,50 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
   @moduletag :tmp_dir
 
   alias EvoGit.Adapters.Git
+  alias EvoGit.Agent.Completion
   alias EvoGit.Agent.ContextMerge.Report
   alias EvoGit.Agent.Result
   alias EvoGit.Agent.SubagentProcessing
   alias EvoGit.AgentSpec
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.PhyloGraphNode
-
   alias EvoGit.Agent.Usage
 
   setup_all do
     template = git_template!()
     on_exit(fn -> File.rm_rf!(template) end)
-
-    # The foreign-repo describes all start from the SAME two repository shapes,
-    # and they only READ them (`build_subagent_specs/3` resolves the foreign
-    # starting commit; nothing in those tests writes, stages or commits). So the
-    # two variants are built ONCE here and COPIED per test — each test still owns
-    # an independent repo (its own path, its own `.git`), it just no longer pays
+    # The merge-wiring describes start from the SAME imported git graphs. They
+    # are snapshotted ONCE here and COPIED per test — each test still owns an
+    # independent repo (its own path, its own `.git`), it just no longer pays
     # `git add` + `git commit` for content every test reproduces identically.
-    seed_root = module_scratch_dir!("subagent_processing_fixtures")
-    on_exit(fn -> File.rm_rf!(seed_root) end)
-
-    one_commit = Path.join(seed_root, "one_commit")
-    one_commit_shas = init_repo(template, one_commit, [{"file.txt", "one", "c1"}])
-
-    two_commits = Path.join(seed_root, "two_commits")
-
-    two_commit_shas =
-      init_repo(template, two_commits, [
-        {"file.txt", "one", "c1"},
-        {"file2.txt", "two", "c2"}
-      ])
-
     %{
       git_template: template,
-      one_commit_fixture: {one_commit, one_commit_shas},
-      two_commit_fixture: {two_commits, two_commit_shas},
       merge_fixtures: merge_fixtures!(template)
     }
   end
 
   describe "resolve_subagent_path/3" do
     setup do
-      foreign_repos = [
-        ForeignRepo.new("primary", "/home/user/primary-repo"),
-        ForeignRepo.new("original", "/home/user/original-proj"),
-        ForeignRepo.new("reference", "/home/user/reference-proj")
-      ]
-
-      repo_path = "/home/user/primary-repo"
-
-      %{foreign_repos: foreign_repos, repo_path: repo_path}
+      %{repo_path: "/home/user/primary-repo"}
     end
 
-    test "absolute path matching a foreign repo returns that repo's id, root, and relative path",
-         %{foreign_repos: foreign_repos, repo_path: repo_path} do
-      assert {:ok, "original", "/home/user/original-proj", "./src/main.py"} =
-               SubagentProcessing.resolve_subagent_path(
-                 "/home/user/original-proj/src/main.py",
-                 repo_path,
-                 foreign_repos
-               )
-    end
-
-    test "absolute path matching the primary repo returns \"primary\" with relative path",
-         %{foreign_repos: foreign_repos, repo_path: repo_path} do
+    test "an absolute path inside the parent's repo carries the PARENT's repo id",
+         %{repo_path: repo_path} do
       assert {:ok, "primary", "/home/user/primary-repo", "./lib/app.ex"} =
                SubagentProcessing.resolve_subagent_path(
                  "/home/user/primary-repo/lib/app.ex",
                  repo_path,
-                 foreign_repos
+                 "primary"
                )
     end
 
-    test "absolute path not in any repo returns an error tuple with helpful message",
-         %{foreign_repos: foreign_repos, repo_path: repo_path} do
+    test "an absolute path outside the repo returns an error tuple with a helpful message",
+         %{repo_path: repo_path} do
       assert {:error, msg} =
                SubagentProcessing.resolve_subagent_path(
                  "/tmp/unknown/project",
                  repo_path,
-                 foreign_repos
+                 "primary"
                )
 
       assert msg =~ "Absolute path"
@@ -102,225 +64,59 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       assert msg =~ "not within"
     end
 
-    test "absolute path not in any repo with empty foreign_repos still matches primary repo",
+    test "a relative path stays in the parent's repo and carries the PARENT's repo id",
          %{repo_path: repo_path} do
-      assert {:ok, "primary", "/home/user/primary-repo", "./lib/app.ex"} =
-               SubagentProcessing.resolve_subagent_path(
-                 "/home/user/primary-repo/lib/app.ex",
-                 repo_path,
-                 []
-               )
-    end
-
-    test "relative path stays in primary repo as \"primary\"",
-         %{foreign_repos: foreign_repos, repo_path: repo_path} do
-      assert {:ok, "primary", "/home/user/primary-repo", "./src/lib"} =
-               SubagentProcessing.resolve_subagent_path(
-                 "src/lib",
-                 repo_path,
-                 foreign_repos
-               )
+      assert {:ok, "member-a", "/home/user/primary-repo", "./src/lib"} =
+               SubagentProcessing.resolve_subagent_path("src/lib", repo_path, "member-a")
     end
 
     test "nil path raises because normalize_relpath does not accept nil",
-         %{foreign_repos: foreign_repos, repo_path: repo_path} do
+         %{repo_path: repo_path} do
       assert_raise FunctionClauseError, fn ->
-        SubagentProcessing.resolve_subagent_path(nil, repo_path, foreign_repos)
+        SubagentProcessing.resolve_subagent_path(nil, repo_path, "primary")
       end
     end
 
-    test "dot-slash relative path stays in primary repo, normalized",
-         %{foreign_repos: foreign_repos, repo_path: repo_path} do
+    test "dot-slash relative path is normalized", %{repo_path: repo_path} do
       assert {:ok, "primary", "/home/user/primary-repo", "./src/lib"} =
+               SubagentProcessing.resolve_subagent_path("./src/lib", repo_path, "primary")
+    end
+
+    test "an absolute path exactly at the repo root resolves to \"./\"",
+         %{repo_path: repo_path} do
+      assert {:ok, "primary", "/home/user/primary-repo", "./"} =
                SubagentProcessing.resolve_subagent_path(
-                 "./src/lib",
+                 "/home/user/primary-repo",
                  repo_path,
-                 foreign_repos
+                 "primary"
                )
     end
 
-    test "multiple foreign repos, path matches the correct one" do
-      foreign_repos = [
-        ForeignRepo.new("primary", "/home/user/primary-repo"),
-        ForeignRepo.new("original", "/home/user/original-proj"),
-        ForeignRepo.new("reference", "/home/user/reference-proj")
-      ]
-
-      repo_path = "/home/user/primary-repo"
-
-      assert {:ok, "reference", "/home/user/reference-proj", "./docs/README.md"} =
-               SubagentProcessing.resolve_subagent_path(
-                 "/home/user/reference-proj/docs/README.md",
-                 repo_path,
-                 foreign_repos
-               )
-    end
-
-    test "absolute path exactly at repo root returns relative path ./" do
-      foreign_repos = [
-        ForeignRepo.new("primary", "/home/user/primary-repo"),
-        ForeignRepo.new("original", "/home/user/original-proj")
-      ]
-
-      repo_path = "/home/user/primary-repo"
-
-      assert {:ok, "original", "/home/user/original-proj", "./"} =
-               SubagentProcessing.resolve_subagent_path(
-                 "/home/user/original-proj",
-                 repo_path,
-                 foreign_repos
-               )
-    end
-
-    test "UNC-rooted foreign repo + UNC absolute path resolves the relative path" do
-      foreign_repos = [
-        ForeignRepo.new("primary", "//wsl.localhost/Ubuntu-22.04/home/user/primary-repo"),
-        ForeignRepo.new("original", "//wsl.localhost/Ubuntu-22.04/home/user/original-proj")
-      ]
-
-      repo_path = "//wsl.localhost/Ubuntu-22.04/home/user/primary-repo"
-
-      assert {:ok, "original", "//wsl.localhost/Ubuntu-22.04/home/user/original-proj",
-              "./src/main.py"} =
-               SubagentProcessing.resolve_subagent_path(
-                 "//wsl.localhost/Ubuntu-22.04/home/user/original-proj/src/main.py",
-                 repo_path,
-                 foreign_repos
-               )
-    end
-
-    test "backslash UNC-rooted foreign repo resolves the relative path" do
-      foreign_repos = [
-        ForeignRepo.new("primary", "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\primary-repo"),
-        ForeignRepo.new("original", "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\original-proj")
-      ]
-
-      repo_path = "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\primary-repo"
-
-      assert {:ok, "original", "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\original-proj",
-              "./src/main.py"} =
-               SubagentProcessing.resolve_subagent_path(
-                 "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\original-proj\\src\\main.py",
-                 repo_path,
-                 foreign_repos
-               )
-    end
-
-    test "UNC absolute path in the primary repo resolves via the primary-root fallback" do
+    test "a UNC-rooted repo and a UNC absolute path resolve the relative path" do
       repo_path = "//wsl.localhost/Ubuntu-22.04/home/user/primary-repo"
 
       assert {:ok, "primary", "//wsl.localhost/Ubuntu-22.04/home/user/primary-repo",
-              "./lib/app.ex"} =
+              "./src/main.py"} =
                SubagentProcessing.resolve_subagent_path(
-                 "//wsl.localhost/Ubuntu-22.04/home/user/primary-repo/lib/app.ex",
+                 "//wsl.localhost/Ubuntu-22.04/home/user/primary-repo/src/main.py",
                  repo_path,
-                 []
+                 "primary"
                )
     end
 
-    test "backslash UNC primary-root fallback keeps the marker" do
+    test "a backslash-form UNC repo resolves its relative path and keeps the marker" do
       repo_path = "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\primary-repo"
 
-      assert {:ok, "primary", "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\primary-repo",
-              "./lib/app.ex"} =
+      assert {:ok, "primary", ^repo_path, "./lib/app.ex"} =
                SubagentProcessing.resolve_subagent_path(
                  "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\primary-repo\\lib\\app.ex",
                  repo_path,
-                 []
-               )
-    end
-  end
-
-  describe "resolve_subagent_path/4 — writable foreign repo persistent worktree" do
-    setup do
-      root = "/home/user/original-proj"
-      repo = ForeignRepo.new("original", root, writable: true)
-      worktree = ForeignRepo.worktree_path(repo)
-
-      foreign_repos = [ForeignRepo.new("primary", "/home/user/primary-repo"), repo]
-      repo_path = "/home/user/primary-repo"
-
-      %{foreign_repos: foreign_repos, repo_path: repo_path, root: root, worktree: worktree}
-    end
-
-    test "path under the persistent worktree resolves to the WORKTREE base with a worktree-relative node path",
-         %{foreign_repos: foreign_repos, repo_path: repo_path, worktree: worktree} do
-      assert {:ok, "original", ^worktree, "./src/foo"} =
-               SubagentProcessing.resolve_subagent_path(
-                 Path.join(worktree, "src/foo"),
-                 repo_path,
-                 foreign_repos
-               )
-    end
-
-    test "the worktree root itself resolves to \"./\"",
-         %{foreign_repos: foreign_repos, repo_path: repo_path, worktree: worktree} do
-      assert {:ok, "original", ^worktree, "./"} =
-               SubagentProcessing.resolve_subagent_path(worktree, repo_path, foreign_repos)
-    end
-
-    test "path under the repo ROOT (not the worktree) keeps the root base and root-relative node path",
-         %{foreign_repos: foreign_repos, repo_path: repo_path, root: root} do
-      assert {:ok, "original", ^root, "./src/foo"} =
-               SubagentProcessing.resolve_subagent_path(
-                 Path.join(root, "src/foo"),
-                 repo_path,
-                 foreign_repos
-               )
-    end
-
-    test "read-only foreign repo is not given a worktree base — the worktree-shaped path falls through to the root match" do
-      root = "/home/user/original-proj"
-      read_only = ForeignRepo.new("original", root)
-
-      foreign_repos = [ForeignRepo.new("primary", "/home/user/primary-repo"), read_only]
-
-      assert {:ok, "original", ^root, "./.genesis/foreign_repos/original/src/foo"} =
-               SubagentProcessing.resolve_subagent_path(
-                 "/home/user/original-proj/.genesis/foreign_repos/original/src/foo",
-                 "/home/user/primary-repo",
-                 foreign_repos
+                 "primary"
                )
     end
   end
 
   describe "format_subagent_result/1" do
-    test "foreign_repo_read_only error returns the custom message" do
-      msg = "Custom message"
-
-      result = SubagentProcessing.format_subagent_result({:error, {:foreign_repo_read_only, msg}})
-
-      assert result == "Error: Custom message"
-    end
-
-    test "foreign_repo_read_only error with real message mentions read-write restriction" do
-      msg = "Read-write agents cannot be spawned in foreign repositories"
-
-      result = SubagentProcessing.format_subagent_result({:error, {:foreign_repo_read_only, msg}})
-
-      assert result =~ "Read-write agents cannot be spawned"
-    end
-
-    test "foreign_repo_write_not_root error returns the custom message" do
-      msg = "Only the ROOT agent can spawn write-capable subagents in a foreign repository"
-
-      result =
-        SubagentProcessing.format_subagent_result({:error, {:foreign_repo_write_not_root, msg}})
-
-      assert result ==
-               "Error: Only the ROOT agent can spawn write-capable subagents in a foreign repository"
-    end
-
-    test "foreign_repo_write_serialized error returns the custom message" do
-      msg = "Only ONE write-capable foreign-repo subagent may be spawned at a time"
-
-      result =
-        SubagentProcessing.format_subagent_result({:error, {:foreign_repo_write_serialized, msg}})
-
-      assert result ==
-               "Error: Only ONE write-capable foreign-repo subagent may be spawned at a time"
-    end
-
     test "path_ignored error mentions ignored folder and gitignore hint" do
       result = SubagentProcessing.format_subagent_result({:error, :path_ignored})
 
@@ -419,7 +215,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
   end
 
-  describe "build_subagent_specs/3 — model_id inheritance" do
+  describe "build_subagent_specs/2 — model_id inheritance" do
     alias EvoGit.Agent.State
     alias EvoGit.AgentSpec
     alias EvoGit.AgentScheduler.AgentState
@@ -479,7 +275,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         depth: 0,
         node_path: "./",
         context: nil,
-        foreign_repos: [],
         model_id: "claude-sonnet"
       }
 
@@ -490,7 +285,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       assert spec.model_id == "claude-sonnet"
@@ -515,7 +310,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         depth: 0,
         node_path: "./",
         context: nil,
-        foreign_repos: [],
         model_id: "default"
       }
 
@@ -526,7 +320,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./lib","objective":"investigate lib"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       assert spec.model_id == "default"
@@ -539,7 +333,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         depth: 0,
         node_path: "./",
         context: nil,
-        foreign_repos: [],
         repo_notes: "## Git Submodules\n\nThis repository has git submodules at:\n- `vendor/Sub`"
       }
 
@@ -550,7 +343,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       assert spec.repo_notes == state.repo_notes
@@ -562,8 +355,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         agent_module: DummyAgentModule,
         depth: 0,
         node_path: "./",
-        context: nil,
-        foreign_repos: []
+        context: nil
       }
 
       call =
@@ -573,14 +365,14 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       assert spec.repo_notes == nil
     end
   end
 
-  describe "build_subagent_specs/3 — persistent_state inheritance" do
+  describe "build_subagent_specs/2 — persistent_state inheritance" do
     alias EvoGit.Agent.State
     alias EvoGit.AgentSpec
     alias EvoGit.AgentScheduler.AgentState
@@ -634,7 +426,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         depth: 0,
         node_path: "./",
         context: nil,
-        foreign_repos: [],
         persistent_state: true
       }
 
@@ -645,7 +436,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       assert Keyword.fetch!(spec.opts, :persistent_state) == true
@@ -658,7 +449,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         depth: 0,
         node_path: "./",
         context: nil,
-        foreign_repos: [],
         persistent_state: false
       }
 
@@ -669,7 +459,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       # The key must be PRESENT and false — not merely absent/defaulted.
@@ -683,8 +473,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         agent_module: @dummy_agent_module,
         depth: 0,
         node_path: "./",
-        context: nil,
-        foreign_repos: []
+        context: nil
       }
 
       call =
@@ -694,7 +483,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       # Inheritance follows the state VALUE, not a hardcoded `true`.
@@ -709,7 +498,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         depth: 0,
         node_path: "./",
         context: nil,
-        foreign_repos: [],
         persistent_state: true
       }
 
@@ -726,7 +514,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
          ), 1}
       ]
 
-      specs = SubagentProcessing.build_subagent_specs(calls, state, %{})
+      specs = SubagentProcessing.build_subagent_specs(calls, state)
 
       assert length(specs) == 2
       assert Enum.all?(specs, &match?(%AgentSpec{}, &1))
@@ -736,7 +524,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
   end
 
-  describe "build_subagent_specs/3 — spawn facts" do
+  describe "build_subagent_specs/2 — spawn facts" do
     alias EvoGit.Agent.State
     alias EvoGit.AgentSpec
     alias EvoGit.AgentScheduler.AgentState
@@ -784,7 +572,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         depth: 0,
         node_path: "./",
         context: nil,
-        foreign_repos: [],
         turn: 3
       }
 
@@ -801,431 +588,11 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
          ), 1}
       ]
 
-      specs = SubagentProcessing.build_subagent_specs(calls, state, %{})
+      specs = SubagentProcessing.build_subagent_specs(calls, state)
 
       # The PARENT's turn (the same one the pre-batch tool-batch marker carries)
       # is threaded onto EVERY child spec of the batch — never the child's own.
       assert Enum.map(specs, &Keyword.fetch!(&1.opts, :spawn_turn)) == [3, 3]
-    end
-  end
-
-  describe "build_subagent_specs/3 — foreign repo phylo nodes" do
-    alias EvoGit.Agent.State
-    alias EvoGit.AgentSpec
-    alias EvoGit.Adapters.Git
-    alias EvoGit.AgentScheduler.AgentState
-    alias EvoGit.AgentScheduler.SchedMeta
-    alias EvoGit.AgentScheduler.Subagents
-    alias EvoGit.Agents.Investigator
-    alias EvoGit.Core.ContextNode
-    alias EvoGit.Core.PhyloGraphNode
-
-    # A dummy agent module that lists Investigator as a subagent module,
-    # so subagent_module_for/2 can resolve the tool name. (Named differently
-    # from the model_id-inheritance describe's module to avoid redefinition.)
-    defmodule ForeignDummyAgentModule do
-      def subagent_modules, do: [Investigator]
-    end
-
-    # A dummy agent module declaring the built-in `:read_write` Executor as a
-    # subagent module, so `subagent_module_for/2` resolves the
-    # "subagent_executor" tool name to a child `agent_module` whose
-    # `agent_type()` is `:read_write` — the shape the roll-up authority
-    # predicate (`Subagents.writable_foreign_repo_agent?/1`) keys on.
-    defmodule ForeignWriteDummyAgentModule do
-      def subagent_modules, do: [EvoGit.Agents.Executor]
-    end
-
-    setup do
-      # Ensure the ETS tables exist (app may already create them)
-      if :ets.whereis(:evogit_agent_summary) == :undefined do
-        :ets.new(:evogit_agent_summary, [:set, :public, :named_table])
-      end
-
-      if :ets.whereis(:evogit_sched_meta) == :undefined do
-        :ets.new(:evogit_sched_meta, [:set, :public, :named_table])
-      end
-
-      agent_id = 9_900_000 + :erlang.unique_integer([:positive])
-
-      # Insert a parent AgentState with a specific model_id
-      parent_state = %AgentState{
-        context_node: %ContextNode{path: "./", repo: "/test/repo"},
-        current_commit: "abc123",
-        llm_model: "test-model",
-        max_retries: 3,
-        max_depth: 5,
-        model_id: "claude-sonnet"
-      }
-
-      :ets.insert(:evogit_agent_summary, {agent_id, parent_state})
-
-      # Set the repo_path in the process dictionary
-      previous_repo_path = Process.get(:repo_path)
-      Process.put(:repo_path, "/test/repo")
-
-      on_exit(fn ->
-        :ets.delete(:evogit_agent_summary, agent_id)
-        # Restore previous repo_path
-        if previous_repo_path do
-          Process.put(:repo_path, previous_repo_path)
-        else
-          Process.delete(:repo_path)
-        end
-      end)
-
-      %{agent_id: agent_id}
-    end
-
-    # Initializes a real git repository in `dir` from the module's `.git`
-    # template (no `git init` / identity-config subprocesses per test), creating
-    # one commit per {filename, content, commit_message} triple and returning the
-    # SHAs in commit order.
-    defp init_repo(template, dir, commits) do
-      dir = init_repo(template, dir)
-
-      Enum.map(commits, fn {file, content, msg} ->
-        commit_files(dir, [{file, content}], msg)
-      end)
-    end
-
-    defp foreign_call(path) do
-      ReqLLM.ToolCall.new(
-        "call_1",
-        "subagent_investigator",
-        Jason.encode!(%{"path" => path, "objective" => "investigate foreign repo"})
-      )
-    end
-
-    # A "subagent_executor" delegation — resolves to the built-in `:read_write`
-    # `EvoGit.Agents.Executor` child module via subagent_module_for/2.
-    defp executor_call(path) do
-      ReqLLM.ToolCall.new(
-        "call_1",
-        "subagent_executor",
-        Jason.encode!(%{"path" => path, "objective" => "edit foreign repo"})
-      )
-    end
-
-    # A minimal `%SchedMeta{}` row for a parent whose (fake) subagent id maps to
-    # result index 0 — the shape `Subagents.store_sub_result/4` reads from the
-    # `:evogit_sched_meta` ETS table.
-    defp sched_meta(parent_id, sub_indices) do
-      %SchedMeta{
-        id: parent_id,
-        depth: 0,
-        spec: %AgentSpec{
-          context_node: %ContextNode{path: "./", repo: "/test"},
-          phylo_node: %PhyloGraphNode{repo: "/test", base_commit: "abc", current_commit: "abc"},
-          agent_module: nil,
-          objective: "test",
-          repo_id: "primary"
-        },
-        sub_agent_indices: sub_indices,
-        sub_agent_results: %{},
-        foreign_repo_commits: %{}
-      }
-    end
-
-    test "missing foreign repo root returns an error tuple, no crash",
-         %{agent_id: agent_id, tmp_dir: tmp_dir, git_template: _template} do
-      missing_root = Path.join(tmp_dir, "does_not_exist")
-
-      state = %State{
-        agent_id: agent_id,
-        agent_module: ForeignDummyAgentModule,
-        depth: 0,
-        node_path: "./",
-        context: nil,
-        foreign_repos: [ForeignRepo.new("orig", missing_root)],
-        repo_notes: nil
-      }
-
-      call = foreign_call(missing_root)
-
-      assert [{:error, {call_result, 0, msg}}] =
-               SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
-
-      assert call_result == call
-      assert msg =~ "foreign repository path does not exist or is not a git repository"
-    end
-
-    test "per-repo base_sha is honored as the foreign phylo starting commit",
-         %{agent_id: agent_id, tmp_dir: tmp_dir, one_commit_fixture: fixture} do
-      foreign_root = Path.join(tmp_dir, "foreign")
-      [sha1] = copy_fixture!(fixture, foreign_root)
-
-      state = %State{
-        agent_id: agent_id,
-        agent_module: ForeignDummyAgentModule,
-        depth: 0,
-        node_path: "./",
-        context: nil,
-        foreign_repos: [ForeignRepo.new("orig", foreign_root, base_sha: sha1)],
-        repo_notes: nil
-      }
-
-      call = foreign_call(foreign_root)
-
-      assert [
-               %AgentSpec{
-                 repo_id: "orig",
-                 phylo_node: %PhyloGraphNode{
-                   repo: ^foreign_root,
-                   base_commit: ^sha1,
-                   current_commit: ^sha1
-                 }
-               }
-             ] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
-    end
-
-    test "per-repo base_sha takes precedence over the tracked foreign_repo_commits map",
-         %{agent_id: agent_id, tmp_dir: tmp_dir, two_commit_fixture: fixture} do
-      foreign_root = Path.join(tmp_dir, "foreign")
-
-      [sha1, sha2] = copy_fixture!(fixture, foreign_root)
-
-      refute sha1 == sha2
-
-      state = %State{
-        agent_id: agent_id,
-        agent_module: ForeignDummyAgentModule,
-        depth: 0,
-        node_path: "./",
-        context: nil,
-        foreign_repos: [ForeignRepo.new("orig", foreign_root, base_sha: sha1)],
-        repo_notes: nil
-      }
-
-      call = foreign_call(foreign_root)
-
-      # The tracked commit (sha2) must NOT win over the per-repo base_sha (sha1)
-      assert [
-               %AgentSpec{
-                 phylo_node: %PhyloGraphNode{
-                   repo: ^foreign_root,
-                   base_commit: ^sha1,
-                   current_commit: ^sha1
-                 }
-               }
-             ] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{"orig" => sha2})
-    end
-
-    test "invalid base_sha returns an error tuple", %{
-      agent_id: agent_id,
-      tmp_dir: tmp_dir,
-      one_commit_fixture: fixture
-    } do
-      foreign_root = Path.join(tmp_dir, "foreign")
-      copy_fixture!(fixture, foreign_root)
-
-      state = %State{
-        agent_id: agent_id,
-        agent_module: ForeignDummyAgentModule,
-        depth: 0,
-        node_path: "./",
-        context: nil,
-        foreign_repos: [ForeignRepo.new("orig", foreign_root, base_sha: "deadbeef")],
-        repo_notes: nil
-      }
-
-      call = foreign_call(foreign_root)
-
-      assert [{:error, {call_result, 0, msg}}] =
-               SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
-
-      assert call_result == call
-      assert msg =~ "base commit 'deadbeef' for foreign repository 'orig' does not exist"
-    end
-
-    # --- Coupling the roll-up authority predicate to the REAL builder ---
-    #
-    # These tests derive the spec from the production builder
-    # `SubagentProcessing.build_subagent_specs/3` (never a hand-built struct)
-    # and assert `EvoGit.AgentScheduler.Subagents.writable_foreign_repo_agent?/1`
-    # on it, so a future silent regression in the builder's `repo_id` /
-    # `agent_module` / `foreign_repos` wiring fails here instead of passing.
-
-    test "absolute path into a writable foreign repo yields an authorized writable-foreign spec",
-         %{agent_id: agent_id, tmp_dir: tmp_dir, one_commit_fixture: fixture} do
-      foreign_root = Path.join(tmp_dir, "foreign")
-      copy_fixture!(fixture, foreign_root)
-
-      state = %State{
-        agent_id: agent_id,
-        agent_module: ForeignWriteDummyAgentModule,
-        depth: 0,
-        node_path: "./",
-        context: nil,
-        foreign_repos: [ForeignRepo.new("orig", foreign_root, writable: true)],
-        repo_notes: nil
-      }
-
-      assert [spec] =
-               SubagentProcessing.build_subagent_specs(
-                 [{executor_call(foreign_root), 0}],
-                 state,
-                 %{}
-               )
-
-      # Absolute spawn -> resolved to the foreign repo by resolve_subagent_path/3;
-      # "subagent_executor" -> the `:read_write` Executor child module.
-      assert spec.repo_id == "orig"
-      assert spec.agent_module == EvoGit.Agents.Executor
-      assert Subagents.writable_foreign_repo_agent?(spec)
-    end
-
-    test "relative delegation from a parent inside a writable foreign repo inherits the foreign repo id and is authorized",
-         %{agent_id: agent_id, tmp_dir: tmp_dir, one_commit_fixture: fixture} do
-      foreign_root = Path.join(tmp_dir, "foreign")
-      copy_fixture!(fixture, foreign_root)
-
-      # The parent is itself running INSIDE the foreign repo (the NESTED case),
-      # so a RELATIVE path targets the parent's own repo root. Its OWN repo_id
-      # is the foreign repo's id — the authoritative source the spawn gate and
-      # resolve_subagent_path/4 both read.
-      Process.put(:repo_path, foreign_root)
-      {:ok, agent_state} = EvoGit.AgentScheduler.get_agent_state(agent_id)
-      :ets.insert(:evogit_agent_summary, {agent_id, %{agent_state | repo_id: "orig"}})
-
-      state = %State{
-        agent_id: agent_id,
-        agent_module: ForeignWriteDummyAgentModule,
-        depth: 1,
-        node_path: "./",
-        context: nil,
-        foreign_repos: [ForeignRepo.new("orig", foreign_root, writable: true)],
-        repo_notes: nil,
-        # The parent's OWN repo id is state-owned (P2): `%State{}` is the
-        # authoritative source the spawn gate and `resolve_subagent_path/4` read.
-        repo_id: "orig",
-        # …and so is the parent's LIVE commit, which the same-repo phylo clause
-        # bases the child on (never the summary row).
-        current_commit: "abc123"
-      }
-
-      assert [spec] =
-               SubagentProcessing.build_subagent_specs([{executor_call("src"), 0}], state, %{})
-
-      # The relative child inherits the parent's repo id ("orig"), so the
-      # roll-up authority predicate authorizes it — the parent's own root IS the
-      # writable foreign repo.
-      assert spec.repo_id == "orig"
-      assert Subagents.writable_foreign_repo_agent?(spec)
-    end
-
-    test "relative delegation from a foreign-repo parent resolves the child's repo id and worktree root to the FOREIGN repo",
-         %{agent_id: agent_id, tmp_dir: tmp_dir, one_commit_fixture: fixture} do
-      foreign_root = Path.join(tmp_dir, "foreign")
-      copy_fixture!(fixture, foreign_root)
-
-      Process.put(:repo_path, foreign_root)
-      {:ok, agent_state} = EvoGit.AgentScheduler.get_agent_state(agent_id)
-      :ets.insert(:evogit_agent_summary, {agent_id, %{agent_state | repo_id: "orig"}})
-
-      state = %State{
-        agent_id: agent_id,
-        agent_module: ForeignWriteDummyAgentModule,
-        depth: 1,
-        node_path: "./",
-        context: nil,
-        foreign_repos: [ForeignRepo.new("orig", foreign_root, writable: true)],
-        repo_notes: nil,
-        # The parent's OWN repo id is state-owned (P2): `%State{}` is the
-        # authoritative source the spawn gate and `resolve_subagent_path/4` read.
-        repo_id: "orig",
-        # …and so is the parent's LIVE commit, which the same-repo phylo clause
-        # bases the child on (never the summary row).
-        current_commit: "abc123"
-      }
-
-      assert [spec] =
-               SubagentProcessing.build_subagent_specs([{executor_call("src"), 0}], state, %{})
-
-      # repo id + worktree root resolve to the FOREIGN repo (not "primary") …
-      assert spec.repo_id == "orig"
-      assert EvoGit.AgentScheduler.Dispatch.resolve_agent_repo_root(spec, nil) == foreign_root
-
-      # … and the phylo node bases off the PARENT's live current commit (the
-      # same-repo clause), NOT the foreign repo's base_sha/HEAD.
-      assert spec.phylo_node.base_commit == "abc123"
-      assert spec.phylo_node.current_commit == "abc123"
-
-      # A same-repo spawn within the foreign repo is UNRESTRICTED by the spawn
-      # gate (it is not treated as a cross-repo delegation). The parent's own
-      # repo id matches the child's, so the gate's "same repo" branch applies.
-      nested_parent = %{
-        agent_state
-        | context_node: %ContextNode{path: "./", repo: foreign_root},
-          repo_id: "orig"
-      }
-
-      assert :ok == Subagents.validate_spatial_contract_for_spec(agent_id, nested_parent, spec, 1)
-    end
-
-    test "store_sub_result/4 advances the tracked foreign commit only for the real builder's authorized spec",
-         %{agent_id: agent_id, tmp_dir: tmp_dir, one_commit_fixture: fixture} do
-      foreign_root = Path.join(tmp_dir, "foreign")
-      [sha] = copy_fixture!(fixture, foreign_root)
-
-      writable_parent = 9_900_000 + :erlang.unique_integer([:positive])
-      primary_parent = 9_900_000 + :erlang.unique_integer([:positive])
-
-      :ets.insert(
-        :evogit_sched_meta,
-        {writable_parent, sched_meta(writable_parent, %{101 => 0})}
-      )
-
-      :ets.insert(
-        :evogit_sched_meta,
-        {primary_parent, sched_meta(primary_parent, %{102 => 0})}
-      )
-
-      on_exit(fn ->
-        :ets.delete(:evogit_sched_meta, writable_parent)
-        :ets.delete(:evogit_sched_meta, primary_parent)
-      end)
-
-      state = %State{
-        agent_id: agent_id,
-        agent_module: ForeignWriteDummyAgentModule,
-        depth: 0,
-        node_path: "./",
-        context: nil,
-        foreign_repos: [ForeignRepo.new("orig", foreign_root, writable: true)],
-        repo_notes: nil
-      }
-
-      # Authorized spec: an ABSOLUTE spawn into the writable foreign repo.
-      assert [writable_spec] =
-               SubagentProcessing.build_subagent_specs(
-                 [{executor_call(foreign_root), 0}],
-                 state,
-                 %{}
-               )
-
-      assert Subagents.writable_foreign_repo_agent?(writable_spec)
-
-      result = {:ok, %Result{result: "done", commit_sha: sha, repo_id: "orig"}}
-
-      Subagents.store_sub_result(writable_parent, 101, result, writable_spec)
-
-      assert EvoGit.AgentScheduler.get_foreign_repo_commits(writable_parent) == %{"orig" => sha}
-
-      # Unauthorized spec: a relative delegation from a PRIMARY-repo parent
-      # (the setup parent keeps its default repo_id: "primary") resolves to
-      # "primary", so the SAME result payload must NOT advance any tracked commit.
-      Process.put(:repo_path, foreign_root)
-
-      assert [primary_spec] =
-               SubagentProcessing.build_subagent_specs([{executor_call("src"), 0}], state, %{})
-
-      assert primary_spec.repo_id == "primary"
-      refute Subagents.writable_foreign_repo_agent?(primary_spec)
-
-      Subagents.store_sub_result(primary_parent, 102, result, primary_spec)
-
-      assert EvoGit.AgentScheduler.get_foreign_repo_commits(primary_parent) == %{}
     end
   end
 
@@ -1404,69 +771,104 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
   end
 
-  describe "VCT virtual-node parents (collect, never merge)" do
+  describe "workspace parents (delegation by MEMBER, merged per member)" do
     alias EvoGit.Agent.State
-    alias EvoGit.Agent.Usage
+    @workspace_point "vct:///workspaces/demo"
+    @parent_branch "evogit-agent-T1-A1"
 
-    @virtual_point "vct:///workspaces/demo"
+    test "children inherit ONLY the member worktrees their node path reaches", %{
+      tmp_dir: tmp_dir,
+      git_template: template
+    } do
+      # REAL member repositories: a member's phylo node is its own worktree HEAD,
+      # so a plain directory (which would resolve the ENCLOSING repository) is not
+      # a valid fixture.
+      alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
+      beta = member_repo!(template, Path.join(tmp_dir, "beta"), "beta")
+      view = outside_repo_dir!("view")
+      File.mkdir_p!(view)
+      Process.put(:repo_path, view)
+      on_exit(fn -> Process.delete(:repo_path) end)
+      state = workspace_state(view, %{"alpha" => alpha, "beta" => beta})
 
-    @virtual_linked_roots [
-      %EvoGit.Core.LinkedRoot{
-        id: "primary",
-        root: "/tmp/primary",
-        point: "vct:///projects/primary",
-        writable: false,
-        kind: :project
-      }
-    ]
+      # `"./"` reaches EVERY member: the child is born at the VIEW directory
+      # (the only directory holding one entry per member).
+      all = spec_for(state, "./")
+      assert %AgentSpec{} = all
+      assert member_ids(all.opts[:workspace]) == ["alpha", "beta"]
+      assert all.opts[:workspace] == state.workspace
+      assert all.context_node.repo == view
+      assert all.repo_id == "primary"
+      # The read-only linked-project roster still rides along.
+      assert Keyword.fetch!(all.opts, :vct_point) == @workspace_point
 
-    @virtual_linked_missing ["vct:///projects/gone"]
+      # `"./<member-id>/src"` reaches exactly THAT member: the child is born in
+      # that member's own worktree, and its workspace facts are narrowed to it.
+      one = spec_for(state, "./alpha/src")
+      assert member_ids(one.opts[:workspace]) == ["alpha"]
+      assert [%{"id" => "alpha", "role" => "primary"}] = one.opts[:workspace]["members"]
+      assert one.context_node.repo == alpha
+      assert one.context_node.path == "./src"
+      assert one.repo_id == "primary"
+      # The narrowed workspace keeps the workspace identity, only its roster
+      # shrinks.
+      assert one.opts[:workspace]["point"] == @workspace_point
 
-    test "children inherit the virtual node (physical dir, point, roster, no phylo node)",
-         %{tmp_dir: tmp_dir} do
-      physical = Path.join(tmp_dir, "virtual_physical")
-      File.mkdir_p!(physical)
-      Process.put(:repo_path, physical)
-
-      state = %{virtual_state("virtual_specs") | repo_path: physical}
-
-      call =
-        ReqLLM.ToolCall.new(
-          "call_1",
-          "subagent_investigator",
-          ~s({"path":"./src","objective":"inspect src"})
-        )
-
-      assert [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
-
-      assert %AgentSpec{virtual_node: true, phylo_node: nil} = spec
-      # The child works in the SAME physical directory as the parent's context
-      # node — never a worktree and never the VCT root.
-      assert spec.context_node.repo == physical
-      assert spec.context_node.repo == state.repo_path
-      assert spec.repo_id == "primary"
-
-      assert Keyword.fetch!(spec.opts, :virtual_node) == true
-      assert Keyword.fetch!(spec.opts, :vct_point) == @virtual_point
-      assert Keyword.fetch!(spec.opts, :linked_roots) == @virtual_linked_roots
-      assert Keyword.fetch!(spec.opts, :linked_missing) == @virtual_linked_missing
+      second = spec_for(state, "./beta/lib")
+      assert member_ids(second.opts[:workspace]) == ["beta"]
+      assert second.context_node.repo == beta
+      # A member without a worktree in this run is refused with a message, not
+      # silently spawned somewhere else.
+      missing = %{workspace_state(view, %{"alpha" => alpha}) | member_worktrees: %{}}
+      assert {:error, {_call, 0, message}} = build_specs([{call("./alpha/src"), 0}], missing)
+      assert message =~ "Workspace member 'alpha'"
+      assert message =~ "has no worktree in this agent's run"
     end
 
-    test "the result path COLLECTS: no merge, no branch deletion, no commit sync",
-         %{tmp_dir: tmp_dir, merge_fixtures: fixtures} do
-      %{dir: dir, children: children} =
-        merge_repo!(fixtures, :clean, Path.join(tmp_dir, "virtual_no_merge"))
+    test "an ABSOLUTE request outside the workspace is refused with the member table", %{
+      tmp_dir: tmp_dir,
+      git_template: template
+    } do
+      alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
+      view = outside_repo_dir!("view")
+      File.mkdir_p!(view)
+      Process.put(:repo_path, view)
+      on_exit(fn -> Process.delete(:repo_path) end)
+      state = workspace_state(view, %{"alpha" => alpha})
 
-      Process.put(:repo_path, dir)
-      Process.put(:virtual_node, true)
+      assert {:error, {_call, 0, message}} =
+               build_specs([{call(Path.join(tmp_dir, "elsewhere/src")), 0}], state)
 
-      parent_head = rev_parse!(dir)
+      assert message =~ "is not inside this workspace"
+      assert message =~ "alpha (primary): #{alpha}"
+      assert message =~ "Use a WORKSPACE-RELATIVE path instead"
+    end
+
+    test "the result path MERGES per member: changed member only, merged HEADs recorded, landed branch deleted",
+         %{tmp_dir: tmp_dir, git_template: template} do
+      fixture = workspace_member_fixture!(tmp_dir, template)
+      view = outside_repo_dir!("view")
+      member_worktrees = %{"alpha" => fixture.parent_alpha, "beta" => fixture.parent_beta}
+      state = workspace_state(view, member_worktrees)
+      install_workspace_process!(view)
+
+      base_alpha = rev_parse!(fixture.parent_alpha)
+      base_beta = rev_parse!(fixture.parent_beta)
       test_pid = self()
 
-      results =
-        Enum.map(children, fn %{index: index, commit_sha: sha, branch: branch} ->
-          {:ok, %Result{result: "child #{index} done", commit_sha: sha, branch: branch}}
-        end)
+      # Child 0 committed its ONLY change in member ALPHA (member `beta` is
+      # recorded as unchanged — the `nil` spelling `Agent.Completion` uses);
+      # child 1 changed nothing at all.
+      results = [
+        {:ok,
+         %Result{
+           result: "child 0 done",
+           commit_sha: nil,
+           branch: "evogit-agent-T1-A2",
+           member_commits: %{"alpha" => fixture.child_alpha, "beta" => nil}
+         }},
+        {:ok, %Result{result: "child 1 done", commit_sha: nil, member_commits: %{}}}
+      ]
 
       spawn_fun = fn specs, :infinity ->
         send(test_pid, {:spawned, length(specs)})
@@ -1474,44 +876,214 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       end
 
       calls = [
-        {ReqLLM.ToolCall.new(
-           "call_1",
-           "subagent_investigator",
-           ~s({"path":"./src","objective":"collect src"})
-         ), 0},
-        {ReqLLM.ToolCall.new(
-           "call_2",
-           "subagent_investigator",
-           ~s({"path":"./doc","objective":"collect doc"})
-         ), 1}
+        {call("./src", "collect src", "call_1"), 0},
+        {call("./doc", "collect doc", "call_2"), 1}
       ]
 
-      assert {indexed_results, note, usage} =
+      assert {indexed_results, note, %Usage{}} =
                SubagentProcessing.process_subagent_calls(
                  calls,
-                 virtual_state("virtual_results"),
+                 state,
                  sync_commit_fn: fn _state -> send(test_pid, :sync_called) end,
                  spawn_sub_agents_fun: spawn_fun
                )
 
       assert_received {:spawned, 2}
       assert length(indexed_results) == 2
-      assert %Usage{} = usage
 
-      # The LLM is told the work was collected, never merged.
-      assert note =~ "COLLECTED, not merged"
-      assert note =~ "2 subagent(s) completed"
-      refute note =~ "Successfully auto-merged"
+      # The child's work was merged into member ALPHA's PARENT worktree (a
+      # fast-forward here, so the merged HEAD IS the child's commit) ...
+      head_alpha = rev_parse!(fixture.parent_alpha)
+      assert head_alpha == fixture.child_alpha
+      refute head_alpha == base_alpha
+      assert File.read!(Path.join(fixture.parent_alpha, "feature.txt")) == "from child\n"
 
-      # No merge commit and no branch cleanup happened: both child branches and
-      # the parent HEAD are exactly as the fixture left them.
+      # ... and its merged HEAD is recorded for the run's report. Member BETA
+      # was not changed by any child: no merge there, nothing recorded for it.
+      assert Process.get(:workspace_member_commits) == %{"alpha" => head_alpha}
+      assert rev_parse!(fixture.parent_beta) == base_beta
+      refute File.exists?(Path.join(fixture.parent_beta, "feature.txt"))
+
+      # ONLY the branch whose work LANDED was deleted — inside member ALPHA's
+      # own repository. The shared parent branch (one per member) is untouched.
+      refute Git.branch_exists?(fixture.alpha, "evogit-agent-T1-A2")
+      assert Git.branch_exists?(fixture.alpha, @parent_branch)
+      assert Git.branch_exists?(fixture.beta, @parent_branch)
+
+      # The note names exactly the member the work landed in.
+      assert note =~ "merged PER MEMBER"
+      assert note =~ "Member 'alpha':"
+      refute note =~ "Member 'beta':"
+
+      # The checkpoint is synced ONCE, because something merged.
+      assert_received :sync_called
       refute_received :sync_called
-      assert Git.branch_exists?(dir, "evogit-agent-T1-A0")
-      assert Git.branch_exists?(dir, "evogit-agent-T1-A1")
-      assert rev_parse!(dir) == parent_head
     end
 
-    defp virtual_state(label) do
+    test "a batch whose children changed no member is a no-op: no merge, no checkpoint sync",
+         %{tmp_dir: tmp_dir, git_template: template} do
+      fixture = workspace_member_fixture!(tmp_dir, template)
+      view = outside_repo_dir!("view")
+      member_worktrees = %{"alpha" => fixture.parent_alpha, "beta" => fixture.parent_beta}
+      state = workspace_state(view, member_worktrees)
+      install_workspace_process!(view)
+
+      base_alpha = rev_parse!(fixture.parent_alpha)
+      base_beta = rev_parse!(fixture.parent_beta)
+      test_pid = self()
+
+      results = [
+        {:ok,
+         %Result{result: "child 0 done", commit_sha: nil, member_commits: %{"alpha" => nil}}},
+        {:ok, %Result{result: "child 1 done", commit_sha: nil, member_commits: %{}}}
+      ]
+
+      assert {_indexed, nil, %Usage{}} =
+               SubagentProcessing.process_subagent_calls(
+                 [
+                   {call("./src", "noop src", "call_1"), 0},
+                   {call("./doc", "noop doc", "call_2"), 1}
+                 ],
+                 state,
+                 sync_commit_fn: fn _state -> send(test_pid, :sync_called) end,
+                 spawn_sub_agents_fun: fn _specs, :infinity -> results end
+               )
+
+      # Nothing merged anywhere: both member worktrees keep their HEADs, the
+      # member-commit slot stays empty and the checkpoint is never synced.
+      assert rev_parse!(fixture.parent_alpha) == base_alpha
+      assert rev_parse!(fixture.parent_beta) == base_beta
+      assert (Process.get(:workspace_member_commits) || %{}) == %{}
+      refute_received :sync_called
+    end
+
+    test "the collected member commits reach the parent's completion report", %{
+      tmp_dir: tmp_dir,
+      git_template: template
+    } do
+      fixture = workspace_member_fixture!(tmp_dir, template)
+      view = outside_repo_dir!("view")
+      member_worktrees = %{"alpha" => fixture.parent_alpha, "beta" => fixture.parent_beta}
+      state = workspace_state(view, member_worktrees)
+      install_workspace_process!(view)
+
+      # ONE child per member, each committing only inside its OWN member
+      # repository — the shape a workspace parent's batch produces.
+      results = [
+        {:ok,
+         %Result{
+           result: "alpha child done",
+           commit_sha: nil,
+           branch: "evogit-agent-T1-A2",
+           member_commits: %{"alpha" => fixture.child_alpha}
+         }},
+        {:ok,
+         %Result{
+           result: "beta child done",
+           commit_sha: nil,
+           branch: "evogit-agent-T1-A3",
+           member_commits: %{"beta" => fixture.child_beta}
+         }}
+      ]
+
+      assert {_indexed, note, %Usage{}} =
+               SubagentProcessing.process_subagent_calls(
+                 [
+                   {call("./src", "alpha src", "call_1"), 0},
+                   {call("./doc", "beta doc", "call_2"), 1}
+                 ],
+                 state,
+                 sync_commit_fn: fn _state -> :ok end,
+                 spawn_sub_agents_fun: fn _specs, :infinity -> results end
+               )
+
+      head_alpha = rev_parse!(fixture.parent_alpha)
+      head_beta = rev_parse!(fixture.parent_beta)
+      assert head_alpha == fixture.child_alpha
+      assert head_beta == fixture.child_beta
+
+      # EVERY member the batch landed work in is recorded on the parent ...
+      assert Process.get(:workspace_member_commits) == %{
+               "alpha" => head_alpha,
+               "beta" => head_beta
+             }
+
+      assert note =~ "Member 'alpha':"
+      assert note =~ "Member 'beta':"
+
+      # ... and the completion step reads that slot into the report it returns —
+      # the per-member facts the run's `repos` report is projected FROM.
+      result = Completion.complete(state.agent_id, "workspace done", head_alpha)
+      assert result.member_commits == %{"alpha" => head_alpha, "beta" => head_beta}
+
+      # Each landed child branch was deleted inside its OWN member repository.
+      refute Git.branch_exists?(fixture.alpha, "evogit-agent-T1-A2")
+      refute Git.branch_exists?(fixture.beta, "evogit-agent-T1-A3")
+    end
+
+    # The process-dictionary fact a WORKSPACE run's agent process carries into
+    # the collection path: its cwd is the VIEW directory (never a repository).
+    # The collection step records the merged member HEADs on this same process.
+    defp install_workspace_process!(view) do
+      Process.put(:repo_path, view)
+
+      on_exit(fn ->
+        for key <- [
+              :repo_path,
+              :workspace_view,
+              :workspace,
+              :member_worktrees,
+              :workspace_primary_worktree,
+              :workspace_member_commits
+            ] do
+          Process.delete(key)
+        end
+      end)
+    end
+
+    # A REAL workspace-member fixture: two member repositories, each carrying the
+    # PARENT's worktree on the run's shared branch plus a CHILD commit on its own
+    # branch — the shape `WorktreeManager` provisions for a workspace run.
+    defp workspace_member_fixture!(tmp_dir, template) do
+      alpha = member_repo!(template, Path.join(tmp_dir, "alpha"), "alpha")
+      beta = member_repo!(template, Path.join(tmp_dir, "beta"), "beta")
+
+      %{
+        alpha: alpha,
+        beta: beta,
+        parent_alpha: parent_member_worktree!(alpha, tmp_dir, "parent_alpha"),
+        parent_beta: parent_member_worktree!(beta, tmp_dir, "parent_beta"),
+        child_alpha: child_commit!(alpha, "evogit-agent-T1-A2", "feature.txt", "from child\n"),
+        child_beta: child_commit!(beta, "evogit-agent-T1-A3", "lib/b.txt", "from beta child\n")
+      }
+    end
+
+    defp parent_member_worktree!(member_repo, tmp_dir, name) do
+      path = Path.join([tmp_dir, "worktrees", name])
+      File.mkdir_p!(Path.dirname(path))
+
+      {:ok, _output} =
+        Git.add_worktree(member_repo, path, rev_parse!(member_repo), @parent_branch)
+
+      path
+    end
+
+    # Commits the CHILD's work on its own branch INSIDE the member repository,
+    # then returns that repository to its base branch: git refuses to delete a
+    # branch checked out in a worktree, so the child's branch must be FREE before
+    # the merge lands and the landed branch is deleted.
+    defp child_commit!(member_repo, branch, file, content) do
+      base = rev_parse!(member_repo)
+      {:ok, default_branch} = Git.run(["symbolic-ref", "--short", "HEAD"], member_repo)
+      {:ok, _output} = Git.run(["checkout", "-q", "-B", branch, base], member_repo)
+      sha = commit_files(member_repo, [{file, content}], "child edit #{file}")
+      {:ok, _output} = Git.run(["checkout", "-q", default_branch], member_repo)
+      sha
+    end
+
+    # A WORKSPACE parent state: its own (already restricted) member facts, the
+    # members' worktrees and its private view directory.
+    defp workspace_state(view, member_worktrees) do
       %State{
         agent_id: 9_950_000 + :erlang.unique_integer([:positive]),
         agent_module: EvoGit.Agent.SubagentProcessingTest.DummyAgentModule,
@@ -1519,13 +1091,87 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         node_path: "./",
         context: ReqLLM.Context.new(),
         repo_id: "primary",
-        foreign_repos: [],
-        virtual_node: true,
-        vct_point: @virtual_point,
-        linked_roots: @virtual_linked_roots,
-        linked_missing: @virtual_linked_missing
+        vct_point: @workspace_point,
+        workspace: workspace_facts(view, member_worktrees),
+        workspace_view: view,
+        member_worktrees: member_worktrees
       }
-      |> Map.put(:task_id, "virtual_#{label}")
+    end
+
+    defp workspace_facts(view, member_worktrees) do
+      members =
+        member_worktrees
+        |> Map.keys()
+        |> Enum.sort()
+        |> Enum.with_index()
+        |> Enum.map(fn {id, index} ->
+          %{
+            "id" => id,
+            "role" => if(index == 0, do: "primary", else: "member"),
+            "name" => id,
+            "path" => Map.fetch!(member_worktrees, id),
+            "point" => "vct:///projects/#{id}"
+          }
+        end)
+
+      %{
+        "point" => @workspace_point,
+        "slug" => "demo",
+        "name" => "demo",
+        "description" => nil,
+        "path" => view,
+        "members" => members
+      }
+    end
+
+    # A scratch directory OUTSIDE the project checkout: a plain directory INSIDE
+    # it would make any `git` call walk up to the checkout's own repository.
+    defp outside_repo_dir!(label) do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "evogit_ws_#{label}_#{System.pid()}_#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      dir
+    end
+
+    # A REAL member repository (one commit) — the shape a workspace member has.
+    defp member_repo!(template, dir, label) do
+      repo = init_repo(template, dir)
+      commit_files(repo, [{"README.md", "# #{label}\n"}], "initial")
+      repo
+    end
+
+    defp member_ids(workspace) do
+      workspace
+      |> Map.get("members")
+      |> Enum.map(&Map.get(&1, "id"))
+    end
+
+    defp call(path, objective \\ "inspect", id \\ "call_1") do
+      ReqLLM.ToolCall.new(
+        id,
+        "subagent_investigator",
+        ~s({"path":#{Jason.encode!(path)},"objective":#{Jason.encode!(objective)}})
+      )
+    end
+
+    defp spec_for(state, path) do
+      assert {:ok, [spec]} = build_specs([{call(path), 0}], state)
+      spec
+    end
+
+    # `build_subagent_specs/2` answers ONE entry per call, in order: an
+    # `%AgentSpec{}` or `{:error, {call, index, message}}` (the shape the collect
+    # path turns into LLM feedback).
+    defp build_specs(indexed_calls, state) do
+      case SubagentProcessing.build_subagent_specs(indexed_calls, state) do
+        [{:error, _} = error] -> error
+        specs when is_list(specs) -> {:ok, specs}
+      end
     end
   end
 
@@ -1667,7 +1313,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       dir = init_repo(template, Path.join(tmp_dir, "cross_repo_only"))
 
       specs = [{0, subagent_spec(0, "./", repo_id: "original")}]
-      results = [{:ok, %Result{result: "done", commit_sha: "abc123", branch: "foreign-branch"}}]
+      results = [{:ok, %Result{result: "done", commit_sha: "abc123", branch: "worker-branch"}}]
 
       {children, cross_repo_details} =
         SubagentProcessing.collect_mergeable_results(specs, results, "primary")
@@ -1679,7 +1325,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       assert report == nil
 
       cross_repo_note =
-        "\nSystem Note: 1 cross-repo subagent(s) completed in foreign repositories:\n  - original: abc123"
+        "\nSystem Note: 1 subagent(s) committed to another repository and were NOT merged into this one:\n  - original: abc123"
 
       assert SubagentProcessing.build_merge_message(
                report,
@@ -1812,18 +1458,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     File.cp_r!(Path.join(template, ".git"), Path.join(dir, ".git"))
     prime_identity!(dir)
     dir
-  end
-
-  # Copies a repository PREPARED in `setup_all/1` (already carrying its commits)
-  # into `dir` for one test. `File.cp_r!/2` reproduces the whole tree — `.git`
-  # with its objects and refs plus the checked-out files — so the copy is an
-  # INDEPENDENT repository at the same commit graph, without paying
-  # `git add` + `git commit` for content every test reproduces identically.
-  defp copy_fixture!({source, shas}, dir) do
-    File.mkdir_p!(Path.dirname(dir))
-    File.cp_r!(source, dir)
-    prime_identity!(dir)
-    shas
   end
 
   # Seeds `EvoGit.GitEnv`'s per-repo identity memo with the values the template's

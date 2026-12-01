@@ -363,7 +363,6 @@ defmodule EvoGit.AgentScheduler.PauseResumeDispatchTest do
           StubAgent,
           "pause resume hand-off",
           [task_id: task_id, resume_kind: :clean_pause],
-          [],
           nil
         )
 
@@ -384,7 +383,6 @@ defmodule EvoGit.AgentScheduler.PauseResumeDispatchTest do
           StubAgent,
           "normal run",
           [task_id: unique_task_id()],
-          [],
           nil
         )
 

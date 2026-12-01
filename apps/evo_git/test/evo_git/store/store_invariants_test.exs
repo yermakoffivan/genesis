@@ -91,7 +91,9 @@ defmodule EvoGit.Store.StoreInvariantsTest do
     mode: "simple",
     prompt: "build the thing",
     objective: "build the thing",
-    foreign_repos: [%{"id" => "docs", "path" => "/repo/docs", "writable" => false}],
+    # The RETIRED `:foreign_repos` opt key is deliberately NOT here: an older
+    # build's stored row still carries it, and it decodes STRING-keyed (see the
+    # pinned failure-mode test below).
     node_path: "lib/evo_git/",
     starting_commit: "abc1234",
     archive: true,
@@ -110,10 +112,27 @@ defmodule EvoGit.Store.StoreInvariantsTest do
     ],
     quality_level: "fast",
     persistent_state: false,
-    # VCT location facts: set by `RuntimeOpts.admit_task_path/1` for a `vct:///`
-    # point, read back with `Keyword.get(opts, :vct_point | :virtual_node)`.
+    # WORKSPACE-RUN facts: set by `RuntimeOpts.admit_task_path/1` for a
+    # `vct:///workspaces/<slug>` point, read back with
+    # `Keyword.get(opts, :vct_point | :workspace_point | :workspace)`.
     vct_point: "vct:///workspaces/foobar",
-    virtual_node: true,
+    workspace_point: "vct:///workspaces/foobar",
+    workspace: %{
+      "point" => "vct:///workspaces/foobar",
+      "slug" => "foobar",
+      "name" => "Foobar",
+      "description" => nil,
+      "path" => "/vct/workspaces/foobar",
+      "members" => [
+        %{
+          "id" => "alpha",
+          "role" => "primary",
+          "name" => "alpha",
+          "path" => "/repo/alpha",
+          "point" => "vct:///projects/alpha"
+        }
+      ]
+    },
     # Only the outer opt key is atomized; canonical selection fields stay strings.
     model_spec: %{
       "provider_profile_id" => "account-a",
@@ -252,6 +271,23 @@ defmodule EvoGit.Store.StoreInvariantsTest do
   test "persistent_state decodes ATOM-keyed as a boolean (false preserved)" do
     assert Codec.decode_opts(Codec.encode_opts(persistent_state: false)) ==
              [persistent_state: false]
+  end
+
+  test "the RETIRED foreign_repos opt key decodes STRING-keyed like any unregistered key" do
+    # A task row created by an older build still carries `foreign_repos`. It is
+    # no longer atomized, so it survives the round trip as a plain STRING key:
+    # no `Keyword.get(opts, :foreign_repos)` reader finds it and the task
+    # renders no extra repos.
+    decoded =
+      Codec.decode_opts(
+        Codec.encode_opts(path: "/repo/project", foreign_repos: [%{"id" => "docs"}])
+      )
+
+    assert Map.new(decoded)["foreign_repos"] == [%{"id" => "docs"}]
+    refute Keyword.has_key?(decoded, :foreign_repos)
+    assert Keyword.get(decoded, :path) == "/repo/project"
+    refute :foreign_repos in Codec.known_opt_keys()
+    refute :foreign_repos in Codec.known_atomized_opt_keys()
   end
 
   test "an opt key outside known_opt_keys/0 comes back STRING-keyed (the failure mode)" do

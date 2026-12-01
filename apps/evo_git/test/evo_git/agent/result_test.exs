@@ -26,16 +26,17 @@ defmodule EvoGit.Agent.ResultTest do
       assert result.repo_id == nil
       assert result.usage == nil
       assert result.agent_count == nil
+      assert result.member_commits == %{}
     end
 
-    test "foreign_repo_commits defaults to %{}" do
+    test "member_commits defaults to %{}" do
       result = Result.new("Fixed", "sha")
-      assert result.foreign_repo_commits == %{}
+      assert result.member_commits == %{}
     end
 
-    test "accepts foreign_repo_commits option" do
-      result = Result.new("Fixed", "sha", foreign_repo_commits: %{"orig" => "abc123"})
-      assert result.foreign_repo_commits == %{"orig" => "abc123"}
+    test "accepts member_commits option" do
+      result = Result.new("Fixed", "sha", member_commits: %{"alpha" => "abc123"})
+      assert result.member_commits == %{"alpha" => "abc123"}
     end
 
     test "accepts tag option" do
@@ -80,7 +81,7 @@ defmodule EvoGit.Agent.ResultTest do
           repo_id: "primary",
           usage: usage,
           agent_count: 3,
-          foreign_repo_commits: %{"orig" => "abc"}
+          member_commits: %{"alpha" => "abc"}
         )
 
       assert result.result == "Result text"
@@ -91,7 +92,7 @@ defmodule EvoGit.Agent.ResultTest do
       assert result.repo_id == "primary"
       assert result.usage == usage
       assert result.agent_count == 3
-      assert result.foreign_repo_commits == %{"orig" => "abc"}
+      assert result.member_commits == %{"alpha" => "abc"}
     end
 
     test "ignores unknown options" do

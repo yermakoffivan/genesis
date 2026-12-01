@@ -100,10 +100,16 @@ defmodule EvoGit.VCTTest do
       assert {:ok, third} = VCT.link(path, name: "   ")
       assert third.name == "Second"
       assert length(VCT.projects()) == 1
-      # The refresh is persisted, not just in-memory.
-      assert [row] = EvoGit.Store.list_vct_links(stack.store)
+      # The refresh is persisted, not just in-memory. Boot ALSO backfilled the
+      # seeded project link into its single-member workspace, so the table
+      # holds that row alongside the refreshed project row.
+      assert [row, backfilled] = EvoGit.Store.list_vct_links(stack.store)
+      assert row["point"] == "vct:///projects/renamed"
+      assert row["path"] == path
+      assert row["kind"] == "git"
       assert row["name"] == "Second"
       assert row["last_opened_at"] == ms(third.last_opened_at)
+      assert backfilled == backfilled_workspace_row("vct:///projects/renamed", path)
     end
 
     test "dedupes points for different paths sharing a basename", %{tmp_dir: tmp} do
@@ -740,9 +746,13 @@ defmodule EvoGit.VCTTest do
       # (here: none at all).
       assert VCT.resolve("vct:///genesis-source") == {:error, :not_found}
 
-      # Nothing was written for the skipped entry, and nothing was announced.
-      assert [%{"point" => "vct:///projects/genesis"}] =
-               EvoGit.Store.list_vct_links(stack.store)
+      # Nothing was written for the SKIPPED entry (its point keeps no binding),
+      # and nothing was announced. The table DOES hold the boot backfill's
+      # single-member workspace for the untouched project link.
+      assert [row, backfilled] = EvoGit.Store.list_vct_links(stack.store)
+      assert row["point"] == "vct:///projects/genesis"
+      assert row["path"] == path
+      assert backfilled == backfilled_workspace_row(project.point, path)
 
       refute_receive {:vct_updated, _node}, 100
     end
@@ -1361,6 +1371,29 @@ defmodule EvoGit.VCTTest do
   end
 
   ## Restart helpers
+
+  # `EvoGit.VCT.Backfill` runs at `EvoGit.VCT.init/1`: a PROJECT link that no
+  # workspace member covers yet becomes ONE single-member workspace whose slug
+  # is the project point's last segment, whose display name is the repository
+  # directory basename, and whose only member carries the project's point and
+  # path as the `"primary"` member. A store holding one project link therefore
+  # holds TWO rows after boot, and re-running the backfill appends nothing.
+  defp backfilled_workspace_row(project_point, path) do
+    slug = EvoGit.VCT.Path.last_segment(project_point)
+    base = Path.basename(path)
+
+    %{
+      "point" => "vct:///workspaces/#{slug}",
+      "path" => nil,
+      "name" => base,
+      "kind" => "workspace",
+      "description" => nil,
+      "last_opened_at" => nil,
+      "members" => [
+        %{"id" => base, "role" => "primary", "point" => project_point, "path" => path}
+      ]
+    }
+  end
 
   defp stop_vct!(%{name: name}) do
     stop_supervised!(name)

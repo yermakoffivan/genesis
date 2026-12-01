@@ -55,10 +55,10 @@ defmodule EvoGit.Review do
   Returns `{:ok, commits}` or `{:error, reason}`.
 
   A nil/blank `branch_name` answers `{:error, :no_branch}` BEFORE any git call —
-  a virtual-node task (a `vct:///workspaces/<name>` point) has no worktree or
-  branch, so the persisted `branch_name` is nil and must never reach the Git
-  adapter, whose functions are `is_binary`-guarded. Any other git failure keeps
-  the historical `{:ok, []}` answer.
+  a repo-less task has no worktree or branch, so the persisted `branch_name` is
+  nil and must never reach the Git adapter, whose functions are
+  `is_binary`-guarded. Any other git failure keeps the historical `{:ok, []}`
+  answer.
   """
   def list_commits(repo_path, branch_name) do
     if valid_branch_name?(branch_name) do
@@ -80,7 +80,8 @@ defmodule EvoGit.Review do
   The base is the merge-base between HEAD and the branch tip, so only the branch's changes are shown.
 
   Returns `{:error, reason}` on failure; a nil/blank `branch_name` answers
-  `{:error, :no_branch}` BEFORE any git call (a virtual node has no branch).
+  `{:error, :no_branch}` BEFORE any git call (a task with no branch has nothing
+  to show).
   """
   def load_review_data(repo_path, branch_name) do
     if valid_branch_name?(branch_name) do
@@ -124,7 +125,8 @@ defmodule EvoGit.Review do
   is computed directly by git rather than summed from per-file entries.
 
   Returns `{:error, reason}` on failure; a nil/blank `branch_name` answers
-  `{:error, :no_branch}` BEFORE any git call (a virtual node has no branch).
+  `{:error, :no_branch}` BEFORE any git call (a task with no branch has nothing
+  to show).
   """
   def load_review_metadata(repo_path, branch_name) do
     if valid_branch_name?(branch_name) do
@@ -257,6 +259,9 @@ defmodule EvoGit.Review do
   Merges the branch into the default merge target branch and deletes the branch.
   Returns {:ok, merged_sha} or {:conflict, details} or {:error, reason}.
   Returns `{:error, :no_branch}` when `branch_name` is nil or blank.
+
+  Every function here touches only the ONE repository given, so a per-member
+  workspace review calls it once per member repository.
   """
   def merge_branch(repo_path, branch_name) do
     if valid_branch_name?(branch_name) do
@@ -572,6 +577,9 @@ defmodule EvoGit.Review do
   @doc """
   Creates a GitHub PR manually (delegates to PullRequest.try_create).
   Returns {pr_url, pr_title} or {nil, nil}.
+
+  `repo_path` must be a real repository: a WORKSPACE task passes its PRIMARY
+  member's path (see `EvoGit.TaskCommitGraph.task_repo_path/1`).
   """
   def create_github_pr(repo_path, branch_name, objective, result) do
     EvoGit.Runtime.PullRequest.try_create(repo_path, branch_name, objective, result)

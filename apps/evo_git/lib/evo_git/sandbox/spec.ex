@@ -37,14 +37,27 @@ defmodule EvoGit.Sandbox.Spec do
       and an explicit `[]` means "no writable root at all".
     * `:read_only_cwd` — boolean, default `false`. `true` with no `:write_roots`
       makes `write_roots` `[]`, so the cwd is readable but never writable (a
-      VCT virtual node: reads anywhere, writes nowhere inside the node). It
+      READ-ONLY working directory: reads anywhere, writes nowhere inside it). It
       narrows NOTHING else — the temp dirs, the package-manager cache dirs and
       the managed per-task tmpdir stay writable, because a build cache outside
       the node is not a write through the node.
-    * `:git_metadata_dir` — overrides the derived git metadata write path (a
-      binary). An explicit `nil` grants NO git metadata path, which a virtual
-      node needs: neither the node's own `.git` nor a linked member's may be
-      writable through the node.
+    * `:git_metadata_dir` — overrides the derived git metadata write paths.
+      Accepts a binary, a list of binaries or an explicit `nil`/`[]`; the
+      result is the deduplicated list of non-blank binaries in
+      `:git_metadata_dirs`, so a multi-repo agent (a view directory with one
+      worktree per member repo) can make EVERY member worktree's git metadata
+      writable. An explicit `nil`/`[]` grants NO git metadata path, which a
+      read-only policy needs: neither the directory's own `.git` nor a linked member's
+      may be writable through the node. `:git_metadata_dir` (the struct field)
+      stays a derived read of the FIRST dir (or `nil`).
+    * `:workspace_write_paths` — a VCT WORKSPACE run's genesis-scoped write
+      paths. ABSENT (`nil`) means "an ordinary spec": the renderers grant the
+      full config/data dirs exactly as before. PRESENT (a list, possibly empty)
+      marks a workspace spec, and macOS renders EXACTLY that list as its
+      genesis-scoped (config/data) write grant, so a shell reaches only the
+      workspace's own CONTEXT.md anchor instead of every task's files under
+      `data_dir`. The Linux and bwrap renderers never grant the config/data dirs
+      at all, so the key has no effect there.
 
   ## Injection seams (test seams)
 
@@ -102,7 +115,7 @@ defmodule EvoGit.Sandbox.Spec do
     * `write_roots` — recursive write allowances that are structural rather
       than configurable: `[cwd]` by default, a caller-supplied list
       (`:write_roots`) or `[]` for a read-only working directory
-      (`:read_only_cwd`) such as a VCT virtual node.
+      (`:read_only_cwd`) such as a read-only working directory.
     * `read_only_subpaths` — paths granted READ-ONLY access although an
       enclosing deny root would hide them (macOS: the two SSH host-verification
       files under the otherwise denied `~/.ssh`).
@@ -118,9 +131,17 @@ defmodule EvoGit.Sandbox.Spec do
       (absolute; the built-in default list when the config value is unset).
     * `tmp_paths` — system temp dirs (read+write).
     * `nix_paths` — `/nix/store` + `/nix/var` when nix is enabled, else `[]`.
-    * `git_metadata_dir` — git metadata dir that must be writable, or `nil`.
+    * `git_metadata_dirs` — every git metadata dir that must be writable
+      (deduplicated, non-blank; `[]` grants none). One entry for an ordinary
+      single-repo agent; several for a multi-repo agent whose view directory
+      spans one worktree per member repo.
+    * `git_metadata_dir` — derived read of the FIRST `git_metadata_dirs` entry
+      (`nil` when empty), kept for backwards-compatible callers/tests.
     * `task_tmpdir` — managed per-task tmpdir that must be writable, or `nil`.
     * `config_dir` / `data_dir` — Genesis runtime dirs (read+write).
+    * `workspace_write_paths` — a VCT WORKSPACE run's genesis-scoped write
+      paths (replacing the config/data grant on macOS), or `nil` for an ordinary
+      spec.
     * `host_tmpdir` — macOS host `$TMPDIR` read source, `nil` elsewhere.
     * `git_binary_dir` — directory of a VENDORED git binary that needs a read
       rule (macOS only), `nil` when git comes from `PATH`.
@@ -149,10 +170,12 @@ defmodule EvoGit.Sandbox.Spec do
           cache_write_paths: [String.t()],
           tmp_paths: [String.t()],
           nix_paths: [String.t()],
+          git_metadata_dirs: [String.t()],
           git_metadata_dir: String.t() | nil,
           task_tmpdir: String.t() | nil,
           config_dir: String.t(),
           data_dir: String.t(),
+          workspace_write_paths: [String.t()] | nil,
           host_tmpdir: String.t() | nil,
           git_binary_dir: String.t() | nil,
           network: :allow | :deny,
@@ -175,10 +198,12 @@ defmodule EvoGit.Sandbox.Spec do
             cache_write_paths: [],
             tmp_paths: [],
             nix_paths: [],
+            git_metadata_dirs: [],
             git_metadata_dir: nil,
             task_tmpdir: nil,
             config_dir: nil,
             data_dir: nil,
+            workspace_write_paths: nil,
             host_tmpdir: nil,
             git_binary_dir: nil,
             network: :allow,
@@ -368,6 +393,7 @@ defmodule EvoGit.Sandbox.Spec do
     # An explicitly threaded value (the detached caller already resolved it in
     # the per-task process); otherwise resolve live here.
     tmpdir = Keyword.get(opts, :tmpdir) || EvoGit.Sandbox.resolve_tmpdir()
+    git_metadata_dirs = git_metadata_dirs(opts, cwd, repo_root)
 
     %__MODULE__{
       backend: backend,
@@ -384,10 +410,12 @@ defmodule EvoGit.Sandbox.Spec do
       cache_write_paths: cache_write_paths(opts, home),
       tmp_paths: Keyword.get(opts, :tmp_paths) || Platform.tmp_paths(),
       nix_paths: if(nix_enabled?(opts), do: @nix_paths, else: []),
-      git_metadata_dir: git_metadata_dir(opts, cwd, repo_root),
+      git_metadata_dirs: git_metadata_dirs,
+      git_metadata_dir: List.first(git_metadata_dirs),
       task_tmpdir: Keyword.get_lazy(opts, :task_tmpdir, &Helpers.task_tmpdir_path/0),
       config_dir: Keyword.get(opts, :config_dir) || Platform.config_dir(),
       data_dir: Keyword.get(opts, :data_dir) || Platform.data_dir(),
+      workspace_write_paths: workspace_write_paths(opts),
       host_tmpdir: host_tmpdir(backend, opts),
       git_binary_dir: git_binary_dir(backend),
       network: Keyword.get(opts, :network, :allow),
@@ -449,13 +477,19 @@ defmodule EvoGit.Sandbox.Spec do
     end
   end
 
-  # `:git_metadata_dir` is the real-API override (a binary, or an explicit
-  # `nil` for "grant NOTHING"), so it wins over the historical `:git_metadata`
-  # call-site pin, which in turn wins over live resolution.
+  # `:git_metadata_dir` is the real-API override (a binary, a list of binaries,
+  # or an explicit `nil`/`[]` for "grant NOTHING"), so it wins over the
+  # historical `:git_metadata` call-site pin, which in turn wins over live
+  # resolution.
   # `:git_metadata` pins the EXACT historical input of a call site (a binary, a
   # one-element list or `nil`); absent means "resolve it here", the shared
   # default used by the macOS and bwrap renderers.
-  defp git_metadata_dir(opts, cwd, repo_root) do
+  #
+  # The result is ALWAYS a deduplicated list of non-blank binaries: a list
+  # input retains every path (a multi-repo agent grants one metadata dir per
+  # member worktree), while a non-list/non-binary input degrades to `[]` (the
+  # module's totality contract) instead of raising.
+  defp git_metadata_dirs(opts, cwd, repo_root) do
     value =
       case Keyword.fetch(opts, :git_metadata_dir) do
         {:ok, value} ->
@@ -468,9 +502,30 @@ defmodule EvoGit.Sandbox.Spec do
           end
       end
 
-    case List.wrap(value) do
-      [] -> nil
-      [path | _rest] -> path
+    value
+    |> List.wrap()
+    |> Enum.filter(&(is_binary(&1) and &1 != ""))
+    |> Enum.uniq()
+  end
+
+  # The VCT WORKSPACE run's genesis-scoped write paths. ABSENT (`:error`) or an
+  # explicit `nil` means "an ordinary spec" — the renderers keep their full
+  # config/data grant and render byte-identically. A list (even `[]`) marks a
+  # workspace spec; blank entries are dropped and a bare binary is accepted as a
+  # one-element list, because this option is contractually total.
+  defp workspace_write_paths(opts) do
+    case Keyword.fetch(opts, :workspace_write_paths) do
+      {:ok, nil} ->
+        nil
+
+      {:ok, paths} ->
+        paths
+        |> List.wrap()
+        |> Enum.filter(&(is_binary(&1) and &1 != ""))
+        |> Enum.uniq()
+
+      :error ->
+        nil
     end
   end
 

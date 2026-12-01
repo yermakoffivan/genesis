@@ -5,9 +5,11 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
 
   Pinned contracts:
 
-    * `put/2` + `get/3` round-trip EVERY column: string-keyed entries out,
-      ISO-8601 timestamps returned as the stored strings, JSON columns decoded
-      back to maps/lists, and `nil` JSON columns staying `nil` (SQL NULL);
+    * `put/2` + `get/3` round-trip every MAPPED column: string-keyed entries
+      out, ISO-8601 timestamps returned as the stored strings, JSON columns
+      decoded back to maps/lists, and `nil` JSON columns staying `nil`
+      (SQL NULL); the retired `foreign_repos` column is not mapped at all, so
+      no entry carries that key;
     * `repo_id` is a repo ID STRING (`"primary"` / a foreign repo id) that
       round-trips unchanged through put/get/list — an integer-shaped input is
       stored as its decimal TEXT, never coerced into an integer column;
@@ -136,10 +138,6 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
         "usage" => %{"input_tokens" => 1200, "output_tokens" => 340, "total_cost" => 0.42},
         "llm_settings" => %{"model_id" => "deepseek-chat", "temperature" => 0.2},
         "agent_settings" => %{"max_turns" => 40, "delegation_level" => "low"},
-        "foreign_repos" => [
-          %{"id" => "docs", "path" => "/repo/docs", "writable" => true},
-          %{"id" => "site", "path" => "/repo/site", "writable" => false}
-        ],
         "compression_count" => 3,
         "started_at" => "2026-03-04T05:06:07.008Z",
         "completed_at" => "2026-03-04T05:16:07.000Z"
@@ -162,9 +160,9 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
     assert :ok = Archives.put(repo, entry)
     assert {:ok, stored} = Archives.get(repo, "task-a", 7)
 
-    # The entry comes back EXACTLY as written: same 23 keys, same values, all
+    # The entry comes back EXACTLY as written: same 22 keys, same values, all
     # string-keyed. ISO-8601 timestamps are the stored STRINGS (never re-parsed
-    # into DateTimes), and the four JSON columns are decoded back to terms.
+    # into DateTimes), and the three JSON columns are decoded back to terms.
     assert stored == entry
 
     assert stored["usage"] == %{
@@ -175,8 +173,6 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
 
     assert stored["llm_settings"] == %{"model_id" => "deepseek-chat", "temperature" => 0.2}
     assert stored["agent_settings"] == %{"max_turns" => 40, "delegation_level" => "low"}
-    assert length(stored["foreign_repos"]) == 2
-    assert Enum.at(stored["foreign_repos"], 0)["writable"] == true
     assert stored["started_at"] == "2026-03-04T05:06:07.008Z"
     assert stored["completed_at"] == "2026-03-04T05:16:07.000Z"
     # `repo_id` is a repo ID STRING ("primary" / a foreign repo id), never an
@@ -207,7 +203,6 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
           "usage",
           "llm_settings",
           "agent_settings",
-          "foreign_repos",
           "compression_count",
           "started_at",
           "completed_at"
@@ -215,7 +210,13 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
       assert Map.has_key?(stored, key), "missing #{key}"
     end
 
-    assert map_size(stored) == 23
+    # The RETIRED `foreign_repos` column is physically present (the migration is
+    # immutable) but has no schema field, so no entry ever carries the key.
+    refute Map.has_key?(stored, "foreign_repos")
+    assert "foreign_repos" in TaskAgentArchiveRow.columns()
+    refute :foreign_repos in TaskAgentArchiveRow.__schema__(:fields)
+
+    assert map_size(stored) == 22
   end
 
   test "repo_id round-trips as the repo ID STRING the runtime sends" do
@@ -274,7 +275,6 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
     assert stored["usage"] == nil
     assert stored["llm_settings"] == nil
     assert stored["agent_settings"] == nil
-    assert stored["foreign_repos"] == nil
     # A non-millisecond ISO-8601 spelling is NOT normalized — the stored text is
     # returned byte-for-byte.
     assert stored["started_at"] == "2026-03-04T05:06:07Z"
@@ -321,7 +321,6 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
     # omits is NULLed / reset to its default.
     assert stored["objective"] == nil
     assert stored["final_commit"] == nil
-    assert stored["foreign_repos"] == nil
     assert stored["compression_count"] == 0
     assert stored["started_at"] == nil
   end
@@ -492,7 +491,7 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
   end
 
   # ── Roster projection opt-ins ────────────────────────────────────────────
-  test "the default roster keeps usage and omits the result + the three settings columns" do
+  test "the default roster keeps usage and omits the result + the two settings columns" do
     repo = start_repo!("roster-lean")
     :ok = Archives.put(repo, full_entry())
 
@@ -501,8 +500,7 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
 
     # A lean entry is a STRICT subset of the full row: the same keys with the
     # same decoded values, minus the opt-in groups — ABSENT, never nil.
-    assert entry ==
-             Map.drop(full, ["result", "llm_settings", "agent_settings", "foreign_repos"])
+    assert entry == Map.drop(full, ["result", "llm_settings", "agent_settings"])
 
     for absent <- ["result", "llm_settings", "agent_settings", "foreign_repos"] do
       refute Map.has_key?(entry, absent), "the lean roster entry must not carry #{absent}"
@@ -518,7 +516,7 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
            }
   end
 
-  test "include_settings: true adds exactly the three settings columns, decoded" do
+  test "include_settings: true adds exactly the two settings columns, decoded" do
     repo = start_repo!("roster-settings")
     :ok = Archives.put(repo, full_entry())
 
@@ -526,8 +524,8 @@ defmodule EvoGit.Store.Operations.ArchivesTest do
 
     assert entry["llm_settings"] == %{"model_id" => "deepseek-chat", "temperature" => 0.2}
     assert entry["agent_settings"] == %{"max_turns" => 40, "delegation_level" => "low"}
-    assert length(entry["foreign_repos"]) == 2
-    assert Enum.at(entry["foreign_repos"], 0)["writable"] == true
+    # The retired `foreign_repos` column is never part of ANY projection.
+    refute Map.has_key?(entry, "foreign_repos")
 
     # The settings opt-in does NOT drag the heavy `result` column along.
     refute Map.has_key?(entry, "result")

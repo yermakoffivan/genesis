@@ -427,9 +427,9 @@ defmodule EvoGit.TaskRegistry do
       every entry. The opened agent's full conversation comes from
       `get_agent_archive/2`.
     * `:include_settings` — default `false`; when false the export-only JSON
-      columns (`"llm_settings"`, `"agent_settings"`, `"foreign_repos"`) are NOT
-      selected, so their keys are ABSENT from every entry. The CSV/JSON export
-      passes `true`.
+      columns (`"llm_settings"`, `"agent_settings"`) are NOT selected, so
+      their keys are ABSENT from every entry. The CSV/JSON export passes
+      `true`.
     * `:include_total` — default `true`; pass `false` to skip the `count(*)`
       when the caller already knows the total (`total` is then `nil`).
 
@@ -979,12 +979,15 @@ defmodule EvoGit.TaskRegistry do
         # `:persistent_state` is admitted the same way: it turns durable
         # per-run agent-state checkpoints on for this task.
         # `:path` is admitted the same way: a VCT point is RESOLVED here to the
-        # OS path its task runs in (a workspace point to its physical directory,
-        # a project/reserved link to its target), so the opts that are enqueued,
-        # spawned and PERSISTED below already carry the rewritten `:path` plus
-        # `:vct_point` (and `:virtual_node` for a workspace); an unresolvable
-        # point replies `{:error, :vct_link_unresolvable}` and enqueues nothing.
-        with {:ok, opts} <- RuntimeOpts.admit_task_path(opts),
+        # OS path its task runs in (a workspace point of an `:evolve`/`"custom"`
+        # task to its physical directory, a workspace point of a GENESIS task to
+        # its PRIMARY member's repository, a project/reserved link to its
+        # target), so the opts that are enqueued, spawned and PERSISTED below
+        # already carry the rewritten `:path` plus `:vct_point` (and the
+        # `:workspace` / `:workspace_point` facts for a workspace run); an
+        # unresolvable point replies `{:error, :vct_link_unresolvable}` and
+        # enqueues nothing.
+        with {:ok, opts} <- RuntimeOpts.admit_task_path(opts, task_type),
              {:ok, opts} <- RuntimeOpts.admit_model_selection(opts, EvoGit.Config.resolve()),
              {:ok, opts} <- RuntimeOpts.admit_session_mode(opts),
              {:ok, opts} <- RuntimeOpts.admit_persistent_state(opts) do

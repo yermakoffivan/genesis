@@ -35,7 +35,10 @@ defmodule EvoGit.Agent.RunnerAutoCommitTest do
     # accidental carry-over from a helper can never leak into another test.
     Process.delete(:repo_path)
     Process.delete(:repo_less)
-    Process.delete(:virtual_node)
+    Process.delete(:workspace)
+    Process.delete(:member_worktrees)
+    Process.delete(:workspace_primary_worktree)
+    Process.delete(:workspace_member_commits)
 
     repo = new_repo!()
     on_exit(fn -> File.rm_rf!(repo) end)
@@ -87,25 +90,83 @@ defmodule EvoGit.Agent.RunnerAutoCommitTest do
   end
 
   # ---------------------------------------------------------------------------
-  # (b2) VCT virtual-node guard
+  # (b2) WORKSPACE runs: the view root is never a repository
   # ---------------------------------------------------------------------------
+  test "a workspace agent commits every member worktree and never the view root", %{repo: repo} do
+    # The agent's `:repo_path` is its VIEW directory — a plain directory of
+    # member symlinks, never a git repository.
+    view = Path.join(System.tmp_dir!(), "evogit-ws-view-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(view)
+    on_exit(fn -> File.rm_rf!(view) end)
 
-  test "virtual nodes are returned unchanged and never borrow the repo HEAD", %{repo: repo} do
-    # The node's physical directory may live INSIDE the VCT root repository, so a
-    # HEAD read here would answer the WRONG commit. Even with a REAL git repo
-    # (which does have a HEAD) installed as :repo_path, the virtual flag must
-    # short-circuit before any git call.
-    assert {:ok, _head} = Git.rev_parse(repo)
+    dirty_member = new_repo!("alpha")
+    on_exit(fn -> File.rm_rf!(dirty_member) end)
+    clean_member = new_repo!("beta")
+    on_exit(fn -> File.rm_rf!(clean_member) end)
+
+    clean_head = git!(clean_member, ["rev-parse", "HEAD"])
+    File.write!(Path.join(dirty_member, "work.txt"), "work\n")
+
+    Process.put(:repo_path, view)
+    Process.put(:workspace, workspace_map("vct:///workspaces/demo", ["alpha", "beta"]))
+    Process.put(:member_worktrees, %{"alpha" => dirty_member, "beta" => clean_member})
+
+    assert :ok = Dispatch.commit_pending_in_worktree()
+
+    dirty_head = git!(dirty_member, ["rev-parse", "HEAD"])
+    refute dirty_head == clean_head
+    # ONE commit per CHANGED member; a clean member keeps (and reports) its own
+    # HEAD without a new commit.
+    assert Process.get(:workspace_member_commits) == %{
+             "alpha" => dirty_head,
+             "beta" => clean_head
+           }
+
+    assert git!(clean_member, ["rev-parse", "HEAD"]) == clean_head
+    # The PRIMARY member's worktree is the agent's HEAD from now on.
+    assert Process.get(:workspace_primary_worktree) == dirty_member
+    # Nothing was ever committed (or initialized) at the view root.
+    refute File.exists?(Path.join(view, ".git"))
+    assert File.ls!(view) == []
+    # The ordinary single-repo fallback is untouched by a workspace run: a repo
+    # installed only as `:repo_path` receives no commit.
+    assert {:ok, status} = Git.run(["status", "--porcelain"], repo)
+    assert status == ""
+  end
+
+  test "a workspace agent's HEAD is its primary member's, never the view path", %{repo: repo} do
+    # A REAL repository installed as `:repo_path` — a `rev-parse` there would
+    # answer the wrong commit, which is exactly what the workspace HEAD rule
+    # prevents.
+    member = new_repo!("member")
+    on_exit(fn -> File.rm_rf!(member) end)
+    member_head = git!(member, ["rev-parse", "HEAD"])
+    repo_head = git!(repo, ["rev-parse", "HEAD"])
+    refute member_head == repo_head
 
     Process.put(:repo_path, repo)
-    Process.put(:virtual_node, true)
+    Process.put(:workspace, workspace_map("vct:///workspaces/demo", ["alpha"]))
+    Process.put(:member_worktrees, %{"alpha" => member})
+    Process.put(:workspace_primary_worktree, member)
 
-    result = %Result{result: "x", commit_sha: "deadbeef"}
+    assert Runner.current_commit_sha() == {:ok, member_head}
+    refreshed = Runner.refresh_commit_sha(%Result{result: "x", commit_sha: "deadbeef"})
+    assert refreshed.commit_sha == member_head
+  end
 
-    assert Runner.refresh_commit_sha(result) == result
-    assert Runner.refresh_commit_sha(result).commit_sha == "deadbeef"
-    assert Runner.refresh_commit_sha({:ok, result}) == {:ok, result}
+  test "a workspace agent with no readable member worktree keeps its sha untouched", %{
+    repo: repo
+  } do
+    Process.put(:repo_path, repo)
+    Process.put(:workspace, workspace_map("vct:///workspaces/demo", ["alpha"]))
+    # The member worktree vanished (a purged/removed worktree): never fall back
+    # to the ordinary `:repo_path` HEAD, answer :error instead.
+    Process.put(:member_worktrees, %{"alpha" => Path.join(repo, "gone-worktree")})
+    Process.put(:workspace_primary_worktree, Path.join(repo, "gone-worktree"))
+
     assert Runner.current_commit_sha() == :error
+    result = %Result{result: "x", commit_sha: "deadbeef"}
+    assert Runner.refresh_commit_sha(result) == result
   end
 
   # ---------------------------------------------------------------------------
@@ -206,9 +267,34 @@ defmodule EvoGit.Agent.RunnerAutoCommitTest do
   # Helpers
   # ---------------------------------------------------------------------------
 
+  # The string-keyed workspace facts a live agent carries.
+  defp workspace_map(point, member_ids) do
+    members =
+      member_ids
+      |> Enum.with_index()
+      |> Enum.map(fn {id, index} ->
+        %{
+          "id" => id,
+          "role" => if(index == 0, do: "primary", else: "member"),
+          "name" => id,
+          "path" => "/nonexistent/members/#{id}",
+          "point" => "vct:///projects/#{id}"
+        }
+      end)
+
+    %{
+      "point" => point,
+      "slug" => point |> String.split("/", trim: true) |> List.last(),
+      "name" => "demo",
+      "description" => nil,
+      "path" => "/nonexistent/vct/workspaces/demo",
+      "members" => members
+    }
+  end
+
   # Fresh temp git repo with one committed README.md and a deterministic
   # repo-local commit identity.
-  defp new_repo! do
+  defp new_repo!(label \\ "") do
     repo =
       Path.join(
         System.tmp_dir!(),
@@ -219,7 +305,7 @@ defmodule EvoGit.Agent.RunnerAutoCommitTest do
     {:ok, _} = Git.init(repo)
     {:ok, _} = Git.run(["config", "user.email", "test@example.com"], repo)
     {:ok, _} = Git.run(["config", "user.name", "Test User"], repo)
-    File.write!(Path.join(repo, "README.md"), "hello\n")
+    File.write!(Path.join(repo, "README.md"), "hello #{label}\n")
     {:ok, _} = Git.add(repo, "README.md")
     {:ok, _} = Git.commit(repo, "Initial commit")
     repo

@@ -97,7 +97,7 @@ defmodule EvoGit.Runtime.GenesisTest do
       phylo_node = %PhyloGraphNode{repo: "/tmp/fake", base_commit: "abc", current_commit: "abc"}
 
       spec =
-        AgentSpec.new(context_node, phylo_node, SomeAgent, "do thing", foreign_repos: [])
+        AgentSpec.new(context_node, phylo_node, SomeAgent, "do thing")
 
       assert spec.opts[:model_id] == nil
     end

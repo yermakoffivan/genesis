@@ -6,8 +6,9 @@ defmodule EvoGit.Agent.Session.Setup do
   Two halves with different lifetimes:
 
     * `bind_worktree/2` + `ensure_tmpdir/1` are the DURABLE half — allocate the
-      agent's worktree (skipped entirely for a repo-less agent AND for a VCT
-      virtual node, see `docs/vct-links.md` §6), apply the
+      agent's worktree (skipped entirely for a repo-less agent, and replaced by
+      one worktree per member repository plus a private view directory for a
+      WORKSPACE run — `docs/workspace-model.md` §3), apply the
       crash-retry wait (reported to the session as the `:retry_wait` activity phase)
       and resolve the managed per-task scratch directory. They
       run once per agent run/session, and a session runs the WHOLE call inside a
@@ -33,6 +34,7 @@ defmodule EvoGit.Agent.Session.Setup do
 
   alias EvoGit.Agent.Session.Persistence
   alias EvoGit.Agent.State
+  alias EvoGit.Core.Workspace
 
   # The default crash-retry wait per attempt (`:agent_retry_backoff_ms` overrides it).
   @retry_backoff_default_ms 30_000
@@ -51,9 +53,9 @@ defmodule EvoGit.Agent.Session.Setup do
   life.
 
   Equivalent to `install_identity/1` followed by `request_worktree/2`, which are
-  the two halves a caller may run separately. TOTAL: a repo-less agent and a VCT
-  virtual node install their process context and return `:ok` — neither needs a
-  worktree, a worktree path or a running `WorktreeManager`.
+  the two halves a caller may run separately. TOTAL: a repo-less agent installs
+  its process context and returns `:ok` — it needs no worktree, no worktree path
+  and no running `WorktreeManager`.
   """
   def bind_worktree(ctx, owner_pid \\ self()) do
     install_identity(ctx)
@@ -81,9 +83,8 @@ defmodule EvoGit.Agent.Session.Setup do
   end
 
   @doc """
-  Provisions the agent's worktree (or, for a repo-less agent / a VCT virtual
-  node, only the process context), applying the crash-retry wait and logging the
-  start.
+  Provisions the agent's worktree (or, for a repo-less agent, only the process
+  context), applying the crash-retry wait and logging the start.
 
   `owner_pid` is the process `EvoGit.AgentScheduler.WorktreeManager` monitors —
   the process whose death reclaims the worktree.
@@ -92,9 +93,10 @@ defmodule EvoGit.Agent.Session.Setup do
   `{:activity, start_task_pid, {:phase, :retry_wait}}` before the wait, so the
   wait is visible to a watcher attached while the session is still `:starting`.
 
-  TOTAL for every ctx shape: a VCT virtual node (`ctx[:virtual_node] == true`,
-  see `docs/vct-links.md` §6) and a repo-less agent never touch WorktreeManager,
-  and only an ordinary agent reads `ctx[:worktree_path]`.
+  TOTAL for every ctx shape: a repo-less agent never touches WorktreeManager
+  (even when it carries workspace facts), a WRITABLE workspace run touches it
+  once per member worktree, and only an ordinary agent reads
+  `ctx[:worktree_path]`.
 
   Expects `install_identity/1` to have run in this SAME process when a caller
   later resolves the scratch dir (`ensure_tmpdir/1` reads
@@ -108,24 +110,30 @@ defmodule EvoGit.Agent.Session.Setup do
     meta = fetch_field!(ctx, :meta)
 
     repo_less = get_field(ctx, :repo_less)
-    virtual_node = get_field(ctx, :virtual_node) == true
+    workspace = workspace_facts(ctx)
 
+    # Provisioning order is a rule: `repo_less` ALWAYS WINS, then the workspace
+    # facts, then the ordinary single-worktree create.
+    #
+    #   * `repo_less: true` never provisions a worktree — not even when the run
+    #     also carries workspace facts (a WORKSPACE-scoped, READ-ONLY session:
+    #     it reads the member repositories through the workspace's materialized
+    #     directory, and spawns separate tasks for changes —
+    #     `docs/workspace-model.md` §3, "Interactive sessions").
+    #   * Workspace facts WITHOUT `repo_less` mean a WRITABLE WORKSPACE run: one
+    #     worktree per member repository plus a private view directory.
+    #   * A writable workspace run never sets `repo_less`, so the two arms never
+    #     compete in practice — the order just makes the repo-less rule absolute.
     cond do
-      virtual_node ->
-        install_virtual_node(ctx, agent_id, repo_root)
-
-        if retries > 0 do
-          retry_wait(ctx, agent_id, retries)
-        end
-
       repo_less ->
         # Repo-less ("system") mode: the agent runs WITHOUT a git worktree
         # (chatbot-style). WorktreeManager is never involved — it does not
         # monitor this agent, so there is no worktree to reclaim/prune on exit.
-        # The repo path is the real Genesis source root or a placeholder binary
-        # (e.g. "[system]"); git is never touched and files are never written
-        # (cardinal rule). Skills loading is gated on `is_binary`, so the
-        # placeholder is fine.
+        # The repo path is the real Genesis source root (a WORKSPACE-scoped
+        # session resolves it to the workspace's physical directory) or a
+        # placeholder binary (e.g. "[system]"); git is never touched and files
+        # are never written (cardinal rule). Skills loading is gated on
+        # `is_binary`, so the placeholder is fine.
         repo_less_path = get_field(ctx, :repo_less_repo_path) || repo_root
 
         Process.put(:repo_path, repo_less_path)
@@ -133,6 +141,17 @@ defmodule EvoGit.Agent.Session.Setup do
         Process.put(:repo_less, true)
 
         Logger.info("AgentScheduler: Agent #{agent_id} starting in repo-less (system) mode")
+
+        if retries > 0 do
+          retry_wait(ctx, agent_id, retries)
+        end
+
+      workspace ->
+        # A WRITABLE WORKSPACE run: one ordinary git worktree per member
+        # repository (shared branch), plus this agent's private VIEW directory
+        # as its cwd. Every worktree is registered with the WorktreeManager so
+        # the owner's death reclaims ALL of them.
+        install_workspace(ctx, workspace, agent_id, owner_pid)
 
         if retries > 0 do
           retry_wait(ctx, agent_id, retries)
@@ -179,43 +198,244 @@ defmodule EvoGit.Agent.Session.Setup do
     :ok
   end
 
-  # The VCT virtual-node process context (`docs/vct-links.md` §6): the agent
-  # works in the node's PHYSICAL directory, READ-ONLY, and the node owns NO
-  # repository — so WorktreeManager is never involved (nothing to create, nothing
-  # to reclaim on exit, no owner monitor) exactly like the repo-less branch.
-  #
-  #   * `:repo_path` is that physical directory, so CONTEXT.md reads, `rg`,
-  #     `read` and the sandbox resolve against the VCT tree the agent works in;
-  #   * `:genesis_repo_root` is the VCT ROOT (total; its configured data dir when
-  #     the VCT server is unavailable), so per-task scratch, temporary files and
-  #     every `.genesis/` artifact land in the framework's own area and NEVER
-  #     inside a node — which may be a symlinked member of a linked project;
-  #   * `:virtual_node` / `:vct_point` are the read-only marker and its canonical
-  #     point, which the tool layer's write gate reads.
-  defp install_virtual_node(ctx, agent_id, repo_root) do
-    vct_point = get_field(ctx, :vct_point)
+  # The framework's own root for a workspace run: the VCT root, so nothing the
+  # framework writes lands inside a member repository. `EvoGit.VCT.root_dir/0`
+  # is TOTAL (it answers the configured data dir when the VCT server is
+  # unreachable), and a blank answer falls back to the run's own directory
+  # rather than `nil`.
+  defp framework_repo_root(dir) do
+    case EvoGit.VCT.root_dir() do
+      root when is_binary(root) and root != "" -> root
+      _unavailable -> dir
+    end
+  end
 
-    Process.put(:repo_path, repo_root)
-    Process.put(:genesis_repo_root, virtual_genesis_repo_root(repo_root))
-    Process.put(:virtual_node, true)
-    Process.put(:vct_point, vct_point)
+  # The WRITABLE WORKSPACE run's setup (docs/workspace-model.md §3): one
+  # worktree per member repository on the task's shared branch, the agent's
+  # private VIEW directory as its cwd, and the workspace facts installed on the
+  # process dictionary.
+  #
+  # Reached ONLY for a run that is not repo-less: workspace facts alone do not
+  # mean worktrees, so a repo-less session carrying them takes the repo-less
+  # arm above and provisions nothing.
+  #
+  #   * every created member worktree is REGISTERED with the WorktreeManager
+  #     against `owner_pid` (the session), so the session's death destroys ALL
+  #     of them — exactly like the single-repo create path;
+  #   * `:repo_path` is the VIEW directory (never a member repository) and
+  #     `:genesis_repo_root` the VCT root, so framework scratch files never land
+  #     inside a member;
+  #   * `:workspace_members` is the `%{id, path, worktree}` list the sandbox
+  #     turns into a positive write-root grant;
+  #   * `:workspace_context_root` / `:workspace_point` are the workspace's own
+  #     CONTEXT.md anchor and its canonical point.
+  #
+  # ANY creation failure raises, exactly like the single-worktree create path:
+  # the session's crash-retry then engages instead of running half-provisioned.
+  defp install_workspace(ctx, workspace, agent_id, owner_pid) do
+    spec = fetch_field!(ctx, :spec)
+    meta = fetch_field!(ctx, :meta)
+    member_worktrees = get_field(ctx, :member_worktrees) || %{}
+    view_dir = workspace_view_dir(ctx, meta, agent_id)
+
+    created =
+      case EvoGit.AgentScheduler.WorkspaceWorktrees.ensure_all(
+             workspace,
+             member_worktrees,
+             spec,
+             meta,
+             agent_id
+           ) do
+        {:ok, created} ->
+          created
+
+        {:error, reason} ->
+          raise "Failed to create workspace worktrees for agent #{agent_id}: #{inspect(reason)}"
+      end
+
+    register_workspace_worktrees(agent_id, workspace, created, spec, meta, owner_pid)
+
+    case EvoGit.Runtime.Workspace.View.create(workspace, created, view_dir) do
+      {:ok, _view_dir} ->
+        :ok
+
+      {:error, reason} ->
+        raise "Failed to create workspace view for agent #{agent_id}: #{inspect(reason)}"
+    end
+
+    workspace_map = Workspace.to_map(workspace)
+    members = workspace_members(workspace, created)
+
+    Process.put(:repo_path, view_dir)
+    Process.put(:genesis_repo_root, framework_repo_root(view_dir))
+    Process.put(:workspace, workspace_map)
+    Process.put(:workspace_view, view_dir)
+    Process.put(:member_worktrees, created)
+    Process.put(:workspace_primary_worktree, primary_member_worktree(workspace_map, created))
+    Process.put(:workspace_context_root, workspace.path)
+    Process.put(:workspace_point, workspace.point)
+    Process.put(:workspace_members, members)
 
     Logger.info(
-      "AgentScheduler: Agent #{agent_id} starting at VCT virtual node " <>
-        "#{vct_point || "(unknown point)"} (#{repo_root}) — virtual node (read-only), no worktree"
+      "AgentScheduler: Agent #{agent_id} starting in workspace " <>
+        "#{Workspace.describe(workspace)} at view #{view_dir} " <>
+        "(#{map_size(created)} member worktree(s))"
     )
 
     :ok
   end
 
-  # The framework's own root for a virtual node: the VCT root, so nothing the
-  # framework writes lands inside the node. `EvoGit.VCT.root_dir/0` is TOTAL (it
-  # answers the configured data dir when the VCT server is unreachable), and a
-  # blank answer falls back to the node's own directory rather than `nil`.
-  defp virtual_genesis_repo_root(repo_root) do
-    case EvoGit.VCT.root_dir() do
-      root when is_binary(root) and root != "" -> root
-      _unavailable -> repo_root
+  # Registers EVERY created member worktree with the manager as a
+  # `{worktree_path, repo_root, branch_name}` triple. The branch is the task's
+  # ONE shared branch (the same one `WorkspaceWorktrees.ensure_all/5` created),
+  # resolved from the agent's own durable row; a missing row leaves it `nil` and
+  # the teardown reads the branch from the worktree itself.
+  #
+  # `keep_on_exit: true`: these worktrees and the shared branch on them ARE the
+  # deliverable the run's report names (`repos` → `{commit_sha, branch_name,
+  # base_sha}` per member), so a session that ends NORMALLY drops the
+  # registration and leaves them standing. An abnormal exit (crash, kill,
+  # shutdown) still salvages and reclaims them, so a failed run leaves no
+  # residue.
+  defp register_workspace_worktrees(agent_id, workspace, created, spec, meta, owner_pid) do
+    branch = workspace_branch(agent_id, meta, spec)
+
+    triples =
+      Enum.map(created, fn {member_id, worktree_path} ->
+        {worktree_path, workspace_member_path(workspace, member_id), branch}
+      end)
+
+    EvoGit.AgentScheduler.WorktreeManager.register_worktrees(
+      agent_id,
+      triples,
+      owner_pid,
+      keep_on_exit: true
+    )
+  end
+
+  defp workspace_branch(agent_id, meta, spec) do
+    case EvoGit.AgentScheduler.Store.get_agent_state(agent_id) do
+      {:ok, %{task_local_id: task_local_id}} when is_integer(task_local_id) ->
+        EvoGit.AgentScheduler.Worktrees.branch_for(meta, task_local_id, spec)
+
+      _missing_row ->
+        nil
+    end
+  end
+
+  # The view directory the dispatch resolved (its SchedMeta row / dispatch ctx),
+  # falling back to the canonical formula for a hand-built ctx.
+  defp workspace_view_dir(ctx, meta, agent_id) do
+    case get_field(ctx, :workspace_view) do
+      view when is_binary(view) and view != "" ->
+        view
+
+      _absent ->
+        EvoGit.Runtime.Workspace.View.path(Map.get(meta, :task_id), agent_id)
+    end
+  end
+
+  # The `%{id, path, worktree}` list the sandbox consumes: one entry per member
+  # this run created a worktree for.
+  defp workspace_members(workspace, created) do
+    Enum.flat_map(created, fn {member_id, worktree_path} ->
+      case workspace_member_path(workspace, member_id) do
+        path when is_binary(path) and path != "" ->
+          [%{id: member_id, path: path, worktree: worktree_path}]
+
+        _unresolved ->
+          []
+      end
+    end)
+  end
+
+  defp workspace_member_path(%Workspace{members: members}, member_id),
+    do: Enum.find_value(members, fn member -> if member.id == member_id, do: member.path end)
+
+  defp workspace_member_path(_workspace, _member_id), do: nil
+
+  # The PRIMARY member's worktree (role `"primary"`, else the first member),
+  # falling back to the first tracked worktree. TOTAL: an ordinary agent carries
+  # no workspace facts, so a nil/absent workspace simply has no primary member.
+  defp primary_member_worktree(workspace_map, member_worktrees) do
+    Map.get(member_worktrees, primary_member_id(workspace_map)) ||
+      member_worktrees |> Map.values() |> Enum.sort() |> List.first()
+  end
+
+  defp primary_member_id(workspace_map) when is_map(workspace_map) do
+    case Map.get(workspace_map, "members") do
+      members when is_list(members) ->
+        members = Enum.filter(members, &is_map/1)
+        primary = Enum.find(members, &(Map.get(&1, "role") == "primary")) || List.first(members)
+
+        case primary do
+          %{"id" => id} when is_binary(id) -> id
+          _none -> nil
+        end
+
+      _absent ->
+        nil
+    end
+  end
+
+  defp primary_member_id(_workspace_map), do: nil
+
+  # The `%EvoGit.Core.Workspace{}` facts of a workspace run (from the dispatch
+  # ctx's `:workspace` or the spec's own opt), or `nil`. TOTAL.
+  defp workspace_facts(ctx) do
+    case get_field(ctx, :workspace) do
+      nil -> Workspace.from_opts(spec_opt(ctx, :workspace))
+      value -> Workspace.from_opts(value)
+    end
+  end
+
+  defp workspace_run?(workspace), do: is_map(workspace) and map_size(workspace) > 0
+
+  # The three PROVISIONING values of a run — the view directory, the member
+  # worktrees and the primary member worktree. `repo_less` ALWAYS WINS: a
+  # repo-less session provisions NONE of them (a READ-ONLY, workspace-scoped
+  # session, `docs/workspace-model.md` §3 "Interactive sessions"), so the values
+  # are zeroed while the workspace FACTS themselves are carried unchanged.
+  defp workspace_provisioning(true, _values), do: {nil, %{}, nil}
+
+  defp workspace_provisioning(_repo_less, {view, member_worktrees, primary_worktree}),
+    do: {view, member_worktrees, primary_worktree}
+
+  # The `%{id, path, worktree}` list the sandbox turns into its positive
+  # write-root grant: one entry per member THIS agent holds a worktree for.
+  defp workspace_members_list(workspace_map, member_worktrees) do
+    members =
+      case Map.get(workspace_map, "members") do
+        list when is_list(list) -> Enum.filter(list, &is_map/1)
+        _absent -> []
+      end
+
+    Enum.flat_map(members, fn member ->
+      id = Map.get(member, "id")
+      path = Map.get(member, "path")
+      worktree = is_binary(id) && Map.get(member_worktrees, id)
+
+      if is_binary(id) and is_binary(path) and is_binary(worktree) do
+        [%{id: id, path: path, worktree: worktree}]
+      else
+        []
+      end
+    end)
+  end
+
+  defp workspace_map_field(workspace_map, key) do
+    case Map.get(workspace_map, key) do
+      value when is_binary(value) and value != "" -> value
+      _absent -> nil
+    end
+  end
+
+  # The STRING-keyed workspace facts a process-dictionary entry carries (the
+  # spelling the tool layer and the prompt read), or `nil`.
+  defp workspace_run_facts(ctx) do
+    case workspace_facts(ctx) do
+      %Workspace{} = workspace -> Workspace.to_map(workspace)
+      _not_a_workspace -> nil
     end
   end
 
@@ -274,7 +494,10 @@ defmodule EvoGit.Agent.Session.Setup do
   """
   def ensure_tmpdir(ctx) do
     spec = fetch_field!(ctx, :spec)
-    repo_less = get_field(ctx, :repo_less)
+    # STRICT boolean: `get_field/2` answers `nil` for an absent key, and a bare
+    # `nil or x` is a `BadBooleanError` — every ordinary agent start used to
+    # crash here.
+    repo_less = get_field(ctx, :repo_less) == true
 
     # Resolve the managed per-task scratch directory (EvoGit.TaskTmpdir) once,
     # so `EvoGit.Sandbox.resolve_tmpdir/0` — and therefore every backend's
@@ -287,9 +510,10 @@ defmodule EvoGit.Agent.Session.Setup do
     #     the task computes the identical dir regardless of which repo it runs in.
     #   * `:per_repo` depends on the TASK's PRIMARY repo. The root agent computes
     #     it rooted at the primary repo and threads it down via
-    #     `spec.opts[:task_tmpdir]` (see `SubagentProcessing.build_subagent_specs/3`),
-    #     so foreign-repo subagents inherit the SAME dir instead of rooting it at
-    #     their own repo.
+    #     `spec.opts[:task_tmpdir]` (see `SubagentProcessing.build_subagent_specs/2`),
+    #     so a subagent — including one working in a workspace member
+    #     repository — inherits the SAME dir instead of rooting it at its own
+    #     repo.
     #
     # `:genesis_repo_root` is the agent's ORIGINAL repo root (for the root agent
     # it is the task's primary repo) — NOT `:repo_path`, which is the transient
@@ -301,7 +525,14 @@ defmodule EvoGit.Agent.Session.Setup do
         path
 
       _ ->
-        primary_repo_path = if repo_less, do: nil, else: Process.get(:genesis_repo_root)
+        # A WORKSPACE run passes `nil` too: `:per_repo` would root the scratch
+        # dir inside the workspace's VCT directory, so nothing must be created
+        # there — the system tmpdir (or the task's own `:tmp` mode) applies.
+        primary_repo_path =
+          if repo_less or workspace_facts(ctx) != nil,
+            do: nil,
+            else: Process.get(:genesis_repo_root)
+
         EvoGit.TaskTmpdir.ensure(meta_task_id(ctx), primary_repo_path)
     end
   end
@@ -326,13 +557,6 @@ defmodule EvoGit.Agent.Session.Setup do
     Process.put(:genesis_repo_root, ctx.genesis_repo_root)
     Process.put(:evogit_repo_id, ctx.repo_id)
 
-    # Expose the agent's foreign repos to the tool layer: the dispatch-level
-    # write gate (`EvoGit.Agent.Tools.maybe_block_read_only_foreign_repo/5`)
-    # and the path-level scope check
-    # (`EvoGit.Agent.Tools.Shared.validate_file_scope/3`) read this key to
-    # determine whether the agent operates inside a read-only foreign repo.
-    Process.put(:foreign_repos, ctx.foreign_repos)
-
     # Custom agents (EvoGit.Agents.Custom) resolve their definition at runtime
     # from this process-dict key, set before the agent loop starts (their
     # callbacks are zero-arity, so the spec cannot be passed directly).
@@ -352,13 +576,24 @@ defmodule EvoGit.Agent.Session.Setup do
     Process.put(:repo_path, ctx.repo_path)
     if ctx.repo_less, do: Process.put(:repo_less, true)
 
-    # VCT virtual node: the read-only marker and its canonical point are part of
-    # the DERIVED role a tool task inherits, so every re-install (a fresh
-    # exchange worker, a subagent's first exchange) keeps them — otherwise the
-    # tool layer's virtual-node write gate would silently disappear mid-run.
-    if ctx.virtual_node do
-      Process.put(:virtual_node, true)
-      Process.put(:vct_point, ctx.vct_point)
+    # The VCT point is part of the DERIVED role a tool task inherits, so every
+    # re-install (a fresh exchange worker, a subagent's first exchange) keeps it.
+    if is_binary(ctx.vct_point), do: Process.put(:vct_point, ctx.vct_point)
+
+    # A WORKSPACE run's facts are part of the DERIVED role a tool task inherits,
+    # so every re-install (a fresh exchange worker, a subagent's first exchange)
+    # keeps them: without them the tool layer's member-scope write gate, the
+    # workspace CONTEXT anchor and the sandbox's member write grant would
+    # silently disappear mid-run. An ordinary process installs NONE of these
+    # keys, so its process dictionary is byte-identical.
+    if workspace_run?(ctx.workspace) do
+      Process.put(:workspace, ctx.workspace)
+      Process.put(:workspace_view, ctx.workspace_view)
+      Process.put(:member_worktrees, ctx.member_worktrees)
+      Process.put(:workspace_primary_worktree, ctx.workspace_primary_worktree)
+      Process.put(:workspace_context_root, workspace_map_field(ctx.workspace, "path"))
+      Process.put(:workspace_point, workspace_map_field(ctx.workspace, "point"))
+      Process.put(:workspace_members, workspace_members_list(ctx.workspace, ctx.member_worktrees))
     end
 
     Process.put(:evogit_agent_pid, owner_pid)
@@ -400,21 +635,36 @@ defmodule EvoGit.Agent.Session.Setup do
     agent_id = fetch_field!(ctx, :agent_id)
     repo_less = get_field(ctx, :repo_less) == true
 
-    # A VCT virtual node (`docs/vct-links.md` §6) runs in its PHYSICAL directory
-    # — the spec's repo root — never in the synthetic worktree path a dispatch
-    # records for cancel lookup (that path is never created on disk).
-    virtual_node = get_field(ctx, :virtual_node) == true
+    # `repo_less` ALWAYS WINS over the workspace PROVISIONING facts: a READ-ONLY,
+    # workspace-scoped session creates no view directory and no member worktrees,
+    # so it carries none of them while still carrying the workspace FACTS (the
+    # `# Workspace` prompt section and the context anchor keep working).
+    workspace = workspace_run_facts(ctx)
 
+    {workspace_view, member_worktrees, _primary_worktree} =
+      workspace_provisioning(
+        repo_less,
+        {get_field(ctx, :workspace_view), get_field(ctx, :member_worktrees) || %{}, nil}
+      )
+
+    # A WORKSPACE run that is NOT repo-less sits in its private VIEW directory
+    # (one member symlink per member repository, never a git repository of its
+    # own); a repo-less session runs at its repo-less path — for a
+    # workspace-scoped one, the workspace's PHYSICAL directory.
     repo_path =
-      if virtual_node, do: fetch_field!(ctx, :repo_root), else: fetch_field!(ctx, :repo_path)
+      if not repo_less and workspace_run?(workspace) do
+        workspace_view || fetch_field!(ctx, :repo_path)
+      else
+        fetch_field!(ctx, :repo_path)
+      end
 
-    vct_point = virtual_fact(ctx, :vct_point)
-    linked_roots = virtual_fact(ctx, :linked_roots) || []
-    linked_missing = virtual_fact(ctx, :linked_missing) || []
+    vct_point = location_fact(ctx, :vct_point)
+    linked_roots = location_fact(ctx, :linked_roots) || []
+    linked_missing = location_fact(ctx, :linked_missing) || []
 
     # Validate that the assigned node path exists
     node_path = fetch_field!(ctx, :context_node).path
-    full_path = Path.join(repo_path, node_path)
+    full_path = node_full_path(repo_path, node_path, workspace)
 
     # Repo-less agents run without a git worktree (chatbot-style) — their
     # repo_path points at the real Genesis source root or a placeholder binary
@@ -429,7 +679,6 @@ defmodule EvoGit.Agent.Session.Setup do
       {:error, :path_not_exist}
     else
       parent_id = fetch_field!(ctx, :parent_id)
-      foreign_repos = fetch_field!(ctx, :foreign_repos)
       repo_notes = fetch_field!(ctx, :repo_notes)
       quality_level = get_field(ctx, :quality_level)
       repo_root = fetch_field!(ctx, :repo_root)
@@ -454,13 +703,14 @@ defmodule EvoGit.Agent.Session.Setup do
       # via `ContextCompression.compress_if_needed/2`), so the two can never
       # drift. The helper reads the current CONTEXT.md chain from disk plus:
       #
-      #   * the delegation-authority statement — authoritatively tells THIS
-      #     agent whether it is the ROOT agent (parent_id nil == depth 0) or a
-      #     NESTED agent and which foreign-repo spawn authority that role
-      #     carries (never the process-dict depth, which may not be populated
-      #     at assembly time; skipped for repo-less agents and single-repo
-      #     tasks);
-      #   * the foreign-repos markdown section ("" when no non-primary repos);
+      #   * the ONE `# Workspace` section (`""` for every non-workspace run):
+      #     the workspace facts, the per-member git/write rule and the ROLE
+      #     AUTHORITY statement — authoritatively tells THIS agent whether it is
+      #     the ROOT agent (parent_id nil == depth 0) or a NESTED agent of the
+      #     task, and which member scope that role carries (never the
+      #     process-dict depth, which may not be populated at assembly time;
+      #     absent when a run carries no workspace facts, e.g. a repo-less
+      #     Assistant or a single-repo task);
       #   * the rendered repo-notes block (git-submodules awareness — "" when
       #     the repo has no gitlinks / detection failed);
       #   * the quality-level guidance (a SPEED ↔ QUALITY block for the ROOT
@@ -474,18 +724,22 @@ defmodule EvoGit.Agent.Session.Setup do
           repo_path: repo_path,
           parent_id: parent_id,
           repo_less: repo_less,
-          foreign_repos: foreign_repos,
           repo_notes: repo_notes,
           quality_level: quality_level,
           agent_module: agent_module,
-          # The VCT location facts: a virtual node teaches its point, its physical
-          # path and the read-only rule, plus its member roster; every other
-          # agent gets the point CONTAINING its repo path (or nothing at all), so
-          # its block stays byte-identical.
-          virtual_node: virtual_node,
+          # The VCT location facts: the point this run was started from and the
+          # read-only linked-project roster. An agent carrying neither keeps a
+          # byte-identical block.
           vct_point: vct_point,
           linked_roots: linked_roots,
-          linked_missing: linked_missing
+          linked_missing: linked_missing,
+          # The WORKSPACE-run facts: the chain renders the workspace's own
+          # CONTEXT.md followed by each reached member's chain, and the prompt
+          # gains the ONE `# Workspace` section. Absent for every other run, so
+          # its block stays byte-identical.
+          workspace: workspace,
+          workspace_view: workspace_view,
+          member_worktrees: member_worktrees
         })
 
       context_block =
@@ -574,14 +828,15 @@ defmodule EvoGit.Agent.Session.Setup do
         context: context,
         max_turns: max_turns,
         skill_schemas: skill_schemas,
-        foreign_repos: foreign_repos,
         repo_notes: repo_notes,
         parent_id: parent_id,
         repo_less: repo_less,
-        virtual_node: virtual_node,
         vct_point: vct_point,
         linked_roots: linked_roots,
         linked_missing: linked_missing,
+        workspace: workspace,
+        workspace_view: workspace_view,
+        member_worktrees: member_worktrees,
         quality_level: quality_level,
         objective: objective,
         attachments: attachments,
@@ -793,19 +1048,45 @@ defmodule EvoGit.Agent.Session.Setup do
   # --- derived per-process projection ---
 
   # The scheduler's `dispatch_ctx` keyword list (Runner path).
+  #
+  # `repo_less` ALWAYS WINS for the RUN LOCATION and for the workspace
+  # PROVISIONING facts: a repo-less session runs in its repo-less path (the
+  # workspace's PHYSICAL directory for the READ-ONLY, workspace-scoped shape)
+  # and carries no view directory, member worktrees or primary member worktree,
+  # because this shape creates none. The workspace FACTS stay installed for the
+  # prompt section and the context anchor.
   defp process_context(source) when is_list(source) do
     spec = fetch_field!(source, :spec)
     repo_root = fetch_field!(source, :repo_root)
     repo_less = get_field(source, :repo_less) == true
-    virtual_node = get_field(source, :virtual_node) == true
     repo_less_path = get_field(source, :repo_less_repo_path) || repo_root
     worktree_path = get_field(source, :worktree_path)
+    workspace = workspace_run_facts(source)
+
+    member_worktrees = get_field(source, :member_worktrees) || %{}
+
+    {workspace_view, member_worktrees, workspace_primary_worktree} =
+      workspace_provisioning(
+        repo_less,
+        {get_field(source, :workspace_view), member_worktrees,
+         get_field(source, :workspace_primary_worktree) ||
+           primary_member_worktree(workspace, member_worktrees)}
+      )
 
     {repo_path, genesis_repo_root} =
       cond do
-        virtual_node -> {repo_root, virtual_genesis_repo_root(repo_root)}
-        repo_less -> {repo_less_path, repo_less_path}
-        true -> {worktree_path, repo_root}
+        repo_less ->
+          {repo_less_path, repo_less_path}
+
+        workspace != nil ->
+          # A workspace run that is NOT repo-less: its cwd is its VIEW directory
+          # and its framework root is the VCT root, so nothing is written inside a
+          # member repository.
+          path = workspace_view || worktree_path
+          {path, framework_repo_root(path)}
+
+        true ->
+          {worktree_path, repo_root}
       end
 
     %{
@@ -815,11 +1096,13 @@ defmodule EvoGit.Agent.Session.Setup do
       repo_path: repo_path,
       genesis_repo_root: genesis_repo_root,
       repo_less: repo_less,
-      virtual_node: virtual_node,
-      vct_point: virtual_fact(source, :vct_point),
-      linked_roots: virtual_fact(source, :linked_roots) || [],
-      linked_missing: virtual_fact(source, :linked_missing) || [],
-      foreign_repos: spec.foreign_repos || [],
+      vct_point: location_fact(source, :vct_point),
+      linked_roots: location_fact(source, :linked_roots) || [],
+      linked_missing: location_fact(source, :linked_missing) || [],
+      workspace: workspace,
+      workspace_view: workspace != nil && workspace_view,
+      member_worktrees: member_worktrees,
+      workspace_primary_worktree: workspace_primary_worktree,
       custom_agent_id: Keyword.get(spec.opts, :custom_agent_id),
       attachments: Keyword.get(spec.opts, :attachments),
       quality_level: Keyword.get(spec.opts, :quality_level),
@@ -829,17 +1112,27 @@ defmodule EvoGit.Agent.Session.Setup do
 
   # A `%EvoGit.Agent.State{}` (session-worker path) — every value derived from
   # the struct, because the worker starts with an empty process dictionary. A
-  # VCT virtual node keeps its physical directory as `:repo_path` and the VCT
-  # root as `:genesis_repo_root`, and re-installs the read-only markers, so a
-  # fresh exchange (or a subagent start) can never lose them.
+  # workspace run that is NOT repo-less keeps its VIEW directory as `:repo_path`
+  # and the VCT root as `:genesis_repo_root`, and re-installs the workspace
+  # facts, so a fresh exchange (or a subagent start) can never lose them. A
+  # repo-less session ALWAYS WINS: it runs at its repo-less path and installs no
+  # view directory or member worktrees (the READ-ONLY workspace-scoped shape),
+  # while its workspace facts still ride along.
   defp process_context(%State{} = state) do
     repo_less = state.repo_less == true
-    virtual_node = state.virtual_node == true
+    workspace = if workspace_run?(state.workspace), do: state.workspace, else: nil
+
+    {workspace_view, member_worktrees, workspace_primary_worktree} =
+      workspace_provisioning(
+        repo_less,
+        {state.workspace_view, state.member_worktrees || %{},
+         primary_member_worktree(workspace, state.member_worktrees || %{})}
+      )
 
     genesis_repo_root =
       cond do
-        virtual_node -> virtual_genesis_repo_root(state.repo_root)
         repo_less -> state.repo_path
+        workspace != nil -> framework_repo_root(state.repo_path)
         true -> state.repo_root
       end
 
@@ -850,11 +1143,13 @@ defmodule EvoGit.Agent.Session.Setup do
       repo_path: state.repo_path,
       genesis_repo_root: genesis_repo_root,
       repo_less: repo_less,
-      virtual_node: virtual_node,
       vct_point: state.vct_point,
       linked_roots: state.linked_roots || [],
       linked_missing: state.linked_missing || [],
-      foreign_repos: state.foreign_repos || [],
+      workspace: workspace,
+      workspace_view: workspace && workspace_view,
+      member_worktrees: member_worktrees,
+      workspace_primary_worktree: workspace_primary_worktree,
       custom_agent_id: state.custom_agent_id,
       attachments: state.attachments,
       quality_level: state.quality_level,
@@ -870,12 +1165,12 @@ defmodule EvoGit.Agent.Session.Setup do
 
   defp meta_task_id(ctx), do: fetch_field!(ctx, :meta).task_id
 
-  # A VCT virtual-node fact, resolved from the ctx itself when present (the
-  # dispatch ctx carries `:virtual_node`/`:vct_point`), else from the ctx's own
+  # A VCT location fact, resolved from the ctx itself when present (the
+  # dispatch ctx carries `:vct_point`), else from the ctx's own
   # `%EvoGit.AgentSpec{}` opts — the shape the root spec and every child spec
   # carry (`:vct_point`, `:linked_roots`, `:linked_missing`). Absent everywhere
   # reads as `nil`, which is the ordinary-agent value.
-  defp virtual_fact(ctx, key) do
+  defp location_fact(ctx, key) do
     case get_field(ctx, key) do
       nil -> spec_opt(ctx, key)
       value -> value
@@ -886,6 +1181,47 @@ defmodule EvoGit.Agent.Session.Setup do
     case get_field(ctx, :spec) do
       %{opts: opts} when is_list(opts) -> Keyword.get(opts, key)
       _absent -> nil
+    end
+  end
+
+  # The absolute node path used for the start existence check.
+  #
+  # For an ordinary agent it is simply `repo_path + node_path`. A WORKSPACE run
+  # lives in its VIEW directory: a node path starting with a member id resolves
+  # directly through that member's symlink, while a child scoped to ONE member
+  # carries the path relative to that member (its prefix stripped), so the check
+  # also tries the view's single member symlink.
+  defp node_full_path(repo_path, node_path, workspace) do
+    direct = Path.join(repo_path, node_path)
+
+    cond do
+      not workspace_run?(workspace) -> direct
+      File.exists?(direct) -> direct
+      true -> workspace_member_full_path(repo_path, node_path, workspace) || direct
+    end
+  end
+
+  defp workspace_member_full_path(repo_path, node_path, workspace) do
+    case workspace_member_ids(workspace) do
+      [member_id] -> Path.join([repo_path, member_id, node_path])
+      _several_or_none -> nil
+    end
+  end
+
+  defp workspace_member_ids(workspace) do
+    case Map.get(workspace, "members") do
+      members when is_list(members) ->
+        members
+        |> Enum.filter(&is_map/1)
+        |> Enum.flat_map(fn member ->
+          case Map.get(member, "id") do
+            id when is_binary(id) and id != "" -> [id]
+            _absent -> []
+          end
+        end)
+
+      _absent ->
+        []
     end
   end
 

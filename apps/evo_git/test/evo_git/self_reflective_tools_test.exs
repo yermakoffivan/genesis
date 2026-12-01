@@ -339,7 +339,7 @@ defmodule EvoGit.SelfReflectiveToolsTest do
              "Both omit reserved links such as `vct:///genesis-source` and retain links whose OS paths are missing"
 
     assert recipes =~
-             "use the absolute `path`, not the virtual `point`, for task execution"
+             "accepts the link's canonical `point` as a task path and resolves it to the OS path the task runs in"
 
     assert recipes =~ "Do not cancel or delete your own task"
   end
@@ -355,20 +355,40 @@ defmodule EvoGit.SelfReflectiveToolsTest do
              "When the user names a project, look it up BEFORE you use any path"
 
     assert prompt =~
-             "Only an absolute path the user gave you, or a `path` a link actually returned"
+             "Only a location the user actually gave you — an absolute OS path or a `vct:///` point"
 
     assert prompt =~ "Several matches or no match mean you ask"
 
-    assert prompt =~ "owns no repository, only an ordered member list"
-    assert prompt =~ "but it IS executable as a READ-ONLY VIRTUAL NODE"
-    assert prompt =~ "marks the task `:virtual_node`"
-    assert prompt =~ "is not pausable"
-    assert prompt =~ "a task runs against exactly one repository path"
+    assert prompt =~ "owns no repository of its own, only an ordered member list"
+    # A workspace run is executable through `RuntimeOpts.admit_task_path/1`, and
+    # the persona must name its WRITABLE multi-repository, VIEW-directory,
+    # per-member-git contract before the user agrees to a workspace run.
+    assert prompt =~ "it IS executable as a WRITABLE multi-repository run"
+    assert prompt =~ "works in a private VIEW directory holding one directory symlink per member"
+    assert prompt =~ "Git commands run PER MEMBER"
 
     assert prompt =~
-             "This whole surface is read-only for you: links, workspaces and membership take no writes here"
+             "every member gets its own ordinary git worktree and all members share one branch name"
 
+    assert prompt =~ "the write scope is those member worktrees"
+
+    assert prompt =~
+             "the workspace's own `CONTEXT.md` is the only context file the root writes at the workspace point"
+
+    assert prompt =~ "Such a task is neither pausable nor persistent"
+
+    # ... and the persona must name the concrete project the request is about
+    # instead of guessing a member.
+    assert prompt =~ "`members` are the resolved project links in stored order"
+    assert prompt =~ "never expanded, because workspaces are one level deep"
+    assert prompt =~ "Report missing members instead of filling them in"
     recipes = recipe_section(prompt)
+    # The workspace recipe must drop the old "never a task path" claim and
+    # instead describe starting a task on the workspace point as a whole.
+    assert not (recipes =~ "so it is never a task path") and
+             recipes =~ "which runs across every member",
+           "the recipe must describe a whole-workspace task path"
+
     assert recipes =~ ~s|EvoGit.VCT.workspace_members("vct:///workspaces/foobar")|
     assert recipes =~ ~s|EvoGit.VCT.workspaces_for("/home/me/api")|
     assert recipes =~ "missing: [%{\"point\" => \"vct:///projects/old\", \"path\" => nil}]"

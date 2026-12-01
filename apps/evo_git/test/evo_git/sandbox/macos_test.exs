@@ -575,7 +575,7 @@ defmodule EvoGit.Sandbox.MacOSTest do
     end
   end
 
-  describe "generate_profile/3 — read-only working directory (VCT virtual node)" do
+  describe "generate_profile/3 — read-only working directory (workspace view / repo-less spec)" do
     test "write_roots: [] emits no write rule for the cwd but keeps its READ allow" do
       profile = MacOS.generate_profile("/some/cwd", nil, write_roots: [])
 
@@ -621,6 +621,31 @@ defmodule EvoGit.Sandbox.MacOSTest do
              "expected no writable git metadata rule inside the node"
 
       refute read_only =~ ~s{(allow file-write* (subpath "#{node}"))}
+    end
+
+    test "git_metadata_dir: a list emits a write rule for EVERY metadata dir" do
+      dirs = ["/spec/member-a/.git", "/spec/member-b/.git"]
+
+      profile = MacOS.generate_profile("/some/cwd", nil, git_metadata_dir: dirs)
+
+      for dir <- dirs do
+        assert profile =~ ~s{(allow file-write* (subpath "#{dir}"))}
+      end
+    end
+
+    test "a workspace-shaped spec grants every member worktree and its git metadata" do
+      cwd = "/spec/workspace/view"
+      worktrees = ["/spec/workspace/workers/a", "/spec/workspace/workers/b"]
+      git_dirs = Enum.map(worktrees, &Path.join(&1, ".git"))
+
+      profile =
+        MacOS.generate_profile(cwd, nil, write_roots: worktrees, git_metadata_dir: git_dirs)
+
+      for dir <- worktrees ++ git_dirs do
+        assert profile =~ ~s{(allow file-write* (subpath "#{dir}"))}
+      end
+
+      refute profile =~ ~s{(allow file-write* (subpath "#{cwd}"))}
     end
   end
 

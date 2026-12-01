@@ -37,8 +37,7 @@ defmodule EvoGit.Agent.Tools do
   alias EvoGit.Agent.ToolNames
 
   # Tools that mutate the system (files, git, shell, skills). Repo-less agents
-  # (chatbot-style, no worktree) must never touch git or write files, and
-  # agents operating inside a READ-ONLY foreign repo must not modify anything —
+  # (chatbot-style, no worktree) must never touch git or write files;
   # `execute/5` blocks these for such agents as defense-in-depth.
   # `elixir_eval` has its OWN owner/lifecycle authorization boundary rather than
   # these pd-based file-write guards; its write/sudo tiers require exact-code
@@ -146,18 +145,21 @@ defmodule EvoGit.Agent.Tools do
   Returns the list of read-only tool schemas shared by read-only agents
   (Investigator, ContextExtractor).
 
-  ## Reconciliation with the foreign-repo role gate
+  ## Why the write tools are KEPT in the read-only set
 
   `Context.write_schema()`/`Context.edit_schema()` and
   `ShellTool.schema()` are KEPT by design: read-only agents (Investigator,
   ContextExtractor) must still (a) update CONTEXT.md in their OWN repo — the
   documented investigator contract — and (b) run tests/diagnostics
-  (`mix test`) in their own repo via ShellTool. Their WRITE usage inside
-  READ-ONLY foreign repos is now blocked by the dispatch-level foreign-repo
-  role gate (`maybe_block_read_only_foreign_repo/5`), which treats
-  `run_git` as a write tool alongside the file/shell/skill writers. A virtual
-  context-tree node is likewise READ-ONLY (`maybe_block_virtual_node/5`) with
-  only the context-tool pair exempted.
+  (`mix test`) in their own repo via ShellTool. A WORKSPACE
+  agent — one run over the member repositories of a VCT workspace point — owns
+  one real worktree per member, so every write tool reaches dispatch and
+  `Shared.validate_file_scope/4` confines each write to the member worktrees
+  mapped to that agent.
+  A REPO-LESS workspace session (the read-only project-scoped Assistant started
+  on a VCT workspace point) is covered by the repo-less gate in
+  `maybe_block_repo_less/5`, which admits only `write_context`/`edit_context`
+  against the workspace's own `CONTEXT.md`.
   """
   def read_only_schemas do
     schemas =
@@ -249,10 +251,10 @@ defmodule EvoGit.Agent.Tools do
   - `{:error, reason}` — the dispatch/tool failed; the caller surfaces it as an
     `"Error: …"` string.
 
-  The three write guards (`maybe_block_repo_less/5`,
-  `maybe_block_virtual_node/5`, `maybe_block_read_only_foreign_repo/5`) and
-  every other guard path return a plain `String.t()` `"Error: …"` message,
-  never a `%ToolOutput{}`.
+  The write guard (`maybe_block_repo_less/5`, which also carries the workspace
+  allowance and its repo-less `CONTEXT.md` exception) and every
+  other guard path return a plain `String.t()` `"Error: …"` message, never a
+  `%ToolOutput{}`.
   """
   @spec execute(
           String.t(),
@@ -372,11 +374,9 @@ defmodule EvoGit.Agent.Tools do
   # skills rely on that passthrough).
   #
   # LOAD-BEARING ORDERING: normalisation MUST happen at the TOP of `execute/5`,
-  # BEFORE the write guards (`maybe_block_repo_less/5`,
-  # `maybe_block_virtual_node/5`, `maybe_block_read_only_foreign_repo/5`).
+  # BEFORE the write guard (`maybe_block_repo_less/5`).
   # `run_bash`/`run_powershell` are write tools, so normalising AFTER the guards
-  # would let a repo-less (or virtual-node/read-only-foreign-repo) agent bypass
-  # the write block by calling `Bash`/`sh`.
+  # would let a repo-less agent bypass the write block by calling `Bash`/`sh`.
   # Every write classification (`write_tool?/1`, `serial_tool?/1`,
   # `default_timeout_ms/1`) normalises too, because the dispatcher hands them
   # the RAW model-facing name.
@@ -384,8 +384,8 @@ defmodule EvoGit.Agent.Tools do
   # Classifies a tool name as a WRITE tool for the two dispatch write gates.
   # Extends the built-in write set with user-defined custom tools: a loaded
   # custom tool whose `read_only?/0` is false/absent must be gated exactly like
-  # a built-in writer (blocked for repo-less agents and inside read-only foreign
-  # repos). Unknown names are never write tools, so this never blocks built-ins
+  # a built-in writer (blocked for repo-less agents). Unknown names are never
+  # write tools, so this never blocks built-ins
   # or hallucinated tool calls. The name is normalised first (aliases like
   # `Bash`/`write` are write tools); an unknown name normalises to itself, so
   # the custom-tool lookup is unchanged.
@@ -404,9 +404,8 @@ defmodule EvoGit.Agent.Tools do
   def write_tool_name?(tool_name), do: write_tool?(tool_name)
 
   @doc """
-  `true` when this tool CALL is a WRITE capability — what the two dispatch write
-  guards (`maybe_block_repo_less/5`, `maybe_block_read_only_foreign_repo/5`)
-  consult.
+  `true` when this tool CALL is a WRITE capability — what the dispatch write
+  guard (`maybe_block_repo_less/5`) consults.
 
   ## Why a call-level predicate (and not just `write_tool?/1`)
 
@@ -415,8 +414,8 @@ defmodule EvoGit.Agent.Tools do
   repo), and it outlives the tool call that started it. But `run_in_background`
   is an ARGUMENT of the shell tool (`bash`), not a tool name, so it cannot be
   expressed in the `@write_tools` name set at all — a name-only guard would let
-  a repo-less (or read-only-foreign-repo) agent start a detached job through the
-  very tool the guard already allows for reads/tests.
+  a repo-less agent start a detached job through the very tool the guard already
+  allows for reads/tests.
 
   A background START is therefore classified as a write call here, while a
   FOREGROUND shell command stays exactly as classified before (it is a write
@@ -608,21 +607,49 @@ defmodule EvoGit.Agent.Tools do
   def timeout_arg_is_wait_budget?(tool_name), do: ToolNames.normalize(tool_name) == "job_output"
 
   # Defense-in-depth write guard: repo-less agents (marked via
-  # `Process.get(:repo_less)` — chatbot-style agents without a git worktree)
-  # must never touch git or write files. Block write CALLS for them before
-  # dispatching (`write_call?/2`: the name-based write set PLUS the shell's
+  # `Process.get(:repo_less)` — agents without a git worktree of their own) may
+  # never touch git or write files. Block write CALLS for them before dispatching
+  # (`write_call?/2`: the name-based write set PLUS the shell's
   # `run_in_background` start argument — a detached job is a write capability
   # even though it is not a tool name); ordinary tools route through here.
   # The reserved evaluator instead enforces its own owner/lifecycle boundary.
-  # The repo-less guard runs FIRST
-  # (ordered before the virtual-node gate), then the virtual-node gate, then the
-  # foreign-repo gate, then `execute_tool`.
+  #
+  # TWO legitimate repo-less shapes exist, and the rule below states the
+  # read-only one ONCE, unconditionally — it is never inferred from
+  # `:member_worktrees` being absent/empty:
+  #
+  #   1. The repo-less reflective Assistant (`/reflect`, `/assistant`) has no
+  #      workspace facts in the process dictionary at all: every write call is
+  #      refused, byte-identically to before the workspace work landed.
+  #   2. The READ-ONLY PROJECT-SCOPED Assistant — a repo-less
+  #      `EvoGit.Agents.SelfReflective` session started on a VCT workspace point.
+  #      It still owns the PROJECT's context, so the workspace's OWN
+  #      `CONTEXT.md` stays writable through `write_context`/`edit_context` (the
+  #      ONE exception, see `read_only_workspace_context_write?/1`). EVERY member
+  #      write stays refused — `@write_tools` (including `run_git` and the shell,
+  #      foreground or background) and custom write tools alike — because the
+  #      agent owns no member worktree: its member repositories are inspection
+  #      only, and changes are spawned as tasks.
+  #
+  # The repo-less guard runs FIRST (ordered before the workspace gate), then the
+  # workspace gate, then `execute_tool`.
   defp maybe_block_repo_less(tool_name, args, repo_path, repo_root, node_path) do
     cond do
       # Boolean-safe on purpose (`!= true` / `not`, never bare `nil && …` inside
       # `not/1`): `Process.get(:repo_less)` is simply UNSET for ordinary agents.
-      Process.get(:repo_less) != true or not write_call?(tool_name, args) ->
-        maybe_block_virtual_node(tool_name, args, repo_path, repo_root, node_path)
+      Process.get(:repo_less) != true ->
+        dispatch_tool_call_guarded(tool_name, args, repo_path, repo_root, node_path)
+
+      # The ONE write a READ-ONLY PROJECT-SCOPED Assistant may perform: the
+      # workspace's own CONTEXT.md. Confinement is the context tool's job —
+      # `Shared.validate_workspace_context_scope/4` anchors at
+      # `:workspace_context_root`, so a member-symlink target resolves OUTSIDE it
+      # and is refused there. Deliberately NO second scope check here.
+      read_only_workspace_context_write?(tool_name) ->
+        dispatch_tool_call_guarded(tool_name, args, repo_path, repo_root, node_path)
+
+      not write_call?(tool_name, args) ->
+        dispatch_tool_call_guarded(tool_name, args, repo_path, repo_root, node_path)
 
       # The NARROW case is tested FIRST, deliberately: the shell tool is itself
       # in `@write_tools`, so a purely name-based arm placed before it would
@@ -643,106 +670,48 @@ defmodule EvoGit.Agent.Tools do
     end
   end
 
-  # Defense-in-depth write gate for agents running AT a VIRTUAL context-tree
-  # node (a VCT workspace point materialized under `<data_dir>/vct`, marked via
-  # `Process.get(:virtual_node) == true` with its canonical point in
-  # `Process.get(:vct_point)`). A virtual node is executable but READ-ONLY: it
-  # owns no git repository, so every write tool is refused before dispatch.
-  # The ONE exception is the context-tool pair (`write_context`/`edit_context`),
-  # which may only touch the node's own CONTEXT.md subtree — that path-level
-  # confinement lives in `Shared.validate_file_scope/4`. The gate is ordered
-  # AFTER the repo-less gate and BEFORE the foreign-repo gate, and it names the
-  # node's point so the model learns where the write actually belongs.
+  # The ONE write exception for a repo-less agent: updating the workspace's OWN
+  # `CONTEXT.md` from a READ-ONLY PROJECT-SCOPED Assistant session (a repo-less
+  # `SelfReflective` started on a VCT workspace point). Such an agent still owns
+  # the project's context but no member worktree, so this is the only tool pair
+  # it may run and only when the process dictionary actually carries workspace
+  # facts (`:workspace_context_root` + a non-empty `:workspace` map). Everything
+  # else — member writes, `run_git`, the shell in every mode, custom write tools
+  # — is refused downstream by the generic repo-less arm.
   #
-  # The tool name is normalized exactly like the sibling guards (normalization
-  # already happened at the top of `execute/5`, but a direct caller of the gate
-  # chain must not bypass it), and only the process marker is read — no
-  # signature change is needed beyond what the sibling guards take.
-  defp maybe_block_virtual_node(tool_name, args, repo_path, repo_root, node_path) do
-    normalized = ToolNames.normalize(tool_name)
+  # Path confinement is enforced by the context tools themselves
+  # (`Shared.validate_workspace_context_scope/4` → `WorkspaceScope`), which
+  # anchors at `:workspace_context_root`; this predicate is a NAME-and-FACTS
+  # check only, never a second scope check.
+  defp read_only_workspace_context_write?(tool_name) do
+    Process.get(:repo_less) == true and
+      ToolNames.normalize(tool_name) in ["write_context", "edit_context"] and
+      workspace_context_root_present?() and
+      case Process.get(:workspace) do
+        workspace when is_map(workspace) -> map_size(workspace) > 0
+        _absent -> false
+      end
+  end
 
-    cond do
-      # Boolean-safe on purpose: `Process.get(:virtual_node)` is UNSET for
-      # ordinary agents, so it must never be fed to `not/1` unguarded.
-      Process.get(:virtual_node) != true or
-        not write_tool?(normalized) or
-          normalized in ["write_context", "edit_context"] ->
-        maybe_block_read_only_foreign_repo(tool_name, args, repo_path, repo_root, node_path)
-
-      true ->
-        node_label =
-          case Process.get(:vct_point) do
-            point when is_binary(point) and point != "" -> point
-            _missing -> "this virtual context-tree node"
-          end
-
-        "Error: this agent operates at #{node_label} — a virtual context-tree node, " <>
-          "which is READ-ONLY because it owns no repository. " <>
-          "The #{normalized} tool is disabled here. Writes to linked projects must go " <>
-          "through each project's own point/task; only the context tools " <>
-          "(`write_context` and `edit_context`) may change this node's own context."
+  defp workspace_context_root_present? do
+    case Process.get(:workspace_context_root) do
+      root when is_binary(root) -> String.trim(root) != ""
+      _absent -> false
     end
   end
 
-  # Defense-in-depth write gate for agents operating inside a READ-ONLY
-  # foreign repo. The agent's current repo role is resolved from the process
-  # dict: `:evogit_repo_id` is matched against the `:foreign_repos` entries by
-  # id (primary lookup); when that finds nothing (nil/"primary" id, or an id
-  # not in the list) the agent's repo path is resolved against the foreign
-  # repos via `EvoGit.Core.ForeignRepo.resolve_path/2` (root-path fallback —
-  # agent worktree paths live under `<root>/.genesis/workers/...`, which the
-  # prefix logic handles robustly). When the agent runs inside a foreign repo
-  # whose `writable` is not literally `true`, every write CALL is blocked before
-  # dispatch — `write_call?/2`, i.e. the write tool set PLUS a background shell
-  # start (`run_in_background`), which is a write capability expressed as an
-  # ARGUMENT rather than as a tool name. Only `true` is writable —
-  # `ForeignRepo.new/3` coerces.
-  defp maybe_block_read_only_foreign_repo(tool_name, args, repo_path, repo_root, node_path) do
-    foreign_repos =
-      Process.get(:foreign_repos, [])
-      |> Enum.map(&EvoGit.Core.ForeignRepo.normalize/1)
-      |> Enum.reject(&is_nil/1)
-
-    repo_id = Process.get(:evogit_repo_id)
-
-    resolved_repo =
-      Enum.find(foreign_repos, fn repo -> repo.id == repo_id end) ||
-        case EvoGit.Core.ForeignRepo.resolve_path(
-               foreign_repos,
-               Process.get(:repo_path) || repo_path
-             ) do
-          {:ok, resolved_id, _rel} ->
-            Enum.find(foreign_repos, fn repo -> repo.id == resolved_id end)
-
-          {:error, :not_in_any_repo} ->
-            nil
-        end
-
-    cond do
-      # Boolean-safe on purpose: `resolved_repo` is nil for the vast majority of
-      # agents (not inside any foreign repo), so it must never be fed to `not/1`.
-      is_nil(resolved_repo) or resolved_repo.writable == true or
-          not write_call?(tool_name, args) ->
-        case test_tool_override(tool_name) do
-          nil -> execute_tool(tool_name, args, repo_path, repo_root, node_path)
-          fun -> fun.(args, repo_path, repo_root, node_path)
-        end
-
-      # Same ordering rule as `maybe_block_repo_less/5`: the narrow
-      # background-start case is tested BEFORE the name-based arm, because the
-      # shell tool is itself in `@write_tools` and would otherwise shadow it.
-      shell_background_start?(tool_name, args) ->
-        # Background shell start in a read-only foreign repo — a detached job is
-        # a write capability (see `write_call?/2`), so name the argument mode.
-        "Error: this agent operates in a read-only foreign repository (#{resolved_repo.root}) — " <>
-          "starting a BACKGROUND process (bash's `run_in_background` mode) is disabled: " <>
-          "a detached job is a write capability that can modify the repository. " <>
-          "The shell tool is itself a write tool, so it is disabled here in every mode."
-
-      true ->
-        "Error: this agent operates in a read-only foreign repository (#{resolved_repo.root}) — " <>
-          "the #{tool_name} tool is disabled. Writable foreign repos are the only foreign repos " <>
-          "that accept modifications; read-only foreign repos are for investigation only."
+  # The ONE un-gated dispatch tail: the test-only override seam first (see
+  # `test_tool_override/1`), then the built-in/custom dispatch. Every arm that
+  # has decided the call is ALLOWED runs this identical plumbing. A WORKSPACE
+  # agent (one run over the member repositories of a VCT workspace point, marked
+  # via a non-empty `Process.get(:member_worktrees)`) is WRITABLE and always
+  # reaches it: its per-path limit is enforced downstream by
+  # `Shared.validate_file_scope/4`, which allows a write only when the target
+  # RESOLVES under one of that agent's member worktrees.
+  defp dispatch_tool_call_guarded(tool_name, args, repo_path, repo_root, node_path) do
+    case test_tool_override(tool_name) do
+      nil -> execute_tool(tool_name, args, repo_path, repo_root, node_path)
+      fun -> fun.(args, repo_path, repo_root, node_path)
     end
   end
 

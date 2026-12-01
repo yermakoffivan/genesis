@@ -387,6 +387,14 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
       assert Enum.map(rows, fn [_cid, name | _rest] -> name end) ==
                TaskAgentArchiveRow.columns()
 
+      # …and `columns/0` is the PHYSICAL inventory: 23 on-disk columns, of which
+      # the retired `foreign_repos` is deliberately UNMAPPED (the migration is
+      # immutable, so the column stays while nothing reads or writes it).
+      assert length(TaskAgentArchiveRow.columns()) == 23
+      assert "foreign_repos" in TaskAgentArchiveRow.columns()
+      assert length(TaskAgentArchiveRow.__schema__(:fields)) == 22
+      refute :foreign_repos in TaskAgentArchiveRow.__schema__(:fields)
+
       # A repo ID STRING ("primary" or a foreign repo id) — never an integer.
       assert for([_cid, "repo_id", type | _rest] <- rows, do: type) == ["TEXT"]
     end

@@ -7,7 +7,6 @@ defmodule EvoGit.AgentScheduler.DispatchTest do
   alias EvoGit.AgentScheduler.State
   alias EvoGit.AgentScheduler.Store
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.PhyloGraphNode
 
   # A valid `EvoGit.Agent` role. Nothing in THIS module runs it: the tests below
@@ -76,93 +75,35 @@ defmodule EvoGit.AgentScheduler.DispatchTest do
     end
   end
 
-  describe "resolve_agent_repo_root/2 with foreign repo" do
-    test "returns foreign repo root when repo exists in spec" do
-      original_root = Path.expand("/home/user/original-proj")
-
+  describe "resolve_agent_repo_root/2 with a non-primary repo id" do
+    test "falls back to the spec's own phylo node repo root (worktree suffix stripped)" do
       spec = %AgentSpec{
-        context_node: %ContextNode{path: "./", repo: "/home/user/primary"},
+        context_node: %ContextNode{path: "./", repo: "/home/user/member"},
         phylo_node: %PhyloGraphNode{
-          repo: "/home/user/primary",
+          repo: "/home/user/member/.genesis/workers/worker_T1_A1",
           base_commit: "abc123",
           current_commit: "abc123"
         },
         agent_module: DummyAgent,
         objective: "test",
-        repo_id: "original",
-        foreign_repos: [
-          ForeignRepo.new("original", "/home/user/original-proj"),
-          ForeignRepo.new("reference", "/home/user/reference-proj")
-        ]
+        repo_id: "member-a"
       }
 
       state = %State{}
-
-      assert Dispatch.resolve_agent_repo_root(spec, state) == original_root
+      assert Dispatch.resolve_agent_repo_root(spec, state) == "/home/user/member"
     end
 
-    test "returns nil when foreign repo does not exist in spec" do
+    test "answers nil when the spec has neither workspace facts nor a phylo node" do
       spec = %AgentSpec{
-        context_node: %ContextNode{path: "./", repo: "/home/user/primary"},
-        phylo_node: %PhyloGraphNode{
-          repo: "/home/user/primary",
-          base_commit: "abc123",
-          current_commit: "abc123"
-        },
+        context_node: %ContextNode{path: "./", repo: "/home/user/member"},
+        phylo_node: nil,
         agent_module: DummyAgent,
         objective: "test",
-        repo_id: "unknown_repo",
-        foreign_repos: [
-          ForeignRepo.new("original", "/home/user/original-proj")
-        ]
+        repo_id: "member-a"
       }
 
       state = %State{}
-
       assert Dispatch.resolve_agent_repo_root(spec, state) == nil
-    end
-
-    test "returns nil when foreign_repos list is empty" do
-      spec = %AgentSpec{
-        context_node: %ContextNode{path: "./", repo: "/home/user/primary"},
-        phylo_node: %PhyloGraphNode{
-          repo: "/home/user/primary",
-          base_commit: "abc123",
-          current_commit: "abc123"
-        },
-        agent_module: DummyAgent,
-        objective: "test",
-        repo_id: "original",
-        foreign_repos: []
-      }
-
-      state = %State{}
-
-      assert Dispatch.resolve_agent_repo_root(spec, state) == nil
-    end
-
-    test "resolves correct repo among multiple foreign repos" do
-      reference_root = Path.expand("/home/user/reference-proj")
-
-      spec = %AgentSpec{
-        context_node: %ContextNode{path: "./", repo: "/home/user/primary"},
-        phylo_node: %PhyloGraphNode{
-          repo: "/home/user/primary",
-          base_commit: "abc123",
-          current_commit: "abc123"
-        },
-        agent_module: DummyAgent,
-        objective: "test",
-        repo_id: "reference",
-        foreign_repos: [
-          ForeignRepo.new("original", "/home/user/original-proj"),
-          ForeignRepo.new("reference", "/home/user/reference-proj")
-        ]
-      }
-
-      state = %State{}
-
-      assert Dispatch.resolve_agent_repo_root(spec, state) == reference_root
     end
   end
 
@@ -303,68 +244,67 @@ defmodule EvoGit.AgentScheduler.DispatchTest do
     end
   end
 
-  describe "resolve_agent_repo_root/2 with a VCT virtual node" do
-    test "returns the node's physical directory without touching a nil phylo_node" do
+  describe "resolve_agent_repo_root/2 with a WORKSPACE run" do
+    test "returns the workspace's physical directory without touching a nil phylo_node" do
       spec =
         AgentSpec.new(
-          %ContextNode{path: "./", repo: "/home/user/workspace-node"},
+          %ContextNode{path: "./", repo: "/home/user/workspace-physical"},
           nil,
           DummyAgent,
-          "virtual node objective",
-          virtual_node: true,
+          "workspace objective",
+          workspace: workspace_map("/home/user/workspace-physical"),
           vct_point: "vct:///workspaces/demo"
         )
 
-      assert spec.virtual_node == true
-      assert Dispatch.resolve_agent_repo_root(spec, %State{}) == "/home/user/workspace-node"
+      assert %EvoGit.Core.Workspace{} = spec.workspace
+      assert Dispatch.resolve_agent_repo_root(spec, %State{}) == "/home/user/workspace-physical"
     end
 
-    test "honours the string-keyed :virtual_node opt of a decoded persisted row" do
+    test "honours the ATOM-keyed :workspace opt of a decoded persisted row" do
+      # `EvoGit.Store.Codec` atomizes `:workspace`, so a decoded persisted row
+      # really arrives with the atom key; the dispatch seam accepts either
+      # channel (struct field or opt).
       spec = %AgentSpec{
-        context_node: %ContextNode{path: "./", repo: "/home/user/workspace-node"},
+        context_node: %ContextNode{path: "./", repo: "/home/user/workspace-physical"},
         phylo_node: nil,
         agent_module: DummyAgent,
-        objective: "virtual node objective",
+        objective: "workspace objective",
         repo_id: "primary",
-        opts: [{"virtual_node", true}, {"vct_point", "vct:///workspaces/demo"}]
+        opts: [
+          {:workspace, workspace_map("/home/user/decoded-physical")},
+          {:vct_point, "vct:///workspaces/demo"}
+        ]
       }
 
-      assert Dispatch.resolve_agent_repo_root(spec, %State{}) == "/home/user/workspace-node"
+      assert Dispatch.resolve_agent_repo_root(spec, %State{}) == "/home/user/decoded-physical"
     end
   end
 
-  describe "commit_pending_in_worktree/0 with a VCT virtual node" do
-    test "returns :ok and commits nothing even when the repo path is a dirty git repo" do
-      dir =
-        Path.join(
-          System.tmp_dir!(),
-          "evogit_virtual_commit_" <> to_string(System.unique_integer([:positive]))
-        )
+  describe "commit_pending_in_worktree/0 with a WORKSPACE run" do
+    test "commits every tracked member worktree and never the view directory" do
+      member = dirty_repo!("evogit_workspace_member_commit")
+      view = dirty_repo!("evogit_workspace_view_commit")
 
-      File.mkdir_p!(dir)
-      on_exit(fn -> File.rm_rf!(dir) end)
-
-      {:ok, _} = Git.init(dir)
-      File.write!(Path.join(dir, "a.txt"), "one\n")
-      {:ok, _} = Git.add(dir, "a.txt")
-      {:ok, _} = Git.commit(dir, "initial")
-      {:ok, head} = Git.rev_parse(dir)
-      File.write!(Path.join(dir, "a.txt"), "two\n")
-
-      Process.put(:repo_path, dir)
-      Process.put(:virtual_node, true)
+      Process.put(:member_worktrees, %{"alpha" => member})
+      # The VIEW directory is not a git repository and must never be committed:
+      # `:repo_path` points there (a non-workspace fallback would commit it).
+      Process.put(:repo_path, view)
 
       try do
-        # The virtual-node marker must short-circuit BEFORE any git call, so
-        # the dirty change stays uncommitted (and the VCT repo is never touched).
         assert Dispatch.commit_pending_in_worktree() == :ok
       after
-        Process.delete(:virtual_node)
+        Process.delete(:member_worktrees)
         Process.delete(:repo_path)
       end
 
-      assert {:ok, ^head} = Git.rev_parse(dir)
-      assert {:ok, status} = Git.status(dir)
+      commits = Process.get(:workspace_member_commits)
+      assert %{"alpha" => sha} = commits
+      assert is_binary(sha) and sha != ""
+      assert {:ok, ^sha} = Git.rev_parse(member)
+      assert {:ok, ""} = Git.status(member)
+
+      # The view directory was left untouched — git never runs there.
+      assert {:ok, status} = Git.status(view)
       assert status =~ "a.txt"
     end
   end
@@ -666,6 +606,39 @@ defmodule EvoGit.AgentScheduler.DispatchTest do
       assert new_state.next_agent_id == state.next_agent_id
       assert Registry.lookup(EvoGit.Agent.Session.Registry, missing_id) == []
     end
+  end
+
+  # ONE canonical STRING-keyed workspace map with one primary member.
+  defp workspace_map(path) do
+    EvoGit.Core.Workspace.to_map(%EvoGit.Core.Workspace{
+      point: "vct:///workspaces/demo",
+      slug: "demo",
+      name: "Demo",
+      path: path,
+      members: [
+        %EvoGit.Core.Workspace.Member{
+          id: "alpha",
+          role: "primary",
+          name: "alpha",
+          path: "/home/user/repos/alpha",
+          point: "vct:///projects/alpha"
+        }
+      ]
+    })
+  end
+
+  # A real git repository with ONE uncommitted change.
+  defp dirty_repo!(prefix) do
+    dir = Path.join(System.tmp_dir!(), "#{prefix}_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    {:ok, _} = Git.init(dir)
+    File.write!(Path.join(dir, "a.txt"), "one\n")
+    {:ok, _} = Git.add(dir, "a.txt")
+    {:ok, _} = Git.commit(dir, "initial")
+    File.write!(Path.join(dir, "a.txt"), "two\n")
+    dir
   end
 
   # --- AgentSpec model_id extraction ---

@@ -270,17 +270,23 @@ defmodule EvoGit.Adapters.Git do
   @doc """
   Stages ONLY `rel_path` (a repository-relative path) and commits.
 
-  Used by the VCT root's context commit: `git add -- <rel_path>` keeps a
-  leading-dash path from being read as an option switch, then `commit/2`
-  applies the same `-F` message handling and the same "nothing to commit"
-  tolerance (an empty commit still answers `{:ok, _}`). The caller decides
-  whether a commit actually landed by comparing HEAD before and after — this
-  helper deliberately does not try to infer it from the (possibly no-op)
+  The stage is FORCED (`git add -f -- <rel_path>`) because the caller has
+  explicitly named the path, so an ignore rule must not silently swallow the
+  request: the VCT root repository ignores the workspace member symlinks with
+  `workspaces/*/*`, while the workspace's own `CONTEXT.md` lives at exactly
+  that shape and MUST be committable. A plain `git add` would stage nothing for
+  such a path and the following commit would silently be an empty no-op.
+
+  `--` keeps a leading-dash path from being read as an option switch; then
+  `commit/2` applies the same `-F` message handling and the same "nothing to
+  commit" tolerance (an empty commit still answers `{:ok, _}`). The caller
+  decides whether a commit actually landed by comparing HEAD before and after —
+  this helper deliberately does not try to infer it from the (possibly no-op)
   result. Returns `{:ok, output}` or `{:error, {tag, output}}`.
   """
   def commit_paths(repo_root, rel_path, message)
       when is_binary(repo_root) and is_binary(rel_path) and is_binary(message) do
-    with {:ok, _output} <- run(["add", "--", rel_path], repo_root) do
+    with {:ok, _output} <- run(["add", "-f", "--", rel_path], repo_root) do
       commit(repo_root, message)
     end
   end

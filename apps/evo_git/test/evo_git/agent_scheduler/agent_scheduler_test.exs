@@ -326,48 +326,6 @@ defmodule EvoGit.AgentSchedulerTest do
              GenServer.call(EvoGit.AgentScheduler, {:get_config, :model_profiles})
   end
 
-  # --- get_foreign_repo_commits ---
-
-  test "get_foreign_repo_commits returns the foreign repo commits from SchedMeta" do
-    agent_id = :erlang.unique_integer([:positive])
-
-    # PRODUCTION SHAPE: whole-table scans (`agent_ids_for_task/1`,
-    # `RemoteAPI.build_agent_summary/3`) pattern-match `%SchedMeta{}`, so a
-    # plain-map row here would crash ANY concurrent module's scan with a
-    # FunctionClauseError. Build a real struct with its real required fields.
-    :ets.insert(
-      :evogit_sched_meta,
-      {agent_id,
-       %SchedMeta{
-         id: agent_id,
-         depth: 0,
-         spec: %AgentSpec{
-           context_node: %ContextNode{path: "./", repo: "/tmp/sched-meta"},
-           phylo_node: %PhyloGraphNode{
-             repo: "/tmp/sched-meta",
-             base_commit: "abc",
-             current_commit: "abc"
-           },
-           agent_module: nil,
-           objective: "test"
-         },
-         foreign_repo_commits: %{"orig" => "abc"}
-       }}
-    )
-
-    on_exit(fn -> :ets.delete(:evogit_sched_meta, agent_id) end)
-
-    assert AgentScheduler.get_foreign_repo_commits(agent_id) == %{"orig" => "abc"}
-  end
-
-  test "get_foreign_repo_commits returns %{} for an agent with no SchedMeta row" do
-    # Contract: an unknown agent id yields %{} — the lib's `:error -> %{}`
-    # branch of `case Store.get_sched_meta(agent_id)`.
-    agent_id = :erlang.unique_integer([:positive])
-
-    assert AgentScheduler.get_foreign_repo_commits(agent_id) == %{}
-  end
-
   # --- LLM hard-pause (0-capacity, PeakHourEngine) ---
 
   describe "LLM hard-pause (0-capacity model)" do

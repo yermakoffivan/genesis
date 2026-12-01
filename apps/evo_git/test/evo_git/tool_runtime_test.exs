@@ -15,8 +15,7 @@ defmodule EvoGit.ToolRuntimeTest do
       result plus a `:killed` tracking record;
     * CONTEXT PROPAGATION into the spawned tool tasks — tmpdir, owner identity
       (`:evogit_agent_id` / `:evogit_task_id` / `:evogit_agent_pid`), repo paths
-      and the ROLE-GUARD inputs (`:repo_less` / `:foreign_repos` /
-      `:evogit_repo_id`) — the gap this runtime closed, because a spawned task
+      and the ROLE-GUARD inputs (`:repo_less` / `:evogit_repo_id`) — the gap this runtime closed, because a spawned task
       has an EMPTY process dictionary;
     * `EvoGit.ProcessManager` TRACKING — one `:tool_call` execution per call,
       `command` set only for the platform shell call, the PER-CALL backend
@@ -63,6 +62,8 @@ defmodule EvoGit.ToolRuntimeTest do
 
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias EvoGit.Agent.ToolNames
   alias EvoGit.AgentScheduler
   alias EvoGit.ProcessManager
@@ -78,6 +79,10 @@ defmodule EvoGit.ToolRuntimeTest do
   @repo_path "/nonexistent/genesis-tool-runtime/worktree"
   @repo_root "/nonexistent/genesis-tool-runtime/repo"
   @node_path "./src/auth"
+  # The workspace-run facts of the sandbox-grant section: the framework root of a
+  # workspace run is the VCT root, and the backend records into this ETS table.
+  @workspace_vct_root "/nonexistent/genesis-tool-runtime/vct"
+  @grant_table :tool_runtime_sandbox_grant
 
   # Per-call ceiling the requests are built with. Generous so no case depends on
   # the ambient `[:scheduler, :max_tool_timeout]` configuration; the timeout case
@@ -384,7 +389,6 @@ defmodule EvoGit.ToolRuntimeTest do
         taskdir: taskdir,
         role: %{
           repo_less: true,
-          foreign_repos: [%{"id" => "lib", "path" => "/nonexistent/genesis-tool-runtime/lib"}],
           repo_id: "lib"
         }
       )
@@ -396,7 +400,6 @@ defmodule EvoGit.ToolRuntimeTest do
              )
 
     assert output =~ "repo_less=true"
-    assert output =~ "foreign_ids=lib"
     assert output =~ ~s(repo_id="lib")
     assert output =~ "agent_id=#{agent_id}"
     assert output =~ ~s(task_id="#{task_id}")
@@ -420,12 +423,12 @@ defmodule EvoGit.ToolRuntimeTest do
              )
 
     assert output =~ "repo_less=false"
-    assert output =~ "foreign_ids="
-    refute output =~ "foreign_ids=lib"
     assert output =~ "repo_id=nil"
-    # A normal request installs NEITHER virtual-node marker, so its tool task's
+    # A normal request installs NO workspace fact at all, so its tool task's
     # process dictionary stays byte-identical.
-    assert output =~ "virtual_node=nil"
+    assert output =~ "workspace_members="
+    assert output =~ "workspace_point=nil"
+    assert output =~ "member_worktrees="
     assert output =~ "vct_point=nil"
     assert output =~ "agent_id=#{agent_id}"
     assert output =~ ~s(task_id="#{task_id}")
@@ -433,16 +436,25 @@ defmodule EvoGit.ToolRuntimeTest do
     assert output =~ ~s(taskdir=nil)
   end
 
-  test "installs the virtual-node role markers inside the tool task", %{
+  test "installs the workspace scope facts inside the tool task", %{
     agent_id: agent_id,
     task_id: task_id
   } do
     install_fake_tools(%{"read_file" => echo_context_tool()})
 
     point = "vct:///workspaces/demo"
+    workspace = workspace_map(point, ["alpha", "beta"])
 
     request =
-      request(agent_id, task_id, role: %{virtual_node: true, vct_point: point})
+      request(agent_id, task_id,
+        role: %{
+          vct_point: point,
+          workspace_point: point,
+          workspace: workspace,
+          workspace_view: "/nonexistent/vct/workspaces/demo",
+          member_worktrees: %{"alpha" => "/nonexistent/workers/alpha"}
+        }
+      )
 
     assert [{0, _, "read_file", output}] =
              ToolRuntime.execute_batch(
@@ -450,34 +462,199 @@ defmodule EvoGit.ToolRuntimeTest do
                request
              )
 
-    assert output =~ "virtual_node=true"
+    assert output =~ "workspace_members=alpha,beta"
+    assert output =~ ~s(workspace_point="#{point}")
+    assert output =~ "member_worktrees=alpha"
     assert output =~ ~s(vct_point="#{point}")
   end
 
-  test "folds the CALLER's virtual-node marker into the role when the request omits it", %{
+  test "folds the CALLER's workspace facts into the role when the request omits them", %{
     agent_id: agent_id,
     task_id: task_id
   } do
     install_fake_tools(%{"read_file" => echo_context_tool()})
 
     point = "vct:///workspaces/caller-fallback"
-    Process.put(:virtual_node, true)
+    Process.put(:workspace, workspace_map(point, ["gamma"]))
+    Process.put(:workspace_point, point)
     Process.put(:vct_point, point)
 
     on_exit(fn ->
-      Process.delete(:virtual_node)
+      Process.delete(:workspace)
+      Process.delete(:workspace_point)
       Process.delete(:vct_point)
     end)
 
-    # A request whose role carries NO virtual-node keys at all.
+    # A request whose role carries NO workspace keys at all.
     assert [{0, _, "read_file", output}] =
              ToolRuntime.execute_batch(
                indexed([tool_call("read_file", %{"file_path" => "./a.txt"})]),
                request(agent_id, task_id)
              )
 
-    assert output =~ "virtual_node=true"
+    assert output =~ "workspace_members=gamma"
+    assert output =~ ~s(workspace_point="#{point}")
     assert output =~ ~s(vct_point="#{point}")
+  end
+
+  # ---------------------------------------------------------------------------
+  # 5b. The workspace SANDBOX carrier reaches tool execution
+  #
+  # The defect this pins: `EvoGit.Sandbox.workspace_spec_opts/0` keys the member
+  # write grant on `Process.get(:workspace_members)`, but a spawned tool task
+  # starts with an EMPTY process dictionary. `install_workspace_role/1` must
+  # re-install the SAME `[%{id, path, worktree}]` carrier the session/worker
+  # uses, or every sandboxed shell in a workspace run falls back to the plain
+  # `backend.run(cwd, …)` grant with cwd = the read-only VIEW directory.
+  #
+  # The sandbox backend is pinned through the call-time seam and records the
+  # opts the DISPATCHER built INSIDE the tool task, so the assertions read the
+  # real spec inputs.
+  # ---------------------------------------------------------------------------
+  describe "the workspace sandbox grant reaches tool execution" do
+    setup do
+      :ets.new(@grant_table, [:named_table, :public, :bag])
+
+      on_exit(fn ->
+        case :ets.whereis(@grant_table) do
+          :undefined -> :ok
+          table -> :ets.delete(table)
+        end
+      end)
+
+      previous = Application.get_env(:evo_git, :sandbox_backend_override)
+      Application.put_env(:evo_git, :sandbox_backend_override, __MODULE__.SandboxGrantBackend)
+
+      on_exit(fn ->
+        case previous do
+          nil -> Application.delete_env(:evo_git, :sandbox_backend_override)
+          _ -> Application.put_env(:evo_git, :sandbox_backend_override, previous)
+        end
+      end)
+
+      EvoGit.Sandbox.None.reset_read_only_warning()
+      on_exit(fn -> EvoGit.Sandbox.None.reset_read_only_warning() end)
+
+      :ok
+    end
+
+    test "a 2-member workspace tool task gets every member write root, every member git dir and the VCT root",
+         %{agent_id: agent_id, task_id: task_id} do
+      install_fake_tools(%{"read_file" => sandbox_dispatch_tool()})
+      point = "vct:///workspaces/demo"
+
+      request =
+        request(agent_id, task_id,
+          repo_root: @workspace_vct_root,
+          role: %{
+            workspace: workspace_map(point, ["alpha", "beta"]),
+            workspace_view: "/nonexistent/workspace_views/demo",
+            workspace_context_root: "/nonexistent/vct/workspaces/demo",
+            member_worktrees: %{
+              "alpha" => "/nonexistent/workers/alpha",
+              "beta" => "/nonexistent/workers/beta"
+            }
+          }
+        )
+
+      assert [{0, _, "read_file", _output}] =
+               ToolRuntime.execute_batch(
+                 indexed([tool_call("read_file", %{"file_path" => "./a.txt"})]),
+                 request
+               )
+
+      assert [{:backend_run, 5, args, opts}] = grant_records()
+      # The tool task's cwd is its VIEW directory (read-only).
+      assert args == ["/nonexistent/workspace_views/demo", "true", [], @workspace_vct_root]
+
+      # ONE write root per member worktree, in workspace MEMBER order.
+      assert opts[:write_roots] == ["/nonexistent/workers/alpha", "/nonexistent/workers/beta"]
+
+      # EVERY member's git metadata dir PLUS the VCT root repository's own.
+      assert opts[:git_metadata_dir] == [
+               "/nonexistent/members/alpha/.git",
+               "/nonexistent/members/beta/.git",
+               "#{@workspace_vct_root}/.git"
+             ]
+
+      # macOS narrowing: the workspace's OWN context path, always present.
+      assert opts[:workspace_write_paths] == ["/nonexistent/vct/workspaces/demo"]
+    end
+
+    test "an ordinary tool task keeps the byte-identical 4-arity dispatch",
+         %{agent_id: agent_id, task_id: task_id} do
+      install_fake_tools(%{"read_file" => sandbox_dispatch_tool()})
+
+      assert [{0, _, "read_file", _output}] =
+               ToolRuntime.execute_batch(
+                 indexed([tool_call("read_file", %{"file_path" => "./a.txt"})]),
+                 request(agent_id, task_id)
+               )
+
+      assert [{:backend_run, 4, [_cwd, "true", [], @repo_root]}] = grant_records()
+    end
+
+    test "the :none backend reports the tool-enforced workspace posture",
+         %{agent_id: agent_id, task_id: task_id} do
+      Application.put_env(:evo_git, :sandbox_backend_override, EvoGit.Sandbox.None)
+      Application.put_env(:evo_git, :sandbox_mode_override, :disabled)
+
+      on_exit(fn ->
+        Application.delete_env(:evo_git, :sandbox_mode_override)
+      end)
+
+      install_fake_tools(%{"read_file" => sandbox_dispatch_tool()})
+      point = "vct:///workspaces/demo"
+
+      request =
+        request(agent_id, task_id,
+          role: %{
+            workspace: workspace_map(point, ["alpha"]),
+            workspace_context_root: "/nonexistent/vct/workspaces/demo",
+            member_worktrees: %{"alpha" => "/nonexistent/workers/alpha"}
+          }
+        )
+
+      log =
+        capture_log(fn ->
+          assert [{0, _, "read_file", _output}] =
+                   ToolRuntime.execute_batch(
+                     indexed([tool_call("read_file", %{"file_path" => "./a.txt"})]),
+                     request
+                   )
+        end)
+
+      assert log =~ "no OS-level sandbox"
+      assert log =~ "member worktrees are writable but protected only by the tool layer"
+    end
+  end
+
+  # The pinned sandbox backend of the section above: it records WHICH arity the
+  # dispatcher used and, for `run/5`, the opts it built. Records land in the ETS
+  # table the test creates, because the dispatch happens inside a spawned tool
+  # task (a `send/2` to `self()` would only reach the tool task itself).
+  defmodule SandboxGrantBackend do
+    @moduledoc false
+    def enabled?, do: false
+
+    def run(cwd, executable, args, repo_root) do
+      record({:backend_run, 4, [cwd, executable, args, repo_root]})
+      {"", 0}
+    end
+
+    def run(cwd, executable, args, repo_root, opts) do
+      record({:backend_run, 5, [cwd, executable, args, repo_root], opts})
+      {"", 0}
+    end
+
+    defp record(record) do
+      case :ets.whereis(:tool_runtime_sandbox_grant) do
+        :undefined -> :ok
+        table -> :ets.insert(table, record)
+      end
+
+      :ok
+    end
   end
 
   # ---------------------------------------------------------------------------
@@ -692,26 +869,89 @@ defmodule EvoGit.ToolRuntimeTest do
   # (a spawned task starts with an empty process dictionary).
   defp echo_context_tool do
     fn _args, _repo_path, _repo_root, _node_path ->
-      foreign_ids =
-        :foreign_repos
-        |> Process.get([])
-        |> Enum.map_join(",", fn repo -> to_string(repo["id"] || repo[:id]) end)
-
       [
         "repo_less=#{inspect(Process.get(:repo_less))}",
-        "foreign_ids=#{foreign_ids}",
         "repo_id=#{inspect(Process.get(:evogit_repo_id))}",
         "agent_id=#{inspect(Process.get(:evogit_agent_id))}",
         "task_id=#{inspect(Process.get(:evogit_task_id))}",
         "agent_pid=#{inspect(Process.get(:evogit_agent_pid))}",
         "repo_path=#{inspect(Process.get(:repo_path))}",
         "repo_root=#{inspect(Process.get(:genesis_repo_root))}",
-        "virtual_node=#{inspect(Process.get(:virtual_node))}",
+        "workspace_members=#{workspace_member_ids()}",
+        "workspace_point=#{inspect(Process.get(:workspace_point))}",
+        "member_worktrees=#{member_worktree_ids()}",
         "vct_point=#{inspect(Process.get(:vct_point))}",
         "taskdir=#{inspect(TaskTmpdir.current())}"
       ]
       |> Enum.join(";")
     end
+  end
+
+  # A fake tool that runs the REAL sandbox dispatcher from INSIDE its tool task,
+  # so the recorded call shape is whatever the installed process dictionary
+  # produced (the workspace carrier included).
+  defp sandbox_dispatch_tool do
+    fn _args, _repo_path, _repo_root, _node_path ->
+      cwd =
+        case Process.get(:workspace_view) do
+          view when is_binary(view) and view != "" -> view
+          _absent -> @repo_path
+        end
+
+      {"", 0} = EvoGit.Sandbox.run(cwd, "true", [], Process.get(:genesis_repo_root))
+      "sandbox dispatched"
+    end
+  end
+
+  # The sandbox backend records the pinned backend captured (:bag → newest last).
+  defp grant_records, do: :ets.tab2list(@grant_table)
+
+  # The ordered member ids of the workspace facts installed in THIS tool task.
+  defp workspace_member_ids do
+    case Process.get(:workspace) do
+      %{"members" => members} when is_list(members) ->
+        members |> Enum.map(&(&1["id"] || &1[:id])) |> Enum.join(",")
+
+      _absent ->
+        ""
+    end
+  end
+
+  # The sorted member ids that own a worktree in THIS tool task.
+  defp member_worktree_ids do
+    case Process.get(:member_worktrees) do
+      %{} = worktrees when map_size(worktrees) > 0 ->
+        worktrees |> Map.keys() |> Enum.map(&to_string/1) |> Enum.sort() |> Enum.join(",")
+
+      _absent ->
+        ""
+    end
+  end
+
+  # The string-keyed workspace facts a live agent carries (the shape the
+  # scheduler installs on the process dictionary).
+  defp workspace_map(point, member_ids) do
+    members =
+      member_ids
+      |> Enum.with_index()
+      |> Enum.map(fn {id, index} ->
+        %{
+          "id" => id,
+          "role" => if(index == 0, do: "primary", else: "member"),
+          "name" => id,
+          "path" => "/nonexistent/members/#{id}",
+          "point" => "vct:///projects/#{id}"
+        }
+      end)
+
+    %{
+      "point" => point,
+      "slug" => point |> String.split("/", trim: true) |> List.last(),
+      "name" => "demo",
+      "description" => nil,
+      "path" => "/nonexistent/vct/workspaces/demo",
+      "members" => members
+    }
   end
 
   # Drains the `{:tool_event, name}` messages the fake tools sent, in the order

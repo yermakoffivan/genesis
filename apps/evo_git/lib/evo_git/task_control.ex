@@ -10,7 +10,7 @@ defmodule EvoGit.TaskControl do
   alias EvoGit.Store.Codec
 
   @terminal [:completed, :failed, :cancelled]
-  @start_keys ~w(path objective task_type mode resume_from model_id persistent_state)
+  @start_keys ~w(path objective task_type mode resume_from model_id persistent_state session_mode)
 
   # The caller-facing FILTER vocabulary for `list/1` (`"all"` plus one value per
   # persisted task status, so a paused task is listable/filterable like any
@@ -70,7 +70,7 @@ defmodule EvoGit.TaskControl do
          {:ok, path} <- required_path(args),
          :ok <- ready_project(path),
          {:ok, _} <- required_string(args, "objective"),
-         :ok <- optional_strings(args, ~w(task_type mode resume_from model_id)),
+         :ok <- optional_strings(args, ~w(task_type mode resume_from model_id session_mode)),
          :ok <- model_profile(args),
          :ok <- optional_boolean(args, "persistent_state"),
          {:ok, args} <- task_mode(args),
@@ -103,7 +103,7 @@ defmodule EvoGit.TaskControl do
     opts = if type == :genesis, do: Keyword.put(opts, :prompt, args["objective"]), else: opts
 
     opts =
-      Enum.reduce(~w(resume_from model_id persistent_state)a, opts, fn key, acc ->
+      Enum.reduce(~w(resume_from model_id persistent_state session_mode)a, opts, fn key, acc ->
         case Map.get(args, Atom.to_string(key)) do
           nil -> acc
           value -> Keyword.put(acc, key, value)
@@ -578,19 +578,19 @@ defmodule EvoGit.TaskControl do
   end
 
   # What a link point WOULD execute as: its canonical spelling plus the OS path
-  # it binds (a workspace point is a read-only VIRTUAL NODE, everything else an
+  # it binds (a workspace point groups member repositories, everything else is an
   # ordinary repository location), with the ordinary readiness of that target.
   # An unresolvable point is honestly not ready, with the reason code admission
   # would answer (`:vct_link_unresolvable`).
   defp point_readiness(point) do
     case EvoGit.VCT.executable_location(point) do
-      {:ok, %{point: canonical, path: os_path, virtual_node?: virtual_node?}} ->
+      {:ok, %{point: canonical, path: os_path, workspace?: workspace?}} ->
         readiness =
-          if virtual_node?, do: virtual_node_readiness(os_path), else: path_readiness(os_path)
+          if workspace?, do: workspace_readiness(os_path), else: path_readiness(os_path)
 
         readiness
         |> Map.put(:path, point)
-        |> Map.put(:vct, %{point: canonical, path: os_path, virtual_node: virtual_node?})
+        |> Map.put(:vct, %{point: canonical, path: os_path, workspace: workspace?})
 
       {:error, :vct_link_unresolvable} ->
         %{
@@ -605,10 +605,10 @@ defmodule EvoGit.TaskControl do
     end
   end
 
-  # A workspace point is a read-only VIRTUAL NODE: it owns no repository, so
-  # there is no HEAD to require and nothing the runtime would initialize —
-  # readiness is exactly "the virtual node's directory exists".
-  defp virtual_node_readiness(os_path) do
+  # A workspace point groups member repositories: it owns no repository of its
+  # own, so there is no HEAD to require and nothing the runtime would
+  # initialize — readiness is exactly "the workspace directory exists".
+  defp workspace_readiness(os_path) do
     exists = File.dir?(os_path)
 
     %{
@@ -616,7 +616,7 @@ defmodule EvoGit.TaskControl do
       exists: exists,
       ready: exists,
       git_action: nil,
-      reason: if(exists, do: nil, else: "Virtual node directory does not exist: #{os_path}")
+      reason: if(exists, do: nil, else: "Workspace directory does not exist: #{os_path}")
     }
   end
 

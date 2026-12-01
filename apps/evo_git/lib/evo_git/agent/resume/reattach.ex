@@ -52,7 +52,7 @@ defmodule EvoGit.Agent.Resume.Reattach do
   pause stopped the parent before the spawn loop reached that call).
   `RosterBatch` honestly reports such a slot `:missing`, and on this kind that
   verdict is upgraded to `:fresh` with a spec built by the PRODUCTION builder
-  (`EvoGit.Agent.SubagentProcessing.build_subagent_specs/3`) and NO agent id —
+  (`EvoGit.Agent.SubagentProcessing.build_subagent_specs/2`) and NO agent id —
   the scheduler allocates a fresh id exactly as the original spawn did. Such a
   child must be spawned, not reported lost; only a slot whose spec cannot be
   built stays `:missing`. A `:dirty_pause`/crash resume keeps `:missing`
@@ -293,7 +293,7 @@ defmodule EvoGit.Agent.Resume.Reattach do
 
   defp thaw_entry(_state, entry, _calls), do: entry
 
-  # `build_subagent_specs/3` reads the worktree path from the process dictionary
+  # `build_subagent_specs/2` reads the worktree path from the process dictionary
   # (the spawn path installs it before calling). The exchange worker already
   # carries its own agent's path, so this only fills it in for a bare caller.
   # The surrounding `resolve/3` try/rescue already covers a raise here; this
@@ -302,7 +302,7 @@ defmodule EvoGit.Agent.Resume.Reattach do
   defp fresh_spec(%State{} = state, call, index) do
     if is_binary(state.repo_path), do: Process.put(:repo_path, state.repo_path)
 
-    case SubagentProcessing.build_subagent_specs([{call, index}], state, %{}) do
+    case SubagentProcessing.build_subagent_specs([{call, index}], state) do
       [%EvoGit.AgentSpec{} = spec] -> {:ok, spec}
       other -> warn_fresh(state, index, {:unexpected_specs, other})
     end
@@ -420,7 +420,7 @@ defmodule EvoGit.Agent.Resume.Reattach do
 
   # A child is mergeable when its result belongs to the PARENT's repo: `nil`
   # (legacy results carry no repo id) or exactly `state.repo_id`. A different
-  # non-nil id is a foreign-repo child — the spawn path never merges those.
+  # non-nil id is a cross-repo child — the spawn path never merges those.
   defp merge_child(%State{} = state, index, call, %Result{} = result) do
     if same_repo?(state, result) and is_binary(result.commit_sha) do
       {index,
@@ -473,12 +473,7 @@ defmodule EvoGit.Agent.Resume.Reattach do
         nil
 
       true ->
-        case SubagentProcessing.resolve_subagent_path(
-               raw,
-               repo_path,
-               state.foreign_repos || [],
-               repo_id
-             ) do
+        case SubagentProcessing.resolve_subagent_path(raw, repo_path, repo_id) do
           {:ok, ^repo_id, _root, relative} when is_binary(relative) ->
             relative
 

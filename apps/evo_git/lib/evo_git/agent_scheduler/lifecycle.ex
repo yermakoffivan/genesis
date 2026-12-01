@@ -451,12 +451,6 @@ defmodule EvoGit.AgentScheduler.Lifecycle do
       {:ok, meta} ->
         Store.put_sched_meta(agent_id, %{meta | result_sent: true})
 
-        # Inject this agent's subtree foreign-repo commit map into the result
-        # BEFORE the parent/root split, so both the subagent path
-        # (Subagents.store_sub_result rolls it up into the parent's map) and
-        # the root reply path carry it.
-        result = inject_foreign_repo_commits(result, meta.foreign_repo_commits)
-
         if meta.parent_id do
           Subagents.store_sub_result(meta.parent_id, agent_id, result, meta.spec)
           state = Subagents.maybe_resume_parent(state, meta.parent_id)
@@ -581,20 +575,4 @@ defmodule EvoGit.AgentScheduler.Lifecycle do
   end
 
   def inject_agent_count(result, _agent_count), do: result
-
-  @doc """
-  Injects the foreign repo commits map into a successful `%EvoGit.Agent.Result{}`
-  tuple. Non-success results pass through unchanged.
-  """
-  @spec inject_foreign_repo_commits(
-          {:ok, EvoGit.Agent.Result.t()} | term(),
-          %{optional(String.t()) => String.t()}
-        ) :: {:ok, EvoGit.Agent.Result.t()} | term()
-  def inject_foreign_repo_commits({:ok, %EvoGit.Agent.Result{} = res}, commits)
-      when is_map(commits) do
-    {:ok, %{res | foreign_repo_commits: commits}}
-  end
-
-  @spec inject_foreign_repo_commits(term(), term()) :: term()
-  def inject_foreign_repo_commits(result, _commits), do: result
 end

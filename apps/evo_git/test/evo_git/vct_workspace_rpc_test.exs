@@ -3,12 +3,17 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
   Tests for the WORKSPACE half of the VCT node RPC surface:
 
     * `EvoGit.AgentScheduler.RemoteAPI` — the direct per-node functions
-      (`workspaces/0`, `create_workspace/3`, `workspace_members/1`,
+      (`workspaces/0`, `create_workspace/3,4`, `workspace_members/1`,
       `workspace_entries/0,1`, `workspaces_for/1`).
     * `EvoGit.RemoteNode` — the node-first wrappers (the local path delegates to
       RemoteAPI; the remote branch is exercised through the unreachable-node
       `call_remote/4` failure path, same pattern as custom_agents_rpc_test.exs
       and remote_node_test.exs).
+
+  `create_workspace/3` is `(name, description, members)` and a workspace entry
+  is FLAT (`%{slug, name, description, point, path, members, missing, nested}`),
+  so `workspace_entries/0,1` returns one map per workspace with every member
+  already resolved into `%{id, role, name, path, point}`.
 
   `async: true` — every case starts its OWN isolated `EvoGit.Store` +
   `EvoGit.VCT` + `Phoenix.PubSub` stack (`EvoGit.VCTTest.Helpers`) and binds the
@@ -64,10 +69,24 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       assert workspace.description == "Web apps"
       assert %DateTime{} = workspace.last_opened_at
 
+      # A stored member ref carries ALL FOUR keys: the stable `id` (minted from
+      # the member repository's DIRECTORY name — the ref path's basename, else
+      # the point's last segment), the role assigned by position, and the
+      # normalized point/path pair, in stored order.
       assert workspace.members == [
-               %{"point" => "vct:///projects/web", "path" => nil},
-               %{"point" => nil, "path" => a},
-               %{"point" => "vct:///projects/api", "path" => b}
+               %{
+                 "id" => "web",
+                 "role" => "primary",
+                 "point" => "vct:///projects/web",
+                 "path" => nil
+               },
+               %{"id" => "app-a", "role" => "member", "point" => nil, "path" => a},
+               %{
+                 "id" => "app-b",
+                 "role" => "member",
+                 "point" => "vct:///projects/api",
+                 "path" => b
+               }
              ]
 
       # A workspace is neither a project link nor an OS artifact.
@@ -81,16 +100,19 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
 
     test "propagates validation errors verbatim", %{tmp_dir: tmp} do
       start_stack(tmp)
+      a = dir!(Path.join(tmp, "inner-repo"))
 
-      assert {:error, :invalid_name} = RemoteAPI.create_workspace("  ", [], [])
+      # An empty (or non-list) member list is NO LONGER a valid workspace.
+      assert {:error, :no_members} = RemoteAPI.create_workspace("  ", [], [])
+      assert {:error, :no_members} = RemoteAPI.create_workspace("Group", "a description", [])
 
       assert {:error, {:invalid_member, _ref}} =
-               RemoteAPI.create_workspace("Broken", [%{}], [])
+               RemoteAPI.create_workspace("Broken", nil, [%{}])
 
-      assert {:ok, inner} = RemoteAPI.create_workspace("Inner", [], [])
+      assert {:ok, inner} = RemoteAPI.create_workspace("Inner", nil, [%{"path" => a}])
 
       assert {:error, {:member_is_workspace, point}} =
-               RemoteAPI.create_workspace("Outer", [%{"point" => inner.point}], [])
+               RemoteAPI.create_workspace("Outer", nil, [%{"point" => inner.point}])
 
       assert point == inner.point
     end
@@ -101,8 +123,11 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       start_stack(tmp)
       assert RemoteAPI.workspaces() == []
 
-      assert {:ok, first} = RemoteAPI.create_workspace("First", [], [])
-      assert {:ok, second} = RemoteAPI.create_workspace("Second", [], [])
+      a = dir!(Path.join(tmp, "app-a"))
+      b = dir!(Path.join(tmp, "app-b"))
+
+      assert {:ok, first} = RemoteAPI.create_workspace("First", nil, [%{"path" => a}])
+      assert {:ok, second} = RemoteAPI.create_workspace("Second", nil, [%{"path" => b}])
 
       # `last_opened_at` has millisecond wire precision in the table; two
       # creates in the same millisecond would make recency ambiguous, so only
@@ -150,7 +175,12 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       assert member.point == app_a.point
 
       assert missing == [
-               %{"point" => "vct:///projects/never-existed", "path" => nil}
+               %{
+                 "id" => "never-existed",
+                 "role" => "member",
+                 "point" => "vct:///projects/never-existed",
+                 "path" => nil
+               }
              ]
 
       # The same workspace by BARE name.
@@ -203,40 +233,54 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       assert {:ok, frontend} =
                RemoteAPI.create_workspace(
                  "Frontend",
-                 [%{"point" => app_a.point}, %{"point" => "vct:///projects/ghost"}],
-                 description: "Web apps"
+                 "Web apps",
+                 [%{"point" => app_a.point}, %{"point" => "vct:///projects/ghost"}]
                )
 
       assert {:ok, backend} =
-               RemoteAPI.create_workspace("Backend", [%{"point" => app_b.point}], [])
+               RemoteAPI.create_workspace("Backend", nil, [%{"point" => app_b.point}])
 
       entries = RemoteAPI.workspace_entries()
 
-      assert Enum.sort(Enum.map(entries, & &1.workspace.point)) ==
+      # A `workspace_entry` is FLAT — there is no `:workspace` sub-map.
+      assert Enum.sort(Enum.map(entries, & &1.point)) ==
                Enum.sort([frontend.point, backend.point])
 
-      # Members arrive FLATTENED (`:point`/`:name`/`:path`) and already resolved.
+      # Members arrive FLATTENED (`:id`/`:role`/`:name`/`:path`/`:point`) and
+      # already resolved.
       assert %{
-               workspace: %Link{} = workspace,
+               slug: "Frontend",
+               description: "Web apps",
                members: [member],
                missing: [missing],
                nested: []
-             } = Enum.find(entries, &(&1.workspace.point == frontend.point))
+             } = Enum.find(entries, &(&1.point == frontend.point))
 
-      assert workspace.description == "Web apps"
-      assert %{point: member_point, name: "App A", path: member_path} = member
-      assert member_point == app_a.point
-      assert member_path == app_a.path
-      assert missing == %{"point" => "vct:///projects/ghost", "path" => nil}
+      assert member == %{
+               id: "app-a",
+               role: "primary",
+               name: "App A",
+               path: a,
+               point: app_a.point
+             }
+
+      assert missing == %{
+               "id" => "ghost",
+               "role" => "member",
+               "point" => "vct:///projects/ghost",
+               "path" => nil
+             }
 
       # Each workspace's materialized directory mirrors its RESOLVED members
-      # (the unresolved ghost ref is skipped).
-      assert workspace_symlinks!(frontend) == %{"App A" => a}
+      # (the unresolved ghost ref is skipped) and names each symlink after the
+      # member's stable `id` (the repo DIRECTORY basename, never a display name;
+      # here `app-a` rather than the link name "App A").
+      assert workspace_symlinks!(frontend) == %{"app-a" => a}
       assert workspace_symlinks!(backend) == %{"app-b" => b}
 
       # `:limit` caps the roster exactly like `workspaces/1`.
       assert [limited] = RemoteAPI.workspace_entries(limit: 1)
-      assert limited.workspace.point in [frontend.point, backend.point]
+      assert limited.point in [frontend.point, backend.point]
     end
   end
 
@@ -310,13 +354,15 @@ defmodule EvoGit.VCTWorkspaceRPCTest do
       assert covered.point == workspace.point
       assert RemoteNode.workspaces_for(node(), "vct:///projects/uncovered") == []
 
-      # The batched roster carries the same resolved members in one call.
+      # The batched roster carries the same resolved members in one call, as a
+      # FLAT entry (no `:workspace` sub-map).
       assert [entry] = RemoteNode.workspace_entries(node())
-      assert entry.workspace.point == workspace.point
+      assert entry.point == workspace.point
+      assert entry.slug == "Frontend"
       assert Enum.map(entry.members, & &1.point) == [app_a.point]
+      assert Enum.map(entry.members, & &1.id) == ["app-a"]
 
-      assert [%{workspace: %Link{point: limited}}] =
-               RemoteNode.workspace_entries(node(), limit: 1)
+      assert [%{point: limited}] = RemoteNode.workspace_entries(node(), limit: 1)
 
       assert limited == workspace.point
 

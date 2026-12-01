@@ -2,7 +2,7 @@
 
 ## Intent
 
-ExUnit suites for `EvoGit.Runtime.*` (Genesis, Evolution, SelfReflective, Assistant, VirtualNode, Helpers, PullRequest,
+ExUnit suites for `EvoGit.Runtime.*` (Genesis, Evolution, SelfReflective, Assistant, Workspace, Helpers, PullRequest,
 RootAgentHelpers/`Runtime.Helpers`, WorktreeInitScript).
 Each file mirrors its source module path under `apps/evo_git/lib/evo_git/runtime/`.
 Full per-file inventory lives one level up in `../CONTEXT.md` — do not duplicate it here.
@@ -20,9 +20,20 @@ forces serialization — keep it accurate when the forcing state changes. Do NOT
   app env and the `GENESIS_SOURCE_ROOT` OS env var (read by production
   `EvoGit.Runtime.SelfReflective.source_root/0` / `EvoGit.SelfReflectiveSource.reference_path/0`),
   plus the live scheduler's `model_profiles`.
-- **`virtual_node_test.exs`** — the `:virtual_node_run_fun` app env, read at call time by
-  `VirtualNode.run/2` so task selection routes to the seam instead of the scheduler (no LLM). It is
-  installed/removed per test; the completion tests need no global state (temp git roots only).
+- **`workspace_test.exs`** — the `:workspace_run_fun` app env (2-arity), read at call time by
+  `EvoGit.Runtime.Workspace.run/2` so task selection routes to the seam instead of the scheduler
+  (no LLM); installed/removed per test. Everything else is temp git roots and per-test unique agent ids.
+- **`workspace_e2e_test.exs`** — the scripted engine seam `:agent_exchange_llm_call` plus the live
+  app-global scheduler's `model_profiles`/`llm_model` and the app-global `EvoGit.VCT`; each case uses
+  per-test temp member repos, a per-test unique workspace slug and a per-test unique agent id.
+- **`assistant_test.exs`** — the `:agent_exchange_llm_call` engine seam, the app-global
+  `EvoGit.AgentScheduler` (`model_profiles`/`llm_model` set for a resolvable selection and restored in
+  `on_exit`), the shared `:evogit_sched_meta`/`:evogit_agent_summary` ETS rows and the app-global
+  `"tasks"` finalization broadcast its close case asserts on.
+- **`workspace_child_merge_report_test.exs`** — one row in the app-global `:evogit_sched_meta` /
+  `:evogit_agent_summary` ETS tables (per-test unique agent id, deleted in `on_exit`) so
+  `EvoGit.Agent.Completion.complete/4` derives the real task-scoped branch name; all git work runs in
+  per-test `System.tmp_dir!` member repositories.
 
 Genuinely `async: true` (verified to mutate no BEAM-global state):
 
@@ -65,42 +76,48 @@ The `guarded_run/2` helper catches every exit rather than specifically matching 
 
 ### `:persistent_state` Threading
 Pinned by `root_agent_helpers_test.exs` (the root path) and `self_reflective_test.exs` (the repo-less path).
-`Runtime.Helpers.build_root_agent_spec/7` ALWAYS emits a boolean `spec.opts[:persistent_state]`: absent/`nil`/`true` → `true`, an explicit `false` → `false`, and the key is always PRESENT (asserted with `Keyword.fetch/2 == {:ok, _}`).
+`Runtime.Helpers.build_root_agent_spec/6` ALWAYS emits a boolean `spec.opts[:persistent_state]`: absent/`nil`/`true` → `true`, an explicit `false` → `false`, and the key is always PRESENT (asserted with `Keyword.fetch/2 == {:ok, _}`).
 `SelfReflective.build_spec/2` forwards the key VERBATIM instead: an absent key stays OMITTED (`refute Keyword.has_key?/2`), `nil` stays present-as-`nil`, `true` stays `true`, and only an explicit `false` opts out.
 Both are asserted through the dispatch-effective `Keyword.get(spec.opts, :persistent_state, true) != false`.
 
 ### Pause-Resume Facts (`root_agent_helpers_test.exs`)
 
-`root_agent_helpers_test.exs` pins that `Runtime.Helpers.build_root_agent_spec/7` forwards the five durable ROOT-run facts — `:pause_commit`, `:resume_agent_id`, `:resume_current_commit`, `:resume_branch`, `:resume_anchor_ref` — for the default (simple-evolve) root AND the custom root (`agent: <id>` → `EvoGit.Agents.Custom`).
+`root_agent_helpers_test.exs` pins that `Runtime.Helpers.build_root_agent_spec/6` forwards the five durable ROOT-run facts — `:pause_commit`, `:resume_agent_id`, `:resume_current_commit`, `:resume_branch`, `:resume_anchor_ref` — for the default (simple-evolve) root AND the custom root (`agent: <id>` → `EvoGit.Agents.Custom`).
 Forwarding is PRESENCE-based: a fact resolved to `nil` is still PRESENT (`Keyword.fetch/2` answers `{:ok, nil}`), while a spec built WITHOUT the keys has NONE of them (`Keyword.has_key?/2` false for every `RuntimeOpts.resume_fact_keys/0` entry), so a normal run's `spec.opts` stay byte-identical.
 
-## Foreign-Repo Test Coverage (`helpers_test.exs`)
-
-All writable-foreign-repo coverage in this node lives in `helpers_test.exs` (`async: true`).
-`evolution_test.exs` never passes `:foreign_repos` (covers only `mode_atom/1`, custom-mode agent requirement, simple-mode error path, invalid starting commit); `genesis_test.exs` only touches the empty `foreign_repos: []` default (line 100).
-Helper `make_git_repo!/1` (lines 31–48) makes a fresh git repo with one commit at HEAD; `setup_primary_with_changes!/1` (lines 53–68) makes a primary whose HEAD is reset one commit back.
-
-- `describe "load_foreign_repos/2"` (lines 695–929, 10 tests): task-opt-only (696) / TOML-only (705) / merge-no-conflict (728) / task-opt precedence (755) / string-keyed-map normalization (780) / missing-path raise (805) / non-git-dir raise (827) / UNC-root raise (852) / unresolvable-base_sha raise (868) / writable+base_sha struct round-trip (895) + TOML parse (912).
-- `describe "resolve_foreign_repo_starting_commit/2"` (lines 934–965, 3 tests): base_sha set → base_sha (935); base_sha nil → foreign HEAD (944); non-resolving base_sha → `{:error, {:invalid_starting_commit, ref, root, output}}` (953).
-- `describe "merge_and_report/3"` (lines 331–413, 3 tests): nil commit_sha → `no_changes: true` + nil branch (332); commit_sha == base → `no_changes: true` (352); commit_sha != base → `genesis/agent_*` branch (374).
-- `describe "merge_and_report/4"` (lines 418–647, 6 tests): ONE shared branch across primary + ONE writable foreign repo, `repos` map asserted exactly (419); foreign branch create does not move the foreign main working-copy HEAD (459); read-only foreign repo → no entry/no branch (526); primary-no-changes-but-foreign-commit → foreign branch + primary `branch_name: nil` (554); 3-arity reports primary only (594); `repos` survives `Store.Codec` round-trip with string keys (613).
-- `describe "merge_foreign_repos/2"` (lines 970–1040, 6 tests): struct/atom-map/string-map/mixed shapes, dedupe by id with task-opt precedence, unparseable-entry drop.
-
-### Known coverage gaps (writable foreign repos)
-
-- `resolve_foreign_repo_starting_commit/2` base_sha-precedence test (935) sets `base_sha` to the repo's OWN HEAD, so it cannot distinguish base_sha from HEAD — no test with a base_sha ≠ HEAD (older/off-tip commit) proving precedence.
-- `load_foreign_repos/2` "validates and returns structs" (895) also uses `Git.rev_parse(root)` (= HEAD) as base_sha — no valid-but-off-tip base_sha fixture, and no test that a FULL 40-hex nonexistent base_sha passes load validation while failing the later `^{commit}` peel at resolve time (that asymmetry is only noted in a comment at lines 873–875).
-- `merge_and_report/4` is exercised with at most ONE writable foreign repo — no multi-foreign-repo (2+) case despite the plural `repos` contract.
-- No test of a writable foreign repo present in `foreign_repos` but ABSENT from `foreign_repo_commits` (should yield no `repos` entry), nor of a tracked commit for an id NOT in the `foreign_repos` list (should be ignored).
-- No test of branch-creation-failure tolerance (`create_foreign_branch` / primary `Git.create_branch` error → entry kept with `branch_name: nil`, helpers.ex:162–181).
-- No test of the rev_parse-error outer arm of `merge_and_report/4` (`helpers.ex:87–96`).
-- No test of a writable-foreign-repo RUNTIME path (simple/custom evolve advancing a foreign repo's commit and rolling it into `repos`) — the roll-up is covered only in sibling nodes (`agent_scheduler/lifecycle_test.exs`), not end-to-end here.
-
-## Virtual-Node Runtime Coverage (`virtual_node_test.exs`)
-
-`virtual_node_test.exs` (`async: false`) never runs an LLM: task selection is proved through the `:virtual_node_run_fun` app-env seam, which `VirtualNode.run/2` consults before the scheduler.
-It pins the spec shape (`phylo_node == nil`, `EvoGit.Agents.Manager` root, `virtual_node == true`, context node `repo` = the physical directory, `node_path` default `"./"` and normalisation of an explicit one), the virtual-node opt pass-through (`:vct_point`, `:linked_roots`, `:linked_missing`, task/model/persistent keys), and that `:repo_path` never leaks into `spec.opts`.
-`linked_roots` is derived through `LinkedRoot.for_task/2`: with no resolvable VCT member it is `[]`, and a task `:foreign_repos` entry becomes a `:foreign_repo`/`linked` root.
-Selection is pinned for BOTH the atom-keyed and the decoded STRING-keyed `:virtual_node` opt, asserting the runtime opts handed to `VirtualNode` carry `repo_path` = the physical directory, `virtual_node: true` and `vct_point`.
-Completion tests build a real temp git "VCT root": a changed `workspaces/<name>/CONTEXT.md` records `vct.point` + a 12-char commit sha, commits ONLY that path (`vct: update context for <point>`), leaves `repos == %{}` and top-level `commit_sha` nil; an unchanged node and a non-git root both return `{:ok, _}` with `vct.commit_sha == nil`; a directory outside the VCT root and a non-workspace point are skipped.
-Not covered here: the live `AgentScheduler.run_agent/1` success path (no fake-LLM harness), so the seam proves routing but not a real chat; and the workspace-member resolution against a populated VCT (`linked_roots` degrades to `[]` in the fixture).
+## `merge_and_report` Coverage (`helpers_test.exs`)
+`helpers_test.exs` (`async: true`) is the home of the ONE report builder, `Runtime.Helpers.merge_and_report/3`.
+`describe "merge_and_report/3"` (5 tests) pins: a nil `commit_sha` answers `no_changes: true` with a nil `branch_name`; a `commit_sha` equal to the base answers `no_changes: true`; a differing commit yields a `genesis/agent_*` branch name; the report's `repos` map carries exactly the `"primary"` entry; and that `repos` survives the `Store.Codec` round-trip with string keys.
+A sibling `describe` pins the repo-less (nil repo path) report shape and that it performs no git call.
+Helpers `make_git_repo!/1` and `setup_primary_with_changes!/1` build the fresh repo and the one-commit-back primary the merge cases run on.
+`evolution_test.exs` and `genesis_test.exs` never build a multi-repo run: evolution covers `mode_atom/1`, the custom-mode agent requirement, the simple-mode error path, an invalid starting commit, the UNC repo-path guard, genesis custom-mode rejection and the `deliver_agent_result/4` task-pause pass-through; genesis covers `new_codebase?/1` detection, the pre-I/O UNC `ArgumentError` guard and `model_id` threading through `AgentSpec.new/5`.
+## Workspace Runtime Coverage (`workspace_test.exs`, `workspace_e2e_test.exs`)
+`workspace_test.exs` (`async: false`) never runs an LLM: workspace TASK SELECTION is proved through the
+`:workspace_run_fun` app-env seam, which `EvoGit.Runtime.Workspace.run/2` consults before the scheduler.
+It pins `build_spec/2` (`phylo_node == nil`, `EvoGit.Agents.Manager` root, context node `repo` = the
+workspace's physical directory, `:workspace`/`:workspace_point`/`:vct_point` in the spec opts, and that
+`:repo_path`/the raw workspace opt never leak into them), `WorkspaceWorktrees.worker_name/2`/`paths/3`
+and `ensure_all/5` (one ordinary worktree per required member at
+`<member>/.genesis/workers/<worker_T<n>_A<m>>` on ONE shared branch name based on the spec's
+`:workspace_bases` seed when that commit RESOLVES in the member repo, else that member's HEAD
+(`WorkspaceWorktrees.member_base/3`, an unresolvable seed warns and falls back), rollback on failure,
+`{:error, {:agent_state_missing, agent_id}}` without a row), the seeded-base capture
+(`member_bases/2`, the seed re-attached to the spec opts, `View.remove_task/2`), the VIEW directory
+(`Workspace.View.path/3`/`task_dir/2` under `<data_dir>/workspace_views/<task_id>/<agent_local_id>`, one DIRECTORY
+SYMLINK per member named by member `id`, the workspace's own `CONTEXT.md`, never a git repository), the
+report (`Workspace.complete/3` → `repos` with one entry per member id incl. an unchanged member, the
+PRIMARY's `commit_sha`/`branch_name` on top level, the `vct` key), `ContextCommit.commit/3` (12-char
+short sha, `nil` for an unchanged or non-git root, nothing when the workspace is outside the VCT root),
+`run/1,2` (seam routing, `{:error, :workspace_missing}` without facts) and `RuntimeOpts.admit_task_path/1`
+on a workspace point (`:path` = the physical directory, `:workspace`/`:workspace_point`/`:vct_point`,
+`persistent_state: false`, `{:error, :vct_link_unresolvable}` for an unknown or empty-member workspace).
+Member worktrees never write the members' REAL working trees: a member repo shows at most a `?? .genesis/`
+entry afterwards.
+`workspace_e2e_test.exs` runs the same runtime for REAL (real git repos, real worktrees, a scripted engine
+seam, no network and no LLM): ONE worktree per member under each member repo, the SAME branch name in
+every member repo, a commit in each CHANGED member repo, the expected `repos` map (one entry per
+member id, the primary mirroring top-level `commit_sha`/`branch_name`), and the view dir GONE
+(`View.task_dir/2` no longer exists) after a completed run, after a session close AND after a FAILED run.
+It also pins the member-scoped prepare (`Worktrees.assign_and_prepare_worktree/4` takes the member spec) and the teardown rule: a FINISHED run keeps its member worktrees and their shared branch (`Session.Setup` registers them through `WorktreeManager.register_worktrees` with `keep_on_exit: true`, so a normal exit only drops the registration) while an ABNORMAL exit still salvages and reclaims them.
+`workspace_child_merge_report_test.exs` (`async: false`) pins the CHILD-MERGE REPORT PATH end to end with real git: a child commit in member A → `WorkspaceMerge.merge_children/3` + `record_member_commits/1` into the parent's member-A worktree → `WorkspaceDispatch.commit_pending_members/0` → `Completion.complete/4` → `Runtime.Workspace.complete/3` yields `repos["a"]` naming THAT merged commit (branch `evogit-agent-T1-A1`, base `base_sha`, reachable in member A) while member B stays `commit_sha == base_sha` / `branch_name nil`; a second case gives the parent its own member-A commit so the merge is a true merge commit and the report names that HEAD with the child's commit as an ancestor.
+`TaskCommitGraph.member_entry/2` is asserted on the same report (`changed?: true` for A, `false` for B).

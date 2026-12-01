@@ -1,9 +1,9 @@
 defmodule EvoGit.Agent.Tools.SharedTest do
   @moduledoc """
   `async: true` — pure `EvoGit.Agent.Tools.Shared` functions plus process-local
-  `:foreign_repos` / virtual-node state (set and cleared within each test); no
-  BEAM-global state or shared ETS. The virtual-node path-confinement cases use
-  the per-test `:tmp_dir` tag.
+  `:member_worktrees` / `:workspace_context_root` state (set and cleared within
+  each test); no BEAM-global state or shared ETS. The workspace
+  path-confinement cases use the per-test `:tmp_dir` tag.
   """
 
   use ExUnit.Case, async: true
@@ -148,90 +148,6 @@ defmodule EvoGit.Agent.Tools.SharedTest do
       expanded = "/home/user/repo/any/path.ex"
       assert Shared.validate_file_scope(expanded, nil, repo_path) == :ok
     end
-
-    test "rejects write path inside a read-only foreign repository" do
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: "/home/user/orig", writable: false}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      result =
-        Shared.validate_file_scope("/home/user/orig/lib/app.ex", "./lib", "/home/user/repo")
-
-      assert {:error, message} = result
-      refute result == :ok
-      assert message =~ "read-only foreign repository"
-      assert message =~ "/home/user/orig"
-    end
-
-    test "rejects write path inside a read-only foreign repository with a multi-byte root" do
-      # Regression: byte-vs-grapheme prefix mismatch made every path under a
-      # non-ASCII root look like "not in any repo" — bypassing this gate.
-      foreign_root = "/home/user/a—b/orig"
-
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: foreign_root, writable: false}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      result =
-        Shared.validate_file_scope(foreign_root <> "/lib/app.ex", "./lib", "/home/user/repo")
-
-      assert {:error, message} = result
-      assert message =~ "read-only foreign repository"
-      assert message =~ foreign_root
-    end
-
-    test "rejects write path nested deep inside a read-only foreign repository" do
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: "/home/user/orig", writable: false}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      result =
-        Shared.validate_file_scope(
-          "/home/user/orig/deep/nested/file.ex",
-          "./lib",
-          "/home/user/repo"
-        )
-
-      assert {:error, message} = result
-      assert message =~ "read-only foreign repository"
-      assert message =~ "/home/user/orig"
-    end
-
-    test "allows write path inside a writable foreign repository" do
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: "/home/user/orig", writable: true}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      assert Shared.validate_file_scope("/home/user/orig/lib/app.ex", "./lib", "/home/user/orig") ==
-               :ok
-    end
-
-    test "allows file in primary repo even when a read-only foreign repo is registered" do
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: "/home/user/orig", writable: false}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      assert Shared.validate_file_scope("/home/user/repo/lib/app.ex", "./lib", "/home/user/repo") ==
-               :ok
-    end
-
-    test "allows file when no foreign repos are registered" do
-      Process.put(:foreign_repos, [])
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      assert Shared.validate_file_scope("/home/user/repo/lib/app.ex", "./lib", "/home/user/repo") ==
-               :ok
-    end
   end
 
   describe "validate_file_scope/4 (custom formatter)" do
@@ -264,27 +180,6 @@ defmodule EvoGit.Agent.Tools.SharedTest do
 
       assert Shared.validate_file_scope("/home/user/repo/anywhere", nil, repo_path, formatter) ==
                :ok
-    end
-
-    test "a custom formatter does not bypass the read-only foreign repo path check" do
-      Process.put(:foreign_repos, [
-        %EvoGit.Core.ForeignRepo{id: "orig", root: "/home/user/orig", writable: false}
-      ])
-
-      on_exit(fn -> Process.delete(:foreign_repos) end)
-
-      formatter = fn target, node -> "CUSTOM #{target} #{node}" end
-
-      assert {:error, message} =
-               Shared.validate_file_scope(
-                 "/home/user/orig/src",
-                 "./src",
-                 "/home/user/repo",
-                 formatter
-               )
-
-      assert message =~ "read-only foreign repository"
-      refute message =~ "CUSTOM"
     end
   end
 
@@ -552,61 +447,27 @@ defmodule EvoGit.Agent.Tools.SharedTest do
     end
   end
 
-  describe "validate_file_scope/4 - virtual node confinement" do
-    setup %{tmp_dir: tmp_dir} do
+  describe "validate_file_scope/4 - ordinary (non-workspace) node confinement" do
+    test "refuses an absolute target outside the repository root", %{tmp_dir: tmp_dir} do
       node_dir = Path.join(tmp_dir, "node")
-      File.mkdir_p!(node_dir)
-
-      Process.put(:virtual_node, true)
-      Process.put(:repo_path, node_dir)
-
-      on_exit(fn ->
-        Process.delete(:virtual_node)
-        Process.delete(:repo_path)
-      end)
-
-      %{node_dir: node_dir}
-    end
-
-    test "refuses an absolute target outside the node directory", %{tmp_dir: tmp_dir} do
       outside = Path.join(tmp_dir, "outside")
+      File.mkdir_p!(node_dir)
       File.mkdir_p!(outside)
 
-      result =
-        Shared.validate_file_scope(
-          Path.join(outside, "CONTEXT.md"),
-          ".",
-          Process.get(:repo_path),
-          &Shared.format_context_scope_error/2
-        )
+      assert {:error, message} =
+               Shared.validate_file_scope(
+                 Path.join(outside, "CONTEXT.md"),
+                 ".",
+                 node_dir,
+                 &Shared.format_context_scope_error/2
+               )
 
-      assert {:error, message} = result
-      assert message =~ "READ-ONLY"
-      assert message =~ Process.get(:repo_path)
+      assert message =~ "outside the repository root"
+      assert message =~ Path.join(outside, "CONTEXT.md")
     end
 
-    test "refuses a lexical child that escapes through a symlinked member", %{
-      tmp_dir: tmp_dir,
-      node_dir: node_dir
-    } do
-      linked_project = Path.join(tmp_dir, "linked_project")
-      File.mkdir_p!(linked_project)
-      File.ln_s!(linked_project, Path.join(node_dir, "lib"))
-
-      result =
-        Shared.validate_file_scope(
-          Path.join([node_dir, "lib", "CONTEXT.md"]),
-          ".",
-          node_dir,
-          &Shared.format_context_scope_error/2
-        )
-
-      assert {:error, message} = result
-      assert message =~ "READ-ONLY"
-      assert message =~ node_dir
-    end
-
-    test "allows a target inside the node directory", %{node_dir: node_dir} do
+    test "allows a target inside the node directory", %{tmp_dir: tmp_dir} do
+      node_dir = Path.join(tmp_dir, "node")
       File.mkdir_p!(Path.join(node_dir, "src"))
 
       assert Shared.validate_file_scope(
@@ -617,15 +478,210 @@ defmodule EvoGit.Agent.Tools.SharedTest do
              ) == :ok
     end
 
-    test "allows a not-yet-existing nested target inside the node directory", %{
-      node_dir: node_dir
-    } do
+    test "allows a not-yet-existing nested target inside the node directory", %{tmp_dir: tmp_dir} do
+      node_dir = Path.join(tmp_dir, "node")
+      File.mkdir_p!(node_dir)
+
       assert Shared.validate_file_scope(
                Path.join([node_dir, "deep", "new", "CONTEXT.md"]),
                ".",
                node_dir,
                &Shared.format_context_scope_error/2
              ) == :ok
+    end
+
+    test "a target outside the ASSIGNED node uses the caller's context formatter", %{
+      tmp_dir: tmp_dir
+    } do
+      node_dir = Path.join(tmp_dir, "node")
+      File.mkdir_p!(Path.join(node_dir, "other"))
+
+      assert {:error, message} =
+               Shared.validate_file_scope(
+                 Path.join([node_dir, "other", "CONTEXT.md"]),
+                 "./lib",
+                 node_dir,
+                 &Shared.format_context_scope_error/2
+               )
+
+      assert message =~ "Cannot modify CONTEXT.md"
+      assert message =~ "./lib"
+    end
+
+    test "the ordinary scope stays LEXICAL — a symlinked child is allowed", %{tmp_dir: tmp_dir} do
+      node_dir = Path.join(tmp_dir, "node")
+      File.mkdir_p!(node_dir)
+
+      linked_project = Path.join(tmp_dir, "linked_project")
+      File.mkdir_p!(linked_project)
+      File.ln_s!(linked_project, Path.join(node_dir, "lib"))
+
+      # No `:member_worktrees` marker: the pre-existing lexical node-scope math
+      # runs. A WORKSPACE agent is the one that RESOLVES symlinks — see the
+      # workspace-scope describe below.
+      assert Shared.validate_file_scope(
+               Path.join([node_dir, "lib", "CONTEXT.md"]),
+               ".",
+               node_dir,
+               &Shared.format_context_scope_error/2
+             ) == :ok
+    end
+  end
+
+  describe "validate_file_scope/4 - workspace member scope" do
+    setup %{tmp_dir: tmp_dir} do
+      member_a = Path.join(tmp_dir, "member_a")
+      member_b = Path.join(tmp_dir, "member_b")
+      view = Path.join(tmp_dir, "view")
+      Enum.each([member_a, member_b, view], &File.mkdir_p!/1)
+      File.mkdir_p!(Path.join(member_a, "lib"))
+
+      Process.put(:member_worktrees, %{"a" => member_a, "b" => member_b})
+      on_exit(fn -> Process.delete(:member_worktrees) end)
+
+      %{member_a: member_a, member_b: member_b, view: view}
+    end
+
+    test "allows a write inside one of this agent's member worktrees", %{
+      member_a: member_a,
+      view: view
+    } do
+      assert Shared.validate_file_scope(
+               Path.join([member_a, "lib", "app.ex"]),
+               "./lib",
+               view
+             ) == :ok
+    end
+
+    test "allows a not-yet-existing nested target inside a member worktree", %{
+      member_b: member_b,
+      view: view
+    } do
+      assert Shared.validate_file_scope(Path.join([member_b, "new", "file.ex"]), "./", view) ==
+               :ok
+    end
+
+    test "refuses a target outside every member worktree", %{view: view, tmp_dir: tmp_dir} do
+      outside = Path.join(tmp_dir, "outside.ex")
+      File.write!(outside, "x")
+
+      assert {:error, message} = Shared.validate_file_scope(outside, "./", view)
+      assert message =~ "only write inside the member repositories"
+      assert message =~ outside
+    end
+
+    test "refuses a lexical child of a member worktree that escapes through a symlink", %{
+      member_a: member_a,
+      view: view,
+      tmp_dir: tmp_dir
+    } do
+      linked = Path.join(tmp_dir, "linked_project")
+      File.mkdir_p!(linked)
+      File.ln_s!(linked, Path.join(member_a, "escape"))
+
+      assert {:error, message} =
+               Shared.validate_file_scope(Path.join([member_a, "escape", "app.ex"]), "./", view)
+
+      assert message =~ "only write inside the member repositories"
+      assert message =~ "RESOLVE"
+    end
+
+    test "a workspace agent with no usable worktree root can write nothing", %{view: view} do
+      Process.put(:member_worktrees, %{"a" => nil})
+
+      assert {:error, message} = Shared.validate_file_scope(Path.join(view, "app.ex"), "./", view)
+      assert message =~ "no member worktree is mapped to this agent"
+    end
+
+    test "an absent marker keeps the ordinary node-scope rules", %{view: view} do
+      Process.delete(:member_worktrees)
+      File.mkdir_p!(Path.join(view, "lib"))
+
+      assert Shared.validate_file_scope(Path.join([view, "lib", "app.ex"]), "./lib", view) == :ok
+
+      assert {:error, _message} =
+               Shared.validate_file_scope(Path.join(view, "other.ex"), "./lib", view)
+    end
+  end
+
+  describe "validate_workspace_context_scope/4" do
+    setup %{tmp_dir: tmp_dir} do
+      context_root = Path.join(tmp_dir, "workspace")
+      File.mkdir_p!(context_root)
+
+      Process.put(:workspace_context_root, context_root)
+      on_exit(fn -> Process.delete(:workspace_context_root) end)
+
+      %{context_root: context_root}
+    end
+
+    test "allows a target inside the workspace context root", %{context_root: context_root} do
+      assert Shared.validate_workspace_context_scope(
+               Path.join(context_root, "CONTEXT.md"),
+               ".",
+               &Shared.format_context_scope_error/2
+             ) == :ok
+    end
+
+    test "refuses a target outside the workspace context root", %{
+      context_root: context_root,
+      tmp_dir: tmp_dir
+    } do
+      outside = Path.join(tmp_dir, "elsewhere")
+      File.mkdir_p!(outside)
+
+      assert {:error, message} =
+               Shared.validate_workspace_context_scope(
+                 Path.join(outside, "CONTEXT.md"),
+                 ".",
+                 &Shared.format_context_scope_error/2
+               )
+
+      assert message =~ "workspace's own context"
+      assert message =~ context_root
+    end
+
+    test "refuses a symlinked member path inside the context root", %{
+      context_root: context_root,
+      tmp_dir: tmp_dir
+    } do
+      member = Path.join(tmp_dir, "member_repo")
+      File.mkdir_p!(member)
+      File.ln_s!(member, Path.join(context_root, "member"))
+
+      assert {:error, message} =
+               Shared.validate_workspace_context_scope(
+                 Path.join([context_root, "member", "CONTEXT.md"]),
+                 ".",
+                 &Shared.format_context_scope_error/2
+               )
+
+      assert message =~ context_root
+    end
+
+    test "delegates to validate_file_scope/4 when no anchor is installed", %{tmp_dir: tmp_dir} do
+      Process.delete(:workspace_context_root)
+      repo = Path.join(tmp_dir, "repo")
+      File.mkdir_p!(Path.join(repo, "lib"))
+
+      on_exit(fn -> Process.delete(:workspace_context_root) end)
+
+      assert Shared.validate_workspace_context_scope(
+               Path.join([repo, "lib", "CONTEXT.md"]),
+               "./lib",
+               &Shared.format_context_scope_error/2,
+               repo
+             ) == :ok
+
+      assert {:error, message} =
+               Shared.validate_workspace_context_scope(
+                 Path.join([repo, "other", "CONTEXT.md"]),
+                 "./lib",
+                 &Shared.format_context_scope_error/2,
+                 repo
+               )
+
+      assert message =~ "outside your scope"
     end
   end
 end

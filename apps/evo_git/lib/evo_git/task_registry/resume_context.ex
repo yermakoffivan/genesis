@@ -3,15 +3,17 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
   Resume context builder for `EvoGit.TaskRegistry`.
 
   When an evolve task resumes from a previous task, this module builds the
-  context block (commits, objective, result, writable foreign repos) that gets
-  prepended to the new task's objective. Caller-supplied `:foreign_repos` are
-  normalized back into `%ForeignRepo{}` structs (persisted/task-opt entries may be
-  string-keyed maps from a Codec JSON round trip) and each repo's `base_sha`
-  is overridden with the previous task's result `repos` commit when present —
-  per-repo starting commits, same as the merge-conflict flow.
+  context block (commits, objective, result) that gets prepended to the new
+  task's objective.
+
+  A WORKSPACE run (a current task carrying `:workspace`) is seeded from the
+  previous task's per-member `repos` map instead: `:workspace_bases` holds one
+  starting commit per member the CURRENT workspace has and `:starting_commit`
+  is never set (there is no single repository to seed). The retired
+  `:foreign_repos` task opt is never read: a task row that still carries it
+  behaves exactly like one that does not (`docs/workspace-model.md` §4).
   """
 
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.TaskInfo
   alias EvoGit.TaskRegistry.PrevTaskRepos
   alias EvoGit.TaskRegistry.RuntimeOpts
@@ -20,79 +22,64 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
   Builds the objective and `runtime_opts` for an evolve task that resumes from
   a previous task. Injects the previous task's context (commits, objective,
   result) into the new objective and sets `:starting_commit` to the previous
-  task's end commit. Caller-supplied `:foreign_repos` flow through normalized
-  to `%ForeignRepo{}` structs, with per-repo `base_sha` overridden from the
-  previous task's result `repos` when present. Falls back gracefully if the
-  previous task can't be found or has no useful data.
+  task's end commit.
+
+  A WORKSPACE run instead carries `:workspace_bases` (the previous task's
+  per-member starting commits, restricted to the current workspace's members)
+  on the returned `runtime_opts` and seeds no `:starting_commit` — the key
+  rides `build_common_runtime_opts/3`'s whitelist slot (put only when the
+  per-member map actually resolved a commit), so a plain run's opts stay
+  byte-identical. Falls back gracefully if the previous task can't be found or
+  has no useful data.
   """
   def apply_resume_context(opts, task_id, resume_from_id) do
     # Strip :resume_from so it never leaks into the runtime opts.
     opts_without_resume = Keyword.delete(opts, :resume_from)
 
     prev_task = EvoGit.TaskRegistry.get_task(resume_from_id)
+    workspace = PrevTaskRepos.workspace_opt(opts_without_resume)
 
-    # Normalize the caller-supplied :foreign_repos (entries may be string-keyed
-    # maps from a Codec JSON round trip) and override each repo's base_sha with
-    # the previous task's result repos commit when present. The key is only
-    # (re)added when the normalized list is non-empty — a caller with no repos
-    # keeps no :foreign_repos key.
-    opts_with_repos =
-      case Keyword.get(opts_without_resume, :foreign_repos) do
-        foreign_repos when is_list(foreign_repos) ->
-          repos =
-            foreign_repos
-            |> PrevTaskRepos.normalize_foreign_repos()
-            |> PrevTaskRepos.apply_starting_commits(prev_task)
+    opts_for_build =
+      if is_nil(workspace),
+        do: opts_without_resume,
+        else: put_workspace_bases(opts_without_resume, prev_task, workspace)
 
-          case repos do
-            [] -> opts_without_resume
-            repos -> Keyword.put(opts_without_resume, :foreign_repos, repos)
-          end
+    context_block = if prev_task, do: build_resume_context_block(prev_task), else: ""
 
-        _ ->
-          opts_without_resume
-      end
+    objective = Keyword.get(opts_for_build, :objective, "")
+    objective = if context_block != "", do: context_block <> "\n\n" <> objective, else: objective
+    opts_with_commit = maybe_put_starting_commit(opts_for_build, prev_task, workspace)
 
-    {objective, runtime_opts} =
-      if is_nil(prev_task) do
-        # Previous task not found — run with the original objective.
-        objective = Keyword.get(opts_with_repos, :objective, "")
-
-        {_input_arg, runtime_opts} =
-          RuntimeOpts.build_common_runtime_opts(opts_with_repos, task_id, :evolve)
-
-        {objective, runtime_opts}
-      else
-        context_block = build_resume_context_block(prev_task)
-
-        objective = Keyword.get(opts_with_repos, :objective, "")
-
-        objective =
-          if context_block != "", do: context_block <> "\n\n" <> objective, else: objective
-
-        # The previous task's commit_sha takes priority as :starting_commit.
-        prev_commit_sha = prev_task.commit_sha
-
-        opts_with_commit =
-          if is_binary(prev_commit_sha) and prev_commit_sha != "" do
-            Keyword.put(opts_with_repos, :starting_commit, prev_commit_sha)
-          else
-            opts_with_repos
-          end
-
-        {_input_arg, runtime_opts} =
-          RuntimeOpts.build_common_runtime_opts(opts_with_commit, task_id, :evolve)
-
-        {objective, runtime_opts}
-      end
+    {_input_arg, runtime_opts} =
+      RuntimeOpts.build_common_runtime_opts(opts_with_commit, task_id, :evolve)
 
     {objective, runtime_opts}
   end
 
+  # The workspace branch puts the per-member bases on the INPUT opts, so
+  # `build_common_runtime_opts/3`'s `:workspace_bases` whitelist slot forwards
+  # them (and omits the key when the map is empty).
+  defp put_workspace_bases(opts, prev_task, workspace) do
+    case PrevTaskRepos.workspace_bases(prev_task, workspace) do
+      bases when map_size(bases) == 0 -> opts
+      bases -> Keyword.put(opts, :workspace_bases, bases)
+    end
+  end
+
+  # A workspace run owns one worktree per member: there is no single repository
+  # whose end commit could seed `:starting_commit`, so the per-member bases are
+  # the whole seeding and the key is never set.
+  defp maybe_put_starting_commit(opts, _prev_task, workspace) when not is_nil(workspace), do: opts
+
+  defp maybe_put_starting_commit(opts, %TaskInfo{commit_sha: sha}, _workspace)
+       when is_binary(sha) and sha != "",
+       do: Keyword.put(opts, :starting_commit, sha)
+
+  defp maybe_put_starting_commit(opts, _prev_task, _workspace), do: opts
+
   @doc """
   Builds a "Previous Task Context" block string from a completed task's
-  `%TaskInfo{}` struct. Includes commits, writable foreign repos, objective,
-  and result summary.
+  `%TaskInfo{}` struct. Includes commits, objective, and result summary.
 
   The block is fenced by `--- Previous Task Context ---` /
   `--- End Previous Task Context ---`. Sections are separated by blank
@@ -128,24 +115,6 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
 
     commits_part = commits_line && "Previous task commits: #{commits_line}"
 
-    writable_repos_part =
-      case prev_task.opts do
-        opts when is_list(opts) ->
-          case Keyword.get(opts, :foreign_repos) do
-            repos when is_list(repos) ->
-              repos
-              |> Enum.map(&ForeignRepo.normalize/1)
-              |> Enum.reject(&is_nil/1)
-              |> PrevTaskRepos.writable_repos_line()
-
-            _ ->
-              nil
-          end
-
-        _ ->
-          nil
-      end
-
     objective_part =
       if is_binary(old_objective) and old_objective != "" do
         delimited_section("Previous task objective:", old_objective, "OBJECTIVE")
@@ -156,8 +125,7 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
         delimited_section("Previous task result:", agent_response, "RESULT")
       end
 
-    parts =
-      Enum.reject([commits_part, writable_repos_part, objective_part, result_part], &is_nil/1)
+    parts = Enum.reject([commits_part, objective_part, result_part], &is_nil/1)
 
     if parts == [] do
       ""

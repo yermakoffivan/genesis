@@ -95,9 +95,9 @@ defmodule EvoGit.Attachments do
   attachments). Raises a descriptive `ArgumentError` for any malformed payload
   (spec-error style — NO try/rescue swallowing).
 
-  Both string-keyed and atom-keyed maps are accepted (mirrors the
-  `EvoGit.Core.ForeignRepo.normalize/1` idiom for persisted/task-opt shapes;
-  string keys are tried first). Validates per attachment: known `type`
+  Both string-keyed and atom-keyed maps are accepted (the persisted/task-opt
+  shape idiom: string keys are tried first, then atom keys). Validates per
+  attachment: known `type`
   (`"image"`/`"audio"`), non-blank `name` and `media_type`, and `data` that is
   base64-parseable and no larger than `#{@max_bytes}` raw bytes.
   """
@@ -259,8 +259,7 @@ defmodule EvoGit.Attachments do
 
   # Reads a key from a map that may be string- or atom-keyed (the Codec JSON
   # round-trip and task data-plane maps yield string keys; direct keyword-style
-  # construction may use atoms). The string form is tried first, mirroring the
-  # EvoGit.Core.ForeignRepo.normalize/1 fetch idiom.
+  # construction may use atoms). The string form is tried first.
   defp fetch(map, key) do
     Map.get(map, Atom.to_string(key)) || Map.get(map, key)
   end

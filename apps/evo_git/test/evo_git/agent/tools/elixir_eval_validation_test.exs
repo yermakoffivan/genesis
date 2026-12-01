@@ -207,6 +207,31 @@ defmodule EvoGit.Agent.Tools.ElixirEval.ValidationTest do
                {:error, "Reflect tasks do not accept a source path."}
     end
 
+    test "accepts a canonical vct:/// link point unchanged for repository task types" do
+      # A point is a LOCATION NAME, not an OS path: the facade must forward it
+      # byte-identically (never `Path.expand/1` it into a cwd-relative path) and
+      # let `EvoGit.TaskRegistry.start_task/2` resolve it at admission — the ONE
+      # rule that a `vct:///…` point is a path on every entry point. Absolute
+      # paths keep their existing validation (the tests above/below).
+      for point <- ["vct:///workspaces/foo", "vct:///projects/bar"] do
+        for {type, options} <- [
+              {"genesis", %{path: point, objective: "Build"}},
+              {"genesis", %{path: point, prompt: "Build", mode: "existing"}},
+              {"evolve", %{path: point, objective: "Fix"}},
+              {"extract_skills", %{path: point}}
+            ] do
+          assert {:ok, _task_type, opts} = Validation.start_options(type, options)
+          assert opts[:path] == point
+        end
+      end
+
+      # Reflect stays path-free even for a point.
+      assert Validation.start_options("reflect", %{
+               path: "vct:///workspaces/foo",
+               objective: "Explain"
+             }) == {:error, "Reflect tasks do not accept a source path."}
+    end
+
     test "requires an existing directory except for genesis new, and never creates it",
          %{tmp_dir: path} do
       missing = Path.join(path, "not-created")

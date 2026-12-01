@@ -26,14 +26,13 @@ defmodule EvoGit.Sandbox.None do
   system tmp dirs stay fully accessible — the exported managed dir is an
   ADDITIONAL env override, never a replacement.
 
-  A READ-ONLY working directory (a VCT virtual node) therefore cannot be
-  enforced here at all: the tool layer is the only barrier, so a caller that
-  resolves this backend for one calls `warn_read_only_cwd/0` and gets exactly
-  one explanatory line instead of a silent downgrade. The dispatch layer
-  (`EvoGit.Sandbox.run/4` / `run_with_partial/7`) is that caller: it narrows
-  every command of a process marked `Process.get(:virtual_node) == true` to a
-  read-only spec and, on THIS backend, emits the notice — `run/5` accepts the
-  same spec inputs and ignores them, because there is no isolation to narrow.
+  A VCT WORKSPACE run (`Process.get(:workspace_members)`) therefore gets no
+  structural protection here at all: the tool layer is the only barrier, so a
+  caller that resolves this backend for one calls `warn_read_only_cwd/0` and
+  gets exactly one explanatory line instead of a silent downgrade. The dispatch
+  layer (`EvoGit.Sandbox.run/4` / `run_with_partial/7`) is that caller — `run/5`
+  accepts the same spec inputs and ignores them, because there is no isolation
+  to apply.
   """
 
   @behaviour EvoGit.Sandbox.Behaviour
@@ -42,9 +41,8 @@ defmodule EvoGit.Sandbox.None do
 
   alias EvoGit.{Nix, Sandbox.Helpers}
 
-  # One-time (per BEAM) latch for the "read-only working directory is
-  # tool-enforced only here" notice — the same `:persistent_term` shape as
-  # `EvoGit.Sandbox.warn_if_unisolated/0`.
+  # One-time (per BEAM) latch for the "tool-enforced only here" notice — the
+  # same `:persistent_term` shape as `EvoGit.Sandbox.warn_if_unisolated/0`.
   @read_only_notice_key {__MODULE__, :read_only_cwd_notice_emitted}
 
   @doc "Always returns false — no sandbox available."
@@ -56,21 +54,23 @@ defmodule EvoGit.Sandbox.None do
   def ensure_initialized, do: :ok
 
   @doc """
-  The one-line notice for a READ-ONLY working directory on this backend.
+  The one-line notice for a granted (writable) working directory on this backend.
 
-  A read-only working directory (a VCT virtual node: reads anywhere, writes
-  nowhere inside the node) is enforced by the TOOL layer here, never by the OS
-  — this backend applies no filesystem isolation at all, so the sandbox cannot
-  honour a `write_roots: []` spec. The rendering callers
+  A VCT WORKSPACE run's per-member worktree write roots are enforced by the TOOL
+  layer here, never by the OS — this backend applies no filesystem isolation at
+  all, so the sandbox cannot honour a `write_roots:` spec. The rendering callers
   (`EvoGit.Sandbox.{Linux,Bwrap,MacOS}`) enforce it natively; a caller that
-  resolves THIS backend for a read-only cwd calls `warn_read_only_cwd/0` so the
-  degradation is stated once instead of being silently assumed.
+  resolves THIS backend for such a run calls `warn_read_only_cwd/0` so the
+  degradation is stated once instead of being silently assumed. The wording
+  names the read-only workspace view directory too, so it never claims the whole
+  working directory is OS-protected.
   """
   @spec read_only_reason() :: String.t()
   def read_only_reason do
-    "Sandbox: a read-only working directory (virtual node) is tool-enforced only on " <>
-      "#{EvoGit.Platform.os()}: this platform has no OS-level sandbox, so nothing " <>
-      "below the tool layer prevents a write inside the node"
+    "Sandbox: #{EvoGit.Platform.os()} has no OS-level sandbox, so a workspace " <>
+      "run's member worktrees are writable but protected only by the tool layer, " <>
+      "and its view directory stays read-only by tool policy alone — nothing " <>
+      "below the tools prevents a write in either place"
   end
 
   @doc """
@@ -117,9 +117,10 @@ defmodule EvoGit.Sandbox.None do
 
   This backend applies NO filesystem isolation and NO writable-path gating, so
   `:write_roots` / `:read_only_cwd` / `:git_metadata_dir` have nothing to
-  narrow here and are deliberately IGNORED: the read-only working directory of
-  a VCT virtual node is tool-enforced only, and the DISPATCHER states that
-  degradation by calling `warn_read_only_cwd/0`. The capability exists so
+  narrow or grant here and are deliberately IGNORED: the read-only working
+  directory of a workspace run's view and its per-member worktree
+  write roots are tool-enforced only, and the DISPATCHER states that degradation
+  by calling `warn_read_only_cwd/0`. The capability exists so
   `EvoGit.Sandbox.run/4` can take one uniform optional-arity path for every
   backend.
   """

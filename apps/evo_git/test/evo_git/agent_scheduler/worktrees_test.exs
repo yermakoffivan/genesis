@@ -16,11 +16,13 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
   alias EvoGit.AgentScheduler.SchedMeta
   alias EvoGit.AgentScheduler.Store
   alias EvoGit.AgentScheduler.WorktreeManager
+  alias EvoGit.AgentScheduler.WorktreeRegistry
   alias EvoGit.AgentScheduler.Worktrees
+  alias EvoGit.AgentScheduler.WorkspaceWorktrees
   alias EvoGit.AgentSpec
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.PhyloGraphNode
+  alias EvoGit.Core.Workspace
 
   import ExUnit.CaptureLog
 
@@ -331,6 +333,37 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
     Store.put_agent_state(agent_id, build_agent_state(tmp_dir, task_local_id))
     Store.put_sched_meta(agent_id, meta)
     {spec, meta}
+  end
+
+  # A two-member workspace whose members live UNDER the test's temp dir (no
+  # filesystem access is needed to PLAN worktrees, so nothing is created here).
+  defp workspace_fixture(tmp_dir) do
+    alpha_path = Path.join([tmp_dir, "members", "alpha"])
+    beta_path = Path.join([tmp_dir, "members", "beta"])
+
+    %Workspace{
+      point: "vct:///workspaces/acme",
+      slug: "acme",
+      name: "Acme",
+      description: nil,
+      path: Path.join([tmp_dir, "vct", "workspaces", "acme"]),
+      members: [
+        %Workspace.Member{
+          id: "alpha",
+          role: "primary",
+          name: "alpha",
+          path: alpha_path,
+          point: "vct:///projects/alpha"
+        },
+        %Workspace.Member{
+          id: "beta",
+          role: "member",
+          name: "beta",
+          path: beta_path,
+          point: "vct:///projects/beta"
+        }
+      ]
+    }
   end
 
   # --- Async-cleanup poll helper ---
@@ -811,12 +844,12 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
 
   # ==========================================================================
   # Worktrees.assign_and_prepare_worktree/3 — linked-worktree guard
-  # (foreign-repo main-HEAD-leak hardening)
+  # (main-HEAD-leak hardening)
   # ==========================================================================
   #
   # `Git.clean`/`Git.checkout` against a PLAIN unregistered dir act on the
   # repo's MAIN working copy — moving its HEAD onto the agent branch (the
-  # foreign-repo main-HEAD leak). The guard (`ensure_linked_worktree/2`)
+  # main-HEAD leak). The guard (`ensure_linked_worktree/2`)
   # asserts `wt` is a REGISTERED linked worktree (a `.git` FILE whose
   # `gitdir:` content points under `<repo_root>/.git/worktrees/`) BEFORE any
   # git runs.
@@ -889,23 +922,23 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
   end
 
   # ==========================================================================
-  # per-repo init scoping — foreign repos preserve real task branches
+  # per-repo init scoping — member repos preserve real task branches
   # ==========================================================================
   #
   # `maybe_init_repo/3` is private; it runs inside the public
   # `create_worktree_for_agent/6` GenServer call, gated on
-  # `EvoGit.Core.ForeignRepo.primary?(spec.repo_id)` (worktree_manager.ex:152/161).
+  # `spec.repo_id == "primary"` (worktree_manager.ex).
   # On a repo's FIRST create request (persistent per-repo init marker
   # `:evogit_worktree_repos` absent) it wipes the workers dir AND deletes EVERY
-  # `evogit-agent-*` branch — but ONLY for the PRIMARY repo. Foreign repos may
-  # hold REAL task work from previous runs, so their lazy init must skip the
-  # destructive steps. Each test uses its own fresh temp repo (no marker yet)
-  # so the first-create path is what runs.
-  describe "per-repo init scoping (foreign vs primary)" do
+  # `evogit-agent-*` branch — but ONLY for the PRIMARY repo. A workspace MEMBER
+  # repository may hold REAL task work from previous runs, so its lazy init must
+  # skip the destructive steps. Each test uses its own fresh temp repo (no
+  # marker yet) so the first-create path is what runs.
+  describe "per-repo init scoping (member vs primary)" do
     # Opt out of the setup's init-marker pre-seed: THIS test is about the
     # genuine FIRST-create lazy init (see setup/1).
     @tag lazy_init: true
-    test "foreign repo first init preserves real task branches (no orphan cleanup)", %{
+    test "member repo first init preserves real task branches (no orphan cleanup)", %{
       tmp_dir: tmp_dir,
       base_sha: base_sha
     } do
@@ -917,11 +950,11 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
       assert Git.branch_exists?(tmp_dir, real_branch)
 
       # First create for this repo (fresh temp repo — no persistent marker
-      # yet), with a FOREIGN repo id: the lazy per-repo init must skip the
+      # yet), with a MEMBER repo id: the lazy per-repo init must skip the
       # destructive wipe (rm_rf workers dir + orphaned-branch cleanup).
       agent_id = unique_agent_id()
-      {spec, meta} = register_agent(agent_id, tmp_dir, base_sha, repo_id: "original")
-      refute ForeignRepo.primary?(spec.repo_id)
+      {spec, meta} = register_agent(agent_id, tmp_dir, base_sha, repo_id: "member-a")
+      refute spec.repo_id == "primary"
       wt_path = Path.join(Worktrees.workers_dir(tmp_dir), "worker_T1_A1")
 
       # The create call runs inside a spawned stand-in agent (the manager
@@ -931,7 +964,7 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
 
       assert_receive {:agent_ready, ^agent, {:ok, ^wt_path}}, 30_000
 
-      # The real task branch must SURVIVE the foreign-repo init. (The create
+      # The real task branch must SURVIVE the member-repo init. (The create
       # itself makes its own evogit-agent-T1-A1 worktree branch — assert only
       # on the pre-existing real branch.)
       assert Git.branch_exists?(tmp_dir, real_branch)
@@ -955,7 +988,7 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
       # dir + `clean_orphaned_branches/1` deletes EVERY evogit-agent-* branch.
       agent_id = unique_agent_id()
       {spec, meta} = register_agent(agent_id, tmp_dir, base_sha, repo_id: "primary")
-      assert ForeignRepo.primary?(spec.repo_id)
+      assert spec.repo_id == "primary"
       wt_path = Path.join(Worktrees.workers_dir(tmp_dir), "worker_T1_A1")
 
       # The create call runs inside a spawned stand-in agent (the manager
@@ -1341,46 +1374,121 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
   end
 
   # ==========================================================================
-  # Virtual-node guards — a VCT virtual node owns NO worktree
+  # Workspace runs — ONE ordinary worktree per member repository
   # ==========================================================================
-  describe "virtual-node worktree guards" do
-    test "prepare_new_worktree/5 is a total no-op success (nothing on disk, no branch)", %{
-      tmp_dir: tmp_dir,
-      base_sha: base_sha
+  #
+  # A `vct:///workspaces/<slug>` task is a WRITABLE multi-repo run
+  # (`docs/workspace-model.md` §3): every member repository gets its own
+  # ordinary worktree on ONE branch name shared across the members, the agent's
+  # cwd is a separate VIEW directory, and the manager entry tracks EVERY member
+  # worktree with the PRIMARY one mirrored into the pre-workspace scalar keys.
+  # The old read-only virtual-node guards are gone: a workspace run DOES own
+  # worktrees (one per member) and never runs git in a member's own copy.
+  describe "workspace worktree facts" do
+    test "WorkspaceWorktrees.paths/3 gives every member the task-scoped path", %{
+      tmp_dir: tmp_dir
     } do
-      agent_id = unique_agent_id()
+      workspace = workspace_fixture(tmp_dir)
+      meta = build_meta(unique_agent_id(), build_spec(tmp_dir, "abc"), 7)
 
-      # A virtual node's spec has a nil `phylo_node` and the `:virtual_node`
-      # marker; the primary caller (session setup) already skips this call.
-      spec = %{build_spec(tmp_dir, base_sha) | phylo_node: nil, opts: [virtual_node: true]}
-      meta = build_meta(agent_id, spec, 1)
-      wt_path = Path.join(Worktrees.workers_dir(tmp_dir), "worker_T1_A1")
-
-      assert {:ok, ^wt_path} =
-               Worktrees.prepare_new_worktree(agent_id, tmp_dir, wt_path, spec, meta)
-
-      refute File.exists?(wt_path)
-      refute Git.branch_exists?(tmp_dir, "evogit-agent-T1-A1")
-      # The MAIN copy is untouched.
-      assert {:ok, ^base_sha} = Git.rev_parse(tmp_dir)
+      assert WorkspaceWorktrees.paths(workspace, meta, 3) == %{
+               "alpha" =>
+                 Path.join([
+                   tmp_dir,
+                   "members",
+                   "alpha",
+                   ".genesis",
+                   "workers",
+                   "worker_T7_A3"
+                 ]),
+               "beta" =>
+                 Path.join([tmp_dir, "members", "beta", ".genesis", "workers", "worker_T7_A3"])
+             }
     end
 
-    test "assign_and_prepare_worktree/3 no-ops for a virtual spec (nil commit)", %{
-      tmp_dir: tmp_dir,
-      base_sha: base_sha
+    test "WorkspaceWorktrees.paths/3 skips an unresolved member (no path)", %{tmp_dir: tmp_dir} do
+      workspace = workspace_fixture(tmp_dir)
+      ghost = %Workspace.Member{id: "ghost", role: "member", name: "ghost", path: nil}
+      meta = build_meta(unique_agent_id(), build_spec(tmp_dir, "abc"), 7)
+
+      paths =
+        WorkspaceWorktrees.paths(%{workspace | members: workspace.members ++ [ghost]}, meta, 1)
+
+      assert Map.keys(paths) == ["alpha", "beta"]
+    end
+
+    test "WorkspaceWorktrees.ensure_all/5 refuses without a durable agent-state row", %{
+      tmp_dir: tmp_dir
     } do
       agent_id = unique_agent_id()
+      workspace = workspace_fixture(tmp_dir)
+      spec = build_spec(tmp_dir, "abc")
+      meta = build_meta(agent_id, spec, 1)
+      member_worktrees = WorkspaceWorktrees.paths(workspace, meta, 1)
 
-      {spec, _meta} =
-        register_agent(agent_id, tmp_dir, base_sha, spec_opts: [virtual_node: true])
+      # No `Store.put_agent_state/2` for this agent: no branch name is derivable,
+      # so the create pipeline never starts and leaves no residue behind.
+      assert {:error, {:agent_state_missing, ^agent_id}} =
+               WorkspaceWorktrees.ensure_all(workspace, member_worktrees, spec, meta, agent_id)
 
-      wt_path = Path.join(Worktrees.workers_dir(tmp_dir), "worker_T1_A1")
+      refute Enum.any?(Map.values(member_worktrees), &File.exists?/1)
+    end
 
-      # `%{spec | virtual_node: true}` is not strictly needed: the spec opt is
-      # one of the two supported flag channels.
-      assert {:ok, nil} = Worktrees.assign_and_prepare_worktree(agent_id, wt_path, tmp_dir)
-      refute File.exists?(wt_path)
-      assert spec.opts[:virtual_node] == true
+    test "WorktreeRegistry.put/2 mirrors the PRIMARY member and keeps every member" do
+      alpha =
+        WorktreeRegistry.worktree(
+          "/repos/alpha/.genesis/workers/worker_T1_A1",
+          "/repos/alpha",
+          "evogit-agent-T1-A1",
+          "aaaa"
+        )
+
+      beta =
+        WorktreeRegistry.worktree(
+          "/repos/beta/.genesis/workers/worker_T1_A1",
+          "/repos/beta",
+          "evogit-agent-T1-A1",
+          "bbbb"
+        )
+
+      entry = WorktreeRegistry.put(%{status: :live}, [alpha, beta])
+
+      # The scalar keys keep every pre-workspace caller (salvage, checkpoint,
+      # reclaim, rebuild) working on the primary worktree.
+      assert entry.worktree_path == alpha.worktree_path
+      assert entry.repo_root == "/repos/alpha"
+      assert entry.branch_name == "evogit-agent-T1-A1"
+      assert entry.base_sha == "aaaa"
+      assert entry.status == :live
+
+      assert Enum.map(entry.worktrees, & &1.worktree_path) == [
+               alpha.worktree_path,
+               beta.worktree_path
+             ]
+    end
+
+    test "WorktreeRegistry.register/3 tracks every member once (a retry cannot double-destroy)" do
+      alpha =
+        WorktreeRegistry.worktree("/repos/alpha/.genesis/workers/worker_T1_A1", nil, nil, nil)
+
+      beta = WorktreeRegistry.worktree("/repos/beta/.genesis/workers/worker_T1_A1", nil, nil, nil)
+
+      # An ABSENT entry (a manager restart lost the registration): the worktrees
+      # are tracked anyway so a later teardown still reclaims them.
+      agents = WorktreeRegistry.register(%{}, 42, [alpha, beta])
+      entry = agents[42]
+
+      assert entry.status == :live
+      assert entry.monitor_ref == nil
+      assert entry.worktree_path == alpha.worktree_path
+
+      assert Enum.map(entry.worktrees, & &1.worktree_path) == [
+               alpha.worktree_path,
+               beta.worktree_path
+             ]
+
+      # Idempotent per path: the same registration twice is a no-op.
+      assert WorktreeRegistry.register(agents, 42, [alpha, beta]) == agents
     end
   end
 

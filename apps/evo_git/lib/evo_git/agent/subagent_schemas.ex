@@ -39,13 +39,13 @@ defmodule EvoGit.Agent.SubagentSchemas do
               "description" =>
                 "The path to a DIRECTORY where the subagent should operate. " <>
                   "Use a RELATIVE path from the repository root for the current project (e.g., './src/auth', './lib/utils'). " <>
-                  "Use an ABSOLUTE path to delegate to a FOREIGN REPOSITORY configured in genesis.toml " <>
+                  "Use an ABSOLUTE path to delegate to another repository, or to a workspace member path " <>
                   "(e.g., '/Source/original-proj'). MUST be a directory node, NOT a file path.\n\n" <>
                   "IMPORTANT: Delegate at the DEEPEST correct node you know — if your routing table shows work belongs in `./src/auth/oauth/`, " <>
                   "delegate there directly, not at the higher-level `./src/auth/`. The subagent has its own routing table and will navigate further.\n\n" <>
-                  "IMPORTANT: When delegating to a foreign repo, prefer using the repository ROOT path " <>
+                  "IMPORTANT: When delegating to a repository outside your own, prefer using the repository ROOT path " <>
                   "(e.g., '/Source/original-proj' rather than '/Source/original-proj/src'). " <>
-                  "Since you have no prior knowledge of the foreign repo's structure, starting at the root " <>
+                  "Since you have no prior knowledge of that repo's structure, starting at the root " <>
                   "allows the subagent to discover the codebase layout via its CONTEXT.md routing table. " <>
                   "Spawning at a non-root path is allowed but discouraged unless you have specific knowledge of that path.\n\n" <>
                   "IMPORTANT: Delegating work to child directories is more efficient than editing files there yourself. " <>
@@ -59,7 +59,7 @@ defmodule EvoGit.Agent.SubagentSchemas do
                   "IMPORTANT: The subagent's working directory is automatically set correctly. " <>
                   "Do NOT include worktree paths or `cd` commands in the objective — just describe what to do (e.g., 'run `mix test`'). " <>
                   "Include all relevant context, findings, and file paths so the subagent can start working immediately without re-investigating. " <>
-                  "Exception: when `path` points INTO a foreign repository, do NOT include that repo's structure or layout in the objective — " <>
+                  "Exception: when `path` points INTO a repository outside your own, do NOT include that repo's structure or layout in the objective — " <>
                   "the subagent runs inside that repo, inherits its own CONTEXT.md routing table, and knows that repo better than you do."
             },
             "commit_id" => %{

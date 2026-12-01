@@ -275,6 +275,99 @@ defmodule EvoGit.VCT.MaterializeTest do
       assert File.read!(Path.join(alpha, "a.txt")) == "a"
     end
 
+    test "member symlinks are named by the member's stable id, across a rename and a re-point",
+         %{tmp_dir: tmp_dir} do
+      first = target!(Path.join(tmp_dir, "one/alpha-repo"))
+      second = target!(Path.join(tmp_dir, "two/beta-repo"))
+
+      assert {:ok, link} = VCT.link(first)
+      assert link.name == "alpha-repo"
+
+      assert {:ok, workspace} = VCT.create_workspace("Stable", [%{"point" => link.point}])
+      workspace_dir = physical!(workspace.point)
+      member = Path.join(workspace_dir, "alpha-repo")
+
+      assert File.lstat!(member).type == :symlink
+      assert File.read_link!(member) == first
+      assert {:ok, entry} = VCT.workspace_entries(workspace.point, [])
+      assert [%{id: "alpha-repo", role: "primary", name: "alpha-repo"}] = entry.members
+
+      # A display-name rename never renames the member symlink: the id is the
+      # member's STABLE identity, the display name is not.
+      assert {:ok, renamed} = VCT.link(first, name: "Display Renamed")
+      assert renamed.point == link.point
+      assert renamed.name == "Display Renamed"
+
+      assert VCT.reconcile() == :ok
+      assert File.ls!(workspace_dir) == ["alpha-repo"]
+      assert File.read_link!(member) == first
+      assert {:ok, renamed_entry} = VCT.workspace_entries(workspace.point, [])
+      assert [%{id: "alpha-repo", name: "Display Renamed"}] = renamed_entry.members
+
+      # Neither does re-pointing the project link at a directory with another
+      # basename: the member keeps its id and follows the point.
+      assert {:ok, repointed} = VCT.ensure_link(link.point, second)
+      assert repointed.point == link.point
+      assert repointed.path == second
+
+      assert VCT.reconcile() == :ok
+      assert File.ls!(workspace_dir) == ["alpha-repo"]
+      assert File.read_link!(member) == second
+    end
+
+    test "reconcile/0 PRUNES a stale member symlink and keeps a hand-written real file",
+         %{tmp_dir: tmp_dir} do
+      alpha = target!(Path.join(tmp_dir, "targets/alpha"))
+      beta = target!(Path.join(tmp_dir, "targets/beta"))
+
+      assert {:ok, a} = VCT.link(alpha)
+      assert {:ok, b} = VCT.link(beta)
+
+      assert {:ok, workspace} =
+               VCT.create_workspace("Pruned", [%{"point" => a.point}, %{"point" => b.point}])
+
+      workspace_dir = physical!(workspace.point)
+      stale = Path.join(workspace_dir, "beta")
+      notes = Path.join(workspace_dir, "NOTES.md")
+      File.write!(notes, "handwritten")
+
+      assert Enum.sort(File.ls!(workspace_dir)) == ["NOTES.md", "alpha", "beta"]
+      assert File.read_link!(stale) == beta
+
+      # Removing the member rewrites the row and only PLACES the survivors, so
+      # the orphaned symlink stays until the whole-tree reconcile prunes it.
+      assert {:ok, entry} = VCT.remove_workspace_member(workspace.point, "beta")
+      assert Enum.map(entry.members, & &1.id) == ["alpha"]
+      assert File.read_link!(stale) == beta
+
+      assert VCT.reconcile() == :ok
+
+      assert {:error, :enoent} = File.lstat(stale)
+      assert File.read_link!(Path.join(workspace_dir, "alpha")) == alpha
+      assert File.read!(notes) == "handwritten"
+      assert Enum.sort(File.ls!(workspace_dir)) == ["NOTES.md", "alpha"]
+      assert File.dir?(beta)
+    end
+
+    test "reconcile/0 leaves the workspace's own CONTEXT.md byte-identical",
+         %{tmp_dir: tmp_dir} do
+      target = target!(Path.join(tmp_dir, "targets/contextual"))
+      assert {:ok, link} = VCT.link(target)
+      assert {:ok, workspace} = VCT.create_workspace("Contextual", [%{"point" => link.point}])
+
+      workspace_dir = physical!(workspace.point)
+      context = Path.join(workspace_dir, "CONTEXT.md")
+      body = "# Contextual\n\nhand-written workspace context\n"
+      File.write!(context, body)
+
+      assert VCT.reconcile() == :ok
+      assert VCT.reconcile() == :ok
+
+      assert File.lstat!(context).type == :regular
+      assert File.read!(context) == body
+      assert File.read_link!(Path.join(workspace_dir, "contextual")) == target
+    end
+
     test "forget/1 of an EMPTY workspace removes the directory too", %{tmp_dir: tmp_dir} do
       target = target!(Path.join(tmp_dir, "targets/solo"))
       assert {:ok, link} = VCT.link(target)

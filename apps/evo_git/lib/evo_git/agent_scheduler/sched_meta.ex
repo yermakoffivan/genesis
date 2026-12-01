@@ -18,7 +18,17 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
     - :blocked — waiting for an LLM or tool slot to become available
     - :awaiting_input — an INTERACTIVE session idle between exchanges: live,
       cancellable and closeable, but not busy (no worker, no slot, no timer)
-  - `worktree` — path to the assigned worktree, or `nil` when unassigned
+  - `worktree` — path to the assigned worktree, or `nil` when unassigned. For a
+    WORKSPACE run (an agent working in every member repository of a workspace)
+    this is the PRIMARY member's worktree, so every single-repo consumer keeps
+    working unchanged; the full set lives in `member_worktrees`.
+  - `member_worktrees` — `%{member_id => worktree_path}`, the worktree of every
+    member repository of a workspace run (`%{}` for an ordinary single-repo
+    agent). The names are the member `id`s, i.e. the symlink names of the agent's
+    `EvoGit.Runtime.Workspace.View` directory.
+  - `workspace_view` — the agent's private workspace VIEW directory (the cwd a
+    workspace run's agent sits in, one directory symlink per member), or `nil`
+    for an ordinary run.
   - `session_pid` — the agent's `EvoGit.Agent.Session` owner pid, or `nil`
   - `mode` — `:oneshot | :interactive`. `:oneshot` is the default (one exchange,
     then the session ends); `:interactive` is ROOT-ONLY and lets one session
@@ -36,7 +46,6 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
   - `pending_sub_agents` — `MapSet` of subagent IDs still running
   - `sub_agent_results` — `%{index => result}` accumulated subagent results by original spec index
   - `sub_agent_indices` — `%{agent_id => index}` mapping from subagent ID to original spec index
-  - `foreign_repo_commits` — `%{repo_id => commit_sha}` latest known commit per foreign repo for this agent's subtree (string repo IDs and commit SHAs)
   - `crash_commit` — sha of the SALVAGED state of the previous (crashed) attempt: the
     `WorktreeManager` committed the crashed run's dirty worktree and kept that commit
     reachable, and a crash retry bases its fresh worktree on it so the resumed agent
@@ -115,6 +124,8 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
     :spec,
     status: :pending,
     worktree: nil,
+    member_worktrees: %{},
+    workspace_view: nil,
     session_pid: nil,
     mode: :oneshot,
     phase: nil,
@@ -125,7 +136,6 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
     pending_sub_agents: MapSet.new(),
     sub_agent_results: %{},
     sub_agent_indices: %{},
-    foreign_repo_commits: %{},
     crash_commit: nil,
     crash_reason: nil
   ]
@@ -135,6 +145,8 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
           depth: non_neg_integer(),
           status: status(),
           worktree: String.t() | nil,
+          member_worktrees: %{optional(String.t()) => String.t()},
+          workspace_view: String.t() | nil,
           session_pid: pid() | nil,
           mode: mode(),
           phase: phase(),
@@ -150,7 +162,6 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
           pending_sub_agents: MapSet.t(pos_integer()),
           sub_agent_results: %{optional(non_neg_integer()) => term()},
           sub_agent_indices: %{optional(pos_integer()) => non_neg_integer()},
-          foreign_repo_commits: %{optional(String.t()) => String.t()},
           crash_commit: String.t() | nil,
           crash_reason: term()
         }

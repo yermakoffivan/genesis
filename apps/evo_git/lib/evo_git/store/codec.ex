@@ -660,7 +660,13 @@ defmodule EvoGit.Store.Codec do
   # unregistered key cannot slip in unnoticed.
   # Only the outer :model_spec key is atomized; its canonical selection map
   # keeps string keys. Admission owns projecting identity without credentials.
-  @atomized_opt_keys ~w(path mode prompt objective foreign_repos node_path starting_commit archive task_id repo_path concurrency tool_concurrency resume_from attachments quality_level model_spec persistent_state vct_point virtual_node)a
+  # `:workspace` / `:workspace_point` are the WORKSPACE-RUN facts admission sets
+  # on a `vct:///workspaces/<slug>` task (`docs/workspace-model.md` §3).
+  # The RETIRED `:foreign_repos` opt key is deliberately ABSENT: a task row an
+  # older build stored still carries `"foreign_repos"`, and leaving it out of
+  # this whitelist is what keeps it a plain STRING key on decode — no
+  # `evo_git` reader atomizes it any more, so such a row renders no extra repos.
+  @atomized_opt_keys ~w(path mode prompt objective node_path starting_commit archive task_id repo_path concurrency tool_concurrency resume_from attachments quality_level model_spec persistent_state vct_point workspace workspace_point)a
   @string_opt_keys ~w(model_id model_id_locked agent build_system merge_from merge_target session_mode)a
   @known_opt_keys @atomized_opt_keys ++ @string_opt_keys
   @atomized_opt_key_strings MapSet.new(@atomized_opt_keys, &Atom.to_string/1)

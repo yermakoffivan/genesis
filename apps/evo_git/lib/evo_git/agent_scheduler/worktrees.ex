@@ -38,21 +38,6 @@ defmodule EvoGit.AgentScheduler.Worktrees do
     end
   end
 
-  # A VCT VIRTUAL NODE marker (the `%AgentSpec{virtual_node}` field or the
-  # `:virtual_node` spec opt in atom OR string form — a decoded persisted row is
-  # string-keyed). Total: a non-map spec answers false.
-  defp virtual_node?(spec) when is_map(spec) do
-    Map.get(spec, :virtual_node) == true or option_true?(Map.get(spec, :opts), :virtual_node)
-  end
-
-  defp virtual_node?(_spec), do: false
-
-  defp option_true?(opts, key) when is_list(opts) do
-    Keyword.get(opts, key) == true or :proplists.get_value(to_string(key), opts, nil) == true
-  end
-
-  defp option_true?(_opts, _key), do: false
-
   @doc """
   Single source of truth for the agent branch-name derivation.
   """
@@ -83,7 +68,7 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   The ONE branch resolution of a dispatch: the resumed/persisted branch when the
   spec carries one, else the freshly derived `branch_name/2`.
 
-  `WorktreeManager`'s tracked row, `create_worktree/6`, `assign_and_prepare_worktree/3`
+  `WorktreeManager`'s tracked row, `create_worktree/6`, `assign_and_prepare_worktree/3,4`
   and the session's dispatch ctx all resolve their branch HERE, so the reclaim
   delete can never target a different branch than the one that was created.
   """
@@ -110,6 +95,12 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   {:worktree_prepare_failed, detail}}` (the prepare step's own error shape,
   carried through unchanged) or `{:error, {:agent_state_missing, agent_id}}`.
   Git error tuples are handled explicitly — this function never raises.
+
+  `spec` is the spec this worktree is created FROM. For an ordinary agent that
+  is its own spec; a WORKSPACE run calls this once per member repository with a
+  MEMBER-scoped spec (`repo_id: member_id` and a phylo node pinned to that
+  member's HEAD — `EvoGit.AgentScheduler.WorkspaceWorktrees`), so the pipeline's
+  base commit is always the repository this call runs in.
   """
   @spec prepare_new_worktree(
           pos_integer(),
@@ -119,38 +110,37 @@ defmodule EvoGit.AgentScheduler.Worktrees do
           EvoGit.AgentScheduler.SchedMeta.t()
         ) :: {:ok, String.t()} | {:error, term()}
   def prepare_new_worktree(agent_id, repo_root, worktree_path, spec, meta) do
-    if virtual_node?(spec) do
-      # A VCT VIRTUAL NODE has no worktree at all: the primary caller (session
-      # setup) skips this call, so reaching it is a belt-and-braces case — the
-      # answer is the same total no-op success instead of a git error against a
-      # directory that is not a repository.
-      {:ok, worktree_path}
-    else
-      do_prepare_new_worktree(agent_id, repo_root, worktree_path, spec, meta)
-    end
-  end
-
-  defp do_prepare_new_worktree(agent_id, repo_root, worktree_path, spec, meta) do
     with {:ok, agent_state} <- Store.get_agent_state(agent_id),
          branch_name = branch_for(meta, agent_state.task_local_id, spec),
          # A RESUMED run re-establishes its base from the durable anchor when the
          # branch/commits were wiped by the workers-directory cleanup. A
          # non-resume run makes no extra git call at all (no `:worktree_branch`).
          spec = maybe_resume_base(repo_root, branch_name, spec, meta),
-         # Destroy leftovers from a previous run (crash-retry race — the old
-         # worktree dir/branch may still exist). Failure to remove a leftover
-         # dir ESCALATES: creating on top of a partially-removed dir is what
-         # produces the plain-unregistered-dir state (see destroy_leftovers/3).
-         :ok <- destroy_leftovers(worktree_path, repo_root, branch_name),
+         # Destroy leftovers from a previous run at the same task-scoped path
+         # (crash-retry race — the old worktree dir/branch may still exist), but
+         # ONLY when the leftover provably belongs to THIS agent's task number.
+         # A leftover owned by another task is a retained deliverable: the create
+         # is refused loudly instead of destroying it. Failure to remove an
+         # owned leftover dir ESCALATES: creating on top of a partially-removed
+         # dir is what produces the plain-unregistered-dir state (see
+         # leftover_owner_check/4 and remove_leftovers/3).
+         :ok <- destroy_leftovers(agent_id, worktree_path, repo_root, branch_name, meta),
          # For subagents, use the parent's worktree as the CoW source; for
          # top-level agents, use the repo root.
          source_path = resolve_source_path(repo_root, meta),
          :ok <-
            create_worktree(agent_id, repo_root, worktree_path, spec, branch_name, source_path),
-         {:ok, _commit_sha} <- assign_and_prepare_worktree(agent_id, worktree_path, repo_root) do
-      # Run the worktree init script only for the primary repo (foreign
-      # repos are independent and should not inherit the primary repo's
-      # init script).
+         # The spec is passed EXPLICITLY: `meta.spec` is the AGENT's spec (for a
+         # workspace run that is the workspace root spec, whose `phylo_node` is
+         # nil), while the base of THIS worktree is decided by `spec`.
+         {:ok, _commit_sha} <-
+           assign_and_prepare_worktree(agent_id, worktree_path, repo_root, spec) do
+      # Run the worktree init script only for the primary repo: a WORKSPACE
+      # member repository is independent and must not inherit the primary
+      # repo's init script. The destructive init/prune is PRIMARY-only for the
+      # same reason — a member repo may already hold real `evogit-agent-*` task
+      # branches, so it gets only the non-destructive prune + workers-dir
+      # ensure + init marker (`WorktreeManager`).
       if spec.repo_id == "primary" do
         run_init_script(repo_root, worktree_path, source_worktree_path: source_path)
       end
@@ -295,16 +285,6 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   defp spec_opts(_spec), do: []
 
   defp create_worktree(agent_id, repo_root, worktree_path, spec, branch_name, source_path) do
-    if virtual_node?(spec) do
-      # Belt-and-braces: a virtual node never creates a worktree and never runs
-      # git. Guarded BEFORE `spec.phylo_node.current_commit` (nil phylo node).
-      :ok
-    else
-      do_create_worktree(agent_id, repo_root, worktree_path, spec, branch_name, source_path)
-    end
-  end
-
-  defp do_create_worktree(agent_id, repo_root, worktree_path, spec, branch_name, source_path) do
     commit_sha = spec.phylo_node.current_commit
 
     cow_result =
@@ -348,20 +328,179 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   end
 
   # Destroys leftovers from a previous run at the same worktree path
-  # (crash-retry race). Returns `:ok` when the path is clean, or
-  # `{:error, {:worktree_create_failed, msg}}` when the leftover dir could NOT
-  # be removed after retries — the create pipeline escalates instead of
-  # creating on top of a partially-removed dir.
+  # (crash-retry race) — but ONLY when the leftover provably belongs to the
+  # SAME task number as the agent being created.
   #
-  # Ordering is deliberate (main-HEAD-leak safety): `Git.prune_worktrees` must
-  # run only AFTER the dir is actually gone. A dir that survives rm_rf WITH its
-  # `.git` file + registration is a SAFE registered worktree; pruning it away
-  # would turn it into a PLAIN unregistered dir — the foreign-repo main-HEAD
-  # leak precondition. So on rm_rf failure we skip the prune, keep the
-  # dir+registration pair consistent, and escalate. Transient failures are
-  # retried via WorktreeRetry; never raises (runs inside the offloaded create
-  # task).
-  defp destroy_leftovers(worktree_path, repo_root, branch_name) do
+  # This is the ONE safety gate that keeps a retained deliverable alive: a
+  # workspace run's member worktree + shared branch ARE the deliverable its
+  # report names (`WorktreeManager` keeps them on a normal exit), so a create
+  # that lands on a leftover owned by ANOTHER task must never rm_rf it nor
+  # delete its branch. The evidence is on disk and unambiguous — the worker
+  # directory name (`worker_T<n>_A<m>`), the branch name
+  # (`evogit-agent-T<n>-A<m>`) and, when the directory still exists, the branch
+  # it actually has checked out — with `meta.task_number` as the current
+  # agent's number. A path that carries NO task number at all is not evidence
+  # of another task's ownership, so the ordinary cleanup applies exactly as
+  # before (byte-identical for a non-task-shaped path).
+  #
+  # The `WorktreeManager` registry is checked LAST and only as an ADVISORY
+  # second signal: a LIVE `keep_on_exit: true` registration still owning this
+  # path means a live run (or its retained deliverable) holds it, so the create
+  # is refused as well. The registry is not authoritative — `release_live_agent/5`
+  # DROPS the entry on a normal kept exit and it is empty after a restart — which
+  # is why the on-disk rule above comes first.
+  #
+  # Returns `:ok` when the path is clean or destroyable, or
+  # `{:error, {:worktree_create_failed, msg}}` when the leftover is reserved or
+  # could NOT be removed after retries — the create pipeline escalates instead of
+  # creating on top of a partially-removed dir. TOTAL: never raises (runs inside
+  # the offloaded create task), and a downed manager is answered `{:ok, nil}`.
+  defp destroy_leftovers(agent_id, worktree_path, repo_root, branch_name, meta) do
+    case leftover_owner_check(agent_id, worktree_path, branch_name, meta) do
+      :ok -> remove_leftovers(worktree_path, repo_root, branch_name)
+      {:error, {:worktree_create_failed, _message} = reason} -> {:error, reason}
+    end
+  end
+
+  # The ownership verdict for a leftover at `worktree_path`. `:ok` means the
+  # leftover belongs to THIS task (or carries no ownership evidence at all);
+  # `{:error, {:worktree_create_failed, msg}}` means it is reserved.
+  defp leftover_owner_check(agent_id, worktree_path, branch_name, meta) do
+    current = task_number(meta)
+    # Cheap on-disk evidence FIRST (pure string parsing, no git).
+    worker_task = worker_task_number(worktree_path)
+    branch_task = branch_task_number(branch_name)
+
+    cond do
+      not is_integer(current) ->
+        :ok
+
+      foreign_task?(worker_task, current) ->
+        reserve_leftover_error(worktree_path, "its worker directory", worker_task, current)
+
+      foreign_task?(branch_task, current) ->
+        reserve_leftover_error(worktree_path, "its branch name", branch_task, current)
+
+      true ->
+        leftover_checkout_and_registry(agent_id, worktree_path, current)
+    end
+  end
+
+  # The checked-out branch (only read while the leftover DIRECTORY exists) and
+  # then the manager's kept registration.
+  defp leftover_checkout_and_registry(agent_id, worktree_path, current) do
+    case checked_out_task_number(worktree_path) do
+      foreign when is_integer(foreign) and foreign != current ->
+        reserve_leftover_error(worktree_path, "its checked-out branch", foreign, current)
+
+      _same_or_unknown ->
+        kept_registration_check(agent_id, worktree_path)
+    end
+  end
+
+  # A LIVE `keep_on_exit: true` registration still owning this path means a
+  # deliverable (or a live run, when the owner is this very agent) holds it.
+  defp kept_registration_check(agent_id, worktree_path) do
+    case EvoGit.AgentScheduler.WorktreeManager.kept_registration_owner(worktree_path) do
+      {:ok, nil} ->
+        :ok
+
+      {:ok, owner} when owner == agent_id ->
+        refuse_leftover(
+          worktree_path,
+          "reserved by this agent's own live keep_on_exit registration"
+        )
+
+      {:ok, owner} ->
+        refuse_leftover(
+          worktree_path,
+          "reserved by another task: a live keep_on_exit registration " <>
+            "(agent #{inspect(owner)}) still owns this path"
+        )
+
+      _unavailable ->
+        :ok
+    end
+  end
+
+  defp reserve_leftover_error(worktree_path, evidence, leftover_task, current) do
+    refuse_leftover(
+      worktree_path,
+      "reserved by another task (#{evidence} names task #{leftover_task}, " <>
+        "this agent's task is #{current})"
+    )
+  end
+
+  defp refuse_leftover(worktree_path, explanation) do
+    Logger.error(
+      "AgentScheduler: Refusing to destroy leftover worktree #{worktree_path}: #{explanation}"
+    )
+
+    {:error,
+     {:worktree_create_failed,
+      "refusing to remove leftover worktree #{worktree_path}: #{explanation}"}}
+  end
+
+  # The task number encoded in the worktree PATH
+  # (`.../.genesis/workers/worker_T<n>_A<m>`), or `nil` when the path does not
+  # carry the task-scoped worker name.
+  defp worker_task_number(worktree_path) when is_binary(worktree_path) do
+    worktree_path
+    |> Path.basename()
+    |> parse_worker_name()
+  end
+
+  defp worker_task_number(_worktree_path), do: nil
+
+  defp parse_worker_name("worker_T" <> rest) do
+    with [num | _] <- String.split(rest, "_", parts: 2),
+         {n, _} <- Integer.parse(num) do
+      n
+    else
+      _ -> nil
+    end
+  end
+
+  defp parse_worker_name(_name), do: nil
+
+  # The task number encoded in an agent branch (`evogit-agent-T<n>-A<m>`), or
+  # `nil` for any other name.
+  defp branch_task_number("evogit-agent-T" <> rest) do
+    case String.split(rest, "-", parts: 2) do
+      [num | _] ->
+        case Integer.parse(num) do
+          {n, ""} -> n
+          _not_a_number -> nil
+        end
+
+      _unexpected ->
+        nil
+    end
+  end
+
+  defp branch_task_number(_branch_name), do: nil
+
+  # The task number of the branch the leftover directory actually has checked
+  # out, or `nil` when the directory does not exist / is not a git worktree.
+  defp checked_out_task_number(worktree_path) when is_binary(worktree_path) do
+    if File.dir?(worktree_path) do
+      case Git.current_branch(worktree_path) do
+        {:ok, branch} when is_binary(branch) -> branch_task_number(branch)
+        _detached_or_gone -> nil
+      end
+    end
+  end
+
+  defp checked_out_task_number(_worktree_path), do: nil
+
+  defp foreign_task?(leftover_task, current),
+    do: is_integer(leftover_task) and leftover_task != current
+
+  # Removes a leftover this task owns: rm_rf the dir, then (ONLY after the dir
+  # is gone) prune stale registrations and delete the branch. On rm_rf failure
+  # the prune is skipped and the create escalates, keeping the dir+registration
+  # pair consistent (the main-HEAD-leak safety rule).
+  defp remove_leftovers(worktree_path, repo_root, branch_name) do
     case WorktreeRetry.rm_rf_retry(worktree_path) do
       {:ok, _} ->
         # Dir is gone — safe to prune stale registrations and delete the
@@ -397,6 +536,82 @@ defmodule EvoGit.AgentScheduler.Worktrees do
           "could not remove leftover worktree #{worktree_path}: #{inspect(reason)} at #{path}"}}
     end
   end
+
+  @doc """
+  Destroys ONE tracked worktree: rm_rf its directory, prune the repository's
+  worktree registry, then delete the agent branch.
+
+  This is the ONE teardown used for a reclaimed agent worktree, whether the
+  agent tracks one worktree (an ordinary run) or one PER workspace member (a
+  workspace run). `WorktreeManager`'s `destroy_worktree/3` wraps it with the
+  background-job reap; a caller that owns no background jobs (workspace member
+  cleanup) calls this directly.
+
+  Ordering is deliberate: `Git.prune_worktrees/1` runs ONLY after the directory
+  is actually gone. A directory that survives `rm_rf` WITH its `.git` file +
+  registration is a SAFE registered worktree; pruning it away would turn it
+  into a PLAIN unregistered directory — the main-HEAD leak precondition (git
+  against a plain dir acts on the repository's MAIN working copy, for the
+  primary repo and for a workspace member repo alike). So an `rm_rf` failure
+  logs at ERROR level and skips BOTH the prune and the branch delete.
+
+  `repo_root` may be `nil` (a caller that only knows the worktree path): it is
+  then derived from the path's `.genesis/workers/` shape. A `nil`/blank
+  `branch_name` skips the branch delete. TOTAL — transient failures (Windows
+  file locking, anti-virus scans) are retried via `WorktreeRetry`, nothing
+  raises, and the answer is always `:ok`.
+  """
+  @spec destroy(String.t() | nil, String.t() | nil, String.t() | nil) :: :ok
+  def destroy(_repo_root, worktree_path, _branch_name) when not is_binary(worktree_path),
+    do: :ok
+
+  def destroy(repo_root, worktree_path, branch_name) do
+    root = destroy_repo_root(repo_root, worktree_path)
+
+    case WorktreeRetry.rm_rf_retry(worktree_path) do
+      {:ok, _} ->
+        # Directory is gone — safe to prune stale registrations and delete the
+        # branch.
+        if is_binary(root) do
+          WorktreeRetry.retry_on_transient(fn -> Git.prune_worktrees(root) end)
+        end
+
+        delete_branch_quietly(root, branch_name)
+
+      {:error, reason, path} ->
+        Logger.error(
+          "AgentScheduler: Failed to remove worktree #{worktree_path}: " <>
+            "#{inspect(reason)} at #{path} — not pruning (dir still present; " <>
+            "keeping dir+registration consistent)"
+        )
+    end
+
+    :ok
+  end
+
+  # The repo the destroy acts in: the caller's own root when it has one, else the
+  # one its worktree PATH encodes (the literal `/.genesis/workers/` shape).
+  defp destroy_repo_root(root, worktree_path) do
+    case root do
+      binary when is_binary(binary) and binary != "" -> binary
+      _absent -> repo_root_from_worktree(worktree_path)
+    end
+  end
+
+  defp delete_branch_quietly(root, branch_name)
+       when is_binary(root) and is_binary(branch_name) and branch_name != "" do
+    case WorktreeRetry.retry_on_transient(fn -> delete_branch_tolerant(root, branch_name) end) do
+      :ok ->
+        :ok
+
+      {:error, output} ->
+        Logger.warning(
+          "AgentScheduler: Failed to delete branch #{branch_name}: #{inspect(output)}"
+        )
+    end
+  end
+
+  defp delete_branch_quietly(_root, _branch_name), do: :ok
 
   @doc """
   Deletes a git branch, treating "branch not found" as a silent no-op.
@@ -492,12 +707,12 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   Assigns the given worktree to an agent and prepares its git state.
 
   Asserts `wt` is a REGISTERED linked worktree of the repo rooted at
-  `repo_root` BEFORE running any git against it (see `ensure_linked_worktree/3`)
+  `repo_root` BEFORE running any git against it (see `ensure_linked_worktree/2`)
   — `Git.clean`/`Git.checkout` against a plain unregistered dir would act on
-  the repo's MAIN working copy, moving its HEAD onto the agent branch (the
-  foreign-repo main-HEAD leak). Then cleans the worktree, checks out the
-  agent's branch, and records the worktree-bound commit on the agent's summary
-  row.
+  the repository's MAIN working copy, moving its HEAD onto the agent branch (the
+  main-HEAD leak, for the primary repo and for a workspace member repo alike).
+  Then cleans the worktree, checks out the agent's branch, and records the
+  worktree-bound commit on the agent's summary row.
 
   Returns `{:ok, commit_sha}` or `{:error, {:worktree_prepare_failed, ...}}`
   (the guard failure shape is `{:error, {:worktree_prepare_failed,
@@ -506,46 +721,52 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   other processes), so a missing row answers the final error shape
   `{:error, {:worktree_prepare_failed, {:rows_missing, agent_id}}}` instead of
   raising.
+
+  `/4` takes the spec this worktree was created FROM, which is the AGENT's own
+  spec for every ordinary run and the MEMBER-scoped spec (real phylo node, this
+  member's HEAD) for one member repository of a WORKSPACE run. The base commit
+  is read from THAT spec — never from the scheduler row's possibly
+  workspace-root spec, whose `phylo_node` is `nil` (a workspace owns no single
+  repository HEAD). `/3` is the ordinary single-repo entry and keeps the
+  pre-existing behaviour: the spec is the agent's own `meta.spec`, so a `nil`
+  phylo node there still fails loudly.
   """
   @spec assign_and_prepare_worktree(pos_integer(), String.t(), String.t()) ::
           {:ok, String.t() | nil} | {:error, term()}
-  def assign_and_prepare_worktree(agent_id, wt, repo_root) do
+  def assign_and_prepare_worktree(agent_id, wt, repo_root),
+    do: assign_and_prepare_worktree(agent_id, wt, repo_root, nil)
+
+  @spec assign_and_prepare_worktree(pos_integer(), String.t(), String.t(), map() | nil) ::
+          {:ok, String.t() | nil} | {:error, term()}
+  def assign_and_prepare_worktree(agent_id, wt, repo_root, spec_override) do
     # Both rows are written/deleted by other processes, so a missing row is a
     # normal race rather than a crash: report it in the final error shape.
     with {:ok, meta} <- Store.get_sched_meta(agent_id),
          {:ok, %AgentState{} = agent_state} <- Store.get_agent_state(agent_id) do
-      spec = meta.spec
+      spec = spec_override || meta.spec
+      commit_sha = spec.phylo_node.current_commit
+      branch_name = branch_for(meta, agent_state.task_local_id, spec)
 
-      if virtual_node?(spec) do
-        # A VCT virtual node owns no worktree and no commit to bind. Belt-and-
-        # braces: the create pipeline already no-ops before reaching this step,
-        # and `spec.phylo_node` is nil, so nothing below may be evaluated.
-        {:ok, nil}
+      with :ok <- ensure_linked_worktree(wt, repo_root),
+           {:ok, _} <- Git.clean(wt),
+           {:ok, _} <- Git.checkout(wt, branch_name) do
+        # The worktree is prepared at `commit_sha`: record it as the agent's
+        # current commit (registration write — the session publishes it onwards).
+        Store.put_agent_state(agent_id, %AgentState{agent_state | current_commit: commit_sha})
+
+        {:ok, commit_sha}
       else
-        commit_sha = spec.phylo_node.current_commit
-        branch_name = branch_for(meta, agent_state.task_local_id, spec)
+        # Guard failures arrive in the FINAL error shape already — log and
+        # re-emit it with its outer `:error` tag (no double wrapping; the bare
+        # inner pair never escapes this function).
+        {:error, {:worktree_prepare_failed, _} = reason} ->
+          Logger.error("AgentScheduler: Failed to prepare worktree #{wt}: #{inspect(reason)}")
+          {:error, reason}
 
-        with :ok <- ensure_linked_worktree(wt, repo_root, spec),
-             {:ok, _} <- Git.clean(wt),
-             {:ok, _} <- Git.checkout(wt, branch_name) do
-          # The worktree is prepared at `commit_sha`: record it as the agent's
-          # current commit (registration write — the session publishes it onwards).
-          Store.put_agent_state(agent_id, %AgentState{agent_state | current_commit: commit_sha})
+        {:error, {_tag, _output} = error} ->
+          Logger.error("AgentScheduler: Failed to prepare worktree #{wt}: #{inspect(error)}")
 
-          {:ok, commit_sha}
-        else
-          # Guard failures arrive in the FINAL error shape already — log and
-          # re-emit it with its outer `:error` tag (no double wrapping; the bare
-          # inner pair never escapes this function).
-          {:error, {:worktree_prepare_failed, _} = reason} ->
-            Logger.error("AgentScheduler: Failed to prepare worktree #{wt}: #{inspect(reason)}")
-            {:error, reason}
-
-          {:error, {_tag, _output} = error} ->
-            Logger.error("AgentScheduler: Failed to prepare worktree #{wt}: #{inspect(error)}")
-
-            {:error, {:worktree_prepare_failed, error}}
-        end
+          {:error, {:worktree_prepare_failed, error}}
       end
     else
       :error ->
@@ -573,19 +794,7 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   #
   # Never runs git — plain `File.read`/`Path` only, so a failure can never
   # touch the main copy.
-  #
-  # A VCT VIRTUAL NODE answer is a total no-op `:ok`: it has no linked worktree
-  # to verify. The virtual marker is accepted as the spec argument (preferred)
-  # or read from the agent process dictionary (`Process.get(:virtual_node)`).
-  defp ensure_linked_worktree(wt, repo_root, spec) do
-    if virtual_node?(spec) or Process.get(:virtual_node) == true do
-      :ok
-    else
-      ensure_linked_worktree_impl(wt, repo_root)
-    end
-  end
-
-  defp ensure_linked_worktree_impl(wt, repo_root) do
+  defp ensure_linked_worktree(wt, repo_root) do
     expected_prefix = Platform.safe_expand(Path.join(repo_root, ".git/worktrees"))
 
     case File.read(Path.join(wt, ".git")) do

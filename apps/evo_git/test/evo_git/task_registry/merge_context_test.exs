@@ -27,41 +27,22 @@ defmodule EvoGit.TaskRegistry.MergeContextTest do
 
   use EvoGit.TaskRegistryCase, async: true
 
-  alias EvoGit.Core.ForeignRepo
+  alias EvoGit.Core.Workspace
   alias EvoGit.TaskRegistry.MergeContext
 
   describe "apply_merge_context/4" do
-    test "strips merge keys, overrides starting_commit, carries foreign_repos, and prepends the block" do
-      foreign_repos = [
-        %ForeignRepo{
-          id: "reference",
-          root: "/tmp/reference-proj",
-          description: "Reference implementation"
-        }
-      ]
-
+    test "strips merge keys, overrides starting_commit, and prepends the block" do
       prev =
         insert_prev_task!(
           opts: [
             path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: foreign_repos
+            mode: "simple"
           ]
         )
 
-      # Persisted round trip: structs in opts decode as string-keyed maps.
+      # Persisted round trip: the registry hands back a `%TaskInfo{}`.
       fetched = TaskRegistry.get_task(prev.id)
       assert %TaskInfo{} = fetched
-      fetched_repos = Keyword.get(fetched.opts, :foreign_repos)
-      assert is_list(fetched_repos)
-
-      assert [
-               %{
-                 "id" => "reference",
-                 "root" => "/tmp/reference-proj",
-                 "description" => "Reference implementation"
-               }
-             ] = fetched_repos
 
       result =
         MergeContext.apply_merge_context(caller_opts(prev.id), "next_task_id", prev.id, "main")
@@ -77,39 +58,11 @@ defmodule EvoGit.TaskRegistry.MergeContextTest do
       assert Keyword.get(result, :starting_commit) == "commit222"
       assert Keyword.get(result, :starting_commit) == fetched.commit_sha
 
-      # The previous task's foreign repos are carried over as %ForeignRepo{}
-      # structs — the string-keyed maps from the store must be normalized back
-      # (carrying them raw would crash downstream dot-access in Runtime.Helpers).
-      assert Keyword.get(result, :foreign_repos) == foreign_repos
-
       # Objective = context block + blank line + original objective.
       block = MergeContext.build_merge_context_block(fetched, "main")
       objective = Keyword.get(result, :objective)
       assert String.starts_with?(objective, block)
       assert objective == block <> "\n\n" <> "Resolve the conflict on the merged code."
-    end
-
-    test "normalizes persisted string-keyed foreign repo maps and drops unparseable entries" do
-      persisted_repos = [
-        %{"id" => "x", "root" => "/abs/path", "description" => nil},
-        %{"id" => "bad"}
-      ]
-
-      prev =
-        insert_prev_task!(
-          opts: [
-            path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: persisted_repos
-          ]
-        )
-
-      result =
-        MergeContext.apply_merge_context(caller_opts(prev.id), "task_1", prev.id, "main")
-
-      assert Keyword.get(result, :foreign_repos) == [
-               %ForeignRepo{id: "x", root: "/abs/path", description: nil}
-             ]
     end
 
     test "preserves the caller's starting_commit when the previous task's commit_sha is nil or empty" do
@@ -133,191 +86,6 @@ defmodule EvoGit.TaskRegistry.MergeContextTest do
       assert Keyword.get(result_empty, :starting_commit) == "caller_start"
     end
 
-    test "does not add a :foreign_repos key when the previous task has none" do
-      prev = insert_prev_task!(opts: [path: "/tmp/merge-context-prev", mode: "simple"])
-
-      result =
-        MergeContext.apply_merge_context(caller_opts(prev.id), "task_1", prev.id, "main")
-
-      refute Keyword.has_key?(result, :foreign_repos)
-    end
-
-    test "preserves writable and base_sha through the string-keyed Codec round trip" do
-      prev =
-        insert_prev_task!(
-          opts: [
-            path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "b1"}
-            ]
-          ]
-        )
-
-      # The Codec round trip keeps the repo as a string-keyed map with all five
-      # fields (the derived Jason encoder serializes writable/base_sha too).
-      fetched = TaskRegistry.get_task(prev.id)
-
-      assert [
-               %{
-                 "id" => "orig",
-                 "root" => "/tmp/orig",
-                 "writable" => true,
-                 "base_sha" => "b1"
-               }
-             ] = Keyword.get(fetched.opts, :foreign_repos)
-
-      # apply_merge_context normalizes the string-keyed maps back into
-      # %ForeignRepo{} structs with writable/base_sha intact.
-      result =
-        MergeContext.apply_merge_context(caller_opts(prev.id), "next_task_id", prev.id, "main")
-
-      assert Keyword.get(result, :foreign_repos) == [
-               %ForeignRepo{
-                 id: "orig",
-                 root: "/tmp/orig",
-                 description: nil,
-                 writable: true,
-                 base_sha: "b1"
-               }
-             ]
-    end
-
-    test "overrides a carried repo's base_sha from the previous task's result repos map" do
-      prev =
-        insert_prev_task!(
-          opts: [
-            path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "old_sha"}
-            ]
-          ],
-          result: {:ok, %{"repos" => %{"orig" => %{"commit_sha" => "new_sha"}}}}
-        )
-
-      result =
-        MergeContext.apply_merge_context(caller_opts(prev.id), "task_1", prev.id, "main")
-
-      assert [%ForeignRepo{id: "orig", writable: true, base_sha: "new_sha"}] =
-               Keyword.get(result, :foreign_repos)
-    end
-
-    test "keeps a repo's own base_sha when it is absent from the previous task's result repos" do
-      prev =
-        insert_prev_task!(
-          opts: [
-            path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "own_sha"}
-            ]
-          ],
-          result: {:ok, %{"repos" => %{"other" => %{"commit_sha" => "irrelevant"}}}}
-        )
-
-      result =
-        MergeContext.apply_merge_context(caller_opts(prev.id), "task_1", prev.id, "main")
-
-      assert [%ForeignRepo{id: "orig", writable: true, base_sha: "own_sha"}] =
-               Keyword.get(result, :foreign_repos)
-    end
-
-    test "does not crash for a legacy previous task without a repos key and preserves base_sha" do
-      prev =
-        insert_prev_task!(
-          opts: [
-            path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "legacy_sha"}
-            ]
-          ],
-          result: {:ok, %{result: "Done.", commit_sha: "abc", branch_name: "genesis/agent_prev"}}
-        )
-
-      result =
-        MergeContext.apply_merge_context(caller_opts(prev.id), "task_1", prev.id, "main")
-
-      assert [%ForeignRepo{id: "orig", writable: true, base_sha: "legacy_sha"}] =
-               Keyword.get(result, :foreign_repos)
-    end
-
-    test "renders a Writable foreign repos line with id@base_sha in the block" do
-      prev =
-        insert_prev_task!(
-          opts: [
-            path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "abc123"}
-            ]
-          ]
-        )
-
-      result =
-        MergeContext.apply_merge_context(caller_opts(prev.id), "task_1", prev.id, "main")
-
-      assert Keyword.get(result, :objective) =~ "Writable foreign repos: orig@abc123"
-    end
-
-    test "renders id@HEAD for a writable repo whose starting commit is nil" do
-      prev =
-        insert_prev_task!(
-          opts: [
-            path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: nil}
-            ]
-          ]
-        )
-
-      result =
-        MergeContext.apply_merge_context(caller_opts(prev.id), "task_1", prev.id, "main")
-
-      assert Keyword.get(result, :objective) =~ "Writable foreign repos: orig@HEAD"
-    end
-
-    test "excludes non-writable repos from the Writable foreign repos line" do
-      prev =
-        insert_prev_task!(
-          opts: [
-            path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: [
-              %ForeignRepo{id: "orig", root: "/tmp/orig", writable: true, base_sha: "abc123"},
-              %ForeignRepo{id: "ro", root: "/tmp/ro", writable: false, base_sha: "sha2"}
-            ]
-          ]
-        )
-
-      result =
-        MergeContext.apply_merge_context(caller_opts(prev.id), "task_1", prev.id, "main")
-
-      objective = Keyword.get(result, :objective)
-      assert objective =~ "Writable foreign repos: orig@abc123"
-      refute objective =~ "ro@"
-    end
-
-    test "omits the Writable foreign repos line when no carried repo is writable" do
-      prev =
-        insert_prev_task!(
-          opts: [
-            path: "/tmp/merge-context-prev",
-            mode: "simple",
-            foreign_repos: [
-              %ForeignRepo{id: "ro", root: "/tmp/ro", writable: false, base_sha: "sha2"}
-            ]
-          ]
-        )
-
-      result =
-        MergeContext.apply_merge_context(caller_opts(prev.id), "task_1", prev.id, "main")
-
-      refute Keyword.get(result, :objective) =~ "Writable foreign repos:"
-    end
-
     test "returns the stripped opts unchanged when the previous task is not found" do
       merge_from = "missing_task_#{System.unique_integer([:positive])}"
       opts = caller_opts(merge_from)
@@ -332,7 +100,172 @@ defmodule EvoGit.TaskRegistry.MergeContextTest do
     end
   end
 
+  describe "apply_merge_context/4 — a WORKSPACE run" do
+    test "seeds per-member bases and never sets starting_commit" do
+      point = "vct:///workspaces/ws"
+
+      prev =
+        insert_prev_task!(
+          opts: [
+            path: "/tmp/merge-context-prev",
+            mode: "simple"
+          ],
+          result:
+            {:ok,
+             %{
+               "repos" => %{
+                 "one" => %{"commit_sha" => "sha-one", "branch_name" => "b"},
+                 "two" => %{"commit_sha" => ""}
+               }
+             }}
+        )
+
+      opts = [
+        path: "/physical/workspace-view",
+        mode: "simple",
+        objective: "Resolve the conflict on the merged code.",
+        merge_from: prev.id,
+        merge_target: "main",
+        workspace: workspace_map(point)
+      ]
+
+      result = MergeContext.apply_merge_context(opts, "next_task_id", prev.id, "main")
+
+      # Intersection of the previous result's `repos` keys and THIS workspace's
+      # member ids; a blank commit is dropped (that member then starts at HEAD).
+      assert Keyword.get(result, :workspace_bases) == %{"one" => "sha-one"}
+
+      # A workspace run seeds no single-repo starting commit.
+      refute Keyword.has_key?(result, :starting_commit)
+
+      # The merge block was prepended to the objective.
+      fetched = TaskRegistry.get_task(prev.id)
+      block = MergeContext.build_merge_context_block(fetched, "main")
+      objective = Keyword.get(result, :objective)
+      assert String.starts_with?(objective, block)
+      assert objective == block <> "\n\n" <> "Resolve the conflict on the merged code."
+    end
+
+    test "omits :workspace_bases when no current member has a usable commit" do
+      prev =
+        insert_prev_task!(
+          result: {:ok, %{"repos" => %{"ghost" => %{"commit_sha" => "sha-ghost"}}}}
+        )
+
+      opts = [
+        path: "/physical/workspace-view",
+        mode: "simple",
+        objective: "Resolve the conflict on the merged code.",
+        merge_from: prev.id,
+        merge_target: "main",
+        workspace: workspace_map("vct:///workspaces/ws")
+      ]
+
+      result = MergeContext.apply_merge_context(opts, "task_1", prev.id, "main")
+
+      refute Keyword.has_key?(result, :workspace_bases)
+      refute Keyword.has_key?(result, :starting_commit)
+    end
+  end
+
+  describe "a task row still carrying the retired :foreign_repos opt" do
+    test "an ordinary merge task ignores it in EITHER key spelling" do
+      # `docs/workspace-model.md` §4: a stored task created by an older build may
+      # still carry the retired key; such a task renders no extra repos and no
+      # surface reads it — the merge opts equal the same task WITHOUT the key.
+      plain = insert_prev_task!(result: {:ok, %{"repos" => %{"orig" => %{"commit_sha" => "s1"}}}})
+
+      atom_keyed =
+        insert_prev_task!(
+          opts: [
+            path: "/tmp/merge-context-prev",
+            mode: "simple",
+            foreign_repos: [%{"id" => "orig", "root" => "/tmp/orig", "writable" => true}]
+          ],
+          result: {:ok, %{"repos" => %{"orig" => %{"commit_sha" => "s1"}}}}
+        )
+
+      plain_result =
+        MergeContext.apply_merge_context(caller_opts(plain.id), "task_1", plain.id, "main")
+
+      stale_result =
+        MergeContext.apply_merge_context(
+          caller_opts(atom_keyed.id),
+          "task_1",
+          atom_keyed.id,
+          "main"
+        )
+
+      refute Keyword.has_key?(stale_result, :foreign_repos)
+
+      assert Keyword.get(stale_result, :starting_commit) ==
+               Keyword.get(plain_result, :starting_commit)
+
+      assert Keyword.get(stale_result, :workspace_bases) ==
+               Keyword.get(plain_result, :workspace_bases)
+
+      # The ONLY difference between the two objectives is the previous task id.
+      assert String.replace(Keyword.get(stale_result, :objective), atom_keyed.id, plain.id) ==
+               Keyword.get(plain_result, :objective)
+    end
+
+    test "a workspace merge task ignores it too — the member bases are the only seed" do
+      point = "vct:///workspaces/ws"
+
+      stale =
+        insert_prev_task!(
+          opts: [
+            path: "/tmp/merge-context-prev",
+            mode: "simple",
+            foreign_repos: [%{"id" => "stale", "root" => "/tmp/stale", "writable" => true}]
+          ],
+          result: {:ok, %{"repos" => %{"one" => %{"commit_sha" => "sha-one"}}}}
+        )
+
+      plain =
+        insert_prev_task!(result: {:ok, %{"repos" => %{"one" => %{"commit_sha" => "sha-one"}}}})
+
+      opts = fn prev ->
+        [
+          path: "/physical/workspace-view",
+          mode: "simple",
+          objective: "Resolve the conflict on the merged code.",
+          merge_from: prev.id,
+          merge_target: "main",
+          workspace: workspace_map(point)
+        ]
+      end
+
+      stale_result =
+        MergeContext.apply_merge_context(opts.(stale), "task_1", stale.id, "main")
+
+      plain_result =
+        MergeContext.apply_merge_context(opts.(plain), "task_1", plain.id, "main")
+
+      assert Keyword.get(stale_result, :workspace_bases) == %{"one" => "sha-one"}
+      refute Keyword.has_key?(stale_result, :foreign_repos)
+
+      assert Keyword.get(stale_result, :workspace_bases) ==
+               Keyword.get(plain_result, :workspace_bases)
+    end
+  end
+
   # --- fixtures ---
+
+  # One canonical STRING-keyed workspace map (`EvoGit.Core.Workspace.to_map/1`)
+  # with two RESOLVED members: `Workspace.from_opts/1` drops a member whose path
+  # is nil, and the per-member bases are keyed by the surviving member ids.
+  defp workspace_map(point) do
+    Workspace.to_map(%Workspace{
+      point: point,
+      slug: point |> String.split("/", trim: true) |> List.last(),
+      name: "WS",
+      members: [
+        %Workspace.Member{id: "one", role: "primary", name: "one", path: "/repos/one"},
+        %Workspace.Member{id: "two", role: "member", name: "two", path: "/repos/two"}
+      ]
+    })
+  end
 
   defp build_task(overrides) do
     unique = System.unique_integer([:positive])

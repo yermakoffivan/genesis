@@ -286,6 +286,61 @@ defmodule EvoGit.Sandbox.SpecTest do
     end
   end
 
+  describe "build/2 — :git_metadata_dirs list" do
+    test "a list input grants EVERY metadata dir (multi-repo agent)", ctx do
+      dirs = ["/spec/a/.git", "/spec/b/.git", "/spec/c/.git"]
+
+      spec = build(:linux, ctx, git_metadata_dir: dirs)
+
+      assert spec.git_metadata_dirs == dirs
+      # The backwards-compatible derived read is the FIRST dir.
+      assert spec.git_metadata_dir == "/spec/a/.git"
+    end
+
+    test "deduplicates and drops blank/non-binary entries", ctx do
+      spec =
+        build(:linux, ctx,
+          git_metadata_dir: ["/spec/a/.git", "/spec/a/.git", "", nil, :atom, "/spec/b/.git"]
+        )
+
+      assert spec.git_metadata_dirs == ["/spec/a/.git", "/spec/b/.git"]
+      assert spec.git_metadata_dir == "/spec/a/.git"
+    end
+
+    test "a non-list/non-binary input degrades to no grant without raising", ctx do
+      spec = build(:linux, ctx, git_metadata_dir: :not_a_path)
+
+      assert spec.git_metadata_dirs == []
+      assert spec.git_metadata_dir == nil
+    end
+
+    test "an explicit nil or [] grants NOTHING" do
+      ctx = %{tmp_dir: System.tmp_dir!()}
+
+      for value <- [nil, []] do
+        spec = build(:linux, ctx, git_metadata_dir: value)
+
+        assert spec.git_metadata_dirs == []
+        assert spec.git_metadata_dir == nil
+      end
+    end
+
+    test "a single binary keeps the derived field byte-identical", ctx do
+      spec = build(:linux, ctx, git_metadata_dir: "/spec/single/.git")
+
+      assert spec.git_metadata_dirs == ["/spec/single/.git"]
+      assert spec.git_metadata_dir == "/spec/single/.git"
+    end
+
+    test "the historical :git_metadata pin can carry several dirs too", ctx do
+      spec =
+        build(:linux, ctx, git_metadata: ["/spec/a/.git", "/spec/b/.git"])
+
+      assert spec.git_metadata_dirs == ["/spec/a/.git", "/spec/b/.git"]
+      assert spec.git_metadata_dir == "/spec/a/.git"
+    end
+  end
+
   describe "canonical lists" do
     test "credential_paths/0 is the canonical 12, in canonical order" do
       assert Spec.credential_paths() == @canonical_credentials

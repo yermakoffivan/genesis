@@ -366,12 +366,12 @@ defmodule EvoGit.Agent.Tools.ShellTool do
 
   # Hard-block: a command that `cd`s into the repository's MAIN working copy
   # (`repo_root`) AND runs a mutating git command could move the main copy's
-  # HEAD onto an agent branch (e.g. `cd <foreign_root> && git checkout
-  # evogit-agent-T<task>-A<agent>` from inside a writable-foreign-repo worktree
-  # switches the MAIN copy — `git checkout` with cwd outside a registered
-  # linked worktree targets the main tree). Such mutations are blocked before
-  # anything executes; agents must work inside their own worktree. Returns an
-  # error string, or nil when the command is allowed.
+  # HEAD onto an agent branch (e.g. `cd <main-copy path> && git checkout
+  # evogit-agent-T<task>-A<agent>` from inside a worktree — the workspace-member
+  # worktree of this repository, or the primary repo's — because `git checkout`
+  # with a cwd outside a registered linked worktree targets the main tree). Such
+  # mutations are blocked before anything executes; agents must work inside their
+  # own worktree. Returns an error string, or nil when the command is allowed.
   defp main_copy_mutation_error(command, repo_path, repo_root) do
     root = Platform.safe_expand(repo_root)
 

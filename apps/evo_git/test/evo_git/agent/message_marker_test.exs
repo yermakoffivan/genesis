@@ -194,8 +194,7 @@ defmodule EvoGit.Agent.MessageMarkerTest do
         node_path: "./",
         repo_path: File.cwd!(),
         parent_id: nil,
-        repo_less: false,
-        foreign_repos: []
+        repo_less: false
       }
 
       msg = ContextBuilder.build_context_refresh_message(state, 3)

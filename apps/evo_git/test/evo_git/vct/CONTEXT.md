@@ -1,0 +1,27 @@
+# VCT Test Tree
+
+## Intent
+
+Pure and stack-backed suites for the Virtual Context Tree: the link value object, the canonical point math, the pure table rules, the materialized tree under `<data_dir>/vct`, the VCT root repository and its `.gitignore`, workspace membership administration, boot backfill and point resolution.
+
+Every suite is `async: true` because each case drives its OWN isolated stack (`EvoGit.VCTTest.Helpers.start_stack/2`: a uniquely-named `EvoGit.Store` on a per-test SQLite copy, a `:store`-bound `EvoGit.VCT` and its own `Phoenix.PubSub`), reached through the test-process `:evogit_vct_server` seam, so the app-global singletons and the host's real `<data_dir>/vct` are never touched.
+
+Materialized-tree assertions are POSIX-host assertions: they use `File.read_link!/1` (never `File.exists?/1`, which follows the target), and `EvoGit.VCT.Materialize` degrades to metadata-only where `File.ln_s/2` fails.
+
+## Routing Table
+
+- `./link_test.exs` → `EvoGit.VCT.Link` value object: `new/3`, `member/1`, `normalize_members/1`, `workspace?/1`, `from_map/1`, `to_map/1`.
+- `./path_test.exs` → canonical VCT URL math plus `EvoGit.VCT.Path.physical_path/2`.
+- `./table_workspace_test.exs` → the pure `EvoGit.VCT.Table` list rules for workspaces (`workspace_point?/1`, `workspace_links/1`, `member_link/2`, `upsert_workspace/6`, `workspaces_containing/3`).
+- `./workspace_api_test.exs` → the workspace ADMINISTRATION surface over a live stack (`create_workspace`, rename, description, add/remove/reorder members, delete, `workspace_for_path`).
+- `./backfill_test.exs` → `EvoGit.VCT.Backfill` (`plan/1` / `apply/1` / `apply_safe/1` on hand-built `%EvoGit.VCT.Link{}` structs, plus one stack case where `EvoGit.VCT.init/1` itself backfills a table that already holds project links); two manual passes over the real stored rows report `false` and change nothing.
+- `./materialize_test.exs` → the derived tree: a project link is a symlink to its OS path, a workspace is a REAL directory of member symlinks named by each member's STABLE `id` (unchanged by a display-name rename or a re-point), `reconcile/0` repairs deleted and PRUNES stale member symlinks while keeping hand-written real files and the workspace's own `CONTEXT.md`, and nothing but a symlink this module owns is deleted.
+- `./root_test.exs` → `EvoGit.VCT.Root`: `<data_dir>/vct` is a git repository whose `.gitignore` lists every required entry exactly once with the `!workspaces/*/CONTEXT.md` negation AFTER `workspaces/*/*`, `ensure/1` is total (a broken `.git` or an uncreatable root logs one warning and still answers `:ok`), and `ensure_gitignore/1` preserves a user file verbatim while appending only missing entries in that order.
+- `./executable_location_test.exs` → `EvoGit.VCT.executable_location/1`: a workspace point resolves to its physical directory as a WORKSPACE RUN (`%{point, path, workspace?: true}`, the tree reconciled into a real directory holding one member symlink), a project/reserved point to its bound OS path (`workspace?: false`), and every refusal arm answers exactly `{:error, :vct_link_unresolvable}`.
+
+## Constraints
+
+- `EvoGit.VCT.workspace_entries/1,2` answers FLAT entries: the entry map carries `slug`, `name`, `description`, `point`, `path`, `members`, `missing` and `nested`, and each `:members` element is a FLAT map of `id`, `role`, `name`, `path` and `point` — never a nested link struct (`workspace_members/1` is the link-struct form).
+- A workspace member's `id` comes from `EvoGit.VCT.WorkspaceEntry.normalize_members/2` (a stored id is kept VERBATIM, a legacy ref mints one from the resolved repository basename), so the materialized symlink name and the entry `id` always agree.
+- Broadcast assertions subscribe to the STACK's `pubsub`, never to `EvoGit.PubSub`.
+- Process-backed VCT suites live one level up (`../vct_test.exs`, `../vct_workspace_test.exs`, `../vct_workspace_rpc_test.exs`, `../vct_workspace_task_test.exs`).

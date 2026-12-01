@@ -127,7 +127,7 @@ defmodule EvoGit.Agent.Tools.ElixirEval do
     Non-reflect tasks require an absolute path <=1024 bytes to an existing directory,
     except genesis-new may create a new directory. Reflect rejects path entirely.
     Optional model_id must name a configured profile and locks that model choice.
-    Custom/merge/resume/foreign-repo options are not exposed.
+    Custom, merge and resume options are not exposed.
     Mutations cannot target the calling assistant's own task. Cancel accepts only
     pending/running tasks; force-kill only running/cancelling; delete only terminal
     completed/failed/cancelled tasks. Delete is a CAST queued acknowledgement, NOT

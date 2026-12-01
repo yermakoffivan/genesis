@@ -137,7 +137,17 @@ defmodule EvoGit.Agent.Tools.ElixirEval.OperatorProjectsTest do
     assert {:ok, resolution_map} = resolution
     assert resolution_map.workspace.point == workspace.point
     assert Enum.map(resolution_map.members, & &1.point) == [alpha.point, beta.point]
-    assert resolution_map.missing == [missing_ref]
+
+    # A stored/normalized ref carries all FOUR keys: the id minted from the
+    # member's directory name (or the point's last segment), the role by
+    # position, the point and the path — nil for a ref that names no OS path.
+    assert [resolved_missing] = resolution_map.missing
+    assert resolved_missing["point"] == missing_ref["point"]
+    assert resolved_missing["path"] == nil
+    assert resolved_missing["role"] == "member"
+    assert is_binary(resolved_missing["id"])
+    assert String.trim(resolved_missing["id"]) != ""
+
     assert resolution_map.nested == []
     assert_value(ctx, "EvoGit.VCT.workspace_members(#{inspect(name)})", resolution)
 
