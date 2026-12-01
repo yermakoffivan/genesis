@@ -2,14 +2,14 @@
 
 ## Intent
 
-Foundational domain models: **Spatial Dimension** (ContextNode — directory/file tree with CONTEXT.md contracts), **Temporal Dimension** (PhyloGraphNode — evolutionary git operations), **multi-repo references** (ForeignRepo — legacy cross-repository reference, kept as an input adapter), the ONE extra-root funnel (**LinkedRoot** — foreign repos and VCT workspace members converge on one read-only-root list) and the **project unit** (**Workspace** — one workspace point plus its ordered member repositories, the value a workspace run is admitted on).
+Foundational domain models: **Spatial Dimension** (ContextNode — directory/file tree with CONTEXT.md contracts), **Temporal Dimension** (PhyloGraphNode — evolutionary git operations), the read-only extra-root funnel (**LinkedRoot** — VCT workspace members as one ordered list of read-only roots) and the **project unit** (**Workspace** — one workspace point plus its ordered member repositories, the value a workspace run is admitted on).
 All git operations delegate to `EvoGit.Adapters.Git`.
 
 ## Routing Table
 
-None — leaf directory (modules: `context_node.ex`, `context_scope.ex`, `phylo_graph_node.ex`, `foreign_repo.ex`, `linked_root.ex`, `workspace.ex`).
+None — leaf directory (modules: `context_node.ex`, `context_scope.ex`, `phylo_graph_node.ex`, `linked_root.ex`, `workspace.ex`).
 The persisted task struct is NOT here: `EvoGit.TaskInfo` is `lib/evo_git/task_info.ex` (owning detail: `lib/evo_git/CONTEXT.md` + `store/`).
-Of this directory's four structs, only `ForeignRepo` is persisted (as JSON nested in `TaskInfo.opts[:foreign_repos]`, so it round-trips string-keyed); `ContextNode`, `PhyloGraphNode` and `LinkedRoot` are runtime-only and never touch the store.
+None of this directory's structs is persisted: `ContextNode`, `PhyloGraphNode`, `LinkedRoot` and `Workspace` are runtime-only values that never touch the store.
 
 ## API Surface
 
@@ -51,7 +51,7 @@ A divider-less file renders BYTE-IDENTICALLY to the pre-scope output (the invari
 The divider/splice primitives live in `EvoGit.Core.ContextScope`; the design record is `docs/context-scopes.md`.
 
 ### Node identity & path semantics (canonical definition)
-A context-tree node is identified ONLY by the pair `{%ContextNode{}.repo_id, %ContextNode{}.path}` — there is no id, hash or registry row; `path` is ALWAYS a relative directory path from that repo's root (`"primary"` or a foreign repo id), in canonical `"./foo/bar"` form with `"./"` as the root; `vct_path` is derived METADATA and takes no part in identity.
+A context-tree node is identified ONLY by the pair `{%ContextNode{}.repo_id, %ContextNode{}.path}` — there is no id, hash or registry row; `path` is ALWAYS a relative directory path from that repo's root (`"primary"` for an ordinary run, a workspace member `id` for a member-scoped node), in canonical `"./foo/bar"` form with `"./"` as the root; `vct_path` is derived METADATA and takes no part in identity.
 `repo` is the absolute base path the relative `path` is expanded against (`Platform.safe_expand(node.path, node.repo)`); runtime callers pass the agent's WORKTREE, so the same relative path resolves inside that worktree.
 `ContextNode.repo_id` has NO production reader — the live identity travels in `AgentSpec.repo_id`, `AgentScheduler.AgentState.repo_id` and the pdict key `:evogit_repo_id`, and only tests assert the struct field itself.
 `load/2,3` performs NO existence/type check (paths may not exist yet); `@enforce_keys [:path, :repo]` (`vct_path` defaults to `nil` and is never enforced).
@@ -74,13 +74,17 @@ Every node rooted in a workspace PHYSICAL path has `vct_path: nil`: `EvoGit.VCT.
 A member repo's own `CONTEXT.md` in a WORKSPACE RUN is read from that member's WORKTREE (never the real repo, never through the view-directory symlink) and labelled `File: <member-id>/CONTEXT.md`.
 `is_ignored?/1,2` is the ONLY git-dependent read on such a node: `/2` probes the member's OWN worktree with the member-relative path, and a workspace-level path is never ignored, so subagent validation must pass the workspace facts (`AgentScheduler.Subagents.validate_subagent_not_ignored/1` currently calls the plain `/1` on a node with no workspace facts).
 `PhyloGraphNode` is ONE `{repo, base_commit, current_commit}` tuple, so a workspace root has no single repo/commit to give it (a workspace run passes `phylo_node: nil` and carries the per-member commits in the result `repos` map instead).
-`ForeignRepo.resolve/2` and `normalize_path/2` compare LEXICAL absolute paths (`Platform.safe_expand` never resolves symlinks), so a member addressed through its workspace symlink is NOT inside that member's own `root` — per-member identity needs real paths or a per-member root.
+`Platform.safe_expand/1` never resolves symlinks, so a member addressed through its workspace symlink is not LEXICALLY inside that member's own OS path — per-member identity needs real paths or a per-member root, and the write scope is decided on the realpath of the nearest existing ancestor (`EvoGit.Agent.Tools.WorkspaceScope`).
 
-### `EvoGit.Core.LinkedRoot` (`linked_root.ex`) — the ONE extra-root funnel
-`for_task(foreign_repos, workspace_members) :: {[%__MODULE__{}], [String.t()]}`: foreign-repo roots first (input order, `writable: true` only when the repo says so), then one `kind: :workspace_member`, `writable: false` root per RESOLVED member, deduped by normalized absolute path (first wins) — plus the points that resolved to nothing.
-`workspace_members` accepts the `{:ok, resolution}` returned by `EvoGit.VCT.workspace_members/1` (`%{members: [%Link{}], missing: [ref], nested: [ref]}`), the bare resolution map, or a bare member list; anything else degrades to `{[], []}`.
-A member root is `EvoGit.VCT.link_target(point)` → `EvoGit.VCT.physical_path(point)` → the member's recorded `path`; its `id` is the point's LAST segment (the member's symlink name in the workspace directory) and its `point` is the canonical `vct:///…`, so ONE call already yields what a per-member context chain needs (`root` for `ContextNode.load("./", root)`, `point` for the location block, `id` as the symlink node path).
-`kind` is exactly `:foreign_repo | :workspace_member` and a workspace member is read-only BY CONSTRUCTION, so a writable or primary member would need both the enum and the flag extended.
+### `EvoGit.Core.LinkedRoot` (`linked_root.ex`) — the workspace-member root funnel
+Struct `id`, `root` (absolute OS path), `point` (`"vct:///…"` | `nil`), `description`, `writable` (ALWAYS `false`), `kind` (ALWAYS `:workspace_member`); `@enforce_keys [:id, :root, :kind]`.
+`from_workspace_members/1` → `{roots, missing}` is the ONE entry point: it accepts the `{:ok, resolution}` returned by `EvoGit.VCT.workspace_members/1` (`%{members: [%Link{}], missing: [ref], nested: [ref]}`), the bare resolution map, or a bare member list, and degrades anything else (including `{:error, _}`) to `{[], []}`.
+Per member `root` = `EvoGit.VCT.link_target/1` (a linked project) → `EvoGit.VCT.physical_path/1` → the member's own recorded `path`; `point` = the canonical `vct:///…`; `id` = the LAST segment of that point (then its recorded name, then `"workspace-member"`) and is also the member's symlink name in the workspace directory.
+`missing` = every member whose root resolved to nothing, then the resolution's `:missing` refs reduced to their `"point"` (a path-only ref reports nothing), `nil`-free and de-duplicated, so a caller can report unresolvable members instead of dropping them.
+Roots are DEDUPED by normalized absolute path (`Platform.safe_expand` + separator/trailing-separator normalization, first wins, order preserved); `dedupe/1` is private and applied only there.
+`kind` is the ONLY provenance value — exactly `:workspace_member` — and a member is read-only BY CONSTRUCTION, so a writable or primary member would need both the enum and the flag extended.
+Every VCT read behind this module is total, so a dead/unlinked VCT costs a `point` (or a `missing` entry), never a root.
+`from_workspace_members/1` has NO production caller: `Agent.State.linked_roots`/`linked_missing` and the `:vct_point`/`:linked_roots`/`:linked_missing` spec opts are inherited plumbing that stays empty unless a caller supplies it, and the ONE extra-root prompt surface is the workspace run's `# Workspace` section.
 
 ### `EvoGit.Core.ContextScope` (`context_scope.ex`)
 
@@ -115,39 +119,6 @@ Struct: `repo`, `base_commit`, `current_commit`.
 
 `base_commit`/`current_commit`/`repo` NEVER reach prompt text: the SHAs live only in registration metadata (`spec.phylo_node`) and the summary row's `current_commit` (published by the agent's session), and are consumed by git operations + the worktree checkout (`Worktrees.create_worktree` uses `spec.phylo_node.current_commit`); `PhyloGraphNode.new/2` (`phylo_graph_node.ex:23-24`) is the only constructor and `repo` is a repo/worktree path used solely for git calls (`Git.merge_base`/`status`/`rev_parse`/`run`). No SHA is ever interpolated into prompt text.
 
-### `EvoGit.Core.ForeignRepo` (`foreign_repo.ex`) — LEGACY
-
-Struct: `id` (string), `root` (absolute path), `description` (string | nil),
-`writable` (boolean, default `false`), `base_sha` (string | nil, default `nil` = HEAD).
-
-| Function | Description |
-|---|---|
-| `new/3` | Creates a ForeignRepo struct with expanded root path; opts `:description`, `:writable` (non-`true` coerced to `false`), `:base_sha` (blank → `nil`) |
-| `normalize/1` | Coerces any persisted/task-opt shape into a `%ForeignRepo{}` struct (`%ForeignRepo{}` passthrough; atom-keyed or string-keyed maps; `"path"`/`:path` accepted as a root fallback; `"writable"`/`"base_sha"` read with defaults `false`/`nil` when missing — legacy persisted rows round-trip safely); returns `nil` for unparseable input (callers map lists through it and drop `nil`s). Needed because `TaskInfo.opts` persist to SQLite via `Store.Codec` JSON and come back with `:foreign_repos` as STRING-keyed maps — raw dot-access crashes with `KeyError`. Used centrally by `TaskRegistry.MergeContext` and `Runtime.Helpers.merge_foreign_repos/2` |
-| `primary_id/0` | Returns the primary repo identifier (`"primary"`) |
-| `primary?/1` | Checks if a repo id is the primary repo |
-| `normalize_path/2` | Normalizes an absolute path to a relative path within this repo (prefix-matches `repo.root` only) |
-| `resolve_path/2` | Determines which repo a path belongs to; returns repo id and relative path — delegates to `resolve/2` (3-tuple contract preserved) |
-| `resolve/2` | Like `resolve_path/2` but returns a 4-tuple `{:ok, repo, base_dir, rel_path}`: for a WRITABLE repo it intercepts the persistent-worktree prefix `<root>/.genesis/foreign_repos/<id>` BEFORE the generic `root` match, returning the worktree as `base_dir` with `rel_path` taken RELATIVE TO THE WORKTREE (`<wt>/src/foo` → `./src/foo`, NOT `./.genesis/foreign_repos/<id>/src/foo`; the worktree root → `"./"`); otherwise `base_dir` = `repo.root`. Foreign-first ordering unchanged. Used by `EvoGit.Agent.SubagentProcessing.resolve_subagent_path/4` |
-| `worktree_path/1` | Derives a repo's PERSISTENT worktree path `<root>/.genesis/foreign_repos/<id>` (pure; derivable from the two enforced keys, so NO struct field / `@derive` / Codec / dashboard change). Meaningful only for a `writable: true` repo — its lifecycle is owned by `EvoGit.AgentScheduler.ForeignWorktree` |
-| `absolute_path?/1` | Checks if a path string is absolute |
-
-`@derive {Jason.Encoder, only: [:id, :root, :description, :writable, :base_sha]}` — the Store/Codec JSON round trip preserves all five fields (encoded `null` for `nil` base_sha). TOML keys in `genesis.toml` `[foreign_repos.<id>]`: `path` (required), `description`, `writable` (default `false`), `base_sha` (default `nil`). A foreign repo is read-only (`writable: false`, `base_sha: nil`) unless `genesis.toml` marks it writable or pins its starting commit — that is a `genesis.toml`-only mechanism.
-**Persistent worktree (writable repos)**: `worktree_path/1` derives `<root>/.genesis/foreign_repos/<id>` — the PERSISTENT worktree maintained for every WRITABLE non-primary repo so agents can READ its latest committed state by absolute path. It lives OUTSIDE `.genesis/workers/` (so the `WorktreeManager`'s primary-only init wipe and per-agent `destroy_worktree/3` never touch it) and the repo's MAIN working-copy HEAD is never moved. `resolve/2` recognizes BOTH the root and this worktree path as the same repo (the worktree prefix wins for a writable repo). Create/reset/sync lifecycle (kept after task end) is owned by `EvoGit.AgentScheduler.ForeignWorktree` — see `agent_scheduler/CONTEXT.md`.
-
-### `EvoGit.Core.LinkedRoot` (`linked_root.ex`) — the ONE extra-root funnel
-
-Struct `id`, `root` (absolute OS path), `point` (`"vct:///…"` | `nil`), `description`, `writable` (default `false`), `kind`; `@enforce_keys [:id, :root, :kind]`.
-`kind` (`:foreign_repo | :workspace_member`) is the ONLY provenance difference the two inputs keep.
-`from_foreign_repos/1` → `[t()]` (roots only): normalizes each entry via `ForeignRepo.normalize/1`, DROPS `nil` entries and the primary (`ForeignRepo.primary?/1`), preserves input order, takes `point` from `EvoGit.VCT.link_for_path/1` (the link CONTAINING the root, so a sub-directory root answers its project's point) and `writable: repo.writable == true`.
-`from_workspace_members/1` → `{roots, missing}`: accepts `{:ok, resolution}` | the bare resolution map | a bare member list (`%Link{}` or map), and degrades anything else (including `{:error, _}`) to `{[], []}`.
-Per member `root` = `EvoGit.VCT.link_target/1` (a linked project) → `EvoGit.VCT.physical_path/1` → the member's own recorded `path`; `id` = the LAST segment of its point (then its recorded name, then `"workspace-member"`); `writable: false` BY CONSTRUCTION.
-`missing` = unresolved members' points (a `:missing` ref contributes only its `"point"`, never its path) ++ `resolution.missing`, `nil`-free and de-duplicated — so `missing` is WORKSPACE-only: a foreign repo root that resolves no point is KEPT with `point: nil` and never reported.
-`for_task/2` (`foreign_repos, workspace_members`) is the funnel callers use: `{from_foreign_repos(..) ++ member_roots, missing}` deduped by NORMALIZED absolute path (`Platform.safe_expand` + separator/trailing-separator normalization, first wins, so a foreign repo shadows a duplicate member); `dedupe/1` is private and applied only there.
-Every VCT read behind this module is total, so a dead/unlinked VCT costs a `point`, never a root.
-`kind` has exactly ONE branch site outside this file — `EvoGit.Agent.ContextBuilder.root_cell/1` renders the persistent-worktree path only for `%{writable: true, kind: :foreign_repo}` — while `access_cell/1` and `writable_note/1` branch on `writable` alone, so a `writable: true` WORKSPACE member would render the `writable` marker with no worktree path.
-Callers: `EvoGit.Agent.ContextBuilder.build_linked_projects_section/1` (the `# Linked Projects` table, re-funnelling `:foreign_repos` and merging `:linked_roots`).
-
 ### `EvoGit.Core.Workspace` (`workspace.ex`) — the project unit of a workspace run
 
 Struct `point` (`"vct:///workspaces/<slug>"`), `slug` (immutable last segment), `name` (editable display name), `description` (`String.t() | nil`), `path` (the materialized directory | `nil`), `members` (`[%Member{}]`, stored order); `@enforce_keys [:point, :slug, :name]`.
@@ -172,16 +143,14 @@ Admission owns the wiring: `EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1` r
 
 - All git operations must go through `EvoGit.Adapters.Git` — no direct `System.cmd` or shell calls.
 - `ContextNode.build_context/2` truncates CONTEXT.md content at `context_max_bytes` (default 64 KB, resolved via `EvoGit.Config.resolve([:truncation, :context_max_bytes])`), appending `"\n... [Content Truncated] ..."`. Truncation is UTF-8-safe via `String.byte_slice/3` (works on bytes, adjusts to eliminate truncated codepoints — never splits a multi-byte char). **Any truncation site must use `String.byte_slice/3` — never raw `binary_part/3` on potentially-multibyte content** (same approach in `EvoGit.Sandbox.Helpers.truncate_output/2` and `read_truncated/3`).
-- No third way to express an extra root: new code goes through `EvoGit.Core.LinkedRoot.for_task/2` instead of reading `foreign_repos` directly.
+- No third way to express an extra root: `EvoGit.Core.LinkedRoot.from_workspace_members/1` is the ONE funnel, and every root it returns is a read-only workspace member (`writable: false`, `kind: :workspace_member`).
 - `EvoGit.Core.Workspace` stays PURE and TOTAL: no filesystem/process access and no VCT server call (only the process-free `EvoGit.VCT.Table.workspace_point?/1`), and a workspace run is identified by the `:workspace` task opt alone.
 - `PhyloGraphNode`: `base_commit` is immutable after creation; only `current_commit` advances.
 - All `ContextNode` paths use `"./"` convention; `hierarchy_nodes/3` rejects absolute and raw `..`-prefixed inputs (`normalize_relpath/1` raises on absolute, `load/2,3` does neither).
 - File names mirror module names (`context_node.ex` → `ContextNode`).
-- `ForeignRepo.id` is an **opaque string** with NO slugification or validation inside this module (`new/3` only requires `is_binary(id)`; `normalize/1` additionally rejects nil/empty) — only the literal `"primary"` is special (`primary_id/0`, `primary?/1`, `ContextNode`'s `repo_id: "primary"` default). Ids are supplied at the edges: `genesis.toml` `[foreign_repos.<id>]` uses the TOML **table key verbatim** (`ProjectConfig.build_foreign_repo/2`, project_config.ex:309-326), and a task `:foreign_repos` entry is supplied whole by the calling data-plane client; neither path slugifies.
-- `ForeignRepo` has NO `name` and NO `path` field: the struct is exactly `%{id, root, description, writable, base_sha}` (`path`/`:path` is accepted only as a `normalize/1` fallback key for `root`).
-- `normalize_path/2`'s prefix check is **byte-based**: the separator probe passes `byte_size(root)` into `Platform.path_next_is_separator?/2`, which compares the BYTE at that offset — never mix a byte offset with a grapheme-indexed helper (`String.at/2`), which silently mis-resolves any repo root containing multi-byte UTF-8.
-- `normalize/1` funnels through `new/3`, so it EXPANDS the root (`Platform.safe_expand/1`) — normalizing a STRING-keyed persisted map re-resolves `root` locally; a remote-node repo root must not be passed through local expansion (callers needing raw remote roots build the struct directly — see `EvoDashWeb.ProjectsLive.ProjectFlow.build_foreign_repo/4`).
-- **Nothing in this directory normalizes the task-result `repos` map** (`%{repo_id => %{"commit_sha", "branch_name"}}` from `EvoGit.Runtime.Helpers.merge_and_report/3,4`, string-keyed after the Codec round trip since `Codec.decode_result` does not atomize `"repos"`). Defensive reads of it live elsewhere: `EvoGit.TaskRegistry.PrevTaskRepos` (`prev_repos_map/1`, `repo_commit_sha/2` — merge/resume contexts) and the dashboard's `ReviewLive.LoadData.build_review_repos/7` + `ProjectFlow.repos_from_task_data/2`.
+- `ContextNode`'s `repo_id` and `LinkedRoot`'s `id` are **opaque strings** with no slugification or validation in this directory — only the literal `"primary"` is special (`ContextNode`'s default); a workspace member id comes from the member's point segment, then its recorded name, then the literal `"workspace-member"`.
+- `LinkedRoot.from_workspace_members/1` DEDUPES by NORMALIZED absolute path (`Platform.safe_expand/1` → `normalize_separators/1` → `trim_trailing_separators/1`), keeps the FIRST occurrence so the funnel's order is preserved, always keeps a root with no usable path, and returns the unresolved points as a second element so a caller can report them.
+- **Nothing in this directory normalizes the task-result `repos` map** (`%{member_id => %{commit_sha, branch_name, base_sha}}` from `EvoGit.Runtime.Helpers.merge_and_report/3,4` + `workspace_report/4`, string-keyed after the Codec round trip since `Codec.decode_result` does not atomize `"repos"`, entry keys left as the atom maps the report built). Defensive reads of it live elsewhere: `EvoGit.TaskRegistry.PrevTaskRepos` (`prev_repos_map/1`, `repo_commit_sha/2` — merge/resume contexts) and the dashboard's `ReviewLive.LoadData.build_review_repos/6` + `ProjectFlow.repos_from_task_data/2`.
 
 <!-- genesis:local -->
 
