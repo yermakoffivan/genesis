@@ -8130,52 +8130,70 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
         "reasoning_effort" => "low"
       }
 
-      for selection <- [spec, %{}] do
-        if selection == %{} do
-          render_change(view, "select_provider_profile", %{"provider_profile_id" => ""})
-        else
-          render_change(view, "select_provider_profile", %{"provider_profile_id" => "account-a"})
-          render_change(view, "select_model", %{"model" => "claude-opus-5"})
-          render_change(view, "select_reasoning_effort", %{"reasoning_effort" => "0"})
-        end
+      # `WorkbenchGitHub.start_fix_task/3` closes the modal, flashes the "task
+      # started" notice AND `push_navigate`s to the started task in ONE event
+      # (`workbench_github.ex`), so the outcome of a fix never lands on the view
+      # that dispatched it: the flash arrives with the redirect and the client
+      # lands on the task's own page. Every iteration therefore reads the
+      # redirect and re-mounts at its destination instead of continuing on the
+      # dispatching view.
+      selection_point = assigns(view)[:active_project_path]
+      destination = "/projects?" <> URI.encode_query(project: selection_point, wb_task: "1")
 
-        assert assigns(view)[:selected_model_spec] == selection
-        view |> element("#workbench-github-button") |> render_click()
-        await_github_issues(view)
+      _view =
+        Enum.reduce([spec, %{}], view, fn selection, view ->
+          if selection == %{} do
+            render_change(view, "select_provider_profile", %{"provider_profile_id" => ""})
+          else
+            render_change(view, "select_provider_profile", %{"provider_profile_id" => "account-a"})
 
-        view
-        |> element("#github-issues-modal button[phx-value-number='42']")
-        |> render_click()
+            render_change(view, "select_model", %{"model" => "claude-opus-5"})
+            render_change(view, "select_reasoning_effort", %{"reasoning_effort" => "0"})
+          end
 
-        # The markdown fetch is async; the modal closes once the fix task starts.
-        wait_for_github_dom(view, fn -> not has_element?(view, "#github-issues-modal") end)
-        # The fix task starts inside the owner's `{:github_fix_result, ...}`
-        # continuation, which never bumps `:task_launch_seq` — await the "task
-        # started" flash it pushes.
-        html = wait_for_flash(view, :info, "task started with ID:")
-        assert html =~ "task started with ID:"
-        refute html =~ "github-issues-modal"
+          assert assigns(view)[:selected_model_spec] == selection
+          view |> element("#workbench-github-button") |> render_click()
+          await_github_issues(view)
 
-        id = cleanup_launched_task(html)
-        task = EvoGit.TaskRegistry.get_task(id)
-        assert task.type == :evolve
+          view
+          |> element("#github-issues-modal button[phx-value-number='42']")
+          |> render_click()
 
-        # The fix task runs on the SELECTION (the workspace point) and the
-        # core's admission rewrites it to the workspace's PHYSICAL directory;
-        # the point itself never survives into the stored opts.
-        selection_point = assigns(view)[:active_project_path]
-        assert {:ok, physical} = EvoGit.VCT.physical_path(selection_point)
-        assert task.opts[:path] == physical
-        refute task.opts[:path] == selection_point
-        assert task.opts[:mode] == "simple"
-        assert task.opts[:objective] == "Fix Fix the thing\n\n" <> markdown
+          # The markdown fetch is async; once it answers, the fix starts and the
+          # owner navigates away. `assert_redirect/3` is the bounded await (the
+          # same 30 s budget as every other async wait here) and returns the
+          # flash carried by the redirect.
+          flash = assert_redirect(view, destination, async_wait_budget())
+          html = flash["info"]
+          assert html =~ "task started with ID:"
 
-        if selection == %{} do
-          assert_task_auto_selection(task)
-        else
-          assert_task_model_selection(task, selection)
-        end
-      end
+          id = cleanup_launched_task(html)
+          task = EvoGit.TaskRegistry.get_task(id)
+          assert task.type == :evolve
+
+          # The fix task runs on the SELECTION (the workspace point) and the
+          # core's admission rewrites it to the workspace's PHYSICAL directory;
+          # the point itself never survives into the stored opts.
+          assert {:ok, physical} = EvoGit.VCT.physical_path(selection_point)
+          assert task.opts[:path] == physical
+          refute task.opts[:path] == selection_point
+          assert task.opts[:mode] == "simple"
+          assert task.opts[:objective] == "Fix Fix the thing\n\n" <> markdown
+
+          if selection == %{} do
+            assert_task_auto_selection(task)
+          else
+            assert_task_model_selection(task, selection)
+          end
+
+          # Follow the navigation the fix just pushed: the next selection is made
+          # on the page the client lands on, and the modal is gone with it.
+          {:ok, next_view, _html} = live(conn, destination)
+          await_async_loads(next_view)
+          await_github_button(next_view)
+          refute has_element?(next_view, "#github-issues-modal")
+          next_view
+        end)
     end
   end
 
