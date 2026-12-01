@@ -1609,11 +1609,16 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     end
   end
 
-  # The task-form draft identity is `{node, EvoDashWeb.DraftScope.token(...)}`:
-  # the project's VCT point when linked, the raw OS path otherwise. The
-  # `StatePersistence` JS hook reads it from `data-task-draft-scope`;
-  # `data-task-draft-project` stays the LEGACY path identity it adopts an
-  # old path-keyed draft from.
+  # The task-form draft identity is `{node, EvoDashWeb.DraftScope.token(...)}`.
+  # A project IS a workspace, so a selection's token is its workspace point
+  # (`vct:///workspaces/<slug>`): the render attribute `data-task-draft-scope`
+  # and the persisted `scope_token` are that point, while `DraftScope.path/1`
+  # stays OS-only (nil for a workspace) and `exec_path/1` answers the point.
+  # A repository the registry does not know yet still has a raw-OS-path token,
+  # keyed byte-identically to the legacy path entry the hook adopts. Both the
+  # raw-path fallback and the legacy adoption are pinned on the PURE functions —
+  # a raw-path MOUNT cannot settle (reported page defect: the
+  # `{:workspace_opened, …}` continuation mishandles the `SafeCall` envelope).
   describe "task form draft scope" do
     test "renders the VCT point as the draft scope for a linked project", %{
       conn: conn,
@@ -1621,33 +1626,50 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     } do
       project = Path.join(tmp_dir, "draft-scope-point-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project)
-      link = seed_project(project, Path.basename(project))
+      # Seeding a repository links it AND makes it the primary member of its
+      # workspace, so the selection's point IS the workspace point.
+      point = seed_project(project, Path.basename(project)).point
+
+      assert is_binary(point)
+      assert String.starts_with?(point, "vct:///workspaces/")
+      # A workspace point carries no OS path of its own; its EXEC path (task
+      # admission / session start / link_project) is the point.
+      assert EvoDashWeb.DraftScope.path(point) == nil
+      assert EvoDashWeb.DraftScope.exec_path(point) == point
+
       {:ok, view, _html} = mount_project(conn, project)
-      wait_assigns(view, &(&1[:active_project_path] == project))
-      # The point lookup is pure over the ASYNC-loaded link list, so wait for
-      # that batch instead of assuming the first frame already carries it.
-      wait_for_projects(view, [project])
-      assert is_binary(link.point)
-      assert String.starts_with?(link.point, "vct:///projects/")
+      # The mount selects the workspace POINT (the `?project=` value).
+      wait_assigns(view, &(&1[:active_project_path] == point))
+      wait_for_projects(view, [point])
+
       html = render(view)
-      assert html =~ ~s(data-task-draft-scope="#{link.point}")
-      # The legacy path identity is untouched (the hook still adopts the
-      # path-keyed entry through it).
-      assert html =~ ~s(data-task-draft-project="#{project}")
+      assert html =~ ~s(data-task-draft-scope="#{point}")
+      # `data-task-draft-project` is the SAME selection (the mounted `?project=`
+      # point) so the DOM and the persisted scope can never disagree.
+      assert html =~ ~s(data-task-draft-project="#{point}")
     end
 
-    test "falls back to the raw OS path when the project has no link", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
+    # The raw-OS-path fallback is pinned on the PURE functions (never a raw-path
+    # mount): a repository no loaded workspace covers keeps its absolute path as
+    # the token, and that raw token's store key is byte-identical to the legacy
+    # path-keyed entry the hook adopts.
+    test "falls back to the raw OS path when no workspace covers it", %{tmp_dir: tmp_dir} do
       project = Path.join(tmp_dir, "draft-scope-bare-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(project)
-      {:ok, view, _html} = mount_project(conn, project)
-      wait_assigns(view, &(&1[:active_project_path] == project))
-      await_async_loads(view)
-      html = render(view)
-      assert html =~ ~s(data-task-draft-scope="#{project}")
-      assert html =~ ~s(data-task-draft-project="#{project}")
+
+      assert EvoDashWeb.DraftScope.token(project) == project
+      assert EvoDashWeb.DraftScope.path(project) == project
+
+      assigns = %{
+        workbench_reconnect_params: %{"project" => project},
+        active_project: nil,
+        active_project_path: project,
+        projects: []
+      }
+
+      assert EvoDashWeb.ProjectsLive.StatePersistence.draft_scope(assigns) == project
+
+      assert EvoDashWeb.DraftScope.store_key("local", project) ==
+               EvoDashWeb.DraftScope.legacy_store_key("local", %{path: project})
     end
 
     # The render attribute and the persisted payload come from ONE computation,
@@ -1659,21 +1681,24 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       File.mkdir_p!(project)
       point = seed_project(project, Path.basename(project)).point
       {:ok, view, _html} = mount_project(conn, project)
-      wait_assigns(view, &(&1[:active_project_path] == project))
-      wait_for_projects(view, [project])
+      wait_assigns(view, &(&1[:active_project_path] == point))
+      wait_for_projects(view, [point])
 
       render_click(view, "select_quality_level", %{"level" => "fast"})
 
+      # The persisted `project` identity AND the `scope_token` are both the
+      # workspace point.
       assert_push_event(view, "persist_state", %{
-        project: ^project,
+        project: ^point,
         scope_token: ^point,
         node: "local"
       })
     end
 
-    # Point-wins separation, asserted at the helper boundary: the core keeps ONE
-    # link row per OS path (`EvoGit.VCT.link/2` re-points instead of adding a
-    # second row), so two points over one path cannot be seeded in the registry.
+    # Point-wins separation, asserted at the pure helper boundary: the roster
+    # lookup resolves a raw OS path to the point that covers it, so two points
+    # over one path stay separate drafts; an active workspace's OWN point wins
+    # over a stale roster link.
     test "different points scope the same OS path separately" do
       project =
         Path.join(System.tmp_dir!(), "draft-scope-pure-#{System.unique_integer([:positive])}")
@@ -1683,28 +1708,28 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       one =
         EvoDashWeb.ProjectsLive.StatePersistence.draft_scope(%{
           assigns
-          | projects: [%{path: project, point: "vct:///projects/one"}]
+          | projects: [%{path: project, point: "vct:///workspaces/one"}]
         })
 
       two =
         EvoDashWeb.ProjectsLive.StatePersistence.draft_scope(%{
           assigns
-          | projects: [%{path: project, point: "vct:///projects/two"}]
+          | projects: [%{path: project, point: "vct:///workspaces/two"}]
         })
 
-      assert one == "vct:///projects/one"
-      assert two == "vct:///projects/two"
+      assert one == "vct:///workspaces/one"
+      assert two == "vct:///workspaces/two"
       assert one != two
       # Unlinked, the same path is its own token — never a point.
       assert EvoDashWeb.ProjectsLive.StatePersistence.draft_scope(assigns) == project
-      # The active project's own point wins over the link list …
+      # The active WORKSPACE's own point wins over the (stale) roster link …
       assert EvoDashWeb.ProjectsLive.StatePersistence.draft_scope(
                Map.put(assigns, :active_project, %{
-                 path: project,
-                 point: "vct:///projects/active"
+                 path: nil,
+                 point: "vct:///workspaces/active"
                })
-               |> Map.put(:projects, [%{path: project, point: "vct:///projects/stale"}])
-             ) == "vct:///projects/active"
+               |> Map.put(:projects, [%{path: project, point: "vct:///workspaces/stale"}])
+             ) == "vct:///workspaces/active"
 
       # … and a page with no project at all has no scope at all.
       assert is_nil(
@@ -1715,21 +1740,36 @@ defmodule EvoDashWeb.ProjectsLiveTest do
              )
     end
 
-    # A draft persisted under the OLD raw-path key is pushed back with `project`
-    # and no `scope_token`; the restore handler must keep accepting it, and must
-    # not choke on a scoped payload either.
+    # `restore_state` gates on node + project, never on the scope token, so a
+    # payload WITHOUT a `scope_token` (the legacy path-keyed shape) is still
+    # accepted, and a scoped payload restores identically. The actual legacy
+    # OS-path → point ADOPTION is a KEY-shape identity, pinned purely: a raw-path
+    # token is keyed byte-identically to the legacy path entry, while a workspace
+    # point is a distinct key and has NO path-keyed legacy form (no OS path).
     test "restore_state accepts a path-keyed payload without a scope token", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
       project = Path.join(tmp_dir, "draft-restore-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project)
-      link = seed_project(project, Path.basename(project))
-      {:ok, view, _html} = mount_project(conn, project)
-      wait_assigns(view, &(&1[:active_project_path] == project))
+      point = seed_project(project, Path.basename(project)).point
 
+      # Legacy adoption, pinned on the pure key functions.
+      assert EvoDashWeb.DraftScope.store_key("local", project) ==
+               EvoDashWeb.DraftScope.legacy_store_key("local", %{path: project})
+
+      assert EvoDashWeb.DraftScope.store_key("local", point) !=
+               EvoDashWeb.DraftScope.legacy_store_key("local", %{path: project})
+
+      # A workspace owns no OS path, so it has no path-keyed legacy entry.
+      assert is_nil(EvoDashWeb.DraftScope.legacy_store_key("local", %{point: point}))
+
+      {:ok, view, _html} = mount_project(conn, project)
+      wait_assigns(view, &(&1[:active_project_path] == point))
+
+      # No `scope_token` (the legacy path-keyed shape) → still restored.
       render_hook(view, "restore_state", %{
-        "project" => project,
+        "project" => point,
         "task_prompt" => "legacy path-keyed draft"
       })
 
@@ -1738,8 +1778,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # A scope-stamped payload of the same project restores identically — the
       # handler gates on node + project, never on the token.
       render_hook(view, "restore_state", %{
-        "project" => project,
-        "scope_token" => link.point,
+        "project" => point,
+        "scope_token" => point,
         "task_prompt" => "scoped draft"
       })
 
