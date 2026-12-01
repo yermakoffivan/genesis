@@ -1,0 +1,689 @@
+use crate::atoms;
+use crate::authorizer::{ActionKind, AuthorizerState};
+use crate::blob;
+use crate::busy_handler::{self, BusySlotFlags, BusySlotState};
+use crate::cancel::XqliteCancelToken;
+use crate::commit_hook::{self, CommitSubscriber};
+use crate::error::{Retry, XqliteError};
+use crate::hook_util::{self, HookList};
+use crate::progress_dispatch::{self, ProgressDispatch};
+use crate::release;
+use crate::rollback_hook::{self, RollbackSubscriber};
+use crate::session::OrphanSession;
+use crate::statement;
+use crate::transaction;
+use crate::update_hook::{self, UpdateSubscriber};
+use crate::util::encode_text;
+use crate::wal_hook::{self, WalDispatch};
+use rusqlite::ffi;
+use rusqlite::{Connection, Error as RusqliteError};
+use rustler::{Encoder, Env, Resource, ResourceArc, Term, resource_impl, types::map::map_new};
+use std::collections::{HashMap, HashSet};
+use std::mem::ManuallyDrop;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicPtr;
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+
+/// One raw handle xqlite opened on a connection: a prepared statement (a
+/// stream owns one of those too) or an incremental blob. The cell is shared
+/// with the resource that owns the handle, so whoever reaches it first —
+/// the owner's finalize, the release its `Drop` queued, or the connection's
+/// own close — swaps it to null and hands the handle back to SQLite exactly once.
+#[derive(Debug)]
+pub(crate) enum ChildHandle {
+    Stmt(Arc<AtomicPtr<ffi::sqlite3_stmt>>),
+    Blob(Arc<AtomicPtr<ffi::sqlite3_blob>>),
+}
+
+impl ChildHandle {
+    fn key(&self) -> usize {
+        match self {
+            ChildHandle::Stmt(cell) => Arc::as_ptr(cell) as usize,
+            ChildHandle::Blob(cell) => Arc::as_ptr(cell) as usize,
+        }
+    }
+
+    /// Takes the raw handle out of the cell and gives it back to SQLite.
+    ///
+    /// # Safety
+    ///
+    /// The caller holds the owning connection's `Mutex` for the whole call —
+    /// or holds it poisoned, which keeps every other thread out of SQLite on
+    /// that connection, or owns its `Connection` as a dropped connection's
+    /// close job does — and the cell holds null or a handle SQLite created
+    /// on `db`.
+    pub(crate) unsafe fn release(&self, db: *mut ffi::sqlite3) -> Result<(), XqliteError> {
+        // SAFETY: the swap gives the handle to this call alone, and no other thread
+        // is in SQLite (fn contract); SQLite frees the handle whatever it answers.
+        unsafe {
+            match self {
+                ChildHandle::Stmt(cell) => {
+                    let ptr = cell.swap(std::ptr::null_mut(), Ordering::AcqRel);
+                    match ptr.is_null() {
+                        true => Ok(()),
+                        false => statement::end_run(db, ptr, ffi::sqlite3_finalize),
+                    }
+                }
+                ChildHandle::Blob(cell) => {
+                    let ptr = cell.swap(std::ptr::null_mut(), Ordering::AcqRel);
+                    let rc = match ptr.is_null() {
+                        true => ffi::SQLITE_OK,
+                        false => ffi::sqlite3_blob_close(ptr),
+                    };
+                    // SQLite ended an aborted handle before, and every call since answered that.
+                    match rc == ffi::SQLITE_OK || rc & 0xFF == ffi::SQLITE_ABORT {
+                        true => Ok(()),
+                        false => Err(blob::blob_error(db, rc)),
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A handle whose resource was collected, queued on its connection for release.
+#[derive(Debug)]
+pub(crate) enum Orphan {
+    Child(ChildHandle),
+    Session(OrphanSession),
+}
+
+#[derive(Debug)]
+pub(crate) struct XqliteConn {
+    pub(crate) conn: Mutex<Option<Connection>>,
+
+    // Every statement, stream and blob xqlite opened on this connection and
+    // has not released yet, keyed by its cell's address. `close_connection`
+    // drains it before dropping the `Connection`, so `sqlite3_close` finds
+    // no Vdbe of ours and frees the handle instead of answering SQLITE_BUSY.
+    // Statements a virtual-table module owns are not in here: SQLite
+    // disconnects those itself during close. Lock order is always the
+    // connection Mutex first, this one second.
+    pub(crate) children: Mutex<HashMap<usize, ChildHandle>>,
+
+    /// What destructors queued (`release::orphan`). Its lock is taken alone,
+    /// to push, to take the whole list, or to look whether it is empty.
+    pub(crate) orphans: Mutex<Vec<Orphan>>,
+
+    pub(crate) extensions_enabled: AtomicBool,
+
+    pub(crate) read_only: bool,
+
+    pub(crate) callback_boxes: CallbackBoxes,
+
+    // What the busy slot holds, readable without touching its box. The
+    // authorizer's state owns a clone.
+    pub(crate) busy_flags: Arc<BusySlotFlags>,
+
+    // The action kinds `set_authorizer` denies, `None` when the caller
+    // asked for none. One authorizer callback serves these and the busy slot.
+    pub(crate) denied_actions: Mutex<Option<HashSet<ActionKind>>>,
+
+    // Multi-subscriber per-connection hook lists. Each holds N
+    // `HookEntry<T>`s, one per registered subscriber. A master closure
+    // (or C callback for FFI hooks) is installed exactly once at open
+    // time; subscriber-level register/unregister only modifies the
+    // HookList. `Arc<HookList>` for the rusqlite-closure hooks because
+    // the closure captures a clone — this keeps the list alive across
+    // the closure's lifetime independently of XqliteConn's drop order.
+    //
+    // `wal_hook` carries the subscriber list plus the emulated
+    // autocheckpoint threshold (the wal_hook C slot and SQLite's
+    // built-in autocheckpoint are mutually exclusive — see WalDispatch).
+    // The master callback is re-installed by the `set_pragma` NIF when
+    // the `wal_autocheckpoint` PRAGMA steals the slot.
+    pub(crate) wal_hook: WalDispatch,
+    pub(crate) update_hook: HookList<UpdateSubscriber>,
+    pub(crate) commit_hook: Arc<HookList<CommitSubscriber>>,
+    pub(crate) rollback_hook: Arc<HookList<RollbackSubscriber>>,
+
+    /// Multi-subscriber dispatch on SQLite's single
+    /// `sqlite3_progress_handler` slot. Owned directly (no box
+    /// indirection); its address is stable for the lifetime of the
+    /// resource and is what we register with SQLite at open time.
+    /// Holds two `HookList`s — `cancels` (cancellable-query lifetime)
+    /// and `ticks` (per-conn, registered via `register_progress_hook`).
+    pub(crate) progress_dispatch: ProgressDispatch,
+}
+
+#[resource_impl]
+impl Resource for XqliteConn {}
+
+impl XqliteConn {
+    /// Records a child handle. The caller holds the connection Mutex, which
+    /// is also what close takes, so no close can slip between opening the
+    /// handle and registering it.
+    pub(crate) fn register_child(&self, child: ChildHandle) -> Result<(), XqliteError> {
+        let mut children = self
+            .children
+            .lock()
+            .map_err(|e| XqliteError::LockError(e.to_string()))?;
+        children.insert(child.key(), child);
+        Ok(())
+    }
+
+    /// Releases one child handle and forgets it. The end call's code is answered
+    /// only when `answer_end` holds: a statement whose last step answered no row
+    /// has no write to commit, so that code repeats what a step answered.
+    ///
+    /// # Safety
+    ///
+    /// As `ChildHandle::release`: the caller holds this connection's Mutex
+    /// for the whole call, or holds it poisoned.
+    pub(crate) unsafe fn release_child(
+        &self,
+        child: &ChildHandle,
+        db: *mut ffi::sqlite3,
+        answer_end: bool,
+    ) -> Result<(), XqliteError> {
+        // SAFETY: forwarded from this function's own contract.
+        let released = unsafe { child.release(db) };
+        let forgotten = self.children.lock().map(|mut children| {
+            children.remove(&child.key());
+        });
+        let ended = match answer_end {
+            true => released,
+            false => Ok(()),
+        };
+        ended.and(forgotten.map_err(|e| XqliteError::LockError(e.to_string())))
+    }
+
+    /// Releases every child handle still registered on this connection.
+    ///
+    /// # Safety
+    ///
+    /// As `ChildHandle::release`: the caller holds this connection's Mutex
+    /// for the whole call.
+    unsafe fn release_children(&self, db: *mut ffi::sqlite3) -> Result<(), XqliteError> {
+        let mut children = self
+            .children
+            .lock()
+            .map_err(|e| XqliteError::LockError(e.to_string()))?;
+        for (_key, child) in children.drain() {
+            // SAFETY: forwarded from this function's own contract.
+            let _ = unsafe { child.release(db) };
+        }
+        Ok(())
+    }
+
+    /// The queue, its lock recovered when poisoned: a push or a take is never half done.
+    pub(crate) fn queue(&self) -> MutexGuard<'_, Vec<Orphan>> {
+        self.orphans.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the connection Mutex for a NIF call; see `ConnGuard`.
+    pub(crate) fn lock_conn(&self) -> Result<ConnGuard<'_>, XqliteError> {
+        let guard = self
+            .conn
+            .lock()
+            .map_err(|e| XqliteError::LockError(e.to_string()))?;
+        Ok(ConnGuard::new(self, guard))
+    }
+
+    /// Releases the handles queued on this connection; a session is deleted only
+    /// while the slot holds the `Connection`, and leaked once it does not.
+    ///
+    /// # Safety
+    ///
+    /// The caller holds this connection's Mutex, and `conn` is what the slot holds.
+    unsafe fn release_orphans(&self, conn: Option<&Connection>) {
+        let orphans = std::mem::take(&mut *self.queue());
+        if let Some(conn) = conn {
+            for orphan in orphans {
+                match orphan {
+                    Orphan::Child(child) => {
+                        // SAFETY: forwarded from this function's own contract.
+                        _ = unsafe { self.release_child(&child, conn.handle(), true) }
+                    }
+                    Orphan::Session(session) => drop(ManuallyDrop::into_inner(session.0)),
+                }
+            }
+        }
+    }
+
+    /// Releases the queued handles while any are queued and the Mutex is free:
+    /// the release thread's drain, and the look a holder takes after its unlock.
+    pub(crate) fn release_queued(&self) {
+        while !self.queue().is_empty() {
+            match self.conn.try_lock() {
+                // SAFETY: `guard` holds the connection Mutex.
+                Ok(guard) => unsafe { self.release_orphans(guard.as_ref()) },
+                Err(TryLockError::WouldBlock | TryLockError::Poisoned(_)) => break,
+            }
+        }
+    }
+}
+
+/// A NIF call's hold of the connection Mutex. It releases the queued handles when
+/// the hold starts and when it ends (not while a panic unwinds: that hold poisons
+/// the lock), and looks again after the unlock: a destructor queues, then wakes
+/// the release thread, whose `try_lock` fails while the hold lasts.
+pub(crate) struct ConnGuard<'a> {
+    conn: &'a XqliteConn,
+    guard: ManuallyDrop<MutexGuard<'a, Option<Connection>>>,
+}
+
+impl<'a> ConnGuard<'a> {
+    pub(crate) fn new(
+        conn: &'a XqliteConn,
+        guard: MutexGuard<'a, Option<Connection>>,
+    ) -> Self {
+        // SAFETY: `guard` holds the connection Mutex.
+        unsafe { conn.release_orphans(guard.as_ref()) };
+        let guard = ManuallyDrop::new(guard);
+        ConnGuard { conn, guard }
+    }
+}
+
+impl Deref for ConnGuard<'_> {
+    type Target = Option<Connection>;
+
+    fn deref(&self) -> &Option<Connection> {
+        &self.guard
+    }
+}
+
+impl DerefMut for ConnGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Option<Connection> {
+        &mut self.guard
+    }
+}
+
+impl Drop for ConnGuard<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            // SAFETY: `guard` still holds the connection Mutex.
+            unsafe { self.conn.release_orphans(self.guard.as_ref()) };
+        }
+        // SAFETY: the guard is dropped here, once, and never read again.
+        unsafe { ManuallyDrop::drop(&mut self.guard) };
+        self.conn.release_queued();
+    }
+}
+
+impl Drop for XqliteConn {
+    /// Hands the connection to the release thread once the WAL hook, the progress
+    /// handler and the update hook, which point into this struct, are off. A
+    /// poisoned slot stays where it is and closes in the field's own drop.
+    fn drop(&mut self) {
+        if let Ok(slot) = self.conn.get_mut()
+            && let Some(conn) = slot.take()
+        {
+            // SAFETY: `&mut self` is the only reference, and each call only
+            // clears one of the connection's callback slots.
+            unsafe {
+                ffi::sqlite3_wal_hook(conn.handle(), None, std::ptr::null_mut());
+                ffi::sqlite3_progress_handler(conn.handle(), 0, None, std::ptr::null_mut());
+                ffi::sqlite3_update_hook(conn.handle(), None, std::ptr::null_mut());
+            }
+            let orphans = std::mem::take(&mut *self.queue());
+            let boxes = std::mem::take(&mut self.callback_boxes);
+            let close = release::Job::Close(Box::new((conn, boxes, orphans)));
+            if let Err(job) = release::send(close) {
+                job.run();
+            }
+        }
+    }
+}
+
+/// The boxes two raw callbacks read through the pointer SQLite hands back, freed
+/// only once the connection has closed, whatever rusqlite's close does first:
+/// `XqliteConn` declares this field after `conn`, and a dropped connection's close
+/// job frees it after the close.
+#[derive(Debug, Default)]
+pub(crate) struct CallbackBoxes {
+    pub(crate) busy: AtomicPtr<BusySlotState>,
+    pub(crate) authorizer: AtomicPtr<AuthorizerState>,
+}
+
+impl Drop for CallbackBoxes {
+    fn drop(&mut self) {
+        hook_util::drop_hook(&self.busy);
+        hook_util::drop_hook(&self.authorizer);
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct XqliteQueryResult<'a> {
+    pub(crate) columns: Vec<String>,
+    pub(crate) rows: Vec<Vec<Term<'a>>>,
+    pub(crate) num_rows: usize,
+}
+
+/// Encodes the column names as a list of binaries via the graceful
+/// `encode_text` (fallible `OwnedBinary`) rather than rustler's `str` encoder,
+/// so an allocation failure surfaces as a structured error instead of aborting
+/// — consistent with the row-value TEXT path.
+fn encode_column_names<'a>(env: Env<'a>, columns: &[String]) -> Result<Term<'a>, XqliteError> {
+    let terms = columns
+        .iter()
+        .map(|name| encode_text(env, name.as_bytes()))
+        .collect::<Result<Vec<Term<'a>>, XqliteError>>()?;
+    Ok(terms.encode(env))
+}
+
+impl Encoder for XqliteQueryResult<'_> {
+    fn encode<'b>(&self, env: Env<'b>) -> Term<'b> {
+        let map_value_result: Result<Term, String> = encode_column_names(env, &self.columns)
+            .map_err(|e| format!("{e:?}"))
+            .and_then(|columns| {
+                map_new(env)
+                    .map_put(atoms::columns(), columns)
+                    .map_err(|_| "Failed to insert :columns key".to_string())
+            })
+            .and_then(|map| {
+                map.map_put(atoms::rows(), &self.rows)
+                    .map_err(|_| "Failed to insert :rows key".to_string())
+            })
+            .and_then(|map| {
+                map.map_put(atoms::num_rows(), self.num_rows)
+                    .map_err(|_| "Failed to insert :num_rows key".to_string())
+            });
+
+        match map_value_result {
+            Ok(final_map) => final_map,
+            Err(context) => {
+                let err = XqliteError::InternalEncodingError { context };
+                err.encode(env)
+            }
+        }
+    }
+}
+
+pub(crate) fn handle_open_result(
+    open_result: Result<Connection, RusqliteError>,
+    path: String,
+    read_only: bool,
+) -> Result<ResourceArc<XqliteConn>, XqliteError> {
+    match open_result {
+        Ok(conn) => {
+            let commit_hook_list = Arc::new(HookList::new());
+            let rollback_hook_list = Arc::new(HookList::new());
+            release::KEEP_LOADED.get_or_init(|| ResourceArc::new(XqliteCancelToken::new()));
+
+            let handle = ResourceArc::new(XqliteConn {
+                conn: Mutex::new(Some(conn)),
+                children: Mutex::new(HashMap::new()),
+                orphans: Mutex::new(Vec::new()),
+                extensions_enabled: AtomicBool::new(false),
+                read_only,
+                callback_boxes: CallbackBoxes::default(),
+                busy_flags: Arc::new(BusySlotFlags::default()),
+                denied_actions: Mutex::new(None),
+                wal_hook: WalDispatch::new(),
+                update_hook: HookList::new(),
+                commit_hook: Arc::clone(&commit_hook_list),
+                rollback_hook: Arc::clone(&rollback_hook_list),
+                progress_dispatch: ProgressDispatch::new(),
+            });
+
+            // Install master callbacks for every multi-subscriber hook.
+            // Each is registered exactly once for the connection's
+            // lifetime; subscriber-level register/unregister never
+            // touches SQLite again.
+            //
+            // SAFETY for the FFI hooks (wal, progress, update): the
+            // WalDispatch / ProgressDispatch / update HookList references are
+            // taken from inside the ResourceArc, so they live as long as
+            // `handle`, whose destructor removes all three before the conn leaves
+            // it; a poisoned slot's conn drops first by field declaration order.
+            {
+                let conn_guard = handle
+                    .conn
+                    .lock()
+                    .map_err(|e| XqliteError::LockError(e.to_string()))?;
+                if let Some(conn_ref) = conn_guard.as_ref() {
+                    // SAFETY: the conn Mutex is held here; the progress, WAL and
+                    // update references live inside the same ResourceArc as
+                    // `handle`, so they outlive any in-flight callback (see the
+                    // note above).
+                    unsafe {
+                        progress_dispatch::install_callback(
+                            conn_ref,
+                            &handle.progress_dispatch,
+                        );
+                        wal_hook::install_callback(conn_ref, &handle.wal_hook);
+                        update_hook::install_callback(conn_ref, &handle.update_hook);
+                    }
+                    commit_hook::install_callback(conn_ref, commit_hook_list)?;
+                    rollback_hook::install_callback(conn_ref, rollback_hook_list)?;
+                    busy_handler::install(conn_ref, &handle)?;
+                }
+            }
+            Ok(handle)
+        }
+        Err(e) => Err(match e {
+            RusqliteError::SqliteFailure(ffi_err, msg_opt) => {
+                XqliteError::CannotOpenDatabase {
+                    path,
+                    code: ffi_err.extended_code,
+                    message: msg_opt.unwrap_or_else(|| ffi_err.to_string()),
+                }
+            }
+            other_err => XqliteError::CannotOpenDatabase {
+                path,
+                code: -1,
+                message: other_err.to_string(),
+            },
+        }),
+    }
+}
+
+pub(crate) fn close_connection(handle: &ResourceArc<XqliteConn>) -> Result<(), XqliteError> {
+    let mut conn_guard = handle.lock_conn()?;
+
+    match conn_guard.as_ref() {
+        // Second close is a no-op: the first one emptied the registry.
+        None => Ok(()),
+        Some(conn) => {
+            // SAFETY: the connection Mutex is held for the whole drain, so no
+            // other thread is inside a `sqlite3_*` call on this handle, and
+            // every registered cell holds null or a handle opened on it.
+            unsafe { handle.release_children(conn.handle())? };
+            free_handle(&mut conn_guard)
+        }
+    }
+}
+
+/// Runs `sqlite3_close` and answers its result: dropping the `Connection`
+/// would discard it inside rusqlite's `Drop`. A refused close hands the
+/// connection back, so it goes into the slot again and can be closed later;
+/// its children are gone either way, the drain having run first.
+fn free_handle(conn_slot: &mut Option<Connection>) -> Result<(), XqliteError> {
+    match conn_slot.take() {
+        None => Ok(()),
+        Some(conn) => match conn.close() {
+            Ok(()) => Ok(()),
+            Err((conn, err)) => {
+                *conn_slot = Some(conn);
+                Err(XqliteError::from(err))
+            }
+        },
+    }
+}
+
+/// Re-arms around `func`, then judges; every path preparing SQL passes here, under the Mutex.
+#[inline]
+pub(crate) fn rearm_and_judge<F, R>(
+    conn: &Connection,
+    handle: &XqliteConn,
+    func: F,
+) -> Result<R, XqliteError>
+where
+    F: FnOnce() -> Result<R, XqliteError>,
+{
+    busy_handler::rearm(conn, handle)?;
+    let result = func();
+    judge(conn, handle, result)
+}
+
+fn judge<R>(
+    conn: &Connection,
+    handle: &XqliteConn,
+    result: Result<R, XqliteError>,
+) -> Result<R, XqliteError> {
+    let asked = handle.busy_flags.asked();
+    // Only an allocation failure in the PRAGMA read, or a misuse SQLite cannot answer on a
+    // live connection, fails here; the flags stay set and the next call's re-arm tries again.
+    _ = busy_handler::rearm(conn, handle);
+
+    result.map_err(|error| match error {
+        // SQLite's "statements in progress" to a COMMIT or RELEASE beside this connection's
+        // own running write, given without asking (sqlite3.c:100503-100512, :100379-100386).
+        XqliteError::DatabaseBusy { .. } if !asked && transaction::write_mid_run(conn) => {
+            XqliteError::StatementMidRun
+        }
+        // `classify_sqlite_error`'s SQLITE_BUSY, not yet decided.
+        XqliteError::DatabaseBusy {
+            code,
+            message,
+            retry: Retry::Unjudged,
+            sql,
+        } => {
+            let retry = match conn.is_autocommit() || asked {
+                true => Retry::Call,
+                false => Retry::Transaction,
+            };
+            let sql = sql.filter(|_| retry == Retry::Call);
+            XqliteError::DatabaseBusy {
+                code,
+                message,
+                retry,
+                sql,
+            }
+        }
+        // Another answer SQLite gave after asking: `schemaIsValid` skips its check on a busy
+        // read lock, and the cached schema answered (sqlite3.c:148275-148280). A batch's is
+        // made in `query.rs:core_execute_batch`, with the text still to run.
+        answered if asked && crate::error::is_sqlite_answer(&answered) => {
+            XqliteError::DatabaseBusy {
+                code: ffi::SQLITE_BUSY,
+                message: "database is locked".to_owned(),
+                retry: Retry::Call,
+                sql: None,
+            }
+        }
+        judged => judged,
+    })
+}
+
+#[inline]
+pub(crate) fn with_conn<F, R>(
+    handle: &ResourceArc<XqliteConn>,
+    func: F,
+) -> Result<R, XqliteError>
+where
+    F: FnOnce(&Connection) -> Result<R, XqliteError>,
+{
+    let conn_guard = handle.lock_conn()?;
+    match conn_guard.as_ref() {
+        Some(conn) => rearm_and_judge(conn, handle, || func(conn)),
+        None => Err(XqliteError::ConnectionClosed),
+    }
+}
+
+#[inline]
+pub(crate) fn with_conn_mut<F, R>(
+    handle: &ResourceArc<XqliteConn>,
+    func: F,
+) -> Result<R, XqliteError>
+where
+    F: FnOnce(&mut Connection) -> Result<R, XqliteError>,
+{
+    let mut conn_guard = handle.lock_conn()?;
+    match conn_guard.as_mut() {
+        Some(conn) => {
+            busy_handler::rearm(conn, handle)?;
+            let result = func(conn);
+            judge(conn, handle, result)
+        }
+        None => Err(XqliteError::ConnectionClosed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::sync::atomic::AtomicUsize;
+
+    // A statement rusqlite does not own is the one way a test can make
+    // `sqlite3_close` refuse: the connection comes back with the error, which
+    // this crate classifies rather than discards.
+    #[test]
+    fn a_refused_close_answers_the_classified_error() {
+        let conn = Connection::open_in_memory().expect("an in-memory connection");
+        let sql = CString::new("SELECT 1").expect("SQL without a NUL byte");
+        let mut stmt: *mut ffi::sqlite3_stmt = std::ptr::null_mut();
+
+        // SAFETY: the connection outlives the call, `sql` is a valid
+        // NUL-terminated string, `stmt` is valid for writing, and the
+        // statement left behind is finalized below.
+        let rc = unsafe {
+            ffi::sqlite3_prepare_v2(
+                conn.handle(),
+                sql.as_ptr(),
+                -1,
+                &mut stmt,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, ffi::SQLITE_OK);
+
+        let (conn, err) = conn.close().expect_err("a close SQLite refuses");
+        assert!(matches!(
+            XqliteError::from(err),
+            XqliteError::DatabaseBusy { .. }
+        ));
+
+        // SAFETY: `stmt` is the statement prepared above on `conn`, which is
+        // still open because the close was refused, and nothing else holds it.
+        assert_eq!(unsafe { ffi::sqlite3_finalize(stmt) }, ffi::SQLITE_OK);
+        assert!(conn.close().is_ok());
+    }
+
+    struct CountOnDrop(Arc<BusySlotFlags>, Arc<AtomicUsize>);
+
+    impl Drop for CountOnDrop {
+        fn drop(&mut self) {
+            self.1.store(Arc::strong_count(&self.0), Ordering::SeqCst);
+        }
+    }
+
+    // rusqlite frees a commit hook's closure inside the close, so the witness in
+    // it counts the busy flags' owners while the connection closes.
+    #[test]
+    fn the_authorizer_state_outlives_the_connection_close() {
+        let handle = XqliteConn {
+            conn: Mutex::new(Some(Connection::open_in_memory().expect("a connection"))),
+            children: Mutex::new(HashMap::new()),
+            orphans: Mutex::new(Vec::new()),
+            extensions_enabled: AtomicBool::new(false),
+            read_only: false,
+            callback_boxes: CallbackBoxes::default(),
+            busy_flags: Arc::new(BusySlotFlags::default()),
+            denied_actions: Mutex::new(None),
+            wal_hook: WalDispatch::new(),
+            update_hook: HookList::new(),
+            commit_hook: Arc::new(HookList::new()),
+            rollback_hook: Arc::new(HookList::new()),
+            progress_dispatch: ProgressDispatch::new(),
+        };
+        let recorded = Arc::new(AtomicUsize::new(0));
+        let owners = {
+            let guard = handle.conn.lock().expect("an unpoisoned lock");
+            let conn = guard.as_ref().expect("an open connection");
+            crate::authorizer::set(conn, &handle, HashSet::new()).expect("an authorizer");
+            let witness = CountOnDrop(Arc::clone(&handle.busy_flags), Arc::clone(&recorded));
+            let hook = move || witness.0.asked();
+            conn.commit_hook(Some(hook)).expect("a commit hook");
+            Arc::strong_count(&handle.busy_flags)
+        };
+
+        drop(handle);
+        assert_eq!(recorded.load(Ordering::SeqCst), owners);
+    }
+}

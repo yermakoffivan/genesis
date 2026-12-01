@@ -1,0 +1,779 @@
+%% -*- coding: utf-8 -*-
+%%%-------------------------------------------------------------------
+%%% @doc A pure Erlang IDNA implementation.
+%%%
+%%% This module provides functions to encode and decode Internationalized
+%%% Domain Names (IDN) using the IDNA protocol as defined in
+%%% <a href="https://tools.ietf.org/html/rfc5891">RFC 5891</a>.
+%%%
+%%% == Features ==
+%%% <ul>
+%%%   <li>Support for IDNA 2008, and IDNA 2003 compatibility through UTS #46
+%%%       transitional processing</li>
+%%%   <li>UTS #46 compatibility processing</li>
+%%%   <li>Label validation (NFC, hyphens, combining marks, context rules, BIDI)</li>
+%%% </ul>
+%%%
+%%% == Basic Usage ==
+%%% ```
+%%% %% Encode a domain name to ASCII (Punycode)
+%%% "xn--nxasmq5b.com" = idna:encode("βόλος.com").
+%%%
+%%% %% Decode an ASCII domain name to Unicode
+%%% "βόλος.com" = idna:decode("xn--nxasmq5b.com").
+%%%
+%%% %% Use UTS #46 processing
+%%% "xn--fa-hia.de" = idna:encode("faß.de", [uts46]).
+%%% '''
+%%%
+%%% @end
+%%%-------------------------------------------------------------------
+%%% This file is part of erlang-idna released under the MIT license.
+%%% See the LICENSE for more information.
+%%%-------------------------------------------------------------------
+-module(idna).
+
+%% API
+-export([encode/1, encode/2,
+         decode/1, decode/2]).
+
+%% Compatibility API
+-export([to_ascii/1,
+         to_unicode/1,
+         utf8_to_ascii/1,
+         from_ascii/1]).
+
+%% Label functions
+-export([alabel/1, ulabel/1]).
+
+%% Validation functions
+-export([check_hyphen/1,
+         check_nfc/1,
+         check_context/1,
+         check_initial_combiner/1,
+         check_label_length/1]).
+
+-export([check_label/1, check_label/4]).
+
+-define(ACE_PREFIX, "xn--").
+
+-include("idna_logger.hrl").
+
+%%--------------------------------------------------------------------
+%% Types
+%%--------------------------------------------------------------------
+
+-type idna_flag() :: uts46
+                   | {uts46, boolean()}
+                   | std3_rules
+                   | {std3_rules, boolean()}
+                   | transitional
+                   | {transitional, boolean()}
+                   | strict
+                   | {strict, boolean()}
+                   | verify_dns_length
+                   | {verify_dns_length, boolean()}.
+%% IDNA processing options.
+%%
+%% <ul>
+%%   <li>`uts46' - Enable UTS #46 compatibility processing (default: false)</li>
+%%   <li>`std3_rules' - With `uts46', only allow a-z, 0-9 and hyphen in ASCII (default: false)</li>
+%%   <li>`transitional' - Use transitional processing for IDNA 2003 compatibility (default: false)</li>
+%%   <li>`strict' - Use strict dot separator (only ASCII period) (default: false)</li>
+%%   <li>`verify_dns_length' - Reject encoded domains longer than 253 characters (default: true)</li>
+%% </ul>
+
+-type idna_flags() :: [idna_flag()].
+%% List of IDNA processing options.
+
+-type label() :: string().
+%% A single label (part between dots) of a domain name.
+
+-type domain() :: string().
+%% A full domain name (may contain multiple labels separated by dots).
+
+-export_type([idna_flags/0, idna_flag/0, label/0, domain/0]).
+
+
+
+%%--------------------------------------------------------------------
+%% @doc Encode a domain name to ASCII using the IDNA protocol.
+%%
+%% Equivalent to `encode(Domain, [])'.
+%% @end
+%%--------------------------------------------------------------------
+-spec encode(Domain) -> AsciiDomain when
+      Domain :: domain(),
+      AsciiDomain :: domain().
+encode(Domain) ->
+  encode(Domain, []).
+
+%%--------------------------------------------------------------------
+%% @doc Encode a domain name to ASCII using the IDNA protocol with options.
+%%
+%% Converts an Internationalized Domain Name to its ASCII-compatible
+%% encoding (ACE) form using Punycode.
+%%
+%% == Options ==
+%% <ul>
+%%   <li>`uts46' - Enable <a href="https://unicode.org/reports/tr46/">UTS #46</a>
+%%       compatibility processing. This maps characters according to the
+%%       IDNA Mapping Table before encoding.</li>
+%%   <li>`std3_rules' - Enforce STD3 ASCII rules (disallow certain characters).</li>
+%%   <li>`transitional' - Use transitional processing for backward compatibility
+%%       with IDNA 2003. For example, maps ß to ss.</li>
+%%   <li>`strict' - Only use ASCII period (.) as label separator instead of
+%%       also accepting fullwidth and ideographic periods.</li>
+%% </ul>
+%%
+%% == Examples ==
+%% ```
+%% %% Basic encoding
+%% "xn--nxasmq5b.com" = idna:encode("βόλος.com").
+%%
+%% %% With UTS #46 processing
+%% "xn--fa-hia.de" = idna:encode("faß.de", [uts46]).
+%%
+%% %% With transitional processing (ß -> ss)
+%% "fass.de" = idna:encode("faß.de", [uts46, transitional]).
+%% '''
+%% @end
+%%--------------------------------------------------------------------
+-spec encode(Domain, Options) -> AsciiDomain when
+      Domain :: domain(),
+      Options :: idna_flags(),
+      AsciiDomain :: domain().
+encode(Domain0, Options) ->
+  Opts = options(Options),
+  {Labels, Root} = split_domain(remap(Domain0, Opts), Opts),
+  Pairs = [encode_label(Label, Opts) || Label <- Labels],
+  ok = check_bidi_domain([ULabel || {_, ULabel} <- Pairs]),
+  Ascii = lists:join($., [ALabel || {ALabel, _} <- Pairs]),
+  ok = check_domain_length(lists:flatten(Ascii), Opts),
+  lists:flatten(Ascii) ++ Root.
+
+%%--------------------------------------------------------------------
+%% @doc Decode an ASCII domain name to Unicode using the IDNA protocol.
+%%
+%% Equivalent to `decode(Domain, [])'.
+%% @end
+%%--------------------------------------------------------------------
+-spec decode(AsciiDomain) -> Domain when
+      AsciiDomain :: domain(),
+      Domain :: domain().
+decode(Domain) ->
+  decode(Domain, []).
+
+%%--------------------------------------------------------------------
+%% @doc Decode an ASCII domain name to Unicode using the IDNA protocol with options.
+%%
+%% Converts an ASCII-compatible encoding (ACE) domain name back to its
+%% Unicode representation.
+%%
+%% == Options ==
+%% Same options as {@link encode/2}.
+%%
+%% == Examples ==
+%% ```
+%% %% Basic decoding
+%% "βόλος.com" = idna:decode("xn--nxasmq5b.com").
+%%
+%% %% Decode with UTS #46 processing
+%% "faß.de" = idna:decode("xn--fa-hia.de", [uts46]).
+%% '''
+%% @end
+%%--------------------------------------------------------------------
+-spec decode(AsciiDomain, Options) -> Domain when
+      AsciiDomain :: domain(),
+      Options :: idna_flags(),
+      Domain :: domain().
+decode(Domain0, Options) ->
+  Opts = options(Options),
+  {Labels, Root} = split_domain(lowercase(remap(Domain0, Opts)), Opts),
+  ULabels = [decode_label(Label, Opts) || Label <- Labels],
+  ok = check_bidi_domain(ULabels),
+  lists:flatten(lists:join($., ULabels)) ++ Root.
+
+
+%%--------------------------------------------------------------------
+%% Compatibility API
+%%--------------------------------------------------------------------
+
+%%--------------------------------------------------------------------
+%% @doc Encode a domain name to ASCII (compatibility API).
+%%
+%% This function is provided for backward compatibility with older
+%% IDNA libraries. It is equivalent to {@link encode/1}.
+%%
+%% @deprecated Use {@link encode/1} instead.
+%% @end
+%%--------------------------------------------------------------------
+-spec to_ascii(Domain) -> AsciiDomain when
+      Domain :: domain(),
+      AsciiDomain :: domain().
+to_ascii(Domain) -> encode(Domain).
+
+%%--------------------------------------------------------------------
+%% @doc Decode an ASCII domain name to Unicode (compatibility API).
+%%
+%% This function is provided for backward compatibility with older
+%% IDNA libraries. It is equivalent to {@link decode/1}.
+%%
+%% @deprecated Use {@link decode/1} instead.
+%% @end
+%%--------------------------------------------------------------------
+-spec to_unicode(AsciiDomain) -> Domain when
+      AsciiDomain :: domain(),
+      Domain :: domain().
+to_unicode(Domain) -> decode(Domain).
+
+%%--------------------------------------------------------------------
+%% @doc Convert a UTF-8 binary domain to ASCII.
+%%
+%% Converts the UTF-8 encoded domain to a Unicode string first,
+%% then encodes it to ASCII.
+%%
+%% @deprecated Use {@link encode/1} with proper Unicode string instead.
+%% @end
+%%--------------------------------------------------------------------
+-spec utf8_to_ascii(Utf8Domain) -> AsciiDomain when
+      Utf8Domain :: binary() | string(),
+      AsciiDomain :: domain().
+utf8_to_ascii(Domain) ->
+  to_ascii(idna_ucs:from_utf8(Domain)).
+
+%%--------------------------------------------------------------------
+%% @doc Decode an ASCII domain name to Unicode (compatibility API).
+%%
+%% This function is provided for backward compatibility. It is
+%% equivalent to {@link decode/1}.
+%%
+%% @deprecated Use {@link decode/1} instead.
+%% @end
+%%--------------------------------------------------------------------
+-spec from_ascii(AsciiDomain) -> Domain when
+      AsciiDomain :: domain(),
+      Domain :: domain().
+from_ascii(Domain) ->
+  decode(Domain).
+
+
+%%--------------------------------------------------------------------
+%% Internal functions
+%%--------------------------------------------------------------------
+
+%% @private
+validate_options([]) -> ok;
+validate_options([uts46|Rs]) -> validate_options(Rs);
+validate_options([{uts46, B}|Rs]) when is_boolean(B) -> validate_options(Rs);
+validate_options([strict|Rs]) -> validate_options(Rs);
+validate_options([{strict, B}|Rs]) when is_boolean(B) -> validate_options(Rs);
+validate_options([std3_rules|Rs]) -> validate_options(Rs);
+validate_options([{std3_rules, B}|Rs]) when is_boolean(B) -> validate_options(Rs);
+validate_options([transitional|Rs]) -> validate_options(Rs);
+validate_options([{transitional, B}|Rs]) when is_boolean(B) -> validate_options(Rs);
+validate_options([verify_dns_length|Rs]) -> validate_options(Rs);
+validate_options([{verify_dns_length, B}|Rs]) when is_boolean(B) -> validate_options(Rs);
+validate_options(_) -> erlang:error(badarg).
+
+%% @private
+options(Options) ->
+  ok = validate_options(Options),
+  #{uts46 => proplists:get_value(uts46, Options, false),
+    std3_rules => proplists:get_value(std3_rules, Options, false),
+    transitional => proplists:get_value(transitional, Options, false),
+    strict => proplists:get_value(strict, Options, false),
+    verify_dns_length => proplists:get_value(verify_dns_length, Options, true)}.
+
+%% Default options of the label API (alabel/1, ulabel/1): IDNA2008.
+default_options() ->
+  options([]).
+
+%% @private
+remap(Domain, #{uts46 := true, std3_rules := STD3Rules, transitional := Transitional}) ->
+  uts46_remap(Domain, STD3Rules, Transitional);
+remap(Domain, _Opts) ->
+  Domain.
+
+%% Split a domain into its labels and the root label separator ("." when
+%% the domain ends with the root label, as in "example.com.", "" otherwise).
+%% Empty labels are rejected: a domain name is a sequence of non-empty
+%% labels (RFC 5890 Section 2.3.2.1, UTS #46 X4_2), and only the root label
+%% at the end may be empty (RFC 1035 Section 3.1).
+split_domain(Domain, #{strict := Strict}) ->
+  Parts = case Strict of
+            false -> re:split(Domain, "[.。．｡]", [{return, list}, unicode]);
+            true -> string:split(Domain, ".", all)
+          end,
+  {Labels, Root} = case lists:reverse(Parts) of
+                     [[] | Rest] -> {lists:reverse(Rest), "."};
+                     _ -> {Parts, ""}
+                   end,
+  case Labels of
+    [] -> exit(empty_domain);
+    [[]] -> exit(empty_domain);
+    _ -> ok
+  end,
+  case lists:member([], Labels) of
+    true ->
+      ErrorMsg = error_msg("The domain ~p contains an empty label", [Domain]),
+      erlang:exit({bad_label, {empty, ErrorMsg}});
+    false ->
+      {Labels, Root}
+  end.
+
+%% RFC 1035 Section 2.3.4: a domain name is at most 255 octets on the wire,
+%% which is 253 characters in text form without the root label. This is
+%% the VerifyDnsLength check of UTS #46 Section 4.2 (A4_1).
+check_domain_length(Ascii, #{verify_dns_length := true}) when length(Ascii) > 253 ->
+  ErrorMsg = error_msg("The domain ~p is longer than 253 characters", [Ascii]),
+  erlang:exit({bad_domain, {too_long, ErrorMsg}});
+check_domain_length(_Ascii, _Opts) ->
+  ok.
+
+%% Return {ALabel, ULabel} for a label given to encode.
+encode_label(Label, Opts) ->
+  %% A label is a DNS label, at most 63 octets. Every code point of a
+  %% U-label produces at least one octet of its A-label, so a longer label
+  %% can never be valid. Check it before any validation or Punycode work so
+  %% the cost of rejecting a long label stays linear.
+  ok = check_label_length(Label),
+  case is_ascii(Label) of
+    true ->
+      {Label, to_ulabel(lowercase(Label), Opts)};
+    false ->
+      ok = validate_label(Label, Opts),
+      ALabel = ?ACE_PREFIX ++ punycode:encode(Label),
+      ok = check_label_length(ALabel),
+      {ALabel, Label}
+  end.
+
+%% Return the U-label for a label given to decode (already lowercased).
+decode_label(Label, Opts) ->
+  case is_ascii(Label) of
+    true -> to_ulabel(Label, Opts);
+    false ->
+      ok = validate_label(Label, Opts),
+      Label
+  end.
+
+%% Convert a lowercase ASCII label to its U-label and validate it.
+to_ulabel(?ACE_PREFIX ++ Puny = ALabel, Opts) ->
+  %% Bound the Punycode input: decoding is superlinear in its length.
+  ok = check_label_length(ALabel),
+  ULabel = decode_alabel(Puny, ALabel),
+  %% UTS #46 Section 4 step 4: a decoded label is validated with
+  %% Nontransitional Processing.
+  ok = validate_label(ULabel, Opts#{transitional := false}),
+  ULabel;
+to_ulabel(Label, Opts) ->
+  ok = validate_label(Label, Opts),
+  Label.
+
+%% RFC 5891 Section 5.3-5.4 and UTS #46 Section 4 step 4: the Punycode part
+%% must decode, must not decode to an empty or all-ASCII string, and must be
+%% the canonical encoding of what it decodes to.
+decode_alabel(Puny, ALabel) ->
+  ULabel = try punycode:decode(Puny)
+           catch
+             _:Reason ->
+               ErrorMsg = error_msg("The label ~p is not valid Punycode: ~p", [ALabel, Reason]),
+               erlang:exit({bad_label, {punycode, ErrorMsg}})
+           end,
+  case ULabel =/= [] andalso not is_ascii(ULabel) of
+    true -> ok;
+    false ->
+      ErrorMsg1 = error_msg("The label ~p does not decode to a non-ASCII label", [ALabel]),
+      erlang:exit({bad_label, {alabel, ErrorMsg1}})
+  end,
+  case punycode:encode(ULabel) of
+    Puny -> ULabel;
+    _ ->
+      ErrorMsg2 = error_msg("The label ~p is not the canonical encoding of ~ts", [ALabel, ULabel]),
+      erlang:exit({bad_label, {alabel, ErrorMsg2}})
+  end.
+
+%% Validate a U-label (or a plain ASCII label). Bidi rules are checked per
+%% domain by check_bidi_domain/1.
+validate_label(Label, #{uts46 := true} = Opts) ->
+  check_uts46_label(Label, Opts);
+validate_label(Label, _Opts) ->
+  ok = check_nfc(Label),
+  ok = check_hyphen(Label, true),
+  ok = check_initial_combiner(Label),
+  ok = check_context(Label, true).
+
+%% UTS #46 Section 4.1 Validity Criteria, with CheckHyphens, CheckJoiners
+%% and CheckBidi set. CONTEXTO rules are not applied: UTS #46 leaves them
+%% optional for lookup.
+check_uts46_label(Label, #{transitional := Transitional, std3_rules := STD3Rules}) ->
+  ok = check_nfc(Label),                         % V1
+  ok = check_hyphen(Label, true),                % V2, V3
+  ok = check_no_full_stop(Label),                % V5
+  ok = check_initial_combiner(Label),            % V6
+  ok = check_uts46_status(Label, Transitional, STD3Rules), % V7, U1
+  ok = check_joiners(Label, []).                 % V8
+
+check_no_full_stop(Label) ->
+  case lists:member($., Label) of
+    false -> ok;
+    true ->
+      ErrorMsg = error_msg("The label ~p contains a full stop", [Label]),
+      erlang:exit({bad_label, {full_stop, ErrorMsg}})
+  end.
+
+check_uts46_status([CP | Rest], Transitional, STD3Rules) ->
+  Status = try idna_mapping:uts46_map(CP)
+           catch error:badarg -> 'X'
+           end,
+  Valid = case Status of
+            'V' -> true;
+            {'D', _} -> not Transitional;
+            _ -> false
+          end,
+  case Valid of
+    false ->
+      ErrorMsg = error_msg("Codepoint ~p is not valid (UTS #46 status ~p)", [CP, Status]),
+      erlang:exit({bad_label, {uts46_status, ErrorMsg}});
+    true when STD3Rules, CP < 128 ->
+      ok = check_std3_ascii(CP),
+      check_uts46_status(Rest, Transitional, STD3Rules);
+    true ->
+      check_uts46_status(Rest, Transitional, STD3Rules)
+  end;
+check_uts46_status([], _, _) ->
+  ok.
+
+%% UseSTD3ASCIIRules: ASCII code points must be a-z, 0-9 or hyphen-minus.
+check_std3_ascii(CP) when CP >= $a, CP =< $z -> ok;
+check_std3_ascii(CP) when CP >= $0, CP =< $9 -> ok;
+check_std3_ascii($-) -> ok;
+check_std3_ascii(CP) ->
+  ErrorMsg = error_msg("Codepoint ~p is not allowed by STD3 rules", [CP]),
+  erlang:exit({bad_label, {std3_rules, ErrorMsg}}).
+
+%% CONTEXTJ rules (RFC 5892 Appendix A.1, A.2) for every joiner in a label.
+check_joiners([CP | After], RevBefore) when CP =:= 16#200C; CP =:= 16#200D ->
+  case idna_context:valid_contextj_at(CP, RevBefore, After) of
+    true -> check_joiners(After, [CP | RevBefore]);
+    false ->
+      ErrorMsg = error_msg("Joiner ~p not allowed at position ~p", [CP, length(RevBefore)]),
+      erlang:exit({bad_label, {contextj, ErrorMsg}})
+  end;
+check_joiners([CP | After], RevBefore) ->
+  check_joiners(After, [CP | RevBefore]);
+check_joiners([], _) ->
+  ok.
+
+%% RFC 5893 Section 2: in a Bidi domain name (one with at least one R, AL
+%% or AN character), every label must satisfy the Bidi rule, including the
+%% left-to-right ones.
+check_bidi_domain(ULabels) ->
+  case lists:any(fun idna_bidi:has_rtl/1, ULabels) of
+    true -> lists:foreach(fun(L) -> ok = idna_bidi:check_bidi(L, true) end, ULabels);
+    false -> ok
+  end.
+
+is_ascii(Label) ->
+  lists:all(fun(C) -> idna_ucs:is_ascii(C) end, Label).
+
+%%--------------------------------------------------------------------
+%% @doc Check that a label is in Unicode Normalization Form C (NFC).
+%%
+%% Validates that the label is properly normalized according to
+%% <a href="https://tools.ietf.org/html/rfc5891#section-4.2.1">RFC 5891 Section 4.2.1</a>.
+%%
+%% Exits with `{bad_label, {nfc, Reason}}' if validation fails.
+%% @end
+%%--------------------------------------------------------------------
+-spec check_nfc(Label) -> ok when
+      Label :: label().
+check_nfc(Label) ->
+  case characters_to_nfc_list(Label) of
+    Label -> ok;
+    _ ->
+      erlang:exit({bad_label, {nfc, "Label must be in Normalization Form C"}})
+  end.
+
+%%--------------------------------------------------------------------
+%% @doc Check that a label conforms to hyphen placement rules.
+%%
+%% Validates that the label does not have hyphens in the 3rd and 4th
+%% positions (which would indicate an ACE prefix) and does not start
+%% or end with a hyphen.
+%%
+%% See <a href="https://tools.ietf.org/html/rfc5891#section-4.2.3.1">RFC 5891 Section 4.2.3.1</a>.
+%%
+%% Exits with `{bad_label, {hyphen, Reason}}' if validation fails.
+%% @end
+%%--------------------------------------------------------------------
+-spec check_hyphen(Label) -> ok when
+      Label :: label().
+check_hyphen(Label) -> check_hyphen(Label, true).
+
+%% @private
+check_hyphen(Label, true) when length(Label) >= 3 ->
+  case lists:nthtail(2, Label) of
+    [$-, $-|_] ->
+      ErrorMsg = error_msg("Label ~p has disallowed hyphens in 3rd and 4th position", [Label]),
+      erlang:exit({bad_label, {hyphen, ErrorMsg}});
+    _ ->
+      case (lists:nth(1, Label) == $-) orelse (lists:last(Label) == $-) of
+        true ->
+          ErrorMsg = error_msg("Label ~p must not start or end with a hyphen", [Label]),
+          erlang:exit({bad_label, {hyphen, ErrorMsg}});
+        false ->
+          ok
+      end
+  end;
+check_hyphen(Label, true) ->
+  case (lists:nth(1, Label) == $-) orelse (lists:last(Label) == $-) of
+    true ->
+      ErrorMsg = error_msg("Label ~p must not start or end with a hyphen", [Label]),
+      erlang:exit({bad_label, {hyphen, ErrorMsg}});
+    false ->
+      ok
+  end;
+check_hyphen(_Label, false) ->
+  ok.
+
+%%--------------------------------------------------------------------
+%% @doc Check that a label does not begin with a combining mark.
+%%
+%% Validates that the label does not start with a combining character
+%% as required by <a href="https://tools.ietf.org/html/rfc5891#section-4.2.3.2">RFC 5891 Section 4.2.3.2</a>.
+%%
+%% Exits with `{bad_label, {initial_combiner, Reason}}' if validation fails.
+%% @end
+%%--------------------------------------------------------------------
+-spec check_initial_combiner(Label) -> ok when
+      Label :: label().
+check_initial_combiner([CP|_]) ->
+  case idna_data:lookup(CP) of
+    {[$M|_], _} ->
+      erlang:exit({bad_label, {initial_combiner, "Label begins with an illegal combining character"}});
+    _ ->
+      ok
+  end.
+
+%%--------------------------------------------------------------------
+%% @doc Check contextual rules for characters in a label.
+%%
+%% Validates that all characters in the label are either PVALID
+%% (protocol valid) or pass their contextual rules (CONTEXTJ/CONTEXTO)
+%% as defined in <a href="https://tools.ietf.org/html/rfc5892">RFC 5892</a>.
+%%
+%% Exits with `{bad_label, {context, Reason}}' if validation fails.
+%% @end
+%%--------------------------------------------------------------------
+-spec check_context(Label) -> ok when
+      Label :: label().
+check_context(Label) ->
+  check_context(Label, true).
+
+%% @private
+check_context(Label, CheckJoiners) ->
+  check_context(Label, [], Label, undefined, CheckJoiners).
+
+%% Walk the label once, carrying the code points already seen in reverse
+%% so each contextual rule only looks at its neighbours. Label-wide facts
+%% for the CONTEXTO rules are computed the first time they are needed.
+check_context([CP | After], RevBefore, Label, Facts, CheckJoiners) ->
+  case idna_table:lookup(CP) of
+    'PVALID' ->
+      check_context(After, [CP | RevBefore], Label, Facts, CheckJoiners);
+    'CONTEXTJ' when CheckJoiners ->
+      case idna_context:valid_contextj_at(CP, RevBefore, After) of
+        true ->
+          check_context(After, [CP | RevBefore], Label, Facts, CheckJoiners);
+        false ->
+          ErrorMsg = error_msg("Joiner ~p not allowed at position ~p in ~p", [CP, length(RevBefore), Label]),
+          erlang:exit({bad_label, {contextj, ErrorMsg}})
+      end;
+    'CONTEXTO' when CheckJoiners ->
+      Facts1 = case Facts of
+                 undefined -> idna_context:label_facts(Label);
+                 _ -> Facts
+               end,
+      case idna_context:valid_contexto_at(CP, RevBefore, After, Facts1) of
+        true ->
+          check_context(After, [CP | RevBefore], Label, Facts1, CheckJoiners);
+        false ->
+          ErrorMsg = error_msg("Codepoint ~p not allowed in this context at position ~p in ~p", [CP, length(RevBefore), Label]),
+          erlang:exit({bad_label, {contexto, ErrorMsg}})
+      end;
+    Status when Status =:= 'CONTEXTJ'; Status =:= 'CONTEXTO' ->
+      check_context(After, [CP | RevBefore], Label, Facts, CheckJoiners);
+    Status ->
+      ErrorMsg = error_msg("Codepoint ~p not allowed (~p) at position ~p in ~p", [CP, Status, length(RevBefore), Label]),
+      erlang:exit({bad_label, {context, ErrorMsg}})
+  end;
+check_context([], _, _, _, _) ->
+  ok.
+
+%%--------------------------------------------------------------------
+%% @doc Validate a domain label with default settings.
+%%
+%% Equivalent to `check_label(Label, true, true, true)'.
+%%
+%% Performs all IDNA validation checks: NFC normalization, hyphen rules,
+%% initial combiner, context rules, and BIDI rules.
+%% @end
+%%--------------------------------------------------------------------
+-spec check_label(Label) -> ok when
+      Label :: label().
+check_label(Label) ->
+  check_label(Label, true, true, true).
+
+%%--------------------------------------------------------------------
+%% @doc Validate a domain label with configurable checks.
+%%
+%% Validates that a label conforms to IDNA requirements. The following
+%% checks can be enabled or disabled:
+%%
+%% <ul>
+%%   <li>`CheckHyphens' - Check hyphen placement rules</li>
+%%   <li>`CheckJoiners' - Check CONTEXTJ/CONTEXTO rules</li>
+%%   <li>`CheckBidi' - Check bidirectional text rules (RFC 5893)</li>
+%% </ul>
+%%
+%% NFC normalization and initial combiner checks are always performed.
+%%
+%% Exits with `{bad_label, {Reason, Message}}' if validation fails.
+%% @end
+%%--------------------------------------------------------------------
+-spec check_label(Label, CheckHyphens, CheckJoiners, CheckBidi) -> ok when
+      Label :: label(),
+      CheckHyphens :: boolean(),
+      CheckJoiners :: boolean(),
+      CheckBidi :: boolean().
+check_label(Label, CheckHyphens, CheckJoiners, CheckBidi) ->
+  ok = check_nfc(Label),
+  ok = check_hyphen(Label, CheckHyphens),
+  ok = check_initial_combiner(Label),
+  ok = check_context(Label, CheckJoiners),
+  ok = check_bidi(Label, CheckBidi),
+  ok.
+
+
+%% @private
+check_bidi(Label, true) ->
+  idna_bidi:check_bidi(Label);
+check_bidi(_, false) ->
+  ok.
+
+%%--------------------------------------------------------------------
+%% @doc Check that a label does not exceed the maximum length.
+%%
+%% Labels in DNS are limited to 63 octets. This function validates
+%% that the label length does not exceed this limit.
+%%
+%% Exits with `{bad_label, {too_long, Reason}}' if validation fails.
+%% @end
+%%--------------------------------------------------------------------
+-spec check_label_length(Label) -> ok when
+      Label :: label().
+check_label_length(Label) when length(Label) > 63 ->
+  ErrorMsg = error_msg("The label ~p  is too long", [Label]),
+  erlang:exit({bad_label, {too_long, ErrorMsg}});
+check_label_length(_) ->
+  ok.
+
+%%--------------------------------------------------------------------
+%% @doc Convert a label to its ASCII-compatible encoding (A-label).
+%%
+%% Takes a Unicode label and returns its Punycode-encoded form with
+%% the "xn--" ACE prefix. If the label is already ASCII, it is
+%% validated and returned as-is.
+%%
+%% == Examples ==
+%% ```
+%% "xn--nxasmq5b" = idna:alabel("βόλος").
+%% "example" = idna:alabel("example").
+%% '''
+%%
+%% Exits with `{bad_label, Reason}' if the label is invalid.
+%% @end
+%%--------------------------------------------------------------------
+-spec alabel(Label) -> ALabel when
+      Label :: label(),
+      ALabel :: label().
+alabel([]) -> [];
+alabel(Label) ->
+  {ALabel, ULabel} = encode_label(Label, default_options()),
+  ok = idna_bidi:check_bidi(ULabel),
+  ALabel.
+
+%%--------------------------------------------------------------------
+%% @doc Convert a label to its Unicode form (U-label).
+%%
+%% Takes an ASCII label (potentially Punycode-encoded with "xn--" prefix)
+%% and returns its Unicode representation. The result is validated
+%% against IDNA rules.
+%%
+%% == Examples ==
+%% ```
+%% "βόλος" = idna:ulabel("xn--nxasmq5b").
+%% "example" = idna:ulabel("example").
+%% '''
+%%
+%% Exits with `{bad_label, Reason}' if the label is invalid.
+%% @end
+%%--------------------------------------------------------------------
+-spec ulabel(ALabel) -> Label when
+      ALabel :: label(),
+      Label :: label().
+ulabel([]) -> [];
+ulabel(Label) ->
+  ULabel = decode_label(lowercase(Label), default_options()),
+  ok = idna_bidi:check_bidi(ULabel),
+  ULabel.
+
+%% Lowercase all chars in Str. Uses the case tables generated with the
+%% IDNA data rather than OTP's, so the result does not depend on the
+%% Unicode version of the OTP release.
+-spec lowercase(String::unicode:chardata()) -> unicode:chardata().
+lowercase(CD) when is_list(CD) ->
+  idna_nfc:lowercase(CD);
+lowercase(Bin) when is_binary(Bin) ->
+  unicode:characters_to_binary(idna_nfc:lowercase(unicode:characters_to_list(Bin))).
+
+characters_to_nfc_list(CPs) ->
+  idna_nfc:nfc(CPs).
+
+
+uts46_remap(Str, Std3Rules, Transitional) ->
+  characters_to_nfc_list(uts46_remap_1(Str, Std3Rules, Transitional)).
+
+uts46_remap_1([Cp|Rs], Std3Rules, Transitional) ->
+  Row = try idna_mapping:uts46_map(Cp)
+        catch
+          error:badarg  ->
+            ?LOG_ERROR("codepoint ~p not found in mapping list~n", [Cp]),
+            erlang:exit({invalid_codepoint, Cp})
+        end,
+  {Status, Replacement} = case Row of
+                            {_, _} -> Row;
+                            S -> {S, undefined}
+                          end,
+  if
+    (Status =:= 'V');
+    ((Status =:= 'D') andalso (Transitional =:= false));
+    ((Status =:= '3') andalso (Std3Rules =:= true) andalso (Replacement =:= undefined)) ->
+      [Cp] ++ uts46_remap_1(Rs, Std3Rules, Transitional);
+    (Replacement =/= undefined) andalso (
+        (Status =:= 'M') orelse
+          (Status =:= '3' andalso Std3Rules =:= false) orelse
+          (Status =:= 'D' andalso Transitional =:= true)) ->
+      %% Recursively process replacement characters (they may have their own mappings)
+      uts46_remap_1(Replacement ++ Rs, Std3Rules, Transitional);
+    (Status =:= 'I') ->
+      uts46_remap_1(Rs, Std3Rules, Transitional);
+    true ->
+      erlang:exit({invalid_codepoint, Cp})
+  end;
+uts46_remap_1([], _, _) ->
+  [].
+
+error_msg(Msg, Fmt) ->
+  lists:flatten(io_lib:format(Msg, Fmt)).

@@ -1,0 +1,4 @@
+CompileFlags:
+  Add:
+    - "--include-directory=/Users/jonatanklosko/.local/share/mise/installs/erlang/29.0.4/usr/include/"
+    - "-std=c++17"
