@@ -22,6 +22,13 @@ defmodule EvoDashWeb.WorkbenchTopBar do
   component cannot know on its own: the PRIMARY member repository's OS path
   (from the SAME registry result the rows use, never a `vct:` point) and the
   parent's connection gate (`EvoDashWeb.RemoteGateComponents`).
+
+  The GitHub selection is `active_project_path || project || cached`, where the
+  cache is the transport-scoped `:active_project` entry written as
+  `{node_id, selection}`: a page that passes no page-level project (every page
+  but `/projects`) still resolves the last workspace the browser opened, while
+  an entry recorded for another node is ignored. With no selection at all the
+  cache get yields nil and the cluster renders nothing — absence stays a state.
   """
 
   use EvoDashWeb, :live_component
@@ -64,6 +71,7 @@ defmodule EvoDashWeb.WorkbenchTopBar do
      assign(socket,
        project: nil,
        active_project_path: nil,
+       selection: nil,
        node_id: nil,
        current_node: nil,
        targets: [],
@@ -81,7 +89,7 @@ defmodule EvoDashWeb.WorkbenchTopBar do
 
   @impl true
   def update(%{refresh: true} = assigns, socket) do
-    socket = assign(socket, Map.take(assigns, @attrs))
+    socket = socket |> assign(Map.take(assigns, @attrs)) |> resolve_active_project()
     hosts = WorkbenchComponent.hosts(socket.assigns.targets || [], socket.assigns.statuses || %{})
 
     socket =
@@ -96,7 +104,7 @@ defmodule EvoDashWeb.WorkbenchTopBar do
   end
 
   def update(assigns, socket) do
-    socket = assign(socket, Map.take(assigns, @attrs))
+    socket = socket |> assign(Map.take(assigns, @attrs)) |> resolve_active_project()
     hosts = WorkbenchComponent.hosts(socket.assigns.targets || [], socket.assigns.statuses || %{})
     identity = {socket.assigns.project, socket.assigns.node_id, hosts}
 
@@ -139,7 +147,7 @@ defmodule EvoDashWeb.WorkbenchTopBar do
       assigns.hosts
       |> WorkbenchProjects.recent_projects(
         assigns.result || %{},
-        assigns.project,
+        assigns.selection,
         assigns.node_id,
         wb_open: true
       )
@@ -183,8 +191,8 @@ defmodule EvoDashWeb.WorkbenchTopBar do
       <.live_component
         module={EvoDashWeb.WorkbenchGitHub}
         id="workbench-github-owner"
-        project={@project}
-        active_project_path={@active_project_path || @project}
+        project={@selection}
+        active_project_path={@selection}
         git_project={@git_project}
         detection_path={detection_path(assigns)}
         current_node_id={@node_id}
@@ -206,7 +214,7 @@ defmodule EvoDashWeb.WorkbenchTopBar do
   # A `vct:` point is an identity, never a filesystem path — with no matching
   # workspace entry there is nothing to detect in.
   defp detection_path(assigns) do
-    selection = assigns.active_project_path || assigns.project
+    selection = assigns.selection
 
     entry =
       (assigns.result || %{})
@@ -218,6 +226,51 @@ defmodule EvoDashWeb.WorkbenchTopBar do
       is_map(entry) -> Workspace.primary_path(entry)
       is_binary(selection) and not DraftScope.point?(selection) -> selection
       true -> nil
+    end
+  end
+
+  # -- selection ------------------------------------------------------------
+
+  @doc """
+  The top bar's GitHub selection: `active_project_path || project || cached`.
+
+  `cached` is the transport-scoped `:active_project` value as it is stored,
+  `{node_id, selection}`: an entry recorded for another node is ignored, so a
+  node switch never reuses another node's project. Returns nil when no source
+  carries a selection, which keeps the GitHub cluster off the page.
+  """
+  @spec resolve_selection(term(), term(), term(), term()) :: term()
+  def resolve_selection(active_project_path, project, cached, node_id) do
+    active_project_path || project || cached_selection(cached, node_id)
+  end
+
+  defp cached_selection({cached_node_id, selection}, node_id)
+       when cached_node_id == node_id and is_binary(selection) and selection != "",
+       do: selection
+
+  defp cached_selection(_cached, _node_id), do: nil
+
+  # ONE resolution for the whole cluster: the rows, the `WorkbenchGitHub`
+  # identity and the upstream detection all read `:selection`, and a present
+  # selection is remembered for the NEXT page on this transport.
+  defp resolve_active_project(socket) do
+    node_id = socket.assigns.node_id
+
+    selection =
+      resolve_selection(
+        socket.assigns.active_project_path,
+        socket.assigns.project,
+        WorkbenchSidebarCache.get(socket, :active_project),
+        node_id
+      )
+
+    socket = assign(socket, :selection, selection)
+
+    if is_binary(selection) and selection != "" do
+      WorkbenchSidebarCache.put(socket, :active_project, {node_id, selection})
+      socket
+    else
+      socket
     end
   end
 
