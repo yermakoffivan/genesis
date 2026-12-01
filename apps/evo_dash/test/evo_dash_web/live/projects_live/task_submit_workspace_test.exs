@@ -6,6 +6,18 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmitWorkspaceTest do
   — neither for a workspace point nor for an OS path — while a workspace whose
   loaded entry resolves to no member repository is refused up front with
   `{:error, :no_resolved_members}` and the assigns are never mutated.
+
+  LAUNCH BOUNDARY (where this stops, and why): `do_task_submit/4`
+  (`lib/evo_dash_web/live/projects_live/events/task.ex`) passes this module's
+  opts VERBATIM to `TaskRegistry.start_task/2` inside an `EvoDash.SafeCall`
+  child, so proving that a PAGE-LEVEL LAUNCHED task's STORED opts lack
+  `:foreign_repos` needs a real launch: the run-wide `EvoGit.Store`/
+  `EvoGit.TaskRegistry`, a real git repository fixture, a configured provider
+  bundle and the sync module's launch awaits. That machinery belongs to the
+  sibling suite — `../projects_live_test.exs`, `ProjectsLiveSyncTest`, describe
+  "task_submit clears the prompt" (it pins the persisted `EvoGit.TaskInfo`'s
+  `:mode`, `:objective`, `:node_path` and `:vct_point`) — and is deliberately
+  NOT duplicated here: this directory pins the opts PRODUCER.
   """
 
   use ExUnit.Case, async: true
