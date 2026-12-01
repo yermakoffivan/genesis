@@ -4,7 +4,9 @@
 
 Genesis Assistant chat page (`EvoDashWeb.HomeLive`, `GET /assistant`, sidebar **Assistant**); `/help` 302-redirects here via `EvoDashWeb.RedirectController`, query preserved.
 A conversation is ONE long-lived interactive agent session (one agent id, one worktree, one `prompt_cache_key`); the agent id IS its address: `/assistant?session=<agent_id>`.
-Sessions are repo-less (`repo_less: true`, `agent_module: EvoGit.Agents.SelfReflective`): no worktree, no git op, no subagents.
+A conversation with NO project or workspace selection is repo-less (`repo_less: true`, `agent_module: EvoGit.Agents.SelfReflective`): no worktree, no git op, no subagents.
+A project- or workspace-scoped conversation is ALSO `repo_less: true`, but the core builds the workspace-scoped READ-ONLY shape from the selection (`docs/workspace-model.md` §3 "Interactive sessions"): it starts at the workspace point, reads the member repositories through the workspace's materialized directory, has NO worktree of its own and spawns tasks for changes.
+`EvoGit.Agents.SelfReflective` declares no subagent module in either shape.
 When the node cannot run interactive sessions the page falls back to one-shot `:reflect` task-per-message mode (`session_mode: :one_shot`) with a gettext notice.
 
 ## Routing Table
