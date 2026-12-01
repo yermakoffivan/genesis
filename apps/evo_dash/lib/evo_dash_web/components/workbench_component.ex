@@ -1,11 +1,17 @@
 defmodule EvoDashWeb.WorkbenchComponent do
   @moduledoc """
-  Recent-project shortcuts (`mode: :projects`) and the project history panel
+  Recent-WORKSPACE shortcuts (`mode: :projects`) and the project history panel
   (`mode: :history`) around the existing dashboard pages.
 
-  The sidebar lists at most five recently opened projects as ONE flat
-  recency-ordered shortcut list — never every project × every task — so it
-  stays a short entry point rather than a second task list.
+  The sidebar lists at most five recently opened WORKSPACES as ONE flat
+  recency-ordered shortcut list — never every project × every task, and never
+  one row per repository: a workspace with several member repositories is ONE
+  row, and a repository link with no workspace yields no row at all. That keeps
+  it a short entry point rather than a second task list.
+
+  The projects-mode render and its row shaping live in
+  `EvoDashWeb.WorkbenchProjects`; this module stays the LiveComponent that owns
+  the assigns, the async read and the `WorkbenchSidebarCache`.
 
   The history panel is a SERVER-SIDE read: the project, status and free-text
   query are real filters of the paged task read (and of the conversation
@@ -16,6 +22,7 @@ defmodule EvoDashWeb.WorkbenchComponent do
 
   alias EvoDash.{ChatHistory, NodeContext, WorkbenchSidebarCache}
   alias EvoDashWeb.HomeLive.{SessionList, Workspace}
+  alias EvoDashWeb.WorkbenchProjects
 
   @history_limit 15
   @recent_project_limit 5
@@ -154,7 +161,7 @@ defmodule EvoDashWeb.WorkbenchComponent do
     |> Task.async_stream(
       fn host ->
         case EvoDash.SafeCall.run(fn ->
-               if host.node, do: NodeContext.projects(host.node), else: []
+               if host.node, do: NodeContext.workspace_entries(host.node), else: []
              end) do
           {:ok, projects} -> {host.id, projects}
           {:error, _} -> {host.id, nil}
@@ -311,7 +318,7 @@ defmodule EvoDashWeb.WorkbenchComponent do
 
     projects =
       assigns.hosts
-      |> recent_projects(result, assigns.project, assigns.node_id)
+      |> WorkbenchProjects.recent_projects(result, assigns.project, assigns.node_id)
       |> Enum.take(@recent_project_limit)
 
     assigns =
@@ -323,82 +330,7 @@ defmodule EvoDashWeb.WorkbenchComponent do
                Enum.any?(assigns.hosts, &(&1.node && is_nil(result[&1.id]))))
       )
 
-    ~H"""
-    <section
-      id={@id}
-      phx-hook="WorkbenchSection"
-      class="workbench-projects sidebar-label"
-      aria-label={gettext("Recent projects")}
-      data-workbench-projects-loading={to_string(@loading)}
-    >
-      <div class="workbench-section-heading">
-        <%!-- zh_CN: 最近项目 — 仅作为快捷入口，不列出每个项目的历史任务 --%>
-        <span class="sidebar-label text-sm font-semibold">{gettext("Recent projects")}</span>
-        <div class="workbench-project-actions">
-          <.link
-            navigate={navigation_path("/projects", @node_id, project: @project, wb_open: "1")}
-            id="workbench-recent-projects"
-            title={gettext("Projects and workspaces")}
-            aria-label={gettext("Projects and workspaces")}
-          >
-            <.icon name="hero-ellipsis-horizontal" class="size-4" />
-          </.link>
-          <button
-            type="button"
-            id="workbench-open-directory"
-            data-workbench-project-window="open"
-            title={gettext("Open Existing Project")}
-            aria-label={gettext("Open Existing Project")}
-          >
-            <.icon name="hero-folder-open" class="size-4" />
-          </button>
-          <button
-            type="button"
-            id="workbench-new-project"
-            data-workbench-attention={
-              if @result != nil and @projects == [] and !@loading and !@project_load_failed?,
-                do: "true"
-            }
-            data-workbench-project-window="create"
-            title={gettext("Create New Project")}
-            aria-label={gettext("Create New Project")}
-          >
-            <.icon name="hero-plus" class="size-4" />
-          </button>
-        </div>
-      </div>
-      <p :if={@loading and is_nil(@result)} class="workbench-hint">{gettext("Loading…")}</p>
-      <p :if={@project_load_failed?} class="workbench-hint">{gettext("Could not load projects")}</p>
-      <div :if={@projects != []} class="workbench-project-list">
-        <div
-          :for={{host, project} <- @projects}
-          data-workbench-project-row
-          class="workbench-project-entry"
-        >
-          <% href = navigation_path("/projects", host.id, project: project.path) %>
-          <% active = host.id == @node_id and project.path == @project %>
-          <div class="workbench-project-heading">
-            <.link
-              patch={if @patch_links, do: href}
-              navigate={unless @patch_links, do: href}
-              class={["workbench-row workbench-project-link", active && "is-current"]}
-              aria-current={active && "page"}
-              phx-mounted={JS.ignore_attributes(["class", "aria-current"])}
-              title={project_title(project)}
-              data-workbench-project={project.path}
-              data-workbench-project-name={project.name}
-              data-workbench-project-point={Map.get(project, :point)}
-              data-workbench-node={host.id || ""}
-            >
-              <.icon name="hero-folder" class="size-4 shrink-0 text-base-content/50" />
-              <span class="workbench-project-name min-w-0 truncate">{project.name}</span>
-              <span class="workbench-project-server" title={host.name}>{host.name}</span>
-            </.link>
-          </div>
-        </div>
-      </div>
-    </section>
-    """
+    WorkbenchProjects.projects_section(assigns)
   end
 
   def render(%{mode: :history} = assigns) do
@@ -842,12 +774,6 @@ defmodule EvoDashWeb.WorkbenchComponent do
   defp option_name(name, _path) when is_binary(name) and name != "", do: name
   defp option_name(_name, path), do: Path.basename(path)
 
-  # The VCT link point is the canonical identity when the registry carries one;
-  # an unlinked project falls back to its OS path (never a computed point).
-  defp project_title(project) when is_map(project) do
-    Map.get(project, :point) || Map.get(project, "point") || Map.get(project, :path)
-  end
-
   defp ensure_project_option(options, project) when is_binary(project) do
     if Enum.any?(options, &(&1.path == project)) do
       options
@@ -868,73 +794,6 @@ defmodule EvoDashWeb.WorkbenchComponent do
     ensure_project_option([], project)
   end
 
-  # -- recent projects ------------------------------------------------------
-
-  defp recent_projects(hosts, result, project, node_id) do
-    entries =
-      hosts
-      |> Enum.filter(& &1.node)
-      |> Enum.flat_map(fn host ->
-        Enum.flat_map(result[host.id] || [], fn entry ->
-          case project_entry(entry) do
-            %{project: normalized, last_opened_at: at} -> [{host, normalized, at}]
-            nil -> []
-          end
-        end)
-      end)
-
-    entries =
-      entries
-      |> Enum.sort_by(&recency_key/1)
-      |> ensure_current_project(hosts, project, node_id)
-
-    Enum.map(entries, fn {host, normalized, _last_opened_at} -> {host, normalized} end)
-  end
-
-  # Newest first, with an unknown timestamp LAST: the VCT registry already
-  # arrives newest-first per host, so a stable sort on the timestamp keeps
-  # that order and merging hosts keeps ONE global recency order.
-  defp recency_key({_host, _project, %DateTime{} = at}),
-    do: {0, -DateTime.to_unix(at, :microsecond)}
-
-  defp recency_key({_host, _project, _at}), do: {1, 0}
-
-  defp project_entry(%EvoGit.VCT.Link{path: path, name: name, last_opened_at: at} = link)
-       when is_binary(path) do
-    %{
-      project: %{path: path, name: option_name(name, path), point: Map.get(link, :point)},
-      last_opened_at: at
-    }
-  end
-
-  defp project_entry(%{path: path} = entry) when is_binary(path) do
-    %{
-      project: %{
-        path: path,
-        name: option_name(Map.get(entry, :name), path),
-        point: Map.get(entry, :point)
-      },
-      last_opened_at: Map.get(entry, :last_opened_at)
-    }
-  end
-
-  # A workspace point has no repository path of its own (`path: nil`) — it
-  # executes through its member repositories, never as one checkout, so it is
-  # not a project shortcut/recents row.
-  defp project_entry(_entry), do: nil
-
-  defp ensure_current_project(entries, _hosts, project, _node_id) when not is_binary(project),
-    do: entries
-
-  defp ensure_current_project(entries, hosts, project, node_id) do
-    if Enum.any?(entries, fn {_host, entry, _at} -> entry.path == project end) do
-      entries
-    else
-      host = Enum.find(hosts, &(&1.id == node_id)) || %{id: node_id, name: nil, node: nil}
-      [{host, %{path: project, name: Path.basename(project)}, nil} | entries]
-    end
-  end
-
   defp status_label(status), do: task_status_label(status)
 
   def navigation_path(path, node_id, params \\ []) do
@@ -952,7 +811,10 @@ defmodule EvoDashWeb.WorkbenchComponent do
     end
   end
 
-  defp hosts(targets, statuses) do
+  @doc """
+  The ONE host list of the workbench (the local host plus every connected target).
+  """
+  def hosts(targets, statuses) do
     local = %{id: nil, name: gettext("Local"), node: node()}
     [local | Enum.map(targets, &%{id: &1.id, name: &1.name, node: target(&1.id, statuses)})]
   end
