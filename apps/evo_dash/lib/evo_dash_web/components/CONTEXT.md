@@ -129,6 +129,11 @@ Both capsules share ONE grammar (outer `details.capsule.dropdown.dropdown-top` +
 `phx-click` + a `phx-hook` on the SAME element sends BOTH the hook's handling AND the `phx-click` event; don't put both on one element unless a matching `handle_event/3` clause exists.
 The directory-picker "Browse" buttons (`project-path-browse-button`, `new-project-location-browse-button`) carry ONLY `phx-hook="DirectoryPicker"`, which pushes `"directory_pick"`; adding `phx-click` there has no clause → `FunctionClauseError` → LiveView crash (pinned by `project_components_test.exs`) — detail → `project_components/CONTEXT.md`.
 
+### Component tests that still pin the pre-`WorkbenchGitHub` shell
+
+`layouts_test.exs` (the recent-project shortcut rows and "Git panel portal", which expects `.workbench-git-github [phx-click=open_github_issues]`) and `project_git_test.exs` ("parent-supplied upstream alone enables the Issues footer") describe the shell BEFORE `WorkbenchTopBar`/`WorkbenchGitHub` owned the rows and the GitHub state, so they fail against the current code.
+Do not weaken the components to satisfy them: the row shaping comes from `WorkbenchProjects` and the Git pane's Issues row now forwards the click to `#workbench-github-owner`; the pins are being rewritten.
+
 ## Review-entry matrix — which statuses route to `/review/<id>`
 
 ONE rule across the dashboard: every FINISHED task is reviewable and `/review/<id>` renders whatever happened honestly, while repo-less `:reflect` tasks are the only exclusion because they have no code.
