@@ -148,7 +148,6 @@ defmodule EvoGit.Agent.Tools.SharedTest do
       expanded = "/home/user/repo/any/path.ex"
       assert Shared.validate_file_scope(expanded, nil, repo_path) == :ok
     end
-
   end
 
   describe "validate_file_scope/4 (custom formatter)" do
@@ -182,7 +181,6 @@ defmodule EvoGit.Agent.Tools.SharedTest do
       assert Shared.validate_file_scope("/home/user/repo/anywhere", nil, repo_path, formatter) ==
                :ok
     end
-
   end
 
   describe "format_context_scope_error/2" do
