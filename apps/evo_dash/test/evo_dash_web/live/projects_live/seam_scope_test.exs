@@ -123,11 +123,13 @@ defmodule EvoDashWeb.ProjectsLive.SeamScopeTest do
     end
 
     test "a mounted page renders the fixture while a sibling resolves the default runner",
-         %{conn: conn, project_path: path} do
+         %{conn: conn, project_path: point} do
       # Argument-pattern-matched on purpose: this is the fixture shape that used
       # to raise `FunctionClauseError` inside a FOREIGN page when the seam was
-      # BEAM-global app env.
-      fixture = fn _node, ^path ->
+      # BEAM-global app env. `point` is the selection's execution path (a
+      # workspace point owns no OS path), i.e. exactly what the page passes the
+      # runner.
+      fixture = fn _node, ^point ->
         %{
           git: %{
             branch: "seam-fixture",
@@ -142,7 +144,7 @@ defmodule EvoDashWeb.ProjectsLive.SeamScopeTest do
 
       # The page this test mounts is descended from the test process, so its
       # off-process overview read resolves the fixture.
-      {:ok, view, _html} = live(conn, ~p"/projects?project=#{path}")
+      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: point}}")
       wait_until(view, fn assigns -> not is_nil(assigns[:overview_git]) end)
       assert assigns(view)[:overview_git].branch == "seam-fixture"
 
@@ -178,8 +180,14 @@ defmodule EvoDashWeb.ProjectsLive.SeamScopeTest do
     {:ok, conn: Plug.Test.init_test_session(conn, %{})}
   end
 
-  # A real repository, LINKED in this test's private registry, so the page
-  # selects it as the active project and the overview read actually spawns.
+  # A real repository, LINKED in this test's private registry, whose WORKSPACE is
+  # this test's project — and the workspace POINT is what the page is mounted
+  # with. Under the workspace-as-project model (`docs/workspace-model.md`) an
+  # absolute OS path is only a TRANSIENT selection: the page resolves it to its
+  # owning workspace OFF-PROCESS, so no overview read spawns on the mount and
+  # `:overview_git` would stay nil. A workspace point needs no resolution
+  # (`ProjectFlow.activate/2` handles it synchronously), so the overview read —
+  # and with it this test's chain-scoped runner fixture — starts immediately.
   # Its own template (one empty commit) rather than the Projects suite's shared
   # `:persistent_term` slot, which belongs to whichever module installed last.
   defp setup_project_dir(_context) do
@@ -191,7 +199,17 @@ defmodule EvoDashWeb.ProjectsLive.SeamScopeTest do
     {:ok, link} = EvoGit.VCT.ensure_link("vct:///projects/seam-scope", path, name: "seam-scope")
     assert link.path == path
 
-    {:ok, project_path: path}
+    {:ok, workspace} =
+      EvoGit.VCT.create_workspace(
+        "seam-scope",
+        nil,
+        [%{"path" => path, "point" => link.point}],
+        []
+      )
+
+    # The execution path — and therefore the runner's second argument, which the
+    # fixture pins — is the workspace point, never a member repository.
+    {:ok, project_path: workspace.point}
   end
 
   defp git!(path) do
