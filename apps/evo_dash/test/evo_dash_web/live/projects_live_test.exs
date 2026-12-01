@@ -1506,14 +1506,14 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # The recent-project sidebar can render before Projects confirms the scope.
       wait_for_projects(view, [entry.point])
 
-      # The recents list ships PROJECT links: the row is the linked
-      # repository's location under that link's own name (a workspace point
-      # owns no checkout, so the workspace itself is never a recents row —
-      # `WorkbenchComponent.project_entry/1` skips a path-less entry). The
-      # selected project is a workspace, so this row comes from the registry.
+      # The recents list ships WORKSPACE rows: ONE row per workspace (never per
+      # repository), identified by the workspace POINT rather than an OS
+      # checkout path — a workspace executes through its member repositories
+      # and owns no path of its own. The row's name is the workspace's stored
+      # display name, exactly what `seed_project/2` seeded it with.
       assert has_element?(
                view,
-               "#workbench-projects [data-workbench-project='#{tmp_dir}'][data-workbench-project-name='#{Path.basename(tmp_dir)}']"
+               "#workbench-projects [data-workbench-project='#{entry.point}'][data-workbench-project-point='#{entry.point}'][data-workbench-project-name='#{entry.name}']"
              )
 
       assert has_element?(view, "#workbench-projects .workbench-project-server", "Local")
