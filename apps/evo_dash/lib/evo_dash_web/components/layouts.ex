@@ -460,7 +460,7 @@ defmodule EvoDashWeb.Layouts do
                 project={@workbench_project}
                 active_project_path={@active_project_path}
                 node_id={@current_node_id}
-                current_node={@current_node}
+                current_node={@workbench_target}
                 targets={@remote_targets}
                 statuses={@connection_statuses}
                 git_project={@workbench_git_project}

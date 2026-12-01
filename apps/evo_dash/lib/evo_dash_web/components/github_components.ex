@@ -32,6 +32,16 @@ defmodule EvoDashWeb.GitHubComponents do
     doc: "issue number whose markdown is currently being fetched"
   )
 
+  attr(:fix_error, :string,
+    default: nil,
+    doc: "the exact refusal line from the fix flow; rendered as an inline alert while present"
+  )
+
+  attr(:target, :any,
+    default: nil,
+    doc: "the LiveComponent (`@myself`) that owns every event in this modal"
+  )
+
   def issues_modal(assigns) do
     ~H"""
     <div
@@ -42,11 +52,13 @@ defmodule EvoDashWeb.GitHubComponents do
       aria-label={gettext("GitHub Issues")}
       phx-window-keydown="close_github_modal"
       phx-key="Escape"
+      phx-target={@target}
     >
       <!-- Backdrop: click outside closes -->
       <div
         class="absolute inset-0 bg-black/30 backdrop-blur-sm"
         phx-click="close_github_modal"
+        phx-target={@target}
         aria-hidden="true"
       >
       </div>
@@ -71,10 +83,23 @@ defmodule EvoDashWeb.GitHubComponents do
             type="button"
             class="btn btn-ghost btn-sm btn-square shrink-0"
             phx-click="close_github_modal"
+            phx-target={@target}
             title={gettext("Close")}
           >
             <.icon name="hero-x-mark" class="size-5" />
           </button>
+        </div>
+
+        <!-- A refused fix: the LIVE component owns this line, so it is rendered
+             here instead of a flash that only a navigation would flush. -->
+        <div
+          :if={@fix_error not in [nil, ""]}
+          id="github-fix-error"
+          role="alert"
+          class="alert alert-error mx-4 mt-4 shrink-0"
+        >
+          <.icon name="hero-exclamation-triangle" class="size-5 shrink-0" />
+          <p class="text-sm min-w-0 break-words">{@fix_error}</p>
         </div>
 
         <!-- Body -->
@@ -98,6 +123,7 @@ defmodule EvoDashWeb.GitHubComponents do
                     type="button"
                     phx-click="github_filter_state"
                     phx-value-state={state}
+                    phx-target={@target}
                     class={[
                       "px-4 py-2 min-h-[var(--row-h)] rounded-md text-sm font-medium cursor-pointer transition-colors whitespace-nowrap",
                       @issues.state_filter == state && "bg-base-100 shadow-sm text-base-content",
@@ -157,6 +183,7 @@ defmodule EvoDashWeb.GitHubComponents do
                         type="button"
                         phx-click="github_fix_issue"
                         phx-value-number={issue.number}
+                        phx-target={@target}
                         disabled={@fixing == issue.number}
                         class="btn btn-primary btn-sm gap-1.5 shrink-0"
                         title={gettext("Fix this issue")}

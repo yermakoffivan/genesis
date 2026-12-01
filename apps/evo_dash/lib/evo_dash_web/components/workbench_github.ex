@@ -96,6 +96,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
        github_issues_request: nil,
        github_fixing: nil,
        github_fix_request: nil,
+       github_fix_error: nil,
        launch_bundle: nil,
        launch_bundle_identity: nil,
        launch_bundle_request: nil,
@@ -152,6 +153,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       |> assign(:github_modal_open, true)
       |> assign(:github_fixing, nil)
       |> assign(:github_fix_request, nil)
+      |> assign(:github_fix_error, nil)
       |> assign(:github_issues, GitHub.idle_issues())
 
     {:noreply, fetch_issues(socket, "open")}
@@ -208,6 +210,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
         type="button"
         class="workbench-icon-button workbench-github-button"
         phx-click="open_github_issues"
+        phx-target={@myself}
         title={gettext("Open GitHub Issues")}
         aria-label={gettext("GitHub Issues")}
       >
@@ -220,6 +223,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
         github_status={@github_status}
         issues={@github_issues}
         fixing={@github_fixing}
+        fix_error={@github_fix_error}
+        target={@myself}
       />
     </div>
     """
@@ -428,6 +433,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       runner = Seam.get(:github_issues_runner) || (&NodeContext.list_github_issues/3)
 
       socket
+      |> assign(:github_fix_error, nil)
       |> assign(:github_issues, %{
         status: :loading,
         error: nil,
@@ -487,6 +493,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       socket
       |> assign(:github_fixing, number)
       |> assign(:github_fix_request, scope)
+      |> assign(:github_fix_error, nil)
       |> start_async({:github_fix_result, path, node, number, scope}, fn ->
         {:github_request, scope, guarded(fn -> runner.(node, path, number) end)}
       end)
@@ -509,10 +516,10 @@ defmodule EvoDashWeb.WorkbenchGitHub do
           start_fix_task(socket, number, markdown)
 
         {:error, reason} ->
-          put_flash(socket, :error, GitHubComponents.error_message(reason))
+          assign(socket, :github_fix_error, GitHubComponents.error_message(reason))
 
         _ ->
-          put_flash(socket, :error, GitHubComponents.error_message(:fetch_failed))
+          assign(socket, :github_fix_error, GitHubComponents.error_message(:fetch_failed))
       end
     else
       socket
@@ -545,7 +552,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       # A refusal keeps the modal open: nothing was started, so nothing is
       # navigated to and no success is faked.
       {:error, message} ->
-        put_flash(socket, :error, message)
+        assign(socket, :github_fix_error, message)
     end
   end
 
@@ -555,7 +562,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       github_issues: GitHub.idle_issues(),
       github_fixing: nil,
       github_issues_request: nil,
-      github_fix_request: nil
+      github_fix_request: nil,
+      github_fix_error: nil
     )
   end
 
@@ -570,6 +578,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       github_issues_request: nil,
       github_fixing: nil,
       github_fix_request: nil,
+      github_fix_error: nil,
       launch_bundle: nil,
       launch_bundle_identity: nil,
       launch_bundle_request: nil,

@@ -21,6 +21,9 @@ defmodule EvoDashWeb.ProjectGit do
   def mount(socket) do
     {:ok,
      assign(socket,
+       target: nil,
+       node_id: nil,
+       project: nil,
        scope: nil,
        file_limit: @file_limit,
        shown_files: %{},
@@ -45,10 +48,14 @@ defmodule EvoDashWeb.ProjectGit do
 
   @impl true
   def update(assigns, socket) do
-    project_scope = {assigns.target, assigns.node_id, assigns.project}
-    changed? = not match?({^project_scope, _}, socket.assigns.scope)
     previous_status = socket.assigns[:github_status]
-    socket = socket |> assign(assigns) |> assign_github_status(changed?, previous_status)
+    # A `send_update/2` is a PARTIAL map: compute the scope from the merged
+    # socket assigns, never from the raw map, so a status-only update resolves
+    # the SAME scope as the last full render and `changed?` stays false.
+    socket = assign(socket, assigns)
+    project_scope = {socket.assigns.target, socket.assigns.node_id, socket.assigns.project}
+    changed? = not match?({^project_scope, _}, socket.assigns.scope)
+    socket = assign_github_status(socket, changed?, previous_status)
 
     socket =
       if changed? do
