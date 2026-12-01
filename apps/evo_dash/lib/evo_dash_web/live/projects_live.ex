@@ -4,7 +4,7 @@ defmodule EvoDashWeb.ProjectsLive do
 
   Users open a repository, and the dashboard auto-detects the task mode
   (genesis or evolve). Displays active tasks with live logs and inline
-  project settings including foreign repositories.
+  project settings (the project's repository members).
   """
   use EvoDashWeb, :live_view
   alias EvoGit.TaskRegistry
@@ -26,6 +26,7 @@ defmodule EvoDashWeb.ProjectsLive do
     Commands,
     Palette,
     Workspace,
+    WorkspaceEdit,
     Overview,
     PhysicalPath
   }
@@ -1404,14 +1405,10 @@ defmodule EvoDashWeb.ProjectsLive do
       # The URL owns project activation, including while a remote load is pending.
       socket =
         if is_nil(requested_project) and is_nil(socket.assigns.active_project) do
-          socket =
-            socket
-            |> StatePersistence.maybe_restore_assign(:task_node_path, params["task_node_path"])
-
-          project_path = params["project"]
-
-          socket =
-            case project_path do
+          socket
+          |> StatePersistence.maybe_restore_assign(:task_node_path, params["task_node_path"])
+          |> then(fn socket ->
+            case params["project"] do
               value when is_binary(value) and value != "" ->
                 # The restored draft's project is a POINT (or a transient raw
                 # path that resolves to one off-process) — the same selection
@@ -1425,6 +1422,7 @@ defmodule EvoDashWeb.ProjectsLive do
               _ ->
                 socket
             end
+          end)
         else
           socket
         end
@@ -1439,10 +1437,6 @@ defmodule EvoDashWeb.ProjectsLive do
   def handle_event("task_submit", %{"prompt" => prompt, "mode" => combined_mode} = params, socket) do
     path = socket.assigns.active_project_path
     selected_agent_id = socket.assigns.selected_agent_id
-    # Resume foreign-repo restore still in flight (async, see
-    # start_foreign_repos_restore/2) — the opts would carry an incomplete
-    # foreign_repos list, so refuse to launch and let the user retry.
-    restoring_from = socket.assigns.foreign_repos_restoring_from
 
     cond do
       # A pending remote target still resolves current_node locally. Never
@@ -1458,14 +1452,6 @@ defmodule EvoDashWeb.ProjectsLive do
       is_nil(path) ->
         {:noreply,
          put_flash(socket, :error, gettext("No project selected. Please open a project first."))}
-
-      not is_nil(restoring_from) and restoring_from == socket.assigns.task_resume_from ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           gettext("Still loading the previous task's settings. Please try again in a moment.")
-         )}
 
       # Custom Agent mode must run a user-defined custom agent as the root
       # agent (the cross-app contract requires the :agent opt) — nil/""/"Auto
@@ -1594,10 +1580,7 @@ defmodule EvoDashWeb.ProjectsLive do
      |> StatePersistence.maybe_persist_state()}
   end
 
-  @impl true
-
   # --- Path / Directory Picker Events ---
-
   @impl true
   def handle_event("path_input", %{"path" => value}, socket) do
     suggestions =
@@ -1795,8 +1778,6 @@ defmodule EvoDashWeb.ProjectsLive do
     end
   end
 
-  @impl true
-
   # --- PubSub Handlers ---
 
   # Results from the async directory picker (EvoDash.DirectoryPicker sends
@@ -1918,7 +1899,7 @@ defmodule EvoDashWeb.ProjectsLive do
     # changed on disk. This debounce fires on the trailing edge of EVERY task
     # broadcast (continuously while a task runs), so re-parsing TOML here would
     # be pure churn: the task debounce alone never reloads unchanged settings.
-    # The foreign-repo list is in-memory and is not re-read at all.
+    # The workspace member roster is owned by the VCT reload, never re-read here.
     socket =
       if Map.get(socket.assigns, :show_project_settings, false) and
            Map.get(socket.assigns, :active_project_path) do
@@ -2038,22 +2019,6 @@ defmodule EvoDashWeb.ProjectsLive do
     end
   end
 
-  # Continuation of the ASYNC VCT WORKSPACE reload (the AsyncLoad batch and the
-  # `{:vct_updated, node}` handler). Stale-guarded on the monotonic
-  # `workspaces_seq` and the node; a failed/missing result KEEPS the current
-  # list (the next VCT broadcast retries) and never crashes the page.
-  @impl true
-
-  # Continuation of the ASYNC workspace create/replace (see the
-  # `create_workspace` event). On success the form is cleared, the palette
-  # returns to the menu with the new workspace expanded, and BOTH the workspace
-  # and project lists are reloaded authoritatively off-process. A validation
-  # error keeps the form (and the chosen members) so the user can correct it.
-  # Guarded on `workspace_create_seq` (see the mount seed): the VCT broadcast
-  # for this write reloads and bumps `workspaces_seq` BEFORE this reply lands,
-  # so only a NEWER create may invalidate it.
-  @impl true
-
   # Continuation of the ASYNC optimistic project forget (see the
   # `forget_project` event). The optimistic list already dropped the row;
   # success replaces it with the authoritative filtered list, an error reloads
@@ -2093,12 +2058,6 @@ defmodule EvoDashWeb.ProjectsLive do
       end
     end
   end
-
-  # Continuation of the ASYNC resume foreign-repo restore (see
-  # start_foreign_repos_restore/2). Stale-guarded on the task id (a newer
-  # resume landed) and the node; an empty result keeps the genesis.toml repos
-  # the project load produced.
-  @impl true
 
   # The VCT project + WORKSPACE lists are reloaded in a supervised task — the
   # registry/RPC read must never run in the LiveView process. A pending/error
@@ -2293,6 +2252,11 @@ defmodule EvoDashWeb.ProjectsLive do
         {:ok, {:error, :vct_link_unresolvable}} ->
           {:noreply, put_flash(socket, :error, Workspace.error_message(:vct_link_unresolvable))}
 
+        # zh_CN: 项目还没有已解析的仓库，任务未启动，提示去项目设置添加仓库。
+        {:ok, {:error, :no_resolved_members}} ->
+          {:noreply,
+           put_flash(socket, :error, Workspace.launch_error_message(:no_resolved_members))}
+
         {:ok, {:error, reason}} ->
           {:noreply,
            put_flash(
@@ -2483,27 +2447,10 @@ defmodule EvoDashWeb.ProjectsLive do
     end
   end
 
-  # Async remote project activation — the continuation for the task spawned by
-  # ProjectFlow.spawn_remote_project_activation/2 (open_project/select_project
-  # events + the palette Enter path). STALE-GUARD: the captured node must
-  # still be the current node AND the captured path must still be the
-  # in-flight `@remote_project_loading` path — a node switch clears the flag
-  # in handle_params/3, and a superseding activation replaces it with a
-  # different path, so results from obsolete spawns are dropped here. On
-  # success the assigns the sync flow applied today are restored (the palette
-  # already closed at spawn), the GitHub state is reset when the project
-  # changed (same semantics as the old sync Palette.activate_remote_project/2 —
-  # `project_changed?` is computed from the PRE-apply socket), and the URL is
-  # patched so handle_params re-runs in the same remote context. On
-  # `{:error, :not_a_directory}` the loading flag clears and the error flash
-  # fires (the one RPC-derived error of the sequence — it must run in this
-  # continuation, not in the event handler). When the applied activation was
-  # resume-aware (a non-empty `task_resume_from` was pending), the restored
-  # task foreign repos are additionally guarded against the AsyncLoad
-  # remote_extras reload the push_patch triggers (see
-  # `maybe_flag_resume_foreign_repos/1`).
-  @impl true
-
+  # The remote activation guard lives in the `{{:workspace_opened, …}, result}`
+  # continuation above: `ProjectFlow.request_open/3` records the in-flight value
+  # in `@remote_project_loading` (plus its `@workspace_open_seq`), and a result
+  # whose seq, node or value no longer matches is dropped.
   # A repeat or OLDER generation for the same config dir is not a new change.
   # The third clause only relaxes generations across a CHANGED dir: the
   # `{:config_reloaded, …}` handler already drops a foreign dir, so this can
@@ -2548,15 +2495,11 @@ defmodule EvoDashWeb.ProjectsLive do
          is_nil(socket.assigns.active_project) do
       case List.first(socket.assigns.projects) do
         %{point: project_path} when is_binary(project_path) ->
-          if is_binary(project_path) do
-            activated = activate_selection(socket, project_path)
+          activated = activate_selection(socket, project_path)
 
-            if socket.assigns.workbench_open_requested,
-              do: open_project_palette(activated),
-              else: activated
-          else
-            socket
-          end
+          if socket.assigns.workbench_open_requested,
+            do: open_project_palette(activated),
+            else: activated
 
         _ ->
           socket
@@ -2566,16 +2509,8 @@ defmodule EvoDashWeb.ProjectsLive do
     end
   end
 
-  # ---------------------------------------------------------------------------
-  # VCT workspaces (palette "Workspaces" section)
-  #
-  # A workspace is a point (`path: nil`) executed as a READ-ONLY VIRTUAL NODE:
-  # its OWN point is the execution/admission path (the core rewrites it to the
-  # workspace's physical directory), never a member and never an OS path.
-  # Activation lives in `VirtualNode`; this palette block only manages a
-  # workspace's name/members/description.
-  # ---------------------------------------------------------------------------
-
+  # A workspace IS the project: its point is the task/session admission value
+  # and its member repositories are read from the loaded workspace entry.
   # Authoritative VCT reload (projects + workspaces) OFF the LiveView process.
   # Bumps BOTH monotonic seqs and delivers through the existing
   # `{:projects_loaded, …}` / `{:workspaces_loaded, …}` messages.
@@ -2696,7 +2631,7 @@ defmodule EvoDashWeb.ProjectsLive do
   # The option building itself is PURE and lives in
   # EvoDashWeb.ProjectsLive.TaskSubmit: the UI combined-mode → core mode
   # mapping, the message/objective, build system, node path, starting commit,
-  # foreign repos, archive, resume-from, the staged-attachment re-check and the
+  # archive, resume-from, the staged-attachment re-check and the
   # base64 `:attachments` opt, ending in the shared LaunchOptions
   # model/agent/quality/persistent-state policy. This function only wires it
   # up: the attachment-cap refusal, the async launch and the flashes.
@@ -2785,6 +2720,12 @@ defmodule EvoDashWeb.ProjectsLive do
       # zh_CN: 工作区链接已失效（成员全部无法解析），任务未启动，提示用户重新链接或打开成员项目。
       {:error, :vct_link_unresolvable} ->
         {:noreply, put_flash(socket, :error, Workspace.error_message(:vct_link_unresolvable))}
+
+      # Same refusal, pre-spawn: nothing is started, so no ack will arrive.
+      # zh_CN: 项目还没有已解析的仓库，任务未启动，提示去项目设置添加仓库。
+      {:error, :no_resolved_members} ->
+        {:noreply,
+         put_flash(socket, :error, Workspace.launch_error_message(:no_resolved_members))}
 
       {:error, reason} ->
         {:noreply,

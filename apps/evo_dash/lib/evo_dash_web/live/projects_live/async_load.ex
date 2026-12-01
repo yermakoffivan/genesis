@@ -44,6 +44,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   """
 
   alias EvoDash.NodeContext
+  alias EvoDashWeb.DraftScope
   alias EvoDashWeb.LLMSelection
   alias EvoDashWeb.ProjectsLive.Notifications
   alias EvoDashWeb.ProjectsLive.ModelSelectionScope
@@ -331,19 +332,12 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
     assigns = socket.assigns
 
     if Map.get(assigns, :remote?, false) != true and
-         DraftScopePoint.workspace?(assigns[:active_project_path]) and
+         DraftScope.workspace_point?(assigns[:active_project_path]) and
          is_binary(Workspace.primary_path(Workspace.selected(assigns))) do
       Project.refresh_config(socket, true)
     else
       socket
     end
-  end
-
-  defmodule DraftScopePoint do
-    @moduledoc false
-    # Thin indirection so the point test stays a pure predicate without
-    # aliasing the draft-scope module into every clause above.
-    def workspace?(value), do: EvoDashWeb.DraftScope.workspace_point?(value)
   end
 
   # Remote-only extras: when a remote workspace/project is active — its
@@ -354,7 +348,6 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   # resolved member answers the empty/nil shape honestly instead of reading
   # another project's config.
   defp remote_extras(_node, false, _value, _primary_path), do: %{}
-  defp remote_extras(_node, nil, _value, _primary_path), do: %{}
 
   defp remote_extras(node, true, _value, primary_path) do
     cond do

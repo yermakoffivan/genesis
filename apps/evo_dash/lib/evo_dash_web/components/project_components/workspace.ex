@@ -108,29 +108,17 @@ defmodule EvoDashWeb.ProjectComponents.Workspace do
   @doc """
   A member's role (`"primary"` | `"member"`), defaulting to `"member"`.
   """
-  def member_role(member) when is_map(member) do
-    case Map.get(member, :role) do
-      "primary" -> "primary"
-      _ -> "member"
-    end
-  end
-
-  def member_role(_member), do: "member"
+  defdelegate member_role(member), to: EvoDashWeb.ProjectsLive.Workspace
 
   @doc """
-  A member's display label: its resolved link name, else its id.
+  A member's display label: its resolved link name, else its id, else nil.
   """
-  def member_label(member) when is_map(member) do
-    blank_to_nil(Map.get(member, :name)) || member_id(member)
-  end
-
-  def member_label(_member), do: nil
+  defdelegate member_label(member), to: EvoDashWeb.ProjectsLive.Workspace
 
   @doc """
   A member's resolved absolute OS path, or nil.
   """
-  def member_path(member) when is_map(member), do: blank_to_nil(Map.get(member, :path))
-  def member_path(_member), do: nil
+  defdelegate member_path(member), to: EvoDashWeb.ProjectsLive.Workspace
 
   @doc """
   The PRIMARY member's resolved OS path (the first RESOLVED member in stored

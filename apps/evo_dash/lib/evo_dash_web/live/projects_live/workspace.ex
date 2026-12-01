@@ -328,19 +328,40 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
 
   def launch_error_message(reason), do: error_message(reason)
 
+  @doc """
+  A member's resolved absolute OS path, or nil.
+  """
+  @spec member_path(term()) :: String.t() | nil
+  def member_path(member) when is_map(member), do: blank_to_nil(Map.get(member, :path))
+  def member_path(_member), do: nil
+
+  @doc """
+  A member's role (`"primary"` | `"member"`), defaulting to `"member"`.
+  """
+  @spec member_role(term()) :: String.t()
+  def member_role(member) when is_map(member) do
+    case Map.get(member, :role) do
+      "primary" -> "primary"
+      _ -> "member"
+    end
+  end
+
+  def member_role(_member), do: "member"
+
+  @doc """
+  A member's display label: its resolved link name, else its id, else nil.
+  """
+  @spec member_label(term()) :: String.t() | nil
+  def member_label(member) when is_map(member) do
+    blank_to_nil(Map.get(member, :name)) || blank_to_nil(Map.get(member, :id))
+  end
+
+  def member_label(_member), do: nil
+
   ## Helpers
 
   defp members(entry) when is_map(entry), do: List.wrap(Map.get(entry, :members))
   defp members(_entry), do: []
-
-  defp member_path(member) when is_map(member) do
-    case Map.get(member, :path) do
-      path when is_binary(path) and path != "" -> path
-      _ -> nil
-    end
-  end
-
-  defp member_path(_member), do: nil
 
   defp swap(list, i, j) do
     a = Enum.at(list, i)
@@ -360,4 +381,10 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
 
   defp blank?(value) when is_binary(value), do: String.trim(value) == ""
   defp blank?(_value), do: true
+
+  defp blank_to_nil(value) when is_binary(value) do
+    if blank?(value), do: nil, else: value
+  end
+
+  defp blank_to_nil(_value), do: nil
 end
