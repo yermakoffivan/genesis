@@ -17,6 +17,11 @@ defmodule EvoDashWeb.WorkbenchProjects do
 
   `EvoDashWeb.WorkbenchComponent` owns the state, the cache and the async read;
   this module is presentation plus the pure row-shaping helpers.
+
+  The workbench TOP BAR's recent-projects quick switcher
+  (`EvoDashWeb.WorkbenchTopBar`) is the same read and the same rows, only with
+  its own cap and its own href option (`wb_open: true`) — it never forks the
+  shaping.
   """
 
   use EvoDashWeb, :html
@@ -28,18 +33,30 @@ defmodule EvoDashWeb.WorkbenchProjects do
   The recency-ordered `{host, row}` shortcut entries: the host's workspace
   entries (newest first from the server registry), the active project point
   forced in when it has no row of its own, and the active flag per row.
+
+  `recent_projects/4` is the SIDEBAR shape: a row's href is the plain
+  `/projects` shortcut. `recent_projects/5` takes the row options of another
+  surface of the SAME read — `wb_open: true` makes every href open the project
+  straight away (the workbench top bar's quick switcher), never a hand-built
+  URL.
   """
-  def recent_projects(hosts, result, project, node_id) do
+  def recent_projects(hosts, result, project, node_id),
+    do: recent_projects(hosts, result, project, node_id, [])
+
+  def recent_projects(hosts, result, project, node_id, opts) do
     entries =
       hosts
       |> Enum.filter(& &1.node)
       |> Enum.flat_map(fn host ->
-        Enum.map(result[host.id] || [], &{host, workspace_row(host, &1, project, node_id)})
+        Enum.map(
+          result[host.id] || [],
+          &{host, workspace_row(host, &1, project, node_id, opts)}
+        )
       end)
 
     entries
     |> Enum.sort_by(&recency_key/1)
-    |> ensure_current_project(hosts, project, node_id)
+    |> ensure_current_project(hosts, project, node_id, opts)
   end
 
   def projects_section(assigns) do
@@ -167,33 +184,82 @@ defmodule EvoDashWeb.WorkbenchProjects do
 
   # ONE flat workspace entry → ONE row. Every key is read through `Map.get/2`
   # (atom OR string keys, per the registry contract) and `point` — never an OS
-  # path — is the row's identity and its `/projects` destination.
-  defp workspace_row(host, entry, project, node_id) do
+  # path — is the row's identity and its `/projects` destination. `opts` select
+  # the SURFACE's href (`wb_open: true` opens the project on arrival), never a
+  # different row shape.
+  @doc """
+  The one row view model of a workspace shortcut (`point`, `name`, `repo`,
+  `members`, `href`, `active`).
+  """
+  def workspace_row(host, entry, project, node_id, opts \\ []) do
     point = Map.get(entry, :point) || Map.get(entry, "point")
 
     %{
       point: point,
       name: ProjectsWorkspace.display_name(entry, point),
+      repo: repo_name(entry),
       members: length(ProjectsWorkspace.members(entry)),
-      href: WorkbenchComponent.navigation_path("/projects", host.id, project: point),
+      href: project_href(host, point, opts),
       active: host.id == node_id and point == project
     }
   end
+
+  # The row's `/projects` destination. The surface decides whether the page
+  # should open the workspace straight away (`wb_open=1` — the top bar's quick
+  # switcher) or land on the overview (the sidebar's plain shortcut), so the
+  # parameter is threaded in rather than assumed.
+  defp project_href(host, point, opts) do
+    params =
+      if Keyword.get(opts, :wb_open), do: [project: point, wb_open: "1"], else: [project: point]
+
+    WorkbenchComponent.navigation_path("/projects", host.id, params)
+  end
+
+  # The PRIMARY member repository's name: the muted mono label under the
+  # workspace name, so two workspaces with the same display name stay
+  # distinguishable. The member's own `name` wins; a nameless member falls back
+  # to its repository path's basename, and no member at all stays nil.
+  defp repo_name(entry) do
+    case nonblank(member_name(ProjectsWorkspace.primary_member(entry))) do
+      nil ->
+        case nonblank(ProjectsWorkspace.primary_path(entry)) do
+          nil -> nil
+          path -> Path.basename(path)
+        end
+
+      name ->
+        name
+    end
+  end
+
+  defp member_name(member) when is_map(member),
+    do: Map.get(member, :name) || Map.get(member, "name")
+
+  defp member_name(_member), do: nil
+
+  defp nonblank(value) when is_binary(value) do
+    if String.trim(value) == "", do: nil, else: value
+  end
+
+  defp nonblank(_value), do: nil
 
   # A workspace entry carries NO timestamp, so every key is the "unknown last"
   # key: the stable sort preserves the registry's newest-first order per host
   # while `Enum.flat_map` interleaves the hosts.
   defp recency_key({_host, _row}), do: {1, 0}
 
-  defp ensure_current_project(entries, _hosts, project, _node_id) when not is_binary(project),
-    do: entries
+  # The forced current row is shaped by the SAME `workspace_row/5` (and the same
+  # surface options), so it can never disagree with the registry rows.
+  defp ensure_current_project(entries, _hosts, project, _node_id, _opts)
+       when not is_binary(project),
+       do: entries
 
-  defp ensure_current_project(entries, hosts, project, node_id) do
+  defp ensure_current_project(entries, hosts, project, node_id, opts) do
     if Enum.any?(entries, fn {_host, row} -> row.point == project end) do
       entries
     else
       host = Enum.find(hosts, &(&1.id == node_id)) || %{id: node_id, name: nil, node: nil}
-      [{host, workspace_row(host, %{point: project}, project, node_id)} | entries]
+      [{host, workspace_row(host, %{point: project}, project, node_id, opts)} | entries]
     end
   end
 
