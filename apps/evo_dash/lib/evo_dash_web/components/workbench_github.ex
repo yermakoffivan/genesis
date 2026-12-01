@@ -20,6 +20,10 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   parent resolved — the ONLY path that reaches the `gh` seam. A `vct:` point is
   never given to gh: the selection (`active_project_path`) is only the
   staleness/execution identity.
+
+  The mounting parent forwards its model-picker bundle through `launch_assigns`,
+  because the shared launch policy needs it and without it a fix honestly
+  refuses with `:model_selection_not_loaded`.
   """
 
   use EvoDashWeb, :live_component
@@ -68,6 +72,13 @@ defmodule EvoDashWeb.WorkbenchGitHub do
     default: nil,
     doc:
       "CACHE SEED only (`%{state: :ok | :error, owner:, repo:}`); never clobbers the live status"
+  )
+
+  attr(:launch_assigns, :map,
+    default: %{},
+    doc:
+      "extra assigns for the shared launch policy (`LaunchOptions.apply/2`) — the parent " <>
+        "page forwards its model-picker bundle here; this component's own attrs always win"
   )
 
   @impl true
@@ -397,7 +408,13 @@ defmodule EvoDashWeb.WorkbenchGitHub do
         issue -> GitHub.issue_title(issue, number)
       end
 
-    case FixIssue.start(socket.assigns, title, markdown) do
+    extra =
+      case Map.get(socket.assigns, :launch_assigns) do
+        map when is_map(map) -> map
+        _ -> %{}
+      end
+
+    case FixIssue.start(Map.merge(extra, socket.assigns), title, markdown) do
       {:ok, task, destination_url} ->
         socket
         |> put_flash(
