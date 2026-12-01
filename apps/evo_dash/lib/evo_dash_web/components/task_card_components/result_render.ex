@@ -162,11 +162,15 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
 
   # Which repository entries to render: the roster-aware ones only when the
   # caller handed in a workspace task AND the run really is a workspace run —
-  # a legacy multi-repo result keeps `result_repos/1`'s historical order.
+  # a legacy multi-repo result (including one handed in with a NON-workspace
+  # task, or without a task at all) keeps `result_repos/1`'s historical order.
   defp repos_for(data, opts) do
-    case Keyword.get(opts, :workspace) do
-      nil -> Repos.result_repos(data)
-      subject -> if WorkspaceFacts.workspace?(subject), do: Repos.workspace_repos(subject, data)
+    subject = Keyword.get(opts, :workspace)
+
+    if WorkspaceFacts.workspace?(subject) do
+      Repos.workspace_repos(subject, data)
+    else
+      Repos.result_repos(data)
     end
   end
 
