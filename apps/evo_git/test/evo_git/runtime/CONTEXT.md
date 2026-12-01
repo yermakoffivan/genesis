@@ -30,6 +30,10 @@ forces serialization — keep it accurate when the forcing state changes. Do NOT
   `EvoGit.AgentScheduler` (`model_profiles`/`llm_model` set for a resolvable selection and restored in
   `on_exit`), the shared `:evogit_sched_meta`/`:evogit_agent_summary` ETS rows and the app-global
   `"tasks"` finalization broadcast its close case asserts on.
+- **`workspace_child_merge_report_test.exs`** — one row in the app-global `:evogit_sched_meta` /
+  `:evogit_agent_summary` ETS tables (per-test unique agent id, deleted in `on_exit`) so
+  `EvoGit.Agent.Completion.complete/4` derives the real task-scoped branch name; all git work runs in
+  per-test `System.tmp_dir!` member repositories.
 
 Genuinely `async: true` (verified to mutate no BEAM-global state):
 
@@ -115,3 +119,5 @@ every member repo, a commit in each CHANGED member repo, the expected `repos` ma
 member id, the primary mirroring top-level `commit_sha`/`branch_name`), and the view dir GONE
 (`View.task_dir/2` no longer exists) after a completed run, after a session close AND after a FAILED run.
 It also pins the member-scoped prepare (`Worktrees.assign_and_prepare_worktree/4` takes the member spec) and the teardown rule: a FINISHED run keeps its member worktrees and their shared branch (`Session.Setup` registers them through `WorktreeManager.register_worktrees` with `keep_on_exit: true`, so a normal exit only drops the registration) while an ABNORMAL exit still salvages and reclaims them.
+`workspace_child_merge_report_test.exs` (`async: false`) pins the CHILD-MERGE REPORT PATH end to end with real git: a child commit in member A → `WorkspaceMerge.merge_children/3` + `record_member_commits/1` into the parent's member-A worktree → `WorkspaceDispatch.commit_pending_members/0` → `Completion.complete/4` → `Runtime.Workspace.complete/3` yields `repos["a"]` naming THAT merged commit (branch `evogit-agent-T1-A1`, base `base_sha`, reachable in member A) while member B stays `commit_sha == base_sha` / `branch_name nil`; a second case gives the parent its own member-A commit so the merge is a true merge commit and the report names that HEAD with the child's commit as an ancestor.
+`TaskCommitGraph.member_entry/2` is asserted on the same report (`changed?: true` for A, `false` for B).
