@@ -71,6 +71,7 @@ The prompt-cache prefix invariant holds: system message and first user message s
 ## 8. Limits
 
 Interactive sessions are out of scope (no pause, no resume) — their lifecycle is user-driven and their durability is still deferred (P5).
-A VCT virtual-node task (a task running on a workspace point) is the same class: no worktree, no branch, `persistent_state` forced `false`, so pause and resume are refused.
+A workspace run (a task or interactive session admitted on a `vct:///workspaces/<slug>` point) is refused by both `pause_task/1` and `resume_task/1` with `{:error, :not_pausable}`.
+It is a writable multi-repository run — one ordinary worktree per reached member repository behind a private per-agent view directory — with `persistent_state` forced `false`, so there is no single restorable repository run to thaw.
 A pause is only possible when durable agent state is enabled; with `persistent_state: false` the task is not resumable and pause is refused rather than pretending.
 The freeze budget is bounded (a 120 s quiesce plus a 10 s force grace); a tree that cannot quiesce inside it is force-frozen and snapshotted as `:dirty`, never left `:pausing` forever.
