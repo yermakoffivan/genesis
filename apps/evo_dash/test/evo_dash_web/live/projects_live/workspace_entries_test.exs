@@ -1,29 +1,31 @@
 defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
   @moduledoc """
-  The BATCHED VCT workspace read behind the two dashboard call sites:
-  `EvoDashWeb.ProjectsLive.AsyncLoad.load_workspaces/3` (the Projects palette)
-  and `EvoDashWeb.HomeLive.Workspace.list/2` (the Assistant's project picker).
+  The BATCHED VCT roster read behind the two dashboard call sites:
+  `EvoDashWeb.ProjectsLive.AsyncLoad.load_projects/3` (the Projects page's ONE
+  project list) and `EvoDashWeb.HomeLive.Workspace.list/2` (the Assistant's
+  project picker).
 
   Both must resolve the WHOLE workspace roster (members included) in ONE call —
   `EvoGit.VCT.workspace_entries/1` — instead of a roster read plus one
-  resolution call per workspace, while preserving the exact view shapes their
+  resolution call per workspace, while preserving the view shapes their
   components consume:
-    * Projects → `%{workspace: link, resolved: [%{point:, name:, path:}],
-      missing: [ref], nested: [ref]}`;
-    * Assistant → `%{workspace: link, members: [%{point:, path:, name:}],
-      missing: [%{point:, path:}]}`.
+    * Projects → the core's flat `t:EvoGit.VCT.workspace_entry/0` maps VERBATIM
+      (`%{slug:, name:, description:, point:, path:, members: [...],
+      missing: [...], nested: [...]}`), only non-map rows dropped;
+    * Assistant → `%{workspace: entry, members: [%{id:, role:, name:, path:,
+      point:}], missing: [%{point:, path:}]}`, members PRIMARY FIRST.
 
   `async: true` — the `:evogit_vct_server` seam is PROCESS-LOCAL
   (`EvoGit.VCT.server/0` reads the caller's process dictionary) and every fake
   is registered under a unique name, so nothing here mutates a BEAM-global
   another concurrently running module can observe.
   """
+
   use ExUnit.Case, async: true
 
   alias EvoDash.NodeContext
   alias EvoDashWeb.HomeLive.Workspace
   alias EvoDashWeb.ProjectsLive.AsyncLoad
-  alias EvoGit.VCT.Link
 
   defmodule FakeVCT do
     @moduledoc """
@@ -58,30 +60,13 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
     end
   end
 
-  describe "AsyncLoad.load_workspaces/3" do
-    test "resolves the whole roster in ONE batched call" do
-      workspace = workspace_link("ws-one", [stored_ref("vct:///projects/a", "/tmp/a")])
-      missing_ref = stored_ref("vct:///projects/gone", nil)
+  describe "AsyncLoad.load_projects/3" do
+    test "returns the whole flat roster verbatim from ONE batched call" do
+      entry = workspace_entry("ws-one", [member("a", "/tmp/a")])
 
-      entries = [
-        %{
-          workspace: workspace,
-          members: [member_entry("vct:///projects/a", "a", "/tmp/a")],
-          missing: [missing_ref],
-          nested: []
-        }
-      ]
+      use_fake_vct([entry])
 
-      use_fake_vct(entries)
-
-      assert [
-               %{
-                 workspace: ^workspace,
-                 resolved: [%{point: "vct:///projects/a", name: "a", path: "/tmp/a"}],
-                 missing: [^missing_ref],
-                 nested: []
-               }
-             ] = AsyncLoad.load_workspaces(false, nil, node())
+      assert AsyncLoad.load_projects(false, nil, node()) == [entry]
 
       assert_received {:vct_request, {:workspace_entries, []}}
       # ONE call: no second roster read, and no per-workspace resolution.
@@ -90,60 +75,51 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
       refute_received {:vct_request, {:workspaces}}
     end
 
-    test "an entry without resolved members reports every stored ref as missing" do
-      workspace =
-        workspace_link("ws-degraded", [
-          stored_ref("vct:///projects/a", "/tmp/a"),
-          stored_ref(nil, "/tmp/b")
-        ])
+    test "drops roster rows that are not maps and keeps the stored order" do
+      first = workspace_entry("ws-a", [member("a", "/tmp/a")])
+      second = workspace_entry("ws-b", [])
 
-      use_fake_vct([%{workspace: workspace}])
+      use_fake_vct([first, :garbage, nil, second])
 
-      assert [%{workspace: ^workspace, resolved: [], missing: missing, nested: []}] =
-               AsyncLoad.load_workspaces(true, nil, node())
+      assert AsyncLoad.load_projects(false, nil, node()) == [first, second]
 
-      assert missing == ["vct:///projects/a", "/tmp/b"]
+      assert_received {:vct_request, {:workspace_entries, []}}
+      refute_received {:vct_request, {:workspace_entries, []}}
+      refute_received {:vct_request, {:workspace_members, _}}
+    end
+
+    test "a non-list roster answer degrades to no projects" do
+      use_fake_vct(:not_a_list)
+
+      assert AsyncLoad.load_projects(false, nil, node()) == []
+      assert_received {:vct_request, {:workspace_entries, []}}
     end
 
     test "a pending remote context never reads another node's workspaces" do
-      use_fake_vct([
-        %{workspace: workspace_link("ws-one", []), members: [], missing: [], nested: []}
-      ])
+      use_fake_vct([workspace_entry("ws-one", [])])
 
-      assert AsyncLoad.load_workspaces(false, "remote-target-id", node()) == []
+      assert AsyncLoad.load_projects(false, "remote-target-id", node()) == []
       refute_received {:vct_request, _request}
     end
   end
 
   describe "HomeLive.Workspace.list/2" do
-    test "keeps stored member order and resolves from ONE batched call" do
-      workspace =
-        workspace_link("ws-two", [
-          stored_ref("vct:///projects/b", "/tmp/b"),
-          stored_ref("vct:///projects/a", "/tmp/a"),
-          stored_ref("vct:///projects/gone", nil)
+    test "resolves the roster from ONE batched call, members primary first" do
+      entry =
+        workspace_entry("ws-two", [
+          member("b", "/tmp/b", "primary"),
+          member("a", "/tmp/a", "member")
         ])
+        |> Map.put(:missing, [%{"point" => "vct:///projects/gone", "path" => nil}])
 
-      entries = [
-        %{
-          workspace: workspace,
-          members: [
-            member_entry("vct:///projects/b", "b", "/tmp/b"),
-            member_entry("vct:///projects/a", "a", "/tmp/a")
-          ],
-          missing: [stored_ref("vct:///projects/gone", nil)],
-          nested: []
-        }
-      ]
-
-      use_fake_vct(entries)
+      use_fake_vct([entry])
 
       assert {:ok, %{projects: [], workspaces: [view]}} = Workspace.list(nil, node())
-      assert view.workspace == workspace
+      assert view.workspace == entry
 
       assert view.members == [
-               %{point: "vct:///projects/b", path: "/tmp/b", name: "b"},
-               %{point: "vct:///projects/a", path: "/tmp/a", name: "a"}
+               %{id: "b", role: "primary", name: "b", path: "/tmp/b", point: "vct:///projects/b"},
+               %{id: "a", role: "member", name: "a", path: "/tmp/a", point: "vct:///projects/a"}
              ]
 
       assert view.missing == [%{point: "vct:///projects/gone", path: nil}]
@@ -154,10 +130,38 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
       refute_received {:vct_request, {:workspaces}}
     end
 
-    test "the node-aware read degrades to no workspaces when the roster read fails" do
-      use_fake_vct([], [])
+    test "a workspace with no resolved member keeps the empty view and reports every stored ref" do
+      entry =
+        workspace_entry("ws-degraded", [])
+        |> Map.put(:missing, [
+          %{"point" => "vct:///projects/a", "path" => "/tmp/a"},
+          %{"point" => nil, "path" => "/tmp/b"}
+        ])
 
-      assert NodeContext.workspace_entries(node()) == []
+      use_fake_vct([entry])
+
+      assert {:ok, %{workspaces: [view]}} = Workspace.list(nil, node())
+      assert view.workspace == entry
+      assert view.members == []
+
+      assert view.missing == [
+               %{point: "vct:///projects/a", path: "/tmp/a"},
+               %{point: nil, path: "/tmp/b"}
+             ]
+
+      assert_received {:vct_request, {:workspace_entries, []}}
+      refute_received {:vct_request, {:workspace_entries, []}}
+    end
+
+    test "the node-aware roster read passes ONE batched answer through" do
+      entry = workspace_entry("ws-one", [member("a", "/tmp/a")])
+
+      use_fake_vct([entry])
+
+      assert NodeContext.workspace_entries(node()) == [entry]
+
+      assert_received {:vct_request, {:workspace_entries, []}}
+      refute_received {:vct_request, {:workspace_entries, []}}
     end
   end
 
@@ -169,17 +173,23 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEntriesTest do
     name
   end
 
-  defp workspace_link(name, members) do
-    %Link{
-      point: "vct:///workspaces/#{name}",
-      name: name,
-      kind: "workspace",
-      path: nil,
-      members: members
+  # The core's flat `t:EvoGit.VCT.workspace_entry/0`.
+  defp workspace_entry(slug, members) do
+    point = "vct:///workspaces/#{slug}"
+
+    %{
+      slug: slug,
+      name: slug,
+      description: nil,
+      point: point,
+      path: "/data/vct/workspaces/#{slug}",
+      members: members,
+      missing: [],
+      nested: []
     }
   end
 
-  defp stored_ref(point, path), do: %{"point" => point, "path" => path}
-
-  defp member_entry(point, name, path), do: %{point: point, name: name, path: path}
+  defp member(id, path, role \\ "member") do
+    %{id: id, role: role, name: id, path: path, point: "vct:///projects/#{id}"}
+  end
 end

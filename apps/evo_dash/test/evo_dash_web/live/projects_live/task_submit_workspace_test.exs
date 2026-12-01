@@ -1,49 +1,93 @@
 defmodule EvoDashWeb.ProjectsLive.TaskSubmitWorkspaceTest do
   @moduledoc """
-  A submitted workspace point is an executable read-only virtual node whose
-  linked members ARE its extra roots, so `TaskSubmit.build_opts/6` must not
-  forward `:foreign_repos` for it — while a project scope keeps forwarding them
-  unchanged and the assigns are never mutated.
+  A submitted workspace point is the PROJECT unit (`docs/workspace-model.md`):
+  the workspace's member repositories ARE the task's repositories, so the
+  retired `:foreign_repos` task opt is never emitted by `TaskSubmit.build_opts/6`
+  — neither for a workspace point nor for an OS path — while a workspace whose
+  loaded entry resolves to no member repository is refused up front with
+  `{:error, :no_resolved_members}` and the assigns are never mutated.
   """
+
   use ExUnit.Case, async: true
-  alias EvoDashWeb.ProjectsLive.{Project, TaskSubmit}
+
+  alias EvoDashWeb.ProjectsLive.TaskSubmit
+  alias EvoDashWeb.ProjectsLive.Project
+  alias EvoDashWeb.ProjectsLive.Workspace
 
   @workspace_point "vct:///workspaces/foobar"
-  @foreign_repos [%{id: "extra", root: "/extra", writable: false}]
+  @os_path "/repo"
 
   # A usable local picker bundle so `LaunchOptions.apply/2` accepts the launch.
-  defp assigns do
-    %{
-      foreign_repos: @foreign_repos,
-      model_selection:
-        Project.load_model_selection_from_config(
-          %{
-            llm: %{
-              providers: [
-                %{
-                  id: "account-a",
-                  provider: "anthropic",
-                  models: ["plain-model"],
-                  default_model: "plain-model"
-                }
-              ]
-            }
-          },
-          false
-        ),
-      model_selection_scope: nil,
-      model_selection_ready?: true,
-      selected_model_spec: %{},
-      staged_attachments: []
-    }
+  defp assigns(overrides) do
+    Map.merge(
+      %{
+        model_selection:
+          Project.load_model_selection_from_config(
+            %{
+              llm: %{
+                providers: [
+                  %{
+                    id: "account-a",
+                    provider: "anthropic",
+                    models: ["plain-model"],
+                    default_model: "plain-model"
+                  }
+                ]
+              }
+            },
+            false
+          ),
+        model_selection_scope: nil,
+        model_selection_ready?: true,
+        selected_model_spec: %{},
+        staged_attachments: [],
+        projects: [],
+        active_project_path: nil
+      },
+      overrides
+    )
   end
 
-  test "a workspace point path forwards no foreign repos and keeps the point" do
-    assigns = assigns()
+  # The loaded workspace entry for `@workspace_point`, in the core's flat
+  # `t:EvoGit.VCT.workspace_entry/0` shape the page holds.
+  defp workspace_entry(members, overrides \\ %{}) do
+    Map.merge(
+      %{
+        slug: "foobar",
+        name: "Foobar",
+        description: nil,
+        point: @workspace_point,
+        path: "/data/vct/workspaces/foobar",
+        members: members,
+        missing: [],
+        nested: []
+      },
+      overrides
+    )
+  end
+
+  defp member(id, path, role \\ "member") do
+    %{id: id, role: role, name: id, path: path, point: "vct:///projects/#{id}"}
+  end
+
+  defp resolved_member, do: member("repo", "/Source/repo", "primary")
+
+  # The page assigns of a SELECTED workspace: the roster holds its entry and
+  # `active_project_path` is the workspace point.
+  defp workspace_assigns(members) do
+    assigns(%{
+      projects: [workspace_entry(members)],
+      active_project_path: @workspace_point
+    })
+  end
+
+  test "a workspace point keeps the point and emits no foreign_repos opt" do
+    assigns = workspace_assigns([resolved_member()])
+    before = assigns
 
     assert {:ok, opts} =
              TaskSubmit.build_opts(
-               "Evolve the node",
+               "Evolve the project",
                :evolve,
                "simple",
                @workspace_point,
@@ -52,22 +96,26 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmitWorkspaceTest do
              )
 
     assert opts[:path] == @workspace_point
+    assert opts[:mode] == "simple"
+    # `:foreign_repos` is RETIRED (`docs/workspace-model.md` §4): the workspace's
+    # members are the task's repositories, so no such opt exists at all.
     refute Keyword.has_key?(opts, :foreign_repos)
-    assert assigns.foreign_repos == @foreign_repos
+    assert assigns == before
   end
 
-  test "an OS project path still forwards the foreign repos unchanged" do
-    assigns = assigns()
+  test "an OS project path emits no foreign_repos opt either" do
+    assigns = assigns(%{active_project_path: @os_path})
+    before = assigns
 
     assert {:ok, opts} =
-             TaskSubmit.build_opts("Evolve the repo", :evolve, "simple", "/repo", %{}, assigns)
+             TaskSubmit.build_opts("Evolve the repo", :evolve, "simple", @os_path, %{}, assigns)
 
-    assert opts[:path] == "/repo"
-    assert opts[:foreign_repos] == @foreign_repos
-    assert assigns.foreign_repos == @foreign_repos
+    assert opts[:path] == @os_path
+    refute Keyword.has_key?(opts, :foreign_repos)
+    assert assigns == before
   end
 
-  # A virtual node owns no repository to scaffold: a genesis request — a
+  # A workspace run has no single repository to scaffold: a genesis request — a
   # crafted payload, a restored/legacy mode or a direct caller — settles on the
   # evolve default instead of failing at submit.
   test "a genesis request for a workspace target settles on evolve/simple" do
@@ -86,17 +134,18 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmitWorkspaceTest do
                "new",
                @workspace_point,
                %{},
-               assigns()
+               workspace_assigns([resolved_member()])
              )
 
     assert opts[:mode] == "simple"
     assert opts[:objective] == "Scaffold something"
     refute Keyword.has_key?(opts, :prompt)
     refute Keyword.has_key?(opts, :build_system)
+    refute Keyword.has_key?(opts, :foreign_repos)
   end
 
   test "settle leaves every project target and every evolve pair unchanged" do
-    assert TaskSubmit.settle(TaskSubmit.mode("genesis_new"), "/repo") == {:genesis, "new"}
+    assert TaskSubmit.settle(TaskSubmit.mode("genesis_new"), @os_path) == {:genesis, "new"}
 
     assert TaskSubmit.settle(TaskSubmit.mode("evolve_simple"), @workspace_point) ==
              {:evolve, "simple"}
@@ -108,6 +157,74 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmitWorkspaceTest do
     assert TaskSubmit.settle_ui_mode("genesis_existing", @workspace_point) == "evolve_simple"
     assert TaskSubmit.settle_ui_mode("evolve_simple", @workspace_point) == "evolve_simple"
     assert TaskSubmit.settle_ui_mode("custom_agent", @workspace_point) == "custom_agent"
-    assert TaskSubmit.settle_ui_mode("genesis_new", "/repo") == "genesis_new"
+    assert TaskSubmit.settle_ui_mode("genesis_new", @os_path) == "genesis_new"
+  end
+
+  test "a loaded workspace with no resolved member refuses the launch" do
+    for members <- [
+          [],
+          [member("gone", nil, "primary")],
+          [member("blank", "", "primary")],
+          [%{member("gone", nil, "primary") | point: nil}]
+        ] do
+      assigns = workspace_assigns(members)
+
+      assert TaskSubmit.build_opts("Evolve it", :evolve, "simple", @workspace_point, %{}, assigns) ==
+               {:error, :no_resolved_members},
+             "expected #{inspect(members)} to refuse the launch"
+
+      # The page's own gating agrees with the refusal.
+      assert Workspace.launch_blocked?(Workspace.selected(assigns))
+    end
+  end
+
+  test "the same workspace with ONE resolved member launches normally" do
+    assigns = workspace_assigns([member("gone", nil, "primary"), resolved_member()])
+
+    refute Workspace.launch_blocked?(Workspace.selected(assigns))
+
+    assert {:ok, opts} =
+             TaskSubmit.build_opts("Evolve it", :evolve, "simple", @workspace_point, %{}, assigns)
+
+    assert opts[:path] == @workspace_point
+    assert opts[:objective] == "Evolve it"
+  end
+
+  test "a not-yet-loaded workspace is left to the core's own refusal" do
+    # No roster entry at all: the page cannot judge the workspace yet.
+    for projects <- [[], [workspace_entry([], %{point: "vct:///workspaces/another"})]] do
+      assigns = assigns(%{projects: projects, active_project_path: @workspace_point})
+
+      refute Workspace.launch_blocked?(Workspace.selected(assigns))
+
+      assert {:ok, opts} =
+               TaskSubmit.build_opts(
+                 "Evolve it",
+                 :evolve,
+                 "simple",
+                 @workspace_point,
+                 %{},
+                 assigns
+               )
+
+      assert opts[:path] == @workspace_point
+    end
+  end
+
+  test "launch_error_message/1 states the Project Settings fix and launch_blocked?/1 agrees" do
+    assert Workspace.launch_error_message(:no_resolved_members) ==
+             "This project has no repository yet. " <>
+               "Add one in Project Settings before starting a task."
+
+    # ONLY a workspace entry map with a `:members` key and zero resolved members
+    # blocks a launch — nil, a plain map and a workspace with a member do not.
+    refute Workspace.launch_blocked?(nil)
+    refute Workspace.launch_blocked?(%{})
+    refute Workspace.launch_blocked?(%{name: "x", path: "/repo"})
+    refute Workspace.launch_blocked?(workspace_entry([resolved_member()]))
+
+    assert Workspace.launch_blocked?(workspace_entry([]))
+    assert Workspace.launch_blocked?(workspace_entry([member("gone", nil, "primary")]))
+    assert Workspace.launch_blocked?(workspace_entry([member("blank", "")]))
   end
 end
