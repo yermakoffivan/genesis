@@ -87,7 +87,6 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
   import EvoDashWeb.LayoutsTest.Helpers
 
   alias EvoDash.NodeContext
-  alias EvoDashWeb.ProjectComponents.Workspace, as: WorkspaceView
   alias EvoDashWeb.ProjectsLive.Workspace
   alias EvoGit.VCT
 
@@ -118,17 +117,15 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
                "#workbench-project-settings-window [data-workbench-close-window]"
              )
 
-      # The ONE shared body: the details form and the member roster container.
-      assert has_element?(view, "#project-workspace-details")
-      assert has_element?(view, "#project-workspace-members")
-      assert has_element?(view, "#workspace-details-form")
-      # The member editor is withheld until an entry lands: the roster block
-      # renders only for a loaded workspace.
-      refute has_element?(view, "#workspace-member-add")
+      # The BODY is withheld until `prepare` (see the prepare cases below): the
+      # chrome lives on every page, so a host page that renders its own inline
+      # editor must never carry the shared body's element ids (or its HTML
+      # comments) twice.
+      assert Floki.find(parse(render(view)), "#project-workspace-details") == []
+      assert Floki.find(parse(render(view)), "#workspace-details-form") == []
+      refute render(view) =~ "<!--"
 
-      # Mount performs NO read: the roster starts unloaded (the disabled
-      # "Loading project…" state) and no error/alert is rendered yet.
-      assert has_element?(view, "#project-workspace-details", "Loading project…")
+      # Mount performs NO read and renders no error/alert.
       assert Floki.find(parse(render(view)), "[role=alert]") == []
     end
 
@@ -137,7 +134,10 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
 
       assert [_] = Floki.find(doc, "#workspace-settings-dialog")
       assert [_] = Floki.find(doc, "#workbench-project-settings-window")
-      assert [_] = Floki.find(doc, "#workspace-details-form")
+      # Only the chrome: the editor body mounts on `prepare`, so the /projects
+      # page (which renders the same body inline) has no duplicate element ids
+      # and no authoring HTML comments in its client markup.
+      assert Floki.find(doc, "#workspace-details-form") == []
     end
   end
 
@@ -467,8 +467,6 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
     Workspace.entry(NodeContext.workspace_entries(node()), point)
   end
 
-  defp ordered_member_ids(entry), do: Workspace.ordered_member_ids(entry)
-
   # The component's OWN assigns — `:sys.get_state/1` on the LiveView keeps them
   # in its component table, NOT at the top level of its socket assigns.
   defp component_assigns(view) do
@@ -486,7 +484,9 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
     end
   end
 
-  defp await(view, fun), do: wait_until("the workspace settings component settled", fun)
+  # The host view is accepted for call-site symmetry: the settle predicates
+  # read the component's own assigns, never the view.
+  defp await(_view, fun), do: wait_until("the workspace settings component settled", fun)
 
   # The component's OWN in-flight predicate: nothing is saving and both drafts
   # are nil (a successful save reloads the entry and drops them).

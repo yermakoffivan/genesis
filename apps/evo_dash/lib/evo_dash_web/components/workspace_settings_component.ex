@@ -84,6 +84,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
       commands: %{},
       saving: nil,
       loading: false,
+      prepared?: false,
       load_error: nil,
       picker_error: nil,
       picker_unavailable: nil,
@@ -236,7 +237,12 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
             </button>
           </header>
           <div class="workbench-window-body">
-            <.editor {@body_assigns} />
+            <%!-- The BODY mounts only once `prepare` arrives: the chrome is on
+                 every page, so a host page that renders its own inline editor
+                 (the /projects composer) must never carry this markup twice —
+                 the shared body's element ids and its HTML comments would
+                 collide. `prepare` runs before the hook calls `showModal/0`. --%>
+            <.editor :if={@prepared?} {@body_assigns} />
           </div>
         </dialog>
       <% else %>
@@ -582,6 +588,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
     |> clear_editor_flash()
     |> assign(
       point: point,
+      prepared?: true,
       workspace: nil,
       name_input: nil,
       description_input: nil,
