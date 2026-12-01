@@ -9,14 +9,13 @@ defmodule EvoGit.AgentSpec do
   - `phylo_node` — the temporal state (PhyloGraphNode)
   - `agent_module` — the module implementing `use EvoGit.Agent`
   - `objective` — a natural language directive string
-  - `repo_id` — string identifying which repo this agent belongs to (`"primary"` for the main project, or a foreign repo id). Determines where worktrees are created and which git database is used.
+  - `repo_id` — string identifying which repo this agent belongs to (`"primary"` for the main project, or a workspace member id). Determines where worktrees are created and which git database is used.
   - `opts` — keyword list of options
   - `workspace` — the `%EvoGit.Core.Workspace{}` facts of a WRITABLE WORKSPACE run (one agent over the member repositories of a VCT workspace point), or `nil`. Every non-workspace spec keeps `nil`, so its behaviour is byte-identical.
   - `workspace_view` — the agent's private workspace VIEW directory (`EvoGit.Runtime.Workspace.View`), i.e. the cwd a workspace run's agent sits in, or `nil`.
   """
 
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Core.PhyloGraphNode
   alias EvoGit.Core.Workspace
 
@@ -30,7 +29,6 @@ defmodule EvoGit.AgentSpec do
     :model_spec,
     repo_id: "primary",
     opts: [],
-    foreign_repos: [],
     repo_notes: nil,
     workspace: nil,
     workspace_view: nil
@@ -45,7 +43,6 @@ defmodule EvoGit.AgentSpec do
           model_spec: map() | nil,
           repo_id: String.t(),
           opts: keyword(),
-          foreign_repos: [ForeignRepo.t()],
           repo_notes: String.t() | nil,
           workspace: Workspace.t() | nil,
           workspace_view: String.t() | nil
@@ -56,7 +53,7 @@ defmodule EvoGit.AgentSpec do
 
   ## Options
 
-  - `:repo_id` — string identifying which repo this agent belongs to (`"primary"` for main, or a foreign repo id)
+  - `:repo_id` — string identifying which repo this agent belongs to (`"primary"` for main, or a workspace member id)
   - `:model_id` — legacy provider/model profile id (`nil` → configured default)
   - `:model_spec` — task selection map with `provider_profile_id`, `model`, and optional `reasoning_effort` (not a ReqLLM model identifier)
   - `:repo_notes` — the already-rendered git-submodules note block (markdown text) for this agent's repo tree, or `nil` when the repo has no submodules (or detection failed)

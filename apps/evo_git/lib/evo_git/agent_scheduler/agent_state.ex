@@ -39,7 +39,7 @@ defmodule EvoGit.AgentScheduler.AgentState do
   - `max_turns` — maximum turns per agent loop
   - `parent_id` — the parent agent ID (if this is a subagent), or `nil`
   - `objective` — the objective/task the agent was given
-  - `repo_id` — string identifying which repo this agent belongs to (`"primary"` for main, or a foreign repo id)
+  - `repo_id` — string identifying which repo this agent belongs to (`"primary"` for main, or a workspace member id)
   - `repo_root` — absolute filesystem path to the repo root (for display/grouping). Set from scheduler state at registration.
   - `task_local_id` — per-task agent number (starts at 1 for each task), used for display and workspace/branch naming
   - `usage` — cumulative token and cost usage for this agent (`nil` until the first LLM call completes)
@@ -47,7 +47,6 @@ defmodule EvoGit.AgentScheduler.AgentState do
   - `archive` — whether task archiving is enabled for this agent (writes git refs + ETS records on completion)
   - `compression_count` — number of times context compression has fired for this agent
   - `total_tokens` — cumulative token count across all LLM calls since the last compression (mirrors `EvoGit.Agent.State.total_tokens`). Used by the dashboard to display context progress. Reset to 0 on each compression.
-  - `foreign_repos` — list of foreign repos available to this agent (inherited from parent; root agents get this from task opts or genesis.toml)
   - `repo_notes` — the already-rendered git-submodules note block (markdown text) for this agent's repo tree, or `nil` when the repo has no submodules (or detection failed). Rendered into the agent's `<context>` block; subagents inherit it from the parent (no re-detection).
   - `status` — the summary status (`nil` until the session publishes one, then one of `statuses/0`), published by the session
   - `mode` — `:oneshot` or `:interactive`
@@ -60,7 +59,6 @@ defmodule EvoGit.AgentScheduler.AgentState do
 
   alias EvoGit.Agent.Usage
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
 
   @enforce_keys [:context_node, :llm_model, :max_retries, :max_depth]
   defstruct context_node: nil,
@@ -85,7 +83,6 @@ defmodule EvoGit.AgentScheduler.AgentState do
             archive: false,
             compression_count: 0,
             total_tokens: 0,
-            foreign_repos: [],
             repo_notes: nil,
             status: nil,
             mode: :oneshot,
@@ -117,7 +114,6 @@ defmodule EvoGit.AgentScheduler.AgentState do
           archive: boolean(),
           compression_count: non_neg_integer(),
           total_tokens: non_neg_integer(),
-          foreign_repos: [ForeignRepo.t()],
           repo_notes: String.t() | nil,
           status: status(),
           mode: :oneshot | :interactive,

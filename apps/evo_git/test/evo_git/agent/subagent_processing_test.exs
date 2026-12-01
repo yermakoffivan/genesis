@@ -1,6 +1,6 @@
 defmodule EvoGit.Agent.SubagentProcessingTest do
   @moduledoc """
-  `async: true` — every `build_subagent_specs/3` describe inserts and deletes
+  `async: true` — every `build_subagent_specs/2` describe inserts and deletes
   its own parent `AgentState` row in the app-owned BEAM-global
   `:evogit_agent_summary` ETS table, under a per-test unique agent id from this
   file's own id range (deleted on exit). Nothing is asserted about either table
@@ -34,7 +34,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     }
   end
 
-  describe "resolve_subagent_path/4" do
+  describe "resolve_subagent_path/3" do
     setup do
       %{repo_path: "/home/user/primary-repo"}
     end
@@ -45,7 +45,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
                SubagentProcessing.resolve_subagent_path(
                  "/home/user/primary-repo/lib/app.ex",
                  repo_path,
-                 [],
                  "primary"
                )
     end
@@ -56,7 +55,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
                SubagentProcessing.resolve_subagent_path(
                  "/tmp/unknown/project",
                  repo_path,
-                 [],
                  "primary"
                )
 
@@ -65,32 +63,22 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       assert msg =~ "not within"
     end
 
-    test "the retired foreign-repo argument is ignored", %{repo_path: repo_path} do
-      assert {:ok, "primary", "/home/user/primary-repo", "./lib/app.ex"} =
-               SubagentProcessing.resolve_subagent_path(
-                 "/home/user/primary-repo/lib/app.ex",
-                 repo_path,
-                 [:ignored],
-                 "primary"
-               )
-    end
-
     test "a relative path stays in the parent's repo and carries the PARENT's repo id",
          %{repo_path: repo_path} do
       assert {:ok, "member-a", "/home/user/primary-repo", "./src/lib"} =
-               SubagentProcessing.resolve_subagent_path("src/lib", repo_path, [], "member-a")
+               SubagentProcessing.resolve_subagent_path("src/lib", repo_path, "member-a")
     end
 
     test "nil path raises because normalize_relpath does not accept nil",
          %{repo_path: repo_path} do
       assert_raise FunctionClauseError, fn ->
-        SubagentProcessing.resolve_subagent_path(nil, repo_path, [], "primary")
+        SubagentProcessing.resolve_subagent_path(nil, repo_path, "primary")
       end
     end
 
     test "dot-slash relative path is normalized", %{repo_path: repo_path} do
       assert {:ok, "primary", "/home/user/primary-repo", "./src/lib"} =
-               SubagentProcessing.resolve_subagent_path("./src/lib", repo_path, [], "primary")
+               SubagentProcessing.resolve_subagent_path("./src/lib", repo_path, "primary")
     end
 
     test "an absolute path exactly at the repo root resolves to \"./\"",
@@ -99,7 +87,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
                SubagentProcessing.resolve_subagent_path(
                  "/home/user/primary-repo",
                  repo_path,
-                 [],
                  "primary"
                )
     end
@@ -112,7 +99,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
                SubagentProcessing.resolve_subagent_path(
                  "//wsl.localhost/Ubuntu-22.04/home/user/primary-repo/src/main.py",
                  repo_path,
-                 [],
                  "primary"
                )
     end
@@ -124,7 +110,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
                SubagentProcessing.resolve_subagent_path(
                  "\\\\wsl.localhost\\Ubuntu-22.04\\home\\user\\primary-repo\\lib\\app.ex",
                  repo_path,
-                 [],
                  "primary"
                )
     end
@@ -229,7 +214,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
   end
 
-  describe "build_subagent_specs/3 — model_id inheritance" do
+  describe "build_subagent_specs/2 — model_id inheritance" do
     alias EvoGit.Agent.State
     alias EvoGit.AgentSpec
     alias EvoGit.AgentScheduler.AgentState
@@ -299,7 +284,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       assert spec.model_id == "claude-sonnet"
@@ -334,7 +319,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./lib","objective":"investigate lib"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       assert spec.model_id == "default"
@@ -357,7 +342,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       assert spec.repo_notes == state.repo_notes
@@ -379,14 +364,14 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       assert spec.repo_notes == nil
     end
   end
 
-  describe "build_subagent_specs/3 — persistent_state inheritance" do
+  describe "build_subagent_specs/2 — persistent_state inheritance" do
     alias EvoGit.Agent.State
     alias EvoGit.AgentSpec
     alias EvoGit.AgentScheduler.AgentState
@@ -450,7 +435,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       assert Keyword.fetch!(spec.opts, :persistent_state) == true
@@ -473,7 +458,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       # The key must be PRESENT and false — not merely absent/defaulted.
@@ -497,7 +482,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
           ~s({"path":"./src","objective":"investigate src"})
         )
 
-      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state, %{})
+      [spec] = SubagentProcessing.build_subagent_specs([{call, 0}], state)
 
       assert %AgentSpec{} = spec
       # Inheritance follows the state VALUE, not a hardcoded `true`.
@@ -528,7 +513,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
          ), 1}
       ]
 
-      specs = SubagentProcessing.build_subagent_specs(calls, state, %{})
+      specs = SubagentProcessing.build_subagent_specs(calls, state)
 
       assert length(specs) == 2
       assert Enum.all?(specs, &match?(%AgentSpec{}, &1))
@@ -538,7 +523,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
   end
 
-  describe "build_subagent_specs/3 — spawn facts" do
+  describe "build_subagent_specs/2 — spawn facts" do
     alias EvoGit.Agent.State
     alias EvoGit.AgentSpec
     alias EvoGit.AgentScheduler.AgentState
@@ -602,7 +587,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
          ), 1}
       ]
 
-      specs = SubagentProcessing.build_subagent_specs(calls, state, %{})
+      specs = SubagentProcessing.build_subagent_specs(calls, state)
 
       # The PARENT's turn (the same one the pre-batch tool-batch marker carries)
       # is threaded onto EVERY child spec of the batch — never the child's own.
@@ -1000,11 +985,11 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       spec
     end
 
-    # `build_subagent_specs/3` answers ONE entry per call, in order: an
+    # `build_subagent_specs/2` answers ONE entry per call, in order: an
     # `%AgentSpec{}` or `{:error, {call, index, message}}` (the shape the collect
     # path turns into LLM feedback).
     defp build_specs(indexed_calls, state) do
-      case SubagentProcessing.build_subagent_specs(indexed_calls, state, %{}) do
+      case SubagentProcessing.build_subagent_specs(indexed_calls, state) do
         [{:error, _} = error] -> error
         specs when is_list(specs) -> {:ok, specs}
       end
@@ -1295,7 +1280,6 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     prime_identity!(dir)
     dir
   end
-
 
   # Seeds `EvoGit.GitEnv`'s per-repo identity memo with the values the template's
   # config pins, so the repo's first git invocation skips the two `git config`

@@ -77,7 +77,7 @@ defmodule EvoGit.Agent.State do
   `llm_context_window`, `llm_model`, `llm_generation_params`, `model_spec`,
   `provider_profile_id`, `model_id`, `model_id_locked`, `prompt_cache_key`,
   `objective`, `attachments`, `repo_path`, `current_commit`, `anchor_ref`,
-  `repo_notes`, `foreign_repos`, `skill_schemas`.
+  `repo_notes`, `skill_schemas`.
 
   The LLM conversation plus everything derived from the objective and the
   resolved model selection. This is the ONLY copy of the context: the ETS
@@ -117,7 +117,7 @@ defmodule EvoGit.Agent.State do
   - `parent_id` — the parent agent's id, or `nil` when this agent is the ROOT agent of the task (exactly equivalent to depth 0). Used by the compression refresh (`ContextBuilder.refresh_first_user_message/2`) to re-apply the root-only attachment/authority/quality gates.
   - `node_path` — the context-node path this agent is working on
   - `context_node` — the `%EvoGit.Core.ContextNode{}` (the spatial state) this agent is targeting, or `nil` when not yet resolved
-  - `repo_id` — string identifying which repo this agent belongs to (`"primary"` for main, or a foreign repo id)
+  - `repo_id` — string identifying which repo this agent belongs to (`"primary"` for main, or a workspace member id)
   - `repo_root` — absolute filesystem path to the repo root (for display/grouping), or `nil` before assignment
   - `repo_less` — `true` when this agent runs without a git worktree (chatbot-style self-reflective agent). Gates the authority/quality sections + attachments off in the `<context>` block.
   - `vct_point` — the canonical `vct:///…` point this agent was started from (for a workspace point `vct:///workspaces/<slug>`), or `nil`. Handed to a child spec unchanged.
@@ -132,7 +132,7 @@ defmodule EvoGit.Agent.State do
   - `base_commit` — DURABLE RUN FACT: the commit the agent's worktree was created from (the task's starting commit, a parent-provided base, or a paused/crashed run's salvage sha), or `nil` for a repo-less agent. Persisted so a resume knows where its work began.
   - `spawn_turn` — DURABLE RUN FACT: the PARENT turn whose tool batch spawned this child, or `nil` for a ROOT agent (and before a spawn position is known). Persisted so a resume can re-spawn the child in its original batch.
   - `spawn_index` — DURABLE RUN FACT: this child's position inside that batch, or `nil` for a ROOT agent.
-  - `redispatch` — DURABLE RUN FACT: the normalized, JSON-clean `EvoGit.AgentState.Redispatch` blob (`agent_type`, `delegation_level`, `tools`, `max_turns`, `custom_agent_id`, `model_spec`, `node_path`, `repo_id`, `objective`, `task_number`, `task_local_id`, `foreign_repos`, the parent linkage and the spawn position) a restart rebuilds the agent's `%EvoGit.AgentSpec{}` from, or `nil` when durable state is off. It never carries pids, funs, credentials or request/generation options.
+  - `redispatch` — DURABLE RUN FACT: the normalized, JSON-clean `EvoGit.AgentState.Redispatch` blob (`agent_type`, `delegation_level`, `tools`, `max_turns`, `custom_agent_id`, `model_spec`, `node_path`, `repo_id`, `objective`, `task_number`, `task_local_id`, the parent linkage and the spawn position) a restart rebuilds the agent's `%EvoGit.AgentSpec{}` from, or `nil` when durable state is off. It never carries pids, funs, credentials or request/generation options.
   - `context` — the LLM conversation context (`ReqLLM.Context.t()`)
   - `turn` — current turn number in the agent loop (starts at 0)
   - `total_tokens` — cumulative token count across all LLM calls
@@ -152,7 +152,6 @@ defmodule EvoGit.Agent.State do
   - `current_commit` — the worktree HEAD the engine last observed (recorded after tool execution and at completion), or `nil` — the source of the summary row's `current_commit`
   - `anchor_ref` — DURABLE RUN FACT: the git ref (`refs/genesis/agent-state/<task_id>/<agent_id>`) the session anchors `current_commit` at on every commit-advancing checkpoint, or `nil` while nothing has been anchored. It is what keeps the run's commits reachable after the worktree and its `evogit-agent-*` branch are reclaimed.
   - `repo_notes` — the already-rendered git-submodules note block (markdown text) for this agent's repo tree, or `nil` when the repo has no submodules (or detection failed). Rendered into the agent's `<context>` block; subagents inherit it from the parent (no re-detection).
-  - `foreign_repos` — list of foreign repos available to this agent tree (inherited from parent agent)
   - `skill_schemas` — tool schemas from enabled skills
   - `pending_tool_batch` — the IN-FLIGHT tool-batch marker, `nil` unless a tool batch is executing right now (`EvoGit.Agent.ToolBatch`). Persisted with the pre-batch checkpoint so a crash mid-batch can be repaired on resume (`EvoGit.Agent.Resume`); written ONLY when `persistent_state` is true, so the opt-out stays fully inert.
   - `resume_info` — the TRANSIENT resume provenance descriptor (`restore_agent_state`, `restored`, `resume_kind`, `retries`, `retry_reason`, `worktree_resume_from`), built once by `EvoGit.Agent.Session.Setup.build_initial_state/3` from the dispatch ctx. NEVER persisted (it belongs to this run's dispatch, not to the conversation) and `nil` for a run that is not a resume. `resume_kind` is `:clean_pause | :dirty_pause` for a TASK-LEVEL PAUSE RESUME (see `docs/task-pause.md`) and `nil` on the crash-retry path; `EvoGit.Agent.Resume` narrates/repairs off it.
@@ -183,7 +182,6 @@ defmodule EvoGit.Agent.State do
 
   alias EvoGit.Agent.Usage
   alias EvoGit.Core.ContextNode
-  alias EvoGit.Core.ForeignRepo
 
   defstruct [
     # identity
@@ -240,7 +238,6 @@ defmodule EvoGit.Agent.State do
     objective: nil,
     attachments: nil,
     repo_notes: nil,
-    foreign_repos: [],
     skill_schemas: [],
     pending_tool_batch: nil,
     resume_info: nil,
@@ -322,7 +319,6 @@ defmodule EvoGit.Agent.State do
           current_commit: String.t() | nil,
           anchor_ref: String.t() | nil,
           repo_notes: String.t() | nil,
-          foreign_repos: [ForeignRepo.t()],
           skill_schemas: [ReqLLM.Tool.t()],
           pending_tool_batch: EvoGit.Agent.ToolBatch.t() | nil,
           resume_info: map() | nil,

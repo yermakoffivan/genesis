@@ -238,14 +238,9 @@ defmodule EvoGit.Agent.SubagentProcessing do
   """
   @spec build_subagent_specs(
           indexed_calls :: [{map(), non_neg_integer()}],
-          state :: State.t(),
-          legacy_foreign_repo_commits :: term()
+          state :: State.t()
         ) :: [AgentSpec.t() | {:error, {map(), non_neg_integer(), String.t()}}]
-  # The third argument is the RETIRED per-repo foreign commit map: it is
-  # accepted and IGNORED because `EvoGit.Agent.Resume.Reattach` still calls this
-  # builder with it. Its removal waits for the definition-removal wave.
-  def build_subagent_specs(indexed_calls, state, _legacy_foreign_repo_commits \\ %{})
-      when is_list(indexed_calls) do
+  def build_subagent_specs(indexed_calls, state) when is_list(indexed_calls) do
     # Every value below is read from the OWNED `%State{}` — repo identity,
     # selection identity, archive flag and the parent's live commit. The
     # `:evogit_sched_meta` spec is registration metadata used only for the
@@ -361,7 +356,7 @@ defmodule EvoGit.Agent.SubagentProcessing do
 
   # Resolves ONE subagent call to the repository/node its child is born on.
   #
-  # An ORDINARY parent resolves the request with `resolve_subagent_path/4`, which
+  # An ORDINARY parent resolves the request with `resolve_subagent_path/3`, which
   # stays inside its own repository: the child's context node is loaded against
   # the parent's worktree (`repo_path`) and its repo id is the parent's.
   #
@@ -373,7 +368,7 @@ defmodule EvoGit.Agent.SubagentProcessing do
   # keeps its existing branches; only the context node and the workspace facts
   # change (`docs/workspace-model.md` §3).
   defp resolve_child_scope(_state, nil, raw_path, repo_path, parent_repo_id) do
-    case resolve_subagent_path(raw_path, repo_path, [], parent_repo_id) do
+    case resolve_subagent_path(raw_path, repo_path, parent_repo_id) do
       {:ok, target_repo_id, target_repo_root, resolved_rel_path} ->
         {:ok,
          %{
@@ -530,17 +525,13 @@ defmodule EvoGit.Agent.SubagentProcessing do
   and a repository-relative node path); anything else answers an error message
   the LLM can self-correct from.
 
-  The third argument is the RETIRED foreign-repo list: it is accepted and
-  ignored because `EvoGit.Agent.Resume.Reattach` still calls this function with
-  it. Its removal waits for the definition-removal wave.
   """
   @spec resolve_subagent_path(
           raw_path :: String.t() | nil,
           repo_path :: String.t(),
-          legacy_foreign_repos :: term(),
           parent_repo_id :: String.t()
         ) :: {:ok, String.t(), String.t(), String.t()} | {:error, String.t()}
-  def resolve_subagent_path(raw_path, repo_path, _legacy_foreign_repos, parent_repo_id) do
+  def resolve_subagent_path(raw_path, repo_path, parent_repo_id) do
     if Platform.absolute_path?(raw_path) do
       case repo_match_root(repo_path, raw_path) do
         {:ok, rel_path} ->
@@ -715,7 +706,7 @@ defmodule EvoGit.Agent.SubagentProcessing do
     {subagent_specs, path_errors} =
       Enum.split_with(spec_results, &is_struct(&1, AgentSpec))
 
-    # `build_subagent_specs/3` emits one entry per valid call, in order, so the
+    # `build_subagent_specs/2` emits one entry per valid call, in order, so the
     # valid calls' indices zip 1:1 with the produced specs.
     specs_with_index =
       valid_calls
