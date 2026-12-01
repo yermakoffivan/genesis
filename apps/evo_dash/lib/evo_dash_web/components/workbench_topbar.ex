@@ -12,10 +12,10 @@ defmodule EvoDashWeb.WorkbenchTopBar do
   actionable answer rather than a load in progress.
 
   The registry read is a cross-node `:erpc`/GenServer call, so it never runs in
-  this (LiveView) process: ONE `EvoDash.SafeCall` task per host that has a node,
-  each tagged with the monotonic request sequence AND the host's node, so a
-  result that arrives after a reset (a refresh, a project/node switch) is
-  dropped instead of rendered.
+  this process: ONE component-owned `start_async` task per host that has a node
+  (each call still inside `EvoDash.SafeCall.run/1`), keyed with the monotonic
+  request sequence AND the host's node, so a result that arrives after a reset
+  (a refresh, a project/node switch) is dropped instead of rendered.
   """
 
   use EvoDashWeb, :live_component
@@ -60,9 +60,12 @@ defmodule EvoDashWeb.WorkbenchTopBar do
 
   @impl true
   def update(%{refresh: true} = assigns, socket) do
+    socket = assign(socket, Map.take(assigns, @attrs))
+    hosts = WorkbenchComponent.hosts(socket.assigns.targets || [], socket.assigns.statuses || %{})
+
     socket =
       socket
-      |> assign(Map.take(assigns, @attrs))
+      |> assign(hosts: hosts, identity: {socket.assigns.project, socket.assigns.node_id, hosts})
       |> assign(:refresh, false)
       |> reset()
 
@@ -86,14 +89,17 @@ defmodule EvoDashWeb.WorkbenchTopBar do
     {:ok, read(socket, true)}
   end
 
-  # `Phoenix.LiveComponent` declares no `handle_info/2` callback, so this is
-  # matched by the behaviour's catch-all message handling rather than `@impl`.
-  def handle_info({{:workbench_recent, seq, host_id, node}, outcome}, socket) do
+  # A component cannot own a `handle_info/2` (the message would land in the
+  # parent LiveView), so the read is a component-owned `start_async` task whose
+  # result LiveView routes back HERE. The key carries the request sequence and
+  # the host's node, so a result of a previous scope is dropped, not rendered.
+  @impl true
+  def handle_async({:workbench_recent, seq, host_id, node}, result, socket) do
     if seq == socket.assigns.seq and live_host?(socket.assigns.hosts, host_id, node) do
       socket =
         socket
         |> assign(:pending, List.delete(socket.assigns.pending, {host_id, node}))
-        |> record(host_id, outcome)
+        |> record(host_id, async_entries(result))
         |> finish_read()
 
       {:noreply, socket}
@@ -101,8 +107,6 @@ defmodule EvoDashWeb.WorkbenchTopBar do
       {:noreply, socket}
     end
   end
-
-  def handle_info(_message, socket), do: {:noreply, socket}
 
   @impl true
   def render(assigns) do
@@ -190,16 +194,19 @@ defmodule EvoDashWeb.WorkbenchTopBar do
   defp start_reads(socket), do: socket
 
   defp start_host(host, socket) do
-    tag = {:workbench_recent, socket.assigns.seq, host.id, host.node}
+    key = {:workbench_recent, socket.assigns.seq, host.id, host.node}
 
-    case SafeCall.start(self(), tag, fn ->
-           if host.node, do: NodeContext.workspace_entries(host.node), else: []
-         end) do
-      {:ok, _pid} -> assign(socket, :pending, [{host.id, host.node} | socket.assigns.pending])
-      # A spawn that never happened is not a read in flight: the host stays out
-      # of `pending`, so the completion test can never wait for it forever.
-      {:error, _reason} -> socket
-    end
+    # `EvoDash.SafeCall.run/1` keeps the exit-safe boundary; `start_async`
+    # delivers `{:ok, value}` or `{:exit, reason}` exactly once, so no bookkeeping
+    # can wait forever on a spawn that never happened.
+    socket =
+      start_async(socket, key, fn ->
+        SafeCall.run(fn ->
+          if host.node, do: NodeContext.workspace_entries(host.node), else: []
+        end)
+      end)
+
+    assign(socket, :pending, [{host.id, host.node} | socket.assigns.pending])
   end
 
   defp finish_read(%{assigns: %{pending: []}} = socket) do
@@ -212,15 +219,15 @@ defmodule EvoDashWeb.WorkbenchTopBar do
 
   defp finish_read(socket), do: socket
 
-  defp record(socket, host_id, {:ok, entries}) when is_list(entries) do
+  defp record(socket, host_id, entries) do
     assign(socket, :result, Map.put(socket.assigns.result || %{}, host_id, entries))
   end
 
-  # Any other outcome (an error tuple, a non-list) is a VALUE: that host has no
-  # rows to show, recorded as `nil` exactly as a failed sidebar read is.
-  defp record(socket, host_id, _outcome) do
-    assign(socket, :result, Map.put(socket.assigns.result || %{}, host_id, nil))
-  end
+  # `start_async` wraps the function's own value in `{:ok, value}` and a crash in
+  # `{:exit, reason}`. A failed read (error tuple, non-list, exit) is a VALUE:
+  # that host has no rows, recorded as `nil` exactly as a failed sidebar read is.
+  defp async_entries({:ok, {:ok, entries}}) when is_list(entries), do: entries
+  defp async_entries(_result), do: nil
 
   # Every CURRENT host gets a key, so the cache entry has the same shape the
   # sidebar writes (`%{host_id => [workspace_entry] | nil}`): a host without a
