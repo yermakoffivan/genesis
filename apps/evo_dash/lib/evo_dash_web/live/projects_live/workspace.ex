@@ -369,6 +369,19 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   def member_point(member), do: blank_to_nil(field(member, :point))
 
   @doc """
+  A member's dense one-line secondary fact: its resolved OS path and its VCT
+  point joined with " · " when both exist (the point alone when the path is
+  unresolved), or nil when the member carries neither.
+  """
+  @spec member_detail(term()) :: String.t() | nil
+  def member_detail(member) do
+    case Enum.filter([member_path(member), member_point(member)], &is_binary/1) do
+      [] -> nil
+      parts -> Enum.join(parts, " · ")
+    end
+  end
+
+  @doc """
   A member's stable id, or nil.
   """
   @spec member_id(term()) :: String.t() | nil

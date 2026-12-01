@@ -216,9 +216,9 @@ defmodule EvoDashWeb.TaskFormComponents do
             </span>
             <span
               class="ml-auto min-w-0 max-w-[55%] truncate text-2xs text-base-content/60"
-              title={member_detail(member)}
+              title={Workspace.member_detail(member)}
             >
-              {member_detail(member) || gettext("Path not resolved")}
+              {Workspace.member_detail(member) || gettext("Path not resolved")}
             </span>
           </li>
         </ul>
@@ -255,18 +255,6 @@ defmodule EvoDashWeb.TaskFormComponents do
       </div>
     </div>
     """
-  end
-
-  # A member's dense secondary fact: its resolved OS path, joined with its VCT
-  # point when both exist (the point is all a point-only member carries).
-  defp member_detail(member) do
-    case Enum.filter(
-           [Workspace.member_path(member), Workspace.member_point(member)],
-           &is_binary/1
-         ) do
-      [] -> nil
-      parts -> Enum.join(parts, " · ")
-    end
   end
 
   defp task_editor(assigns) do

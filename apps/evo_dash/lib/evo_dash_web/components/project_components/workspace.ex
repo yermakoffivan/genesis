@@ -122,6 +122,12 @@ defmodule EvoDashWeb.ProjectComponents.Workspace do
   defdelegate member_point(member), to: Entry
 
   @doc """
+  A member's dense secondary fact: resolved OS path joined with its VCT point,
+  else either alone, else nil.
+  """
+  defdelegate member_detail(member), to: Entry
+
+  @doc """
   The PRIMARY member's resolved OS path (the first RESOLVED member in stored
   order), or nil.
 
