@@ -13,10 +13,18 @@ defmodule EvoGit.Agent.WorkspacePrompt do
   section.
   Content: the display name, the VCT point, the
   physical path, the ordered member table (`id | role | repo path |
-  cwd-relative path`), the per-member git rule and write authority
-  (`EvoGit.Agents.PromptFragments.workspace_clause/0`), the ROOT/NESTED
-  authority statement, and the delegation clause
-  (`EvoGit.Agents.PromptFragments.workspace_spawn_clause/0`).
+  cwd-relative path`), then ONE of two teaching variants:
+
+    * a WRITABLE WORKSPACE run — the per-member git rule and write authority
+      (`EvoGit.Agents.PromptFragments.workspace_clause/0`), the ROOT/NESTED
+      authority statement, and the delegation clause
+      (`EvoGit.Agents.PromptFragments.workspace_spawn_clause/0`);
+    * the READ-ONLY, repo-less workspace-scoped Assistant session
+      (`repo_less: true`, no `:workspace_view` and no `:member_worktrees`) —
+      `EvoGit.Agents.PromptFragments.workspace_read_only_clause/0` alone: the
+      same member symlinks for reads, no code writes (changes are delegated by
+      starting tasks), the workspace's own `CONTEXT.md` still writable, and no
+      worktree/subagent-worktree prose.
 
   The teaching wording lives in `EvoGit.Agents.PromptFragments`; this module
   only interpolates the facts and keeps the member order.
@@ -34,17 +42,41 @@ defmodule EvoGit.Agent.WorkspacePrompt do
         ""
 
       workspace ->
-        [
-          "# Workspace",
-          workspace_facts_lines(workspace),
-          workspace_member_table(workspace),
-          EvoGit.Agents.PromptFragments.workspace_clause(),
-          workspace_authority_line(Map.get(state, :parent_id)),
-          EvoGit.Agents.PromptFragments.workspace_spawn_clause()
-        ]
-        |> Enum.reject(&blank?/1)
-        |> Enum.join("\n\n")
+        if read_only?(state) do
+          [
+            "# Workspace",
+            workspace_facts_lines(workspace),
+            workspace_member_table(workspace),
+            EvoGit.Agents.PromptFragments.workspace_read_only_clause()
+          ]
+          |> Enum.reject(&blank?/1)
+          |> Enum.join("\n\n")
+        else
+          [
+            "# Workspace",
+            workspace_facts_lines(workspace),
+            workspace_member_table(workspace),
+            EvoGit.Agents.PromptFragments.workspace_clause(),
+            workspace_authority_line(Map.get(state, :parent_id)),
+            EvoGit.Agents.PromptFragments.workspace_spawn_clause()
+          ]
+          |> Enum.reject(&blank?/1)
+          |> Enum.join("\n\n")
+        end
     end
+  end
+
+  # The READ-ONLY variant: the workspace-scoped Assistant session carries
+  # `repo_less: true` and provisions no worktree. `:repo_less` is the
+  # authoritative flag (the state map carries it from the spec opts); the
+  # absent `:workspace_view` / `:member_worktrees` are the same fact seen in the
+  # provisioning fields, so either shape renders the read-only clause. A
+  # WRITABLE workspace run always carries BOTH fields (even when every member
+  # worktree map is empty), so the two arms never overlap.
+  defp read_only?(%{} = state) do
+    Map.get(state, :repo_less) == true or
+      is_nil(Map.get(state, :workspace_view)) or
+      is_nil(Map.get(state, :member_worktrees))
   end
 
   # A non-empty string-keyed workspace facts map, or `nil` for an ordinary run.

@@ -240,8 +240,23 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       }
     end
 
+    # The WRITABLE workspace-run shape: `repo_less: false` plus the
+    # provisioning facts every run agent carries (its view dir and its
+    # per-member worktrees).
+    defp workspace_run_state(extra \\ %{}) do
+      Map.merge(
+        %{
+          workspace: workspace_facts(),
+          repo_less: false,
+          workspace_view: "/data/workspace_views/t1/a1",
+          member_worktrees: %{"genesis" => "/Source/genesis/.genesis/workers/w1"}
+        },
+        extra
+      )
+    end
+
     test "renders ONE # Workspace section with the facts, the ordered table and the rules" do
-      section = ContextBuilder.build_workspace_section(%{workspace: workspace_facts()})
+      section = ContextBuilder.build_workspace_section(workspace_run_state())
 
       assert String.starts_with?(section, "# Workspace\n")
       assert section =~ "Name: `Acme`"
@@ -271,8 +286,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
     end
 
     test "a nested agent gets the NESTED authority statement" do
-      section =
-        ContextBuilder.build_workspace_section(%{workspace: workspace_facts(), parent_id: 7})
+      section = ContextBuilder.build_workspace_section(workspace_run_state(%{parent_id: 7}))
 
       assert section =~ "NESTED agent"
       assert section =~ "report changes that belong outside that scope up to your parent agent"
@@ -283,6 +297,57 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       assert ContextBuilder.build_workspace_section(%{}) == ""
       assert ContextBuilder.build_workspace_section(%{workspace: nil}) == ""
       assert ContextBuilder.build_workspace_section(%{workspace: %{}}) == ""
+    end
+
+    test "a READ-ONLY repo-less workspace session renders the read-only variant" do
+      # The shape `SessionOpts.build_workspace_repo_less_spec/6` builds: the
+      # workspace facts, `repo_less: true`, and NO view dir / member worktrees.
+      section =
+        ContextBuilder.build_workspace_section(%{
+          workspace: workspace_facts(),
+          repo_less: true
+        })
+
+      # The identity facts and the ordered member table still render.
+      assert String.starts_with?(section, "# Workspace\n")
+      assert section =~ "Name: `Acme`"
+      assert section =~ "VCT point: `vct:///workspaces/acme`"
+      assert section =~ "Physical path: `/data/vct/workspaces/acme`"
+      assert section =~ "| `genesis` | primary | `/Source/genesis` | `./genesis` |"
+      assert section =~ "| `docs` | member | `/Source/docs` | `./docs` |"
+
+      # The read-only teaching: reads through the symlinks, no code writes,
+      # changes delegated by starting tasks, the workspace CONTEXT.md writable.
+      assert section =~ "NOT itself a git repository"
+      assert section =~ "./<member-id>/..."
+      assert section =~ "READ-ONLY"
+      assert section =~ "delegate every change by starting a task"
+      assert section =~ "WORKSPACE's own `CONTEXT.md`"
+
+      # NOT the write/worktree/subagent-delegation prose of a writable run.
+      refute section =~ "direct every write to a member worktree"
+      refute section =~ "member worktree"
+      refute section =~ "worktree"
+      refute section =~ "Delegation:"
+      refute section =~ "ROOT agent"
+      refute section =~ "workspace-relative"
+    end
+
+    test "an absent view dir / member worktrees also selects the read-only variant" do
+      # `:repo_less` is the authoritative flag; a state with the workspace facts
+      # but none of the provisioning fields is the same read-only shape.
+      run = workspace_run_state()
+
+      for state <- [
+            Map.drop(run, [:workspace_view]),
+            Map.drop(run, [:member_worktrees]),
+            Map.merge(run, %{workspace_view: nil}),
+            Map.merge(run, %{member_worktrees: nil})
+          ] do
+        section = ContextBuilder.build_workspace_section(state)
+        assert section =~ "READ-ONLY"
+        refute section =~ "worktree"
+      end
     end
 
     test "a workspace run replaces the linked-projects section in the context block" do

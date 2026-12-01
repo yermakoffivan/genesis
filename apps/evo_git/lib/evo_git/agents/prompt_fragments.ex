@@ -382,6 +382,20 @@ Genesis models the codebase as a **Context Tree**: every directory node has a `C
   end
 
   @doc """
+  "This workspace is NOT itself a git repository … READ-ONLY …"
+  The READ-ONLY counterpart of `workspace_clause/0`: the workspace-scoped
+  Assistant session of a workspace point (`repo_less: true`, no worktrees, no
+  view dir) reads through the per-member symlinks but cannot write code, so it
+  delegates every change by starting a task; only the workspace's own
+  `CONTEXT.md` stays writable through the context tools.
+  Deliberately names NO worktree and no `subagent_*` tool: neither exists in
+  this session, so both statements would be false for its reader.
+  """
+  def workspace_read_only_clause do
+    "This workspace is NOT itself a git repository: its root is a directory of member repositories, one directory symlink per member named by its id, so a bare `git` command at the workspace root fails and reads under `./<member-id>/...` resolve into the real member repositories. This session is READ-ONLY: you cannot modify code here — delegate every change by starting a task — but the context tools may write the WORKSPACE's own `CONTEXT.md` (at `./CONTEXT.md`), not a member's."
+  end
+
+  @doc """
   "Delegation: a subagent's node path is workspace-relative …"
   Workspace delegation paragraph: a subagent's workspace-relative node path
   picks the member(s) it may touch (a subagent at the workspace root gets every

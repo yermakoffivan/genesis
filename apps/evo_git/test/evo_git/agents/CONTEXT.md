@@ -6,7 +6,7 @@ This directory tests built-in role delegation contracts and custom-agent callbac
 ## API Surface
 - `executor_test.exs` pins the Executor's Investigator-only delegation set and its externally available subagent tool name.
 - `custom_test.exs` covers custom definition lookup, prompt and role callbacks, subagent resolution, alias-aware tool whitelists and absence of a completion tool.
-- `prompt_subagent_names_test.exs` audits concrete `subagent_*` names in built-in system prompts, including SelfReflective, against actual delegation schemas and explicit planning-reference exceptions.
+- `prompt_subagent_names_test.exs` audits concrete `subagent_*` names in built-in system prompts, including SelfReflective, against actual delegation schemas and explicit planning-reference exceptions; its `# Workspace prompt fragments` describe also pins the three workspace clauses (write/authority, delegation, and the read-only variant that mentions no worktree, no `Delegation:` and no `subagent`) and that the rendered `# Workspace` section stays ROLE-AWARE for a writable run.
 
 ## Constraints
 All three suites use `async: true`, and custom-agent tests isolate configuration through the per-process ConfigDir helper.

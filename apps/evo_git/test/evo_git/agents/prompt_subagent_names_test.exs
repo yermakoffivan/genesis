@@ -93,7 +93,8 @@ defmodule EvoGit.Agents.PromptSubagentNamesTest do
     # false capability claim for at least one reader.
     for fragment <- [
           EvoGit.Agents.PromptFragments.workspace_clause(),
-          EvoGit.Agents.PromptFragments.workspace_spawn_clause()
+          EvoGit.Agents.PromptFragments.workspace_spawn_clause(),
+          EvoGit.Agents.PromptFragments.workspace_read_only_clause()
         ] do
       refute Regex.match?(~r/subagent_[a-z_]+/, fragment),
              "a shared PromptFragments clause must stay generic: it is shared by " <>
@@ -122,9 +123,25 @@ defmodule EvoGit.Agents.PromptSubagentNamesTest do
       assert clause =~ "every member"
     end
 
+    test "the read-only clause teaches reads, the no-write rule and the context tool anchor" do
+      clause = EvoGit.Agents.PromptFragments.workspace_read_only_clause()
+
+      assert clause =~ "NOT itself a git repository"
+      assert clause =~ "./<member-id>/..."
+      assert clause =~ "READ-ONLY"
+      assert clause =~ "delegate every change by starting a task"
+      assert clause =~ "WORKSPACE's own `CONTEXT.md`"
+      # Nothing that is false for a session with no worktree and no subagents.
+      refute clause =~ "member worktree"
+      refute clause =~ "worktree"
+      refute clause =~ "Delegation:"
+      refute clause =~ "subagent"
+    end
+
     test "the retired Virtual Context Tree wording is gone from every shared fragment" do
       refute EvoGit.Agents.PromptFragments.workspace_clause() =~ "Virtual Context Tree"
       refute EvoGit.Agents.PromptFragments.workspace_spawn_clause() =~ "Virtual Context Tree"
+      refute EvoGit.Agents.PromptFragments.workspace_read_only_clause() =~ "Virtual Context Tree"
     end
 
     test "the rendered # Workspace section is ROLE-AWARE and replaces the retired sections" do
@@ -138,8 +155,23 @@ defmodule EvoGit.Agents.PromptSubagentNamesTest do
         ]
       }
 
-      root = WorkspacePrompt.section(%{workspace: facts, parent_id: nil})
-      nested = WorkspacePrompt.section(%{workspace: facts, parent_id: 7})
+      root =
+        WorkspacePrompt.section(%{
+          workspace: facts,
+          parent_id: nil,
+          repo_less: false,
+          workspace_view: "/data/workspace_views/t1/a1",
+          member_worktrees: %{"alpha" => "/repos/alpha/.genesis/workers/w"}
+        })
+
+      nested =
+        WorkspacePrompt.section(%{
+          workspace: facts,
+          parent_id: 7,
+          repo_less: false,
+          workspace_view: "/data/workspace_views/t1/a2",
+          member_worktrees: %{"alpha" => "/repos/alpha/.genesis/workers/w2"}
+        })
 
       assert root =~ "# Workspace"
       assert root =~ "ROOT agent"
