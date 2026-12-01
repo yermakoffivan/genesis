@@ -341,10 +341,7 @@ defmodule EvoDashWeb.ProjectsLive do
         |> assign(:workspace_name_input, nil)
         |> assign(:workspace_description_input, nil)
         |> assign(:workspace_member_input, "")
-        |> assign(:github_status, nil)
-        |> assign(:github_modal_open, false)
-        |> assign(:github_issues, GitHub.idle_issues())
-        |> assign(:github_fixing, nil)
+        |> GitHub.maybe_reset(true)
       else
         socket
       end
