@@ -6209,18 +6209,21 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert has_element?(view, ~s(#workbench-project-overview[data-overview-kind="workspace"]))
       assert has_element?(view, "[data-overview-point]", workspace.point)
       # The zero-member note is a neutral STATUS, never an error.
-      # The stored missing ref is NOT rendered here: the `data-overview-missing`
-      # rows live INSIDE the resolved-member <ol>, which the overview only emits
-      # when `member_options != []`. A workspace whose every ref is missing
-      # therefore shows the neutral `#overview-no-members` note alone.
       assert has_element?(view, "#overview-no-members[role=status]")
-      refute has_element?(view, "[data-overview-missing]")
+      # The stored missing ref is ALWAYS rendered as a `data-overview-missing`
+      # row, even when every member is unresolved: this workspace stores exactly
+      # one ghost ref whose point never resolves, so its point text is listed.
+      assert has_element?(view, "[data-overview-missing]", ghost_point)
       refute has_element?(view, "[data-overview-member-option]")
-      # The POINT is still an execution path, so the overview offers the
-      # composer step...
-      assert has_element?(view, "button#overview-new-task")
-      refute has_element?(view, "button#overview-new-task[disabled]")
-      view |> element("button#overview-new-task") |> render_click()
+      # A loaded workspace with no resolved member BLOCKS launch: the overview
+      # disables the composer entry point and points at Add a repository in the
+      # empty state instead.
+      assert has_element?(view, "button#overview-new-task[disabled]")
+      assert has_element?(view, "button#overview-add-repository", "Add a repository")
+      # The POINT is still an execution path, so the composer remains reachable
+      # by driving the server event directly (a disabled DOM button cannot
+      # patch on its own).
+      render_click(view, "compose_task")
       assert_patch(view, ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}")
       assert has_element?(view, "#workbench-task-composer")
       # ...but the dashboard's submit boundary REFUSES an empty workspace: the
