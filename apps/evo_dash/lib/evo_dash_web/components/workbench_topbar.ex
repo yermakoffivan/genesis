@@ -286,23 +286,26 @@ defmodule EvoDashWeb.WorkbenchTopBar do
 
   # `seed?` is false on a refresh: a refresh must re-read the servers, so the
   # transport cache is not consulted (it would hand back the value being
-  # discarded).
+  # discarded). A seed only accelerates the first paint — it never cancels the
+  # read, because a stale or empty cached roster must not answer for the
+  # registry.
   defp read(socket, seed?) do
-    socket = if seed?, do: seed(socket), else: socket
+    {socket, seeded?} = if seed?, do: seed(socket), else: {socket, false}
 
-    if is_nil(socket.assigns.result), do: start_reads(socket), else: socket
+    if seeded? or is_nil(socket.assigns.result), do: start_reads(socket), else: socket
   end
 
   # The SAME cache rule as the sidebar: only the entry written for THESE hosts
-  # is a hit (a stale host list would list another node's workspaces).
+  # is a hit (a stale host list would list another node's workspaces). The seed
+  # reports whether it landed, so `read/2` still starts the one read.
   defp seed(%{assigns: %{result: nil, hosts: hosts}} = socket) do
     case WorkbenchSidebarCache.get(socket, :project_registry) do
-      {^hosts, projects} -> assign(socket, :result, projects)
-      _ -> socket
+      {^hosts, projects} -> {assign(socket, :result, projects), true}
+      _ -> {socket, false}
     end
   end
 
-  defp seed(socket), do: socket
+  defp seed(socket), do: {socket, false}
 
   defp start_reads(%{assigns: %{pending: []}} = socket) do
     if connected?(socket) do

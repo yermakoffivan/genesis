@@ -108,7 +108,15 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   @impl true
   def update(assigns, socket) do
     prev_identity = socket.assigns.identity
-    new_identity = {Map.get(assigns, :current_node_id), Map.get(assigns, :active_project_path)}
+
+    # The identity carries the RESOLVED node as well: a remote target that
+    # becomes usable later (pending -> connected) must reset and re-run
+    # detection instead of keeping the idle state it had while
+    # `GitHub.usable_node?/1` was still false.
+    new_identity =
+      {Map.get(assigns, :current_node_id), Map.get(assigns, :current_node),
+       Map.get(assigns, :active_project_path)}
+
     prev_path = Map.get(socket.assigns, :detection_path)
     new_path = Map.get(assigns, :detection_path)
     seed = Map.get(assigns, :github_status)
@@ -591,6 +599,19 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   # instead of re-detecting) and the mounted `EvoDashWeb.ProjectGit` (which is
   # present on pages that render the git pane; a missing component only logs).
   defp put_github_status(socket, status) do
+    # Publishing `nil` says "no status for this selection", so the detection
+    # latch and the request key describe a check that no longer applies: they
+    # are cleared HERE, before the unchanged-status fast path, exactly as an
+    # applied result or a reset clears them. A `detection_path` bounce under an
+    # unchanged identity otherwise nulls the status while keeping the latch, and
+    # every later `maybe_check/2` for the same key is refused forever.
+    socket =
+      if is_nil(status) do
+        assign(socket, detect_key: nil, github_status_request: nil)
+      else
+        socket
+      end
+
     if Map.get(socket.assigns, :github_status) == status do
       socket
     else
