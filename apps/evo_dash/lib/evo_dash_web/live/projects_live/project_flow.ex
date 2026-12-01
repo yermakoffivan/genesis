@@ -34,6 +34,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   alias EvoDashWeb.ProjectsLive.GitHub
   alias EvoDashWeb.ProjectsLive.ModelSelectionScope
   alias EvoDashWeb.ProjectsLive.Project
+  alias EvoDashWeb.ProjectsLive.TaskSubmit
   alias EvoDashWeb.ProjectsLive.Workspace
   alias EvoDashWeb.ProjectsLive.WorkspaceEdit
   alias EvoDashWeb.RemoteGateComponents
@@ -461,10 +462,14 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   of its own), the workspace edit drafts reset and every per-checkout fact
   (project settings, GitHub state) is cleared.
 
-  A current genesis task mode is settled to `"evolve_simple"` — a workspace can
-  never scaffold a new repository. Only when the viewed node is LOCAL and the
-  selected workspace has a primary member path does it re-read that member's
-  `genesis.toml`; nothing else reads the filesystem or blocks.
+  A current genesis task mode is settled through the shared entry-aware rule:
+  it survives when the selected workspace entry resolves a primary member path
+  (the core routes genesis to that primary member), and settles to
+  `"evolve_simple"` on a workspace without one — a workspace can never scaffold
+  a new repository through a point with no resolvable primary member. Only when
+  the viewed node is LOCAL and the selected workspace has a primary member path
+  does it re-read that member's `genesis.toml`; nothing else reads the
+  filesystem or blocks.
   """
   @spec activate(Phoenix.LiveView.Socket.t(), term()) :: Phoenix.LiveView.Socket.t()
   def activate(socket, value) when is_binary(value) and value != "" do
@@ -505,19 +510,23 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   def activate(socket, _value), do: socket
 
   defp settle_task_mode(socket) do
-    if genesis_mode?(socket.assigns[:task_mode]) do
-      mode = "evolve_simple"
+    mode =
+      TaskSubmit.settle_ui_mode(
+        socket.assigns[:task_mode],
+        socket.assigns[:active_project_path],
+        Workspace.selected(socket.assigns)
+      )
 
+    # An unchanged mode (a legitimate non-workspace genesis mode included) and
+    # its info line survive activation untouched.
+    if mode == socket.assigns[:task_mode] do
+      socket
+    else
       socket
       |> assign(:task_mode, mode)
       |> assign(:task_mode_info, mode_info_message(mode))
-    else
-      socket
     end
   end
-
-  defp genesis_mode?(mode) when is_binary(mode), do: String.starts_with?(mode, "genesis")
-  defp genesis_mode?(_mode), do: false
 
   @doc """
   Builds the ordinary project overview URL, preserving the target node and raw

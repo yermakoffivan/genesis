@@ -380,13 +380,18 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
           StatePersistence.maybe_restore_task_mode(socket, params["task_mode"])
         end
 
-      # A restored/legacy genesis mode can never select a genesis task for a
-      # virtual node — settle on the evolve default the capsule offers.
+      # A restored genesis mode survives only when the selected workspace entry
+      # resolves a primary member path (the core routes genesis to it); a
+      # workspace without one settles on the evolve default the capsule offers.
       socket =
         assign(
           socket,
           :task_mode,
-          TaskSubmit.settle_ui_mode(socket.assigns.task_mode, socket.assigns.active_project_path)
+          TaskSubmit.settle_ui_mode(
+            socket.assigns.task_mode,
+            socket.assigns.active_project_path,
+            Workspace.selected(socket.assigns)
+          )
         )
 
       # The URL owns project activation, including while a remote load is pending.
