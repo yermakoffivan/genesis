@@ -372,6 +372,64 @@ defmodule EvoGit.TaskControlVctPointTest do
     end
   end
 
+  describe "list/1 filtered by a WORKSPACE point" do
+    test "returns the workspace's tasks through the persisted point, like a project point",
+         %{tmp_dir: tmp_dir} do
+      slug = "listws-#{unique()}"
+      member = init_repo!(Path.join(tmp_dir, slug))
+      {_member_link, workspace} = workspace!(slug, member)
+      canonical = workspace.point
+
+      assert {:ok, %{path: physical}} = EvoGit.VCT.executable_location(canonical)
+
+      test_pid = self()
+
+      with_workspace_seam(
+        fn _objective, _runtime_opts ->
+          send(test_pid, :workspace_ran)
+          {:ok, %{result: "seam", repos: %{}, vct: %{point: canonical, commit_sha: nil}}}
+        end,
+        fn ->
+          assert {:ok, %{id: id}} =
+                   TaskControl.start(%{"path" => canonical, "objective" => "listed workspace"})
+
+          # The wrapper reached the workspace seam, so the run has its admitted
+          # opts and the row is persisted.
+          assert_receive :workspace_ran, @receive_timeout
+
+          # The stored row carries the canonical point in its opts (the run's
+          # `project_path` is the workspace's OWN directory).
+          stored = TaskRegistry.get_task(id)
+          assert stored.opts[:vct_point] == canonical
+          assert stored.opts[:workspace_point] == canonical
+          assert stored.project_path == physical
+
+          # A second row that names NEITHER the point nor the workspace, so the
+          # point filter's match is non-vacuous.
+          other_path = Path.join(tmp_dir, "elsewhere-#{slug}")
+          seeded = seed!(other_path)
+
+          # The WORKSPACE point matches the row through `opts.vct_point`, exactly
+          # like a project point filter.
+          assert {:ok, %{total: 1, tasks: [%{id: ^id}]}} =
+                   TaskControl.list(%{"path" => canonical})
+
+          # The admitted OS path (the workspace's physical directory) matches it
+          # too — the ordinary project_path predicate.
+          assert {:ok, %{total: 1, tasks: [%{id: ^id}]}} =
+                   TaskControl.list(%{"path" => physical})
+
+          # …and the unrelated row by its own path.
+          assert {:ok, %{total: 1, tasks: [%{id: ^seeded}]}} =
+                   TaskControl.list(%{"path" => other_path})
+
+          assert seeded != id
+          stop_task!(id)
+        end
+      )
+    end
+  end
+
   describe "list/1 filtered by a point" do
     test "returns exactly the task started on that point; ordinary path filters are unchanged",
          %{tmp_dir: tmp_dir} do

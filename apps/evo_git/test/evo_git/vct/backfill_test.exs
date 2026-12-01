@@ -20,6 +20,8 @@ defmodule EvoGit.VCT.BackfillTest do
   alias EvoGit.VCT
   alias EvoGit.VCT.Backfill
   alias EvoGit.VCT.Link
+  alias EvoGit.VCT.Table
+  alias EvoGit.VCT.WorkspaceEntry
 
   @moduletag :tmp_dir
 
@@ -52,6 +54,8 @@ defmodule EvoGit.VCT.BackfillTest do
   end
 
   defp by_point(links), do: Enum.sort_by(links, & &1.point)
+
+  defp unique, do: System.unique_integer([:positive])
 
   describe "plan/1" do
     test "plans ONE single-member workspace for an unreferenced project link" do
@@ -140,6 +144,66 @@ defmodule EvoGit.VCT.BackfillTest do
     test "a non-list link table plans nothing" do
       assert Backfill.plan(nil) == []
       assert Backfill.plan(%{point: "vct:///projects/alpha"}) == []
+    end
+  end
+
+  describe "path coverage" do
+    test "a member path differing only by TRAILING separators/whitespace plans nothing" do
+      link = project("alpha", path: "/repos/alpha")
+
+      # `Table.normalize_os_path/1` trims surrounding whitespace and every
+      # trailing separator — the SAME normalization the backfill's coverage
+      # check applies — so these are not new repositories.
+      for member_path <- ["/repos/alpha/", "/repos/alpha///", "  /repos/alpha/  "] do
+        covering = workspace("team", [%{"path" => member_path}])
+        assert Backfill.plan([link, covering]) == []
+      end
+    end
+
+    test "LETTER CASE is NOT folded: an OS path is case-sensitive identity" do
+      # Pinned because the normalizer deliberately keeps the path as given
+      # (`EvoGit.VCT.Table.normalize_os_path/1` trims separators/whitespace but
+      # never downcases), so `/repos/Alpha` and `/repos/alpha` are DISTINCT
+      # repositories and the project is backfilled once.
+      link = project("alpha", path: "/repos/Alpha")
+      covering = workspace("team", [%{"path" => "/repos/alpha"}])
+
+      assert [spec] = Backfill.plan([link, covering])
+      assert spec.slug == "alpha"
+    end
+
+    test "a project whose OS path is MISSING on disk is still wrapped (metadata-only)" do
+      missing = Path.join(System.tmp_dir!(), "evogit_backfill_missing_#{unique()}")
+      refute File.exists?(missing)
+
+      link = project("ghost", path: missing)
+
+      # Planning/applying never probes the filesystem: the link is metadata.
+      assert [spec] = Backfill.plan([link])
+      assert [%{"id" => id, "role" => "primary", "path" => ^missing}] = spec.members
+      assert id == Path.basename(missing)
+
+      assert {links, true} = Backfill.apply([link])
+      workspace = List.last(links)
+      assert workspace.point == "vct:///workspaces/ghost"
+
+      assert [%{"point" => "vct:///projects/ghost", "path" => ^missing}] =
+               workspace.members
+
+      # The generated ref resolves through the PROJECT LINK (its point), even
+      # though the OS path does not exist…
+      assert {:ok, %Link{point: "vct:///projects/ghost"}} =
+               Table.member_link(links, hd(workspace.members))
+
+      # …while a ref naming only the missing OS path — nothing resolves it —
+      # is REPORTED MISSING instead of being dropped.
+      orphan = %{
+        workspace
+        | members: [%{"id" => "ghost", "role" => "primary", "point" => nil, "path" => missing}]
+      }
+
+      assert %{members: [], missing: [%{"path" => ^missing}]} =
+               WorkspaceEntry.resolve([orphan], orphan)
     end
   end
 
