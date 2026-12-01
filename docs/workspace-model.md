@@ -13,11 +13,11 @@ Read this before changing the workspace surface, task admission, the runtime pha
 |---|---|
 | workspace | the project unit: one immutable `slug`, one editable display `name`, optional `description`, and an ORDERED member list of at least one git repository |
 | member | a real git repository in a workspace; carries an `id`, one `role`, an optional `point` (`vct:///projects/<n>`), and an absolute `path` |
-| primary member | the one member whose stored `role` is `"primary"`; the workspace's default repository for single-repository facts (top-level `commit_sha`/`branch_name`, PR/review actions, primary-scoped settings) |
+| primary member | the FIRST member in the ordered member list, stored with `role: "primary"`; the workspace's default repository for single-repository facts (top-level `commit_sha`/`branch_name`, PR/review actions, primary-scoped settings) |
 | project point | `vct:///workspaces/<slug>` — the workspace's link point and the one task/session admission value |
 | physical path | `<data_dir>/vct/workspaces/<slug>` — a real directory holding one symlink per RESOLVED member, named by member id |
 
-- Primary is a STORED role, not a position. Exactly one member carries `role: "primary"`; creation assigns it to index 0, `add_workspace_member/3` always creates role `"member"` even at `position: 0`, and `reorder_workspace_members/2` changes order only and never roles. A removal promotes the first survivor (`ensure_primary/1`), so the one-primary invariant always holds. Task-level single-repository actions use the stored primary, which sits at position 0 only until an edit moves it.
+- Primary is POSITIONAL: the FIRST member of the ordered list is always the `role: "primary"` one, and every other member is `"member"`. Creation makes index 0 primary, `add_workspace_member/3` promotes a member inserted at `position: 0` and demotes the previous primary, and `reorder_workspace_members/2` reassigns roles by position, so moving a repository to the front makes it primary. A removal promotes the first survivor (`ensure_primary/1`), so the one-primary invariant always holds. The stored role is a materialized copy of that position, and task-level single-repository actions use the primary member, which is always the first one.
 - Member `id`: a stored id is kept verbatim on read. Otherwise the id is derived from the member link's OS-path basename, else the ref's path basename, else the point's last segment, sanitized (`/`, `\` → `-`, control characters stripped, blank/`.`/`..` → `"member"`) and deduped `-2`, `-3` … in stored order within ONE workspace. Ids may repeat across workspaces, and materialization uses the first occurrence. A caller-supplied `"id"` or `"role"` in a create ref is ignored.
 - `name` defaults INSIDE `create_workspace` when it is blank or nil: the first member's resolved repository basename, else the ref's path basename, else the point's last segment, else `{:error, :invalid_name}`. Renaming changes `name` only — never the point, the storage keys or the drafts.
 - `slug`: `opts[:slug]` when given (it must be a valid path segment, else `{:error, :invalid_slug}`), else `Table.point_segment(display_name)` — a sanitizer, not a slugifier (`/`, `\` → `-`, control characters stripped, trimmed, `""`/`"."`/`".."` → `"project"`, no downcasing).
@@ -91,7 +91,7 @@ A stored task created by an older build may still carry `:foreign_repos` in its 
 
 ## 6. What is pinned
 
-- Create, rename and member edits, including the one-primary rule across creation, an add at position 0, a reorder and a removal.
+- Create, rename and member edits, including the positional one-primary rule across creation, an add at position 0, a reorder and a removal.
 - Backfill idempotence: coverage by point or normalized path, an occupied slug skipped, and `apply_safe/1` never failing boot.
 - One worktree per reached member plus the per-agent view directory and the per-member `repos` report.
 - The `genesis.toml` warn-once latch and a malformed `foreign_repos` value not raising.
@@ -101,7 +101,6 @@ A stored task created by an older build may still carry `:foreign_repos` in its 
 ## 7. Open questions (recorded, not blocking)
 
 1. Does a subagent need a writable worktree for a member another agent of the same task is editing, given each agent's worktree is isolated and the parent merges?
-2. Should adding a member at position 0 make it primary, or should reorder move the primary role — today role and position are independent?
-3. Unlinking a member's project link leaves the ref in the row reported `missing`: keep reporting it, drop it on unlink, or surface it for repair?
-4. Should the vestigial `LinkedRoot` and its unconsumed forwarded opts be deleted?
-5. A reorder submitted while a member is `missing` is refused `:invalid_member_order` because the dashboard never submits unresolved ids. Should the core accept a partial order, or should the dashboard reorder the stored ref instead?
+2. Unlinking a member's project link leaves the ref in the row reported `missing`: keep reporting it, drop it on unlink, or surface it for repair?
+3. Should the vestigial `LinkedRoot` and its unconsumed forwarded opts be deleted?
+4. A reorder submitted while a member is `missing` is refused `:invalid_member_order` because the dashboard never submits unresolved ids. Should the core accept a partial order, or should the dashboard reorder the stored ref instead?

@@ -231,11 +231,12 @@ A member is a real git repository, stored as a string-keyed map with four keys (
 | field | meaning |
 |---|---|
 | `id` | stable member id, derived from the repository directory basename, sanitized and deduped (`-2`, `-3` …) within one workspace; it names the member's symlink and its view entry |
-| `role` | exactly `"primary"` or `"member"` |
+| `role` | `"primary"` for the first member, `"member"` for every other one |
 | `point` | an optional non-workspace `vct:///…` point the member names, typically `vct:///projects/<n>` |
 | `path` | the member repository's absolute OS path |
 
-Exactly one member carries the stored role `"primary"`: creation assigns it to index 0, adding a member always creates a `"member"` (even at position 0), reordering changes order only and never a role, and removing the primary promotes the first survivor.
+The role is POSITIONAL: exactly one member — the FIRST in the ordered list — carries the stored role `"primary"`, and every other member is `"member"`.
+Creation assigns it to index 0, inserting a member at position 0 promotes it and demotes the previous primary, reordering reassigns roles by position (moving a repository to the front makes it primary), and removing the primary promotes the first survivor.
 `EvoGit.Core.Workspace.primary/1` — the stored primary, else the first member — is what task-level single-repository actions use (PR, extract skills, auto-resolve).
 A workspace needs at least one member: creation without one is `{:error, :no_members}`, and removing the last remaining member is `{:error, :last_member}`.
 Resolution is point-first: the stored `point` is looked up as a link, and the exact normalized OS `path` is looked up only when that point does not resolve.
