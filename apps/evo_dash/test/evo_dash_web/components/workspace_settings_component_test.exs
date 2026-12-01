@@ -1,0 +1,459 @@
+# The layout half of the render checks renders the REAL `Layouts.app/1`
+# through `render_component/2` (a DEAD render), so the shared helper module is
+# loaded explicitly here — this suite must run alone.
+Code.require_file("layouts_test_helper.exs", __DIR__)
+
+defmodule EvoDashWeb.WorkspaceSettingsComponentTest.RemoteHarness do
+  @moduledoc """
+  The same host with `remote: true` — the state a `?node=` (remote) mount is in.
+  """
+  use Phoenix.LiveView
+
+  @impl true
+  def mount(_params, _session, socket), do: {:ok, socket}
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <.live_component
+      module={EvoDashWeb.WorkspaceSettingsComponent}
+      id="workspace-settings-dialog"
+      dialog?={true}
+      node={node()}
+      node_id="remote-node"
+      remote={true}
+    />
+    """
+  end
+end
+
+defmodule EvoDashWeb.WorkspaceSettingsComponentTest.Harness do
+  @moduledoc """
+  A minimal LiveView that hosts ONLY `EvoDashWeb.WorkspaceSettingsComponent`
+  (id `"ws"`, dialog mode), so the component can be driven through
+  `live_isolated/3` without the /projects page and its own editor.
+  Defined ABOVE the case module: `live_isolated/3` resolves it at run time.
+  Plain `Phoenix.LiveView` (not `EvoDashWeb, :live_view`): the dashboard's
+  `on_mount` hooks read router params (`params["node"]`), which a
+  `live_isolated/3` mount does not have.
+  """
+  use Phoenix.LiveView
+
+  @impl true
+  def mount(_params, _session, socket), do: {:ok, socket}
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <.live_component
+      module={EvoDashWeb.WorkspaceSettingsComponent}
+      id="workspace-settings-dialog"
+      dialog?={true}
+      node={node()}
+    />
+    """
+  end
+end
+
+defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
+  @moduledoc """
+  The self-contained workspace/project-settings editor LiveComponent: the
+  drop-in replacement for the /projects page's editor state machine.
+
+  It is driven exactly like production does it — a `prepare` event carrying a
+  workspace point (the Workbench JS hook's `pushEventTo`) and then the
+  `phx-target`-routed events of the shared settings body — and every fixture
+  is REAL and private: `EvoDash.Test.IsolatedVCT.isolate!/1` boots one
+  `EvoGit.VCT` over its own store, the repositories are real directories under
+  a unique temp root, and assertions read either the PERSISTED entry
+  (`EvoDash.NodeContext.workspace_entries/1`) or this component's rendered
+  markup.
+
+  The component's own assigns (including the `:flash` it puts) are NOT the
+  LiveView's: they live in the LiveView's component table, keyed by the
+  component id (`component_assigns/2`).
+  """
+  use EvoDashWeb.ConnCase, async: true
+
+  import Phoenix.LiveViewTest
+  import EvoDashWeb.LayoutsTest.Helpers
+
+  alias EvoDash.NodeContext
+  alias EvoDashWeb.ProjectComponents.Workspace, as: WorkspaceView
+  alias EvoDashWeb.ProjectsLive.Workspace
+  alias EvoGit.VCT
+
+  @component_id "workspace-settings-dialog"
+  @dialog_id "#workspace-settings-dialog"
+  @async_wait_budget_ms 30_000
+  @assigns_timeout_ms 30_000
+  @wait_poll_ms 2
+
+  setup %{conn: conn} do
+    EvoDash.Test.ConfigDir.isolate!("workspace_settings_component_config")
+    EvoDash.Test.IsolatedVCT.isolate!(prefix: "workspace_settings_component_vct")
+    EvoGit.Config.VersionState.complete_onboarding()
+    EvoDash.ActiveTasks.invalidate(nil, node())
+    {:ok, conn: Plug.Test.init_test_session(conn, %{})}
+  end
+
+  describe "the dialog shell" do
+    test "mounts as #workspace-settings-dialog with the window chrome and no I/O", %{conn: conn} do
+      view = mount_component(conn)
+
+      assert has_element?(view, @dialog_id)
+      assert has_element?(view, "#{@dialog_id} #workbench-project-settings-window")
+      assert has_element?(view, "#workbench-project-settings-window-title", "Project settings")
+
+      assert has_element?(
+               view,
+               "#workbench-project-settings-window [data-workbench-close-window]"
+             )
+
+      # The ONE shared body: the details form and the member roster container.
+      assert has_element?(view, "#project-workspace-details")
+      assert has_element?(view, "#project-workspace-members")
+      assert has_element?(view, "#workspace-details-form")
+      assert has_element?(view, "#workspace-member-add")
+
+      # Mount performs NO read: the roster starts unloaded (the disabled
+      # "Loading project…" state) and no error/alert is rendered yet.
+      assert has_element?(view, "#project-workspace-details", "Loading project…")
+      assert Floki.find(parse(render(view)), "[role=alert]") == []
+    end
+
+    test "the app layout mounts the global dialog on every page" do
+      doc = parse(render_app(current_page: :dashboard))
+
+      assert [_] = Floki.find(doc, "#workspace-settings-dialog")
+      assert [_] = Floki.find(doc, "#workbench-project-settings-window")
+      assert [_] = Floki.find(doc, "#workspace-details-form")
+    end
+  end
+
+  describe "prepare" do
+    test "loads the display name, the description and the member roster", %{conn: conn} do
+      root = tmp_root!()
+      workspace = workspace!(root, ["alpha", "beta"], description: "Two repos")
+      name = workspace.name
+
+      view = mount_component(conn)
+      prepare(view, workspace.point)
+      await(view, fn -> has_element?(view, "#workspace-name-input[value='#{name}']") end)
+
+      assert has_element?(view, "#workspace-description-input", "Two repos")
+      assert has_element?(view, "[data-workspace-point='#{workspace.point}']")
+      assert rendered_member_ids(view) == workspace.member_ids
+    end
+
+    test "a prepare for an unknown point renders the not-found alert instead of crashing", %{
+      conn: conn
+    } do
+      view = mount_component(conn)
+      prepare(view, "vct:///workspaces/does-not-exist-#{System.unique_integer([:positive])}")
+
+      await(view, fn -> has_element?(view, "#workspace-settings-error") end)
+
+      assert has_element?(
+               view,
+               "#workspace-settings-error[role=alert]",
+               "This project no longer exists."
+             )
+
+      # The controls fall back to the disabled "no workspace" state.
+      assert has_element?(view, "#project-workspace-details", "Loading project…")
+    end
+
+    test "a blank point never raises", %{conn: conn} do
+      view = mount_component(conn)
+      prepare(view, "")
+
+      await(view, fn -> has_element?(view, "#workspace-settings-error") end)
+    end
+  end
+
+  describe "saving the details" do
+    test "a rename persists and the component reloads its own entry", %{conn: conn} do
+      root = tmp_root!()
+      workspace = workspace!(root, ["alpha", "beta"])
+      before = persisted_entry(workspace.point)
+      view = mount_component(conn)
+      prepare(view, workspace.point)
+      await_loaded(view, workspace)
+
+      form = element(view, "#workspace-details-form")
+      params = %{"name" => "Renamed project", "description" => "A renamed scope"}
+      render_change(form, params)
+      render_submit(form, params)
+
+      await(view, fn -> has_element?(view, "#workspace-name-input[value='Renamed project']") end)
+
+      entry = persisted_entry(workspace.point)
+      assert entry.name == "Renamed project"
+      assert entry.description == "A renamed scope"
+      # The identity (point/slug) and the stored order are untouched.
+      assert entry.point == before.point
+      assert entry.slug == before.slug
+      assert Workspace.ordered_member_ids(entry) == Workspace.ordered_member_ids(before)
+      assert has_element?(view, "#workspace-description-input", "A renamed scope")
+    end
+  end
+
+  describe "member mutations" do
+    test "adding a repository that does not exist is refused, flashes the real reason and keeps the input",
+         %{conn: conn} do
+      root = tmp_root!()
+      workspace = workspace!(root, ["alpha"])
+      view = mount_component(conn)
+      prepare(view, workspace.point)
+      await_loaded(view, workspace)
+
+      missing = Path.join(root, "not-a-directory")
+      form = element(view, "#workspace-member-add")
+      render_change(form, %{"member" => missing})
+      render_submit(form, %{"member" => missing})
+
+      await(view, fn -> flash_error(view) == Workspace.error_message(:repository_not_found) end)
+
+      assert Workspace.error_message(:repository_not_found) ==
+               "That repository folder does not exist."
+
+      # The typed value STAYS on screen so it can be corrected.
+      assert has_element?(view, "#workspace-member-input[value='#{missing}']")
+      # And nothing was written.
+      assert rendered_member_ids(view) == workspace.member_ids
+    end
+
+    test "a member moves one step and the roster re-renders in the new order", %{conn: conn} do
+      root = tmp_root!()
+      workspace = workspace!(root, ["alpha", "beta", "gamma"])
+      [first, second, third] = workspace.member_ids
+      view = mount_component(conn)
+      prepare(view, workspace.point)
+      await_loaded(view, workspace)
+
+      view
+      |> element(
+        "button[phx-click=move_workspace_member][phx-value-member-id='#{third}']" <>
+          "[phx-value-direction=up]"
+      )
+      |> render_click()
+
+      await(view, fn -> rendered_member_ids(view) == [first, third, second] end)
+
+      assert Workspace.ordered_member_ids(persisted_entry(workspace.point)) ==
+               [first, third, second]
+    end
+
+    test "a member is removed and the row disappears", %{conn: conn} do
+      root = tmp_root!()
+      workspace = workspace!(root, ["alpha", "beta", "gamma"])
+      [first, second, third] = workspace.member_ids
+      view = mount_component(conn)
+      prepare(view, workspace.point)
+      await_loaded(view, workspace)
+
+      view
+      |> element("button[phx-click=remove_workspace_member][phx-value-member-id='#{second}']")
+      |> render_click()
+
+      await(view, fn -> rendered_member_ids(view) == [first, third] end)
+      assert Workspace.ordered_member_ids(persisted_entry(workspace.point)) == [first, third]
+      refute has_element?(view, "[data-workspace-member-id='#{second}']")
+    end
+  end
+
+  describe "the stale-result guard" do
+    test "a prepare for B immediately after A never renders A's roster", %{conn: conn} do
+      root = tmp_root!()
+      first = workspace!(root, ["alpha", "beta"])
+      second = workspace!(root, ["delta"])
+
+      view = mount_component(conn)
+      prepare(view, first.point)
+      prepare(view, second.point)
+
+      await(view, fn -> rendered_member_ids(view) == second.member_ids end)
+
+      assert has_element?(view, "[data-workspace-point='#{second.point}']")
+      assert has_element?(view, "#workspace-name-input[value='#{second.name}']")
+      # A's name and A's member rows are nowhere in the final frame.
+      refute render(view) =~ first.name
+
+      refute Enum.any?(
+               first.member_ids,
+               &has_element?(view, "[data-workspace-member-id='#{&1}']")
+             )
+    end
+  end
+
+  describe "the member-add directory picker" do
+    test "a local pick fills the member input without submitting", %{conn: conn} do
+      install_fake_picker!()
+      root = tmp_root!()
+      workspace = workspace!(root, ["alpha"])
+      view = mount_component(conn)
+      prepare(view, workspace.point)
+      await_loaded(view, workspace)
+
+      assert has_element?(view, "#workspace-member-browse[phx-click=pick_member_directory]")
+
+      view
+      |> element("#workspace-member-browse")
+      |> render_click()
+
+      await(view, fn ->
+        has_element?(view, "#workspace-member-input[value='/fake/picked/dir']")
+      end)
+
+      # The form is NOT auto-submitted: the roster is unchanged.
+      assert rendered_member_ids(view) == workspace.member_ids
+    end
+
+    test "a remote mount never pops the picker and reports it unavailable", %{conn: conn} do
+      {:ok, view, _html} =
+        live_isolated(conn, EvoDashWeb.WorkspaceSettingsComponentTest.RemoteHarness)
+
+      view
+      |> element("#workspace-member-browse")
+      |> render_click()
+
+      await(view, fn -> has_element?(view, "#workspace-settings-picker-hint") end)
+      assert has_element?(view, "#workspace-settings-picker-hint", "file picker is unavailable")
+    end
+  end
+
+  ## Fixtures
+
+  defp mount_component(conn) do
+    {:ok, view, _html} = live_isolated(conn, EvoDashWeb.WorkspaceSettingsComponentTest.Harness)
+    view
+  end
+
+  defp tmp_root! do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "workspace_settings_component-#{System.pid()}-#{System.unique_integer([:positive])}-" <>
+          Integer.to_string(:rand.uniform(4_294_967_296) - 1, 16)
+      )
+
+    File.mkdir_p!(root)
+    on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(root) end)
+    root
+  end
+
+  defp repo!(root, basename) do
+    path = Path.join(root, basename)
+    File.mkdir_p!(path)
+    assert {:ok, link} = VCT.link(path, name: basename)
+    link
+  end
+
+  # A workspace over one member per basename (member POINTS, the shape the
+  # dashboard itself writes), answering everything a test needs about it.
+  defp workspace!(root, basenames, opts \\ []) do
+    links = Enum.map(basenames, &repo!(root, &1))
+    name = Keyword.get(opts, :name, "Settings #{System.unique_integer([:positive])}")
+    description = Keyword.get(opts, :description)
+
+    assert {:ok, workspace} =
+             VCT.create_workspace(
+               name,
+               description,
+               Enum.map(links, &%{"point" => &1.point}),
+               []
+             )
+
+    entry = persisted_entry(workspace.point)
+
+    %{
+      point: workspace.point,
+      name: name,
+      links: links,
+      member_ids: Workspace.ordered_member_ids(entry)
+    }
+  end
+
+  ## Driving the component
+
+  # What the Workbench JS hook does: push `prepare` AT the component (its
+  # `pushEventTo("#workspace-settings-dialog", …)`).
+  defp prepare(view, point) do
+    view |> with_target(@dialog_id) |> render_click("prepare", %{"point" => point})
+    view
+  end
+
+  defp await_loaded(view, workspace) do
+    await(view, fn -> has_element?(view, "#workspace-name-input[value='#{workspace.name}']") end)
+  end
+
+  defp install_fake_picker! do
+    original = Application.get_env(:evo_dash, :directory_picker_module)
+    Application.put_env(:evo_dash, :directory_picker_module, EvoDash.DirectoryPicker.Fake)
+
+    on_exit(fn ->
+      if original do
+        Application.put_env(:evo_dash, :directory_picker_module, original)
+      else
+        Application.delete_env(:evo_dash, :directory_picker_module)
+      end
+    end)
+
+    :ok
+  end
+
+  ## Assertion helpers
+
+  defp rendered_member_ids(view) do
+    view
+    |> render()
+    |> parse()
+    |> Floki.find("[data-workspace-member-id]")
+    |> Enum.map(fn row -> row |> Floki.attribute("data-workspace-member-id") |> List.first() end)
+  end
+
+  defp persisted_entry(point) when is_binary(point) do
+    Workspace.entry(NodeContext.workspace_entries(node()), point)
+  end
+
+  defp ordered_member_ids(entry), do: Workspace.ordered_member_ids(entry)
+
+  # The component's OWN assigns — `:sys.get_state/1` on the LiveView keeps them
+  # in its component table, NOT at the top level of its socket assigns.
+  defp component_assigns(view) do
+    %{components: {cids, _ids, _uuids}} = :sys.get_state(view.pid, @assigns_timeout_ms)
+
+    Enum.find_value(cids, fn {_cid, {_module, id, assigns, _private, _prints}} ->
+      if id == @component_id, do: assigns
+    end)
+  end
+
+  defp flash_error(view) do
+    case component_assigns(view) do
+      %{flash: %{"error" => message}} -> message
+      _none -> nil
+    end
+  end
+
+  defp await(view, fun), do: wait_until("the workspace settings component settled", fun)
+
+  defp wait_until(description, fun, budget_ms \\ @async_wait_budget_ms) do
+    deadline = System.monotonic_time(:millisecond) + budget_ms
+    poll_until(description, fun, deadline)
+  end
+
+  defp poll_until(description, fun, deadline) do
+    cond do
+      fun.() ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("timed out after #{@async_wait_budget_ms} ms waiting until #{description}")
+
+      true ->
+        Process.sleep(@wait_poll_ms)
+        poll_until(description, fun, deadline)
+    end
+  end
+end
