@@ -220,7 +220,7 @@ Support modules live in `support/` and are auto-compiled through `elixirc_paths(
 All task persistence in tests goes through `EvoGit.Store` (SQLite) — no other storage format.
 
 ## Known Issues
-`evo_dash_web/live/projects_live_test.exs` GitHub coverage intermittently stalls on an EMPTY `#workbench-github-owner` with the cause in PRODUCTION, not the test: a stale transport-cache roster seeds the top bar and skips its read, plus a `detect_key` latch in the GitHub owner that a `detection_path` bounce re-wedges.
+`evo_dash_web/live/projects_live_test.exs` GitHub coverage intermittently stalls on an EMPTY `#workbench-github-owner` with the cause in PRODUCTION, not the test: an un-cleared `detect_key` latch in the GitHub owner (confirmed, load-bearing) plus a second independent top-bar stall where a stale transport-cache roster suppresses the read.
 Do NOT mask it test-side (no forced refresh, no re-navigation, no widened budget); the timeout diagnostics name the stalled half — detail and the minimal lib fix live in `evo_dash_web/live/CONTEXT.md` → "Known Issues".
 
 <!-- genesis:local -->
