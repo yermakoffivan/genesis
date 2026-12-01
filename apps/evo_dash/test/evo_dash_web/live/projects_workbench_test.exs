@@ -214,6 +214,15 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest.Helpers do
     refute has_element?(view, "#app-layout[data-workbench-default-draft]")
   end
 
+  # The rail title comes from the loaded workspace roster, while the overview
+  # identity row comes straight from the URL point, so a name assertion polls
+  # like every other async render.
+  def wait_for_rail_title(view, name) do
+    wait_for(view, fn ->
+      has_element?(view, ~s(.workbench-tab-rail > .workbench-context-title[title="#{name}"]))
+    end)
+  end
+
   def row_selector(id), do: "#workbench-history-rows [data-workbench-item][data-item-id='#{id}']"
 
   # Bounded poll on the RENDERED output: the assertion is the RENDER, not an
@@ -288,10 +297,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
         has_element?(view, workspace_overview() <> " [data-overview-point]", first_ws.point)
       end)
 
-      assert has_element?(
-               view,
-               ~s(.workbench-tab-rail > .workbench-context-title[title="#{first_ws.name}"])
-             )
+      wait_for_rail_title(view, first_ws.name)
 
       assert URI.decode_query(URI.parse(default_draft(view)).query)["wb_project"] ==
                first_ws.point
@@ -339,11 +345,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       refute has_element?(view, "#workbench-git-toggle")
       refute has_element?(view, "#workbench-history-filters")
 
-      assert has_element?(
-               view,
-               ~s(.workbench-tab-rail > .workbench-context-title[title="#{workspace.name}"])
-             )
-
+      wait_for_rail_title(view, workspace.name)
       # The workspace advertises its OWN point as the scoped draft project.
       draft = default_draft(view)
       assert draft =~ "/assistant?"
@@ -984,7 +986,6 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
     } do
       name = "workspace with spaces"
       workspace = register_workspace!(path, name: name)
-      title = ~s(.workbench-tab-rail > .workbench-context-title[title="#{name}"])
       seed_task!(path: path, objective: unique_phrase("empty-tabs"), status: :completed)
       {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
 
@@ -994,7 +995,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
 
       assert has_element?(view, "#dashboard-root[data-workbench-compose=false]")
       assert_scoped_default_draft(view, workspace.point)
-      assert has_element?(view, title, name)
+      wait_for_rail_title(view, name)
 
       # This is the URL reached after the client closes the last open tab; no
       # client hook has to fix an incorrect server scope or display state.
@@ -1013,7 +1014,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
 
       assert has_element?(view, ~s([data-task-draft-scope="#{workspace.point}"]))
 
-      assert has_element?(view, title, name)
+      wait_for_rail_title(view, name)
     end
 
     test "switching the viewed node drops local scope and ignores the old target's connect event",
