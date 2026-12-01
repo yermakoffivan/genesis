@@ -4,7 +4,7 @@
 
 Phoenix LiveView JavaScript hooks for the EvoDash dashboard: plain JS objects with `mounted`/`updated`/`destroyed` lifecycles, attached by page markup through `phx-hook="<Name>"`.
 `../app.js` imports and registers 25 hook names from 22 modules — 20 under `./`, plus `../browser_notifications.js` and `../dialog_modal.js` — and declares 7 more inline (`TauriDetect`, `PlatformDetect`, `PathAutocomplete`, `ClipboardCopy`, `AutoClearFlash`, `FocusInput`, `PaletteList`): 32 hook names total.
-Eight pure/helper modules are imported by those hooks and never registered: `motion_panel.js`, `workbench_panel.js`, `workbench_panel_dom.js` (`createPanelHost`), `workbench_tabs.js`, `workbench_navigation.js`, `workbench_rail.js`, `workbench_history.js`, `workbench_project_preview.js`.
+Nine pure/helper modules are imported by those hooks and never registered: `motion_panel.js`, `workbench_menu.js` (`placeMenu`/`nextIndex`/`itemIndexFor`), `workbench_panel.js`, `workbench_panel_dom.js` (`createPanelHost`), `workbench_tabs.js`, `workbench_navigation.js`, `workbench_rail.js`, `workbench_history.js`, `workbench_project_preview.js`.
 There are ZERO `.exh` files, so every hook is hand-written in this directory and `colocatedHooks` resolves to an empty object.
 `../app.js` is a thin entry: the `LiveSocket` + `hooks:` map, `longestCommonPrefix`, the inline hook objects, the `guide_client_id` connect param and the topbar/live-reload tail.
 
@@ -262,6 +262,17 @@ Every close edge — the window's own close control, a backdrop click, Escape an
 That listener drops the frame's `src` and pushes `retry_model_selection` whenever the previewed page carries `[data-task-draft-scope]` on `#dashboard-root`; the marker scopes the push to the Projects task page (the only handler) and is present in every Projects render state with a selected project.
 The push also covers a save on a REMOTE node, whose config write never reaches this BEAM's config PubSub; nothing is pushed or thrown when the window or frame is absent.
 
+### Project shortcut context menu — one server menu, two actions
+
+`#workbench-project-menu.workbench-project-menu[role="menu"][hidden]` is rendered ONCE inside `#workbench-projects` and is absent on history-only pages, so the hook looks it up per use (`projectMenu()`) instead of caching the node.
+Rows are `div[data-workbench-project-row]` carrying `a.workbench-project-link` (`data-workbench-project`, `data-workbench-project-point`, `data-workbench-project-name`, `data-workbench-node`, `href`), and opening COPIES that dataset onto the menu element plus the row's `href` into `[data-workbench-project-menu-action="open"]`.
+The two items are `button[data-workbench-project-menu-action="settings"]` and `a[data-workbench-project-menu-action="open"]`; `settings` calls the project window opener with `data-workbench-project-window="settings"` (which pushes `prepare` `%{mode: "settings", point: …}` to `#workspace-settings-dialog` and opens `#workbench-project-settings-window`), while `open` clicks the ROW's own anchor — the single navigation owner.
+Server buttons carrying `data-workbench-project-window="settings"` need no extra wiring: the delegated `click` resolves any `[data-workbench-project-menu-action]` FIRST and returns, so no other branch sees a menu click.
+Dismissal is one shared handler on `document` `pointerdown` AND `click` (outside the menu), Escape, and a `capture: true` window `scroll`; resize dismissal rides the EXISTING `onViewportResize`/`onResize` handlers because a second `window` `"resize"` listener would break the test fixture's name-keyed listener map.
+Keyboard: `projectMenuKey` runs first in `onKey` — while open, ArrowUp/ArrowDown wrap, Home/End jump, Escape closes and returns focus to the row link, Tab closes and falls through, and Enter/Space are never intercepted; while closed, `ContextMenu` and Shift+F10 on a focused row open the menu at the row link's rect.
+Geometry and index maths are pure in `./workbench_menu.js`: `placeMenu({x, y, width, height, viewport, margin})` flips on strict overflow then clamps per axis, `nextIndex(index, count, delta)` wraps, and `itemIndexFor(key, count)` answers Home/End.
+The menu writes only `hidden`, `dataset`, `style.left`/`style.top` and the `open` href, and every path (`no section`, `no row link`, `already hidden`) is a silent no-op; pinned by `./workbench_menu.test.cjs`.
+
 ### WorkbenchProjectPreview — bounded handoff cache + release()
 
 `./workbench_project_preview.js` keeps the last rendered `#main-content` snapshot of each project for the visual handoff while its live view mounts; `MAX_WINDOWS = 2` because only the project being LEFT is handed off.
@@ -294,7 +305,7 @@ Server `push_event(socket, "name", payload)` reaches the client two ways.
 ## Tests
 
 Run one file with `node --test apps/evo_dash/assets/js/hooks/<file>.test.cjs`, or every asset test with `node --test apps/evo_dash/assets/js/*.test.cjs apps/evo_dash/assets/js/hooks/*.test.cjs apps/evo_dash/assets/css/*.test.cjs` from the repository root.
-Pure blocks are sliced through `node:vm`: `workbench_tabs` (identity migration and aliases, isolation, group order, preview/pin, 40-tab eviction, restore, wrapping cycling, totality), `workbench_panel`, `list_enter`, `sidebar_collapse`, `workbench_project_preview`, `disclosure_motion`, `motion_panel`, `adaptive_input` and `workbench_navigation_plan`.
+Pure blocks are sliced through `node:vm`: `workbench_tabs` (identity migration and aliases, isolation, group order, preview/pin, 40-tab eviction, restore, wrapping cycling, totality), `workbench_menu` (placement flip/clamp, index wrapping), `workbench_panel`, `list_enter`, `sidebar_collapse`, `workbench_project_preview`, `disclosure_motion`, `motion_panel`, `adaptive_input` and `workbench_navigation_plan`.
 `disclosure_motion.test.cjs`, `workbench_panel_dom.test.cjs` and `motion_panel_dom.test.cjs` also drive the SHIPPED hook/DOM halves (one-close re-assert, capture-phase dismissal, Escape focus restore, start-frame flush, in-task reduced motion, bounded fallback, timer release).
 `adaptive_input`, `file_picker`, `legend_tooltip`, `capsule_panel` and `inspector_messages` drive the real hooks; `workbench_navigation` covers width/ARIA repair, replace-root mounts, drag, breakpoint dismissal and preference isolation; `desktop_titlebar` covers `chromeState`, `isDragTarget` and the never-hide regression.
 Native scroll/paint timing and middle-click pinning are not covered.
