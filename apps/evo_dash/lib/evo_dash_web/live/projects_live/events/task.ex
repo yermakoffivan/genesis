@@ -1,7 +1,7 @@
 defmodule EvoDashWeb.ProjectsLive.Events.Task do
   @moduledoc """
-  Task-form, model-selection, launch, task-management and GitHub-issue events
-  of `EvoDashWeb.ProjectsLive`.
+  Task-form, model-selection, launch and task-management events of
+  `EvoDashWeb.ProjectsLive`.
   Every `handle/3` clause below was moved VERBATIM out of the page module's
   `handle_event/3` cluster — same guards, same assigns, same `{:noreply, …}`
   returns, same flashes and same gettext strings — and is dispatched by name
@@ -22,7 +22,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
 
   alias EvoDashWeb.ProjectsLive.{
     AsyncLoad,
-    GitHub,
     ModelSelectionScope,
     Notifications,
     Overview,
@@ -163,28 +162,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
      socket
      |> assign(:persist_agent_state?, params["value"] == "true")
      |> StatePersistence.maybe_persist_state()}
-  end
-
-  # --- GitHub Issues Events ---
-  #
-  # Thin wrappers around EvoDashWeb.ProjectsLive.GitHub (all GitHub data
-  # access is async via EvoDash.TaskSupervisor and node-aware via
-  # EvoDash.NodeContext — the dashboard never calls gh/git directly).
-
-  def handle("open_github_issues", _params, socket) do
-    {:noreply, GitHub.open_modal(socket)}
-  end
-
-  def handle("close_github_modal", _params, socket) do
-    {:noreply, GitHub.close_modal(socket)}
-  end
-
-  def handle("github_filter_state", %{"state" => state}, socket) do
-    {:noreply, GitHub.filter_state(socket, state)}
-  end
-
-  def handle("github_fix_issue", %{"number" => number}, socket) do
-    {:noreply, GitHub.fix_issue(socket, number)}
   end
 
   def handle("task_submit", %{"prompt" => prompt, "mode" => combined_mode} = params, socket) do

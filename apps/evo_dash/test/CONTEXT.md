@@ -72,7 +72,7 @@ An injectable `:evo_dash` seam that a page or its supervised load task consumes 
 Do not install a page-consumed runner seam with `Application.put_env/3`: that is BEAM-global, reaches every mounted page in the VM, and is the residual cross-test failure mode this rule removes.
 The one exception is a seam consumed by a BOOT-time singleton with no test ancestry — today only `EvoDash.DirectoryPicker`'s `:directory_picker` / `:directory_picker_module`, still set on app env and serialized.
 A fixture owned by a RAW `spawn/1` consumer (no `$callers`/`$ancestors`) is installed INSIDE the spawned fun with `Process.put/2`, which the workers it starts inherit through `$callers` — that is how `agents_stream_watch_lifecycle_test.exs` keeps its watch/unwatch fixtures while staying async.
-The runner/override seams are named for what they replace and are read at CALL or SPAWN time: `:agents_list_runner`/`:agents_config_runner`/`:agents_history_runner`, `:agents_commit_graph_runner`, `:tasks_page_load_runner`/`:tasks_page_load_hook`, `:projects_async_load_runner`, the `:review_*_runner` family (`:review_merge_runner`, `:review_reject_runner`, `:merge_check_runner`, the archive runners), `:node_context_process_rpc`/`:node_context_vct_rpc`, `:github_runner`/`:github_issues_runner`, `:update_check_runner`, the `:source_*_runner` family and `:platform_os_override`/`:nix_available_override`; page-consumed ones go through `EvoDash.Test.Seam.put/2`, app-env-only ones (`:directory_picker*`) through `Application.put_env/3`.
+The runner/override seams are named for what they replace and are read at CALL or SPAWN time: `:agents_list_runner`/`:agents_config_runner`/`:agents_history_runner`, `:agents_commit_graph_runner`, `:tasks_page_load_runner`/`:tasks_page_load_hook`, `:projects_async_load_runner`, the `:review_*_runner` family (`:review_merge_runner`, `:review_reject_runner`, `:merge_check_runner`, the archive runners), `:node_context_process_rpc`/`:node_context_vct_rpc`, `:github_runner`/`:github_issues_runner`/`:github_issue_markdown_runner`, `:update_check_runner`, the `:source_*_runner` family and `:platform_os_override`/`:nix_available_override`; page-consumed ones go through `EvoDash.Test.Seam.put/2`, app-env-only ones (`:directory_picker*`) through `Application.put_env/3`.
 Proof: `test/evo_dash_web/live/projects_live/seam_scope_test.exs` (precedence order, both chain legs, dead-pid skip, a mounted page and a sibling process resolving different values, no app-env write).
 
 ### Mount funnels — a page-load result must never clobber test-driven state
@@ -218,6 +218,10 @@ A TIMED-OUT worker or scheduler call is not the core's answer: retry helpers key
 Follow standard Phoenix conventions: mirror `lib/` under `test/`, name files `*_test.exs`, and use `EvoDashWeb.ConnCase` for connection-based tests.
 Support modules live in `support/` and are auto-compiled through `elixirc_paths(:test)` in `apps/evo_dash/mix.exs`.
 All task persistence in tests goes through `EvoGit.Store` (SQLite) — no other storage format.
+
+## Known Issues
+`evo_dash_web/live/projects_live_test.exs` GitHub coverage intermittently stalls on an EMPTY `#workbench-github-owner` with the cause in PRODUCTION, not the test: a stale transport-cache roster seeds the top bar and skips its read, plus a `detect_key` latch in the GitHub owner that a `detection_path` bounce re-wedges.
+Do NOT mask it test-side (no forced refresh, no re-navigation, no widened budget); the timeout diagnostics name the stalled half — detail and the minimal lib fix live in `evo_dash_web/live/CONTEXT.md` → "Known Issues".
 
 <!-- genesis:local -->
 

@@ -21,6 +21,9 @@ defmodule EvoDashWeb.ProjectGit do
   def mount(socket) do
     {:ok,
      assign(socket,
+       target: nil,
+       node_id: nil,
+       project: nil,
        scope: nil,
        file_limit: @file_limit,
        shown_files: %{},
@@ -45,9 +48,14 @@ defmodule EvoDashWeb.ProjectGit do
 
   @impl true
   def update(assigns, socket) do
-    project_scope = {assigns.target, assigns.node_id, assigns.project}
-    changed? = not match?({^project_scope, _}, socket.assigns.scope)
+    previous_status = socket.assigns[:github_status]
+    # A `send_update/2` is a PARTIAL map: compute the scope from the merged
+    # socket assigns, never from the raw map, so a status-only update resolves
+    # the SAME scope as the last full render and `changed?` stays false.
     socket = assign(socket, assigns)
+    project_scope = {socket.assigns.target, socket.assigns.node_id, socket.assigns.project}
+    changed? = not match?({^project_scope, _}, socket.assigns.scope)
+    socket = assign_github_status(socket, changed?, previous_status)
 
     socket =
       if changed? do
@@ -72,6 +80,37 @@ defmodule EvoDashWeb.ProjectGit do
       end
 
     {:ok, socket}
+  end
+
+  # The GitHub upstream status is owned by `EvoDashWeb.WorkbenchGitHub`: this
+  # component only paints what it is handed. An incoming status wins; a project
+  # scope change seeds the new scope from the sidebar cache (never carrying the
+  # previous project's status across); otherwise the last known status is kept so
+  # a nil-ish later `send_update` does not blank the pane.
+  defp assign_github_status(socket, changed?, previous_status) do
+    incoming = socket.assigns[:github_status]
+
+    status =
+      cond do
+        is_map(incoming) -> incoming
+        changed? -> cached_github_status(socket)
+        true -> previous_status
+      end
+
+    assign(socket, github_status: status)
+  end
+
+  # The sidebar cache stores `{{node_id, project}, status}`; only a cache entry
+  # stored for THIS node/project may seed the pane.
+  defp cached_github_status(socket) do
+    case EvoDash.WorkbenchSidebarCache.get(socket, :github_status) do
+      {{node_id, project}, status}
+      when node_id == socket.assigns.node_id and project == socket.assigns.project ->
+        status
+
+      _ ->
+        nil
+    end
   end
 
   @impl true
@@ -867,6 +906,9 @@ defmodule EvoDashWeb.ProjectGit do
         </div>
       </div>
 
+      <%!-- Push-only trigger for `#workbench-github-owner`, which owns the
+           GitHub upstream status. This component performs no GitHub RPC of its
+           own: the Issues row just forwards the click to the owner. --%>
       <section
         :if={github_slug(@github_status)}
         class="workbench-git-github"
@@ -878,8 +920,10 @@ defmodule EvoDashWeb.ProjectGit do
         </p>
         <button
           type="button"
+          id="workbench-git-github-issues"
           class="workbench-row workbench-git-github-issues"
-          phx-click="open_github_issues"
+          phx-hook="WorkbenchGitHub"
+          data-github-push-target="#workbench-github-owner"
           title={"#{gettext("Open GitHub Issues")} · #{github_slug(@github_status)}"}
         >
           <.icon name="hero-chat-bubble-left-right" class="size-4 shrink-0" />

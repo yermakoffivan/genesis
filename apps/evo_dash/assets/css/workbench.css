@@ -223,7 +223,8 @@
 }
 
 /* The top bar and framed canvas share the same side gutter. The rail can
-   shrink without squeezing its fixed-size create/overflow controls. */
+   shrink without squeezing its fixed-size create/overflow controls, and the
+   utility cluster at the inline end is the bar's LAST child. */
 .workbench-top {
   display: flex;
   align-items: center;
@@ -246,7 +247,7 @@
   align-items: center;
   align-self: stretch;
   gap: .35rem;
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
 }
 .workbench-context-title {
@@ -458,8 +459,11 @@
   background: var(--workbench-selected);
   color: var(--color-primary-standalone);
 }
-/* A rail menu is an OVERLAY: raised surface + the shared `--elev-2` elevation. */
-.workbench-create-menu {
+/* A rail menu is an OVERLAY: raised surface + the shared `--elev-2` elevation.
+   The top-bar recent-projects menu reuses this ONE surface rule and only
+   retargets its anchoring below. */
+.workbench-create-menu,
+.workbench-top-menu {
   position: absolute;
   z-index: 39;
   inset-block-start: calc(100% + .35rem);
@@ -474,6 +478,78 @@
   box-shadow: var(--elev-2);
 }
 .workbench-create-menu > .workbench-row { min-height: var(--row-h-sm); cursor: pointer; }
+
+/* === Top-bar utility cluster ===
+   The LAST children of `.workbench-top`, after the create, history and Git
+   controls: the recent-projects disclosure and the GitHub integration button.
+   The rail above shrinks (`flex: 1 1 auto`), so this cluster keeps its
+   intrinsic width and is pushed to the inline end, and the bar can never grow
+   past its container. */
+.workbench-top-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: .25rem;
+  min-width: 0;
+  margin-left: auto;
+}
+
+/* The recent-projects disclosure is a native `details` whose summary IS an
+   `.workbench-icon-button`: only the marker and the open state need styling. */
+.workbench-recent { position: relative; }
+.workbench-recent > summary { list-style: none; cursor: pointer; }
+.workbench-recent > summary::-webkit-details-marker { display: none; }
+.workbench-recent[open] > summary {
+  background: var(--workbench-selected);
+  color: var(--color-primary-standalone);
+}
+
+/* Right-anchored: the panel hangs off the cluster's inline end, so it never
+   widens the bar and never wraps back over the rail. Its z-index sits above
+   the canvas/pane ladder (1–15) and the create menu (39), below the mobile
+   drawer (50/51). */
+.workbench-top-menu {
+  position: absolute;
+  z-index: 40;
+  inset-block-start: calc(100% + .25rem);
+  inset-inline-start: auto;
+  inset-inline-end: 0;
+  transform: none;
+  min-width: 16rem;
+  max-width: min(22rem, calc(100vw - 2rem));
+}
+/* One workspace per row: the name takes the free space, the `owner/repo`
+   sub-label keeps its cap and ellipsizes. `.workbench-row` supplies padding,
+   height and radius. */
+.workbench-top-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  min-width: 0;
+}
+.workbench-top-menu-item[aria-current="page"] {
+  background: var(--workbench-selected);
+  color: var(--color-primary-standalone);
+  font-weight: 600;
+}
+.workbench-top-menu-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workbench-top-menu-repo {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--workbench-text-muted);
+  font-family: ui-monospace, monospace;
+  font-size: var(--text-2xs);
+}
 
 .workbench-sidebar-nav {
   display: flex;
@@ -594,6 +670,33 @@
   color: var(--workbench-text-muted);
 }
 .workbench-icon-button[aria-expanded="true"] { background: var(--workbench-selected); color: var(--color-primary-standalone); }
+
+/* The GitHub control is the ONE icon button that grows to carry text: same
+   height and rounding as its neighbours, an auto-width inline-flex box so the
+   glyph and `owner/repo` read as a single control. Declared beside the base
+   icon-button rule it overrides. */
+.workbench-github-owner {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.workbench-github-button {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  width: auto;
+  max-width: 100%;
+  height: var(--control-h-sm);
+  padding-inline: .45rem;
+}
+.workbench-github-repo {
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, monospace;
+  font-size: var(--text-2xs);
+}
 
 .workbench-history {
   flex: 0 0 var(--workbench-right-width, 21rem);
@@ -1462,6 +1565,11 @@
 @media (max-width: 1279.98px) {
   .workbench-git-toggle { min-block-size: var(--touch-target); }
   .workbench-git-file, .workbench-git-branch { min-block-size: var(--touch-target); }
+  /* The cluster degrades to a pair of icon-only targets before the rail runs
+     out of room: the `owner/repo` text goes first, and the GitHub button
+     collapses back to the square icon target it shares with its neighbours. */
+  .workbench-github-button .workbench-github-repo { display: none; }
+  .workbench-github-button { width: var(--control-h-sm); padding-inline: 0; }
 }
 @media (pointer: coarse) {
   .workbench-tabs > .workbench-tab {
@@ -1479,6 +1587,14 @@
   }
   .workbench-top .workbench-icon-button,
   .workbench-history .workbench-icon-button {
+    min-inline-size: var(--touch-target);
+    min-block-size: var(--touch-target);
+  }
+  /* The top-bar utility cluster and the Source-Control footer issues row are
+     finger targets too. */
+  .workbench-top-actions .workbench-icon-button,
+  .workbench-top-menu-item,
+  .workbench-git-github-issues {
     min-inline-size: var(--touch-target);
     min-block-size: var(--touch-target);
   }

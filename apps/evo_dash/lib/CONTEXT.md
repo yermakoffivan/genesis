@@ -167,6 +167,10 @@ The export is the full-fidelity consumer: `TaskExportController.fetch_page/3` pa
 | `AgentsComponents` | Recursive agent path tree with connector lines and status coloring |
 | `SettingsComponents` | Settings page sections (model profiles, custom agents, model-selection script editors) |
 | `ReviewComponents` | Review page actions (merge/reject/resume, async merge-check block) |
-| `GitHubComponents` | GitHub issues modal |
+| `GitHubComponents` | GitHub issues modal markup + `error_message/1` — rendered by `WorkbenchGitHub`, which owns all GitHub state |
+| `WorkbenchGitHub` | The ONE owner of dashboard GitHub state (global `live_component` mounted in the top bar on every non-simple page): upstream detection, status, issue list/filters, `#github-issues-modal`, fix flow; publishes the status to `ProjectGit` via `send_update` + the `WorkbenchSidebarCache` `:github_status` entry |
+| `WorkbenchTopBar` | Top-bar right cluster (`#workbench-top-actions`): recent-workspace quick switcher from the same `:project_registry` read as the sidebar, plus the `WorkbenchGitHub` owner; its selection is the pure `resolve_selection/4` (`active_project_path \|\| project \|\| cached`), cached as the `{node_id, selection}` `:active_project` entry |
+| `WorkbenchTabRail` | The server-rendered tab rail (`#workbench-tabs`, `#workbench-create`, `#workbench-tabs-overflow`) extracted out of `Layouts` |
+| `WorkbenchComponent` / `WorkbenchProjects` | Sidebar recent-project section + the project history panel; `WorkbenchComponent` owns the registry read, the cache and the async loads; `WorkbenchProjects` owns the workspace row shaping |
 | `ArchiveComponents` | Paged task archive tree display (per-agent result loaded on demand, shared count/exhaustion line `archive_count_line/1`, retention-windowed entries) |
 | `RemoteGateComponents` | Remote-connection gate (full-page connecting/error gate) |
