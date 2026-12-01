@@ -325,7 +325,8 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # It returns a SETTLED frame: see the comment in the body for why both turns'
   # async batch is awaited before the render it hands back.
   def open_project!(view, path) do
-    render_click(view, "open_project", %{"path" => path})
+    point = open_workspace_point!(view, path)
+    render_click(view, "open_workspace", %{"point" => point})
     _ = enter_composer(view)
     # SETTLE THE PAGE'S OWN ASYNC WORK BEFORE RETURNING. Both turns above run
     # the page's ONE async batch (`AsyncLoad.maybe_spawn/2` on the activation's
@@ -366,19 +367,44 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # row does not even outlive the test's own table. `EvoGit.VCT.link/2` is
   # called from the TEST process, which carries the instance designation
   # (`EvoDash.Test.IsolatedVCT`), so it lands in the private table.
-  def seed_project(path, name) do
-    assert {:ok, link} = EvoGit.VCT.link(path, name: name)
+  # Seeds ONE workspace over `path` in THIS test's private VCT instance and
+  # returns its flat workspace ENTRY (`:point`, `:slug`, `:name`, `:members`,
+  # …). A workspace IS the project unit (`docs/workspace-model.md`), so a
+  # repo-path fixture is seeded exactly the way the product creates it: the
+  # repository is linked and becomes the workspace's FIRST (primary) member.
+  # `EvoDash.Test.IsolatedVCT` boots a private stack per test and removes it in
+  # its own `on_exit`, so the rows themselves need no individual cleanup.
+  def seed_project(path, name \\ nil) do
+    name = name || Path.basename(path)
+    assert {:ok, link} = EvoGit.VCT.link(path, name: Path.basename(path))
+    members = [%{"path" => path, "point" => link.point}]
 
-    on_exit(fn ->
-      # Cleanup in on_exit: rescue so teardown failures don't mask real test failures.
-      try do
-        EvoGit.VCT.forget(link.point)
-      rescue
-        _ -> :ok
-      end
-    end)
+    assert {:ok, %EvoGit.VCT.Link{}} =
+             EvoDash.NodeContext.create_workspace(node(), name, nil, members, [])
 
-    link
+    assert {:ok, entry} = EvoDash.NodeContext.workspace_for_path(node(), path)
+    entry
+  end
+
+  # The workspace point that owns `path`, seeding the workspace (as the product
+  # does when a repository is opened for the first time) when the registry has
+  # none. A workspace mutation broadcasts `{:vct_updated, node()}` on the shared
+  # `"vct"` topic, so a mounted page reloads its roster by itself; the caller
+  # still waits for that roster (`open_workspace_point!/2`) before clicking a
+  # row, because the palette accepts only an ALREADY LOADED point.
+  def workspace_point_for(path) do
+    case EvoDash.NodeContext.workspace_for_path(node(), path) do
+      {:ok, entry} -> entry.point
+      _ -> seed_project(path).point
+    end
+  end
+
+  # `workspace_point_for/1` PLUS a wait for the mounted page's roster to carry
+  # the point (the seed's `{:vct_updated, node()}` broadcast drives a reload).
+  def open_workspace_point!(view, path) do
+    point = workspace_point_for(path)
+    wait_for_projects(view, [point])
+    point
   end
 
   # Extracts the inner HTML of the edit-mode path-suggestion datalist so
@@ -399,12 +425,17 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # so splitting on that wrapper yields one chunk per row; the chunk carrying
   # `phx-value-path="<path>"` is that project's row (rows are rendered
   # newest-opened first, so the chunk ends at the next row's wrapper).
-  def palette_row(html, path) do
+  def palette_row(html, path_or_point) do
+    point =
+      if String.starts_with?(path_or_point, "vct://"),
+        do: path_or_point,
+        else: workspace_point_for(path_or_point)
+
     case Enum.find(
            String.split(html, ~s(<div class="relative group">)),
-           &String.contains?(&1, ~s(phx-value-path="#{path}"))
+           &String.contains?(&1, ~s(phx-value-point="#{point}"))
          ) do
-      nil -> flunk("no palette row found for #{inspect(path)}")
+      nil -> flunk("no palette row found for #{inspect(path_or_point)}")
       row -> row
     end
   end
@@ -735,9 +766,27 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # loudly instead of hanging.
   def wait_for_projects(view, paths) do
     wait_assigns(view, fn assigns ->
-      loaded = for %{path: path} <- assigns[:projects] || [], do: path
-      Enum.all?(List.wrap(paths), &(&1 in loaded))
+      entries = assigns[:projects] || []
+
+      Enum.all?(List.wrap(paths), fn wanted ->
+        Enum.any?(entries, fn entry ->
+          Map.get(entry, :point) == wanted or Map.get(entry, :path) == wanted or
+            Enum.any?(Map.get(entry, :members) || [], fn member ->
+              Map.get(member, :path) == wanted or Map.get(member, :point) == wanted
+            end)
+        end)
+      end)
     end)
+  end
+
+  # Mounts `/projects` on the workspace point that owns `path` (seeding the
+  # workspace first), so a URL-driven test never asks the page to resolve a raw
+  # OS path — that transient selection is pinned in-process by
+  # `WorkspaceEdit.resolve_open/2` tests instead.
+  def mount_project(conn, path, params \\ %{}) do
+    point = workspace_point_for(path)
+    query = URI.encode_query(Map.put(params, "project", point))
+    live(conn, "/projects?" <> query)
   end
 
   # Waits until the async batch has SEEDED the notified-terminal-id set.
@@ -828,12 +877,15 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   def install_remote_target! do
     id = save_target!()
     remote_node = String.to_atom("projects_url_#{id}@127.0.0.1")
+
     start_supervised!(
       {EvoDashWeb.ProjectsLiveTest.ConnectionManager,
        {id, %{phase: :connected, node: to_string(remote_node), last_error: nil}}}
     )
+
     {id, remote_node}
   end
+
   # Awaits the settled failure of an OFF-PROCESS project open on a remote
   # target: the in-flight marker clears and the documented refusal lands as a
   # flash. The workspace resolver answers `{:error, :not_found}` when the
@@ -1022,7 +1074,7 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
 
     open_project!(view, tmp_dir)
 
-    assert assigns(view)[:active_project_path] == tmp_dir
+    assert assigns(view)[:active_project_path] == workspace_point_for(tmp_dir)
     view
   end
 
@@ -1097,7 +1149,8 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # only a frame later: wait for them here (`await_async_loads/1`) instead of
   # making every caller remember to.
   def open_project(view, path) do
-    render_click(view, "open_project", %{"path" => path})
+    point = open_workspace_point!(view, path)
+    render_click(view, "open_workspace", %{"point" => point})
     _ = enter_composer(view)
     await_async_loads(view)
 
@@ -1323,11 +1376,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       conn: conn,
       tmp_dir: tmp_dir
     } do
-      seed_project(tmp_dir, "Workbench project")
-      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: tmp_dir, wb_home: "1"}}")
+      entry = seed_project(tmp_dir, "Workbench project")
+      {:ok, view, _html} = mount_project(conn, tmp_dir, %{wb_home: "1"})
       render_async(view, async_wait_budget())
       # The recent-project sidebar can render before Projects confirms the scope.
-      wait_for_projects(view, tmp_dir)
+      wait_for_projects(view, [entry.point])
 
       assert has_element?(
                view,
@@ -1401,11 +1454,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     test "Chat with Assistant links to /assistant with the project path and a draft id",
          %{conn: conn, tmp_dir: tmp_dir} do
       path = make_git_repo!(Path.join(tmp_dir, "overview assistant"))
-      %{point: point} = seed_project(path, "Overview Assistant")
-      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: path}}")
-      wait_for_projects(view, path)
+      %{point: point} = entry = seed_project(path, "Overview Assistant")
+      {:ok, view, _html} = mount_project(conn, path)
+      wait_for_projects(view, [entry.point])
 
-      overview = "#workbench-project-overview[data-overview-kind=project]"
+      overview = "#workbench-project-overview[data-overview-kind=workspace]"
       assert has_element?(view, "#{overview} [data-overview-point]", point)
 
       link =
@@ -1416,67 +1469,64 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       assert [href] = Floki.attribute(link, "a", "href")
       assert %URI{path: "/assistant", query: query} = URI.parse(href)
-      assert %{"wb_draft" => draft} = params = URI.decode_query(query)
-      assert params == %{"wb_project" => path, "wb_draft" => draft}
+      assert %{"wb_project" => wb_project, "wb_draft" => draft} = params = URI.decode_query(query)
+      assert wb_project == point
+      assert params |> Map.keys() |> Enum.sort() == ["wb_draft", "wb_project"]
       assert draft =~ ~r/\A[0-9a-f]{24}\z/
     end
 
-    test "can open project via palette and form submission", %{conn: conn, tmp_dir: tmp_dir} do
+    test "can open project via palette rows", %{conn: conn, tmp_dir: tmp_dir} do
       # An explicit starting project prevents VCT auto-activation from resetting the palette.
       initial_path = Path.join(tmp_dir, "initial")
       File.mkdir!(initial_path)
-      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: initial_path, wb_open: "1"}}")
+      initial = seed_project(initial_path, "Initial")
+      target = seed_project(tmp_dir, "Target project")
+      {:ok, view, _html} = mount_project(conn, initial_path, %{wb_open: "1"})
+      wait_for_projects(view, [initial.point, target.point])
 
       view |> element("#project-omnibox button[phx-value-mode=open_path]") |> render_click()
 
       view
-      |> form("#palette-body-open_path form[phx-submit=open_project]", path: tmp_dir)
-      |> render_submit()
+      |> element("#project-palette [data-workbench-project-point='#{target.point}']")
+      |> render_click()
 
-      assert_patch(view, ~p"/projects?#{%{project: tmp_dir}}")
+      assert_patch(view, ~p"/projects?#{%{project: target.point}}")
 
       enter_composer(view)
 
       assert has_element?(view, "#task-form #task-launch-button")
-      assert has_element?(view, "#workbench-task-settings h3", "Foreign Repositories")
+      # A project IS a workspace now: the retired foreign-repository editor is gone.
+      refute has_element?(view, "#workbench-task-settings", "Foreign Repositories")
       refute has_element?(view, "#example-task-objective")
     end
 
     test "detects genesis_new mode for empty directory", %{conn: conn, tmp_dir: tmp_dir} do
-      {:ok, view, _html} = live(conn, ~p"/projects")
+      entry = seed_project(tmp_dir, Path.basename(tmp_dir))
+      {:ok, view, _html} = mount_project(conn, tmp_dir)
+      wait_for_projects(view, [entry.point])
 
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "open_path"})
+      html = enter_composer(view)
 
-      html =
-        view
-        |> element("form[phx-submit='open_project']")
-        |> render_submit(%{path: tmp_dir})
-
-      # Should detect mode and show flash message
+      # Should detect mode and show the genesis mode label
       assert html =~ "genesis" or html =~ "Genesis"
     end
 
     test "shows project info in selector after opening", %{conn: conn, tmp_dir: tmp_dir} do
+      entry = seed_project(tmp_dir, "Selector project")
       {:ok, view, _html} = live(conn, ~p"/projects")
+      wait_for_projects(view, [entry.point])
 
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "open_path"})
+      html = render_click(view, "open_project_palette", %{})
 
-      html =
-        view
-        |> element("form[phx-submit='open_project']")
-        |> render_submit(%{path: tmp_dir})
-
-      # Should show the project basename
-      assert html =~ Path.basename(tmp_dir)
+      assert html =~ "Selector project"
+      assert html =~ ~s(phx-value-point="#{entry.point}")
     end
 
     # Settings are in the composer. Target the test's own project explicitly:
     # a bare mount may auto-activate another async test's VCT project and close
     # the palette. The rendered open-path form is exercised separately above.
     test "project settings panel shows config status", %{conn: conn, tmp_dir: tmp_dir} do
-      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: tmp_dir, wb_task: "1"}}")
+      {:ok, view, _html} = mount_project(conn, tmp_dir, %{wb_task: "1"})
 
       assert has_element?(
                view,
@@ -1484,7 +1534,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
                "No genesis.toml — using global defaults"
              )
     end
-
 
     test "local project opening stays synchronous (no async loading flag)", %{
       conn: conn,
@@ -1512,7 +1561,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     test "activates project from URL query param", %{conn: conn, tmp_dir: tmp_dir} do
       # `wb_task=1` is the explicit compose request, so this mount targets the
       # task composer (selecting a project alone lands on the overview).
-      {:ok, view, html} = live(conn, ~p"/projects?#{%{project: tmp_dir, wb_task: "1"}}")
+      {:ok, view, html} = mount_project(conn, tmp_dir, %{wb_task: "1"})
 
       assert html =~ Path.basename(tmp_dir)
       assert has_element?(view, "#task-form #task-launch-button")
@@ -1533,7 +1582,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       project = Path.join(tmp_dir, "draft-scope-point-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project)
       link = seed_project(project, Path.basename(project))
-      {:ok, view, _html} = live(conn, ~p"/projects?project=#{URI.encode(project)}")
+      {:ok, view, _html} = mount_project(conn, project)
       wait_assigns(view, &(&1[:active_project_path] == project))
       # The point lookup is pure over the ASYNC-loaded link list, so wait for
       # that batch instead of assuming the first frame already carries it.
@@ -1553,7 +1602,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     } do
       project = Path.join(tmp_dir, "draft-scope-bare-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project)
-      {:ok, view, _html} = live(conn, ~p"/projects?project=#{URI.encode(project)}")
+      {:ok, view, _html} = mount_project(conn, project)
       wait_assigns(view, &(&1[:active_project_path] == project))
       await_async_loads(view)
       html = render(view)
@@ -1569,7 +1618,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       project = Path.join(tmp_dir, "draft-persist-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project)
       point = seed_project(project, Path.basename(project)).point
-      {:ok, view, _html} = live(conn, ~p"/projects?project=#{URI.encode(project)}")
+      {:ok, view, _html} = mount_project(conn, project)
       wait_assigns(view, &(&1[:active_project_path] == project))
       wait_for_projects(view, [project])
 
@@ -1636,7 +1685,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       project = Path.join(tmp_dir, "draft-restore-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project)
       link = seed_project(project, Path.basename(project))
-      {:ok, view, _html} = live(conn, ~p"/projects?project=#{URI.encode(project)}")
+      {:ok, view, _html} = mount_project(conn, project)
       wait_assigns(view, &(&1[:active_project_path] == project))
 
       render_hook(view, "restore_state", %{
@@ -1698,7 +1747,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     end
   end
 
-
   describe "prompt textarea with phx-update=ignore" do
     # One mount, both event paths: the three sibling tests this replaces each
     # re-mounted the page just to re-pin `phx-update="ignore"` (the attribute
@@ -1748,7 +1796,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       conn: conn,
       tmp_dir: tmp_dir
     } do
-      {:ok, view, html} = live(conn, ~p"/projects?#{%{project: tmp_dir, wb_task: "1"}}")
+      {:ok, view, html} = mount_project(conn, tmp_dir, %{wb_task: "1"})
 
       options =
         "#workbench-task-composer section#task-options[aria-labelledby=task-options-title]"
@@ -1880,8 +1928,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       html = render_click(view, "open_project_palette", %{})
       assert html =~ "my-alpha"
-      assert html =~ ~s(phx-click="select_project")
-      assert html =~ ~s(phx-value-path="#{project_a}")
+      assert html =~ ~s(phx-click="open_workspace")
+      assert html =~ ~s(phx-value-point="#{workspace_point_for(project_a)}")
     end
 
     # A project's DISPLAY identity is the link's friendly `name` (the basename
@@ -1890,47 +1938,37 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     # OS-path-keyed. Unique basenames keep the VCT's `-N` dedup suffix out of
     # the picture, and the expected point is derived from the registry (never
     # hardcoded).
-    test "palette_menu shows the project name as the identity with the OS path secondary", %{
+    test "palette_menu shows the workspace name as the identity with the roster secondary", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
       project_a = Path.join(tmp_dir, "vct-identity-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project_a)
-      link = seed_project(project_a, Path.basename(project_a))
+      entry = seed_project(project_a, "Renamable identity")
 
       {:ok, view, _html} = live(conn, ~p"/projects")
-      wait_for_projects(view, [project_a])
+      wait_for_projects(view, [entry.point])
 
-      assert is_binary(link.point)
-      assert String.starts_with?(link.point, "vct:///projects/")
-
-      # The point is DERIVED from the registry, never hardcoded.
-      entry = Enum.find(EvoGit.VCT.projects(), &(&1.path == project_a))
-      assert entry.point == link.point
-      assert entry.name == Path.basename(project_a)
+      # A workspace's point IS its identity, and its slug is immutable.
+      assert is_binary(entry.point)
+      assert String.starts_with?(entry.point, "vct:///workspaces/")
+      assert entry.name == "Renamable identity"
 
       html = render_click(view, "open_project_palette", %{})
+      row = palette_row(html, entry.point)
 
-      # SCOPED to this project's own row: the page also renders other suites'
-      # links, so a page-wide index comparison would compare unrelated rows.
-      row = palette_row(html, project_a)
+      # PRIMARY line: the editable workspace name (never the OS path).
+      assert row =~ ~r{>\s*#{Regex.escape(entry.name)}\s*</div>}
+      # SECONDARY line: the member roster, not the OS path.
+      secondary = EvoDashWeb.ProjectsLive.Workspace.secondary_line(entry)
+      assert is_binary(secondary)
+      assert row =~ Regex.escape(secondary)
 
-      # The row's PRIMARY identity line is the link display name and the
-      # SECONDARY line is the OS path: the name is the content of the row
-      # button's first line div, immediately followed by the path line (whose
-      # `title` attribute is the OS path and whose text is the OS path).
-      assert row =~
-               ~r{>\s*#{Regex.escape(entry.name)}\s*</div>\s*<div[^>]*title="#{Regex.escape(project_a)}"[^>]*>\s*#{Regex.escape(project_a)}\s*</div>}
-
-      # The VCT point is never rendered as ELEMENT TEXT (its only appearance is
-      # the Forget sibling's `phx-value-point` below).
-      refute row =~ ~r{>\s*#{Regex.escape(entry.point)}\s*</div>}
-
-      # Row EVENTS stay OS-path-keyed while the Forget sibling carries the VCT
-      # point — the point is the registry/forget identity, the path the handle.
-      assert row =~ ~s(phx-value-path="#{project_a}")
+      # Row + Forget both carry the workspace POINT: one row per workspace.
+      assert row =~ ~s(phx-click="open_workspace")
       assert row =~ ~s(phx-click="forget_project")
       assert row =~ ~s(phx-value-point="#{entry.point}")
+      refute row =~ ~s(phx-value-path=)
     end
 
     # Newest-opened first: `EvoGit.VCT.projects/1` sorts by `last_opened_at`
@@ -1953,8 +1991,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       html = render_click(view, "open_project_palette", %{})
 
-      index_a = string_index(html, ~s(phx-value-path="#{project_a}"))
-      index_b = string_index(html, ~s(phx-value-path="#{project_b}"))
+      index_a = string_index(html, ~s(phx-value-point="#{workspace_point_for(project_a)}"))
+      index_b = string_index(html, ~s(phx-value-point="#{workspace_point_for(project_b)}"))
       assert is_integer(index_a)
       assert is_integer(index_b)
       assert index_b < index_a
@@ -1984,12 +2022,12 @@ defmodule EvoDashWeb.ProjectsLiveTest do
           "_target" => ["palette_search"]
         })
 
-      assert html =~ ~s(phx-value-path="#{project_a}")
-      refute html =~ ~s(phx-value-path="#{project_b}")
+      assert html =~ ~s(phx-value-point="#{workspace_point_for(project_a)}")
+      refute html =~ ~s(phx-value-point="#{workspace_point_for(project_b)}")
 
       # Exactly ONE project row is rendered (the filter did not fall back to
       # the full list); each row button carries exactly one select event.
-      assert length(String.split(html, ~s(phx-click="select_project"))) == 2
+      assert length(String.split(html, ~s(phx-click="open_workspace"))) == 2
     end
 
     test "palette_search matches the project name", %{conn: conn, tmp_dir: tmp_dir} do
@@ -2012,9 +2050,9 @@ defmodule EvoDashWeb.ProjectsLiveTest do
           "_target" => ["palette_search"]
         })
 
-      assert html =~ ~s(phx-value-path="#{project_a}")
-      refute html =~ ~s(phx-value-path="#{project_b}")
-      assert length(String.split(html, ~s(phx-click="select_project"))) == 2
+      assert html =~ ~s(phx-value-point="#{workspace_point_for(project_a)}")
+      refute html =~ ~s(phx-value-point="#{workspace_point_for(project_b)}")
+      assert length(String.split(html, ~s(phx-click="open_workspace"))) == 2
     end
 
     test "palette_search matches the OS path", %{conn: conn, tmp_dir: tmp_dir} do
@@ -2037,48 +2075,45 @@ defmodule EvoDashWeb.ProjectsLiveTest do
           "_target" => ["palette_search"]
         })
 
-      assert html =~ ~s(phx-value-path="#{project_a}")
-      refute html =~ ~s(phx-value-path="#{project_b}")
-      assert length(String.split(html, ~s(phx-click="select_project"))) == 2
+      assert html =~ ~s(phx-value-point="#{workspace_point_for(project_a)}")
+      refute html =~ ~s(phx-value-point="#{workspace_point_for(project_b)}")
+      assert length(String.split(html, ~s(phx-click="open_workspace"))) == 2
     end
 
-    test "selecting a project shows its name and OS path in the top bar", %{
+    test "selecting a project shows its name and point in the top bar", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
       project_a = Path.join(tmp_dir, "vct-topbar-#{System.unique_integer([:positive])}")
       File.mkdir_p!(project_a)
-      link = seed_project(project_a, Path.basename(project_a))
+      entry = seed_project(project_a, "Topbar identity")
 
       {:ok, view, _html} = live(conn, ~p"/projects")
-      wait_for_projects(view, [project_a])
+      wait_for_projects(view, [entry.point])
 
-      assert is_binary(link.point)
+      assert is_binary(entry.point)
 
       render_click(view, "open_project_palette", %{})
-      _ = render_click(view, "select_project", %{"path" => project_a})
+      _ = render_click(view, "open_workspace", %{"point" => entry.point})
 
-      # The data identity is unchanged (the VCT point still keys the registry).
-      assert assigns(view)[:active_project_path] == project_a
-      assert assigns(view)[:active_project].point == link.point
+      # The selection IS the workspace point.
+      assert assigns(view)[:active_project_path] == entry.point
+      assert assigns(view)[:active_project].point == entry.point
 
-      # Step into the composer: the top-bar/omnibox identity assertions below
-      # describe the COMPOSER chrome (the overview deliberately names the VCT
-      # point among the selection's own facts).
       html = enter_composer(view)
 
-      # The omnibox identity is the display name + OS path, never the point; the
-      # link point renders as its own settings identity row (the VCT link
-      # identity), beside the OS path rather than in its place.
+      # The omnibox closes and the composer carries this workspace identity.
       refute html =~ ~s(id="palette-search-input")
-      assert html =~ Path.basename(project_a)
-      assert html =~ project_a
+      assert html =~ entry.name
 
-      [point_row] =
-        html |> Floki.parse_fragment!() |> Floki.find("[data-project-link-point]")
+      assert [_] =
+               html
+               |> Floki.parse_fragment!()
+               |> Floki.find(~s([data-workspace-point="#{entry.point}"]))
 
-      assert point_row |> Floki.text() |> String.trim() == link.point
-      assert html =~ ~s(data-task-draft-scope="#{link.point}")
+      # The draft scope of a workspace selection is its point (the slug never
+      # changes, so a rename cannot re-key the draft).
+      assert html =~ ~s(data-task-draft-scope="#{entry.point}")
     end
 
     test "palette_menu renders a per-entry forget button wired to the VCT point", %{
@@ -2123,8 +2158,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # in the connected mount's async batch (ProjectsLive.AsyncLoad), so wait
       # for that continuation before asserting which project is active.
       wait_assigns(view, fn assigns ->
-        assigns[:active_project_path] == project_b and
-          Enum.any?(assigns[:projects] || [], &(&1.path == project_a))
+        assigns[:active_project_path] == workspace_point_for(project_b) and
+          Enum.any?(assigns[:projects] || [], &(&1.point == link_a.point))
       end)
 
       render_click(view, "open_project_palette", %{})
@@ -2135,10 +2170,10 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # per-entry forget button for it. (The sidebar's own recents section is
       # refreshed by the later `:vct_updated` broadcast, so it may still carry
       # the point in its title until then.)
-      refute html =~ ~s(phx-value-path="#{project_a}")
+      refute html =~ ~s(phx-value-point="#{workspace_point_for(project_a)}")
       refute html =~ ~s(aria-label="Forget #{Path.basename(project_a)}")
       # The row's open-project action did NOT fire — project_b is still active
-      assert assigns(view)[:active_project_path] == project_b
+      assert assigns(view)[:active_project_path] == workspace_point_for(project_b)
       # The palette stays open so more entries can be managed
       assert assigns(view)[:project_palette_open] == true
       assert assigns(view)[:palette_selected_index] == 0
@@ -2146,7 +2181,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # ... and gone from the registry once the supervised forget +
       # authoritative reload settles.
       await_async_loads(view)
-      refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == project_a))
+      refute Enum.any?(EvoGit.VCT.projects(), &(&1.point == link_a.point))
 
       wait_until(view, fn _ ->
         not has_element?(view, ~s(#workbench-projects [data-workbench-project="#{project_a}"]))
@@ -2190,7 +2225,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       html = render_click(view, "forget_project", %{"point" => link_a.point})
 
       assert assigns(view)[:palette_selected_index] == 0
-      refute html =~ ~s(phx-value-path="#{project_a}")
+      refute html =~ ~s(phx-value-point="#{workspace_point_for(project_a)}")
       refute html =~ ~s(aria-label="Forget #{Path.basename(project_a)}")
     end
 
@@ -2233,7 +2268,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # Filtered: alpha shows as a clickable select_project item
       assert html =~ "my-alpha"
       # beta's path should NOT appear as a select_project target in the palette
-      refute html =~ ~s(phx-value-path="#{project_b}")
+      refute html =~ ~s(phx-value-point="#{workspace_point_for(project_b)}")
     end
 
     test "palette_keydown Escape closes the palette", %{conn: conn} do
@@ -2422,13 +2457,15 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       clear_projects()
     end
 
-    test "activates the selected project", %{conn: conn, tmp_dir: tmp_dir} do
+    test "activates the selected workspace point", %{conn: conn, tmp_dir: tmp_dir} do
+      entry = seed_project(tmp_dir, "Selected project")
       {:ok, view, _html} = live(conn, ~p"/projects")
+      wait_for_projects(view, [entry.point])
 
-      html = render_click(view, "select_project", %{"path" => tmp_dir})
+      html = render_click(view, "open_workspace", %{"point" => entry.point})
 
-      # The palette trigger shows the selected project basename
-      assert html =~ Path.basename(tmp_dir)
+      assert assigns(view)[:active_project_path] == entry.point
+      assert html =~ "Selected project"
     end
 
     test "shows an error for a non-existent path", %{conn: conn} do
@@ -2445,107 +2482,29 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       clear_projects()
     end
 
-    test "creates and activates a new project", %{conn: conn, tmp_dir: tmp_dir} do
-      {:ok, view, _html} = live(conn, ~p"/projects")
-
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "new_project"})
-
-      full_path = Path.join(tmp_dir, "my-brand-new-project")
-
-      on_exit(fn ->
-        # Cleanup in on_exit: rescue so teardown failures don't mask real test failures.
-        try do
-          EvoGit.VCT.forget(full_path)
-        rescue
-          _ -> :ok
-        end
-      end)
-
-      html =
-        view
-        |> element("form[phx-submit='create_project']")
-        |> render_submit(%{path: full_path})
-
-      # Flash confirms creation
-      assert html =~ "Project created"
-      # The project bar shows the new project name
-      assert html =~ "my-brand-new-project"
-      # The new project is registered in the project list
-      assert Enum.any?(EvoGit.VCT.projects(), &(&1.path == full_path))
-      # The palette closes after successful creation
-      assert assigns(view)[:project_palette_open] == false
-    end
-
-    test "creates a fully non-existent nested path recursively", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      {:ok, view, _html} = live(conn, ~p"/projects")
-
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "new_project"})
-
+    # `create_project/2` creates the directory and then opens the path, which
+    # resolves to the owning workspace. The directory-creation half is pure and
+    # pinned here; the registration + activation half runs through
+    # `WorkspaceEdit.resolve_open/2` (see the "workspace activation" describe).
+    test "creates a fully non-existent nested path recursively", %{tmp_dir: tmp_dir} do
       full_path = Path.join(tmp_dir, "new/nested/project")
 
-      # None of the intermediate directories exist yet
       assert File.dir?(full_path) == false
 
-      on_exit(fn ->
-        # Cleanup in on_exit: rescue so teardown failures don't mask real test failures.
-        try do
-          EvoGit.VCT.forget(full_path)
-        rescue
-          _ -> :ok
-        end
-      end)
+      assert EvoDashWeb.ProjectsLive.ProjectFlow.create_local_directory(full_path) ==
+               {:ok, full_path}
 
-      html =
-        view
-        |> element("form[phx-submit='create_project']")
-        |> render_submit(%{path: full_path})
-
-      # The whole parent chain was created
       assert File.dir?(full_path) == true
-      # Flash confirms creation
-      assert html =~ "Project created"
-      # The new project is registered in the project list
-      assert Enum.any?(EvoGit.VCT.projects(), &(&1.path == full_path))
-      # The palette closes after successful creation
-      assert assigns(view)[:project_palette_open] == false
     end
 
-    test "opens and activates an existing directory", %{conn: conn, tmp_dir: tmp_dir} do
+    test "reuses an existing directory", %{tmp_dir: tmp_dir} do
       existing = Path.join(tmp_dir, "existing-project")
       File.mkdir_p!(existing)
 
-      on_exit(fn ->
-        # Cleanup in on_exit: rescue so teardown failures don't mask real test failures.
-        try do
-          EvoGit.VCT.forget(existing)
-        rescue
-          _ -> :ok
-        end
-      end)
+      assert EvoDashWeb.ProjectsLive.ProjectFlow.create_local_directory(existing) ==
+               {:ok, existing}
 
-      {:ok, view, _html} = live(conn, ~p"/projects")
-
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "new_project"})
-
-      html =
-        view
-        |> element("form[phx-submit='create_project']")
-        |> render_submit(%{path: existing})
-
-      # Opening an existing directory follows the same success path
-      assert html =~ "Project created"
-      refute html =~ "Could not create directory"
-      refute html =~ "Invalid project name"
-      # The existing project is registered in the project list
-      assert Enum.any?(EvoGit.VCT.projects(), &(&1.path == existing))
-      # The palette closes after successful creation
-      assert assigns(view)[:project_palette_open] == false
+      assert File.dir?(existing)
     end
   end
 
@@ -3407,7 +3366,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       conn: conn,
       tmp_dir: tmp_dir
     } do
-      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: tmp_dir, wb_task: 1}}")
+      {:ok, view, _html} = mount_project(conn, tmp_dir, %{wb_task: "1"})
 
       render_hook(view, "restore_state", %{
         "node" => "local",
@@ -3467,6 +3426,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # cannot be read, mapped by `Workspace.error_message/1`.
       node_now = assigns(view)[:current_node]
       seq = assigns(view)[:workspace_open_seq]
+
       send(
         view.pid,
         {{:workspace_opened, seq, node_now, "/home/user/proj"}, {:error, :not_found}}
@@ -3553,6 +3513,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # and never sets active_project either.
       node_now = assigns(view)[:current_node]
       seq = assigns(view)[:workspace_open_seq]
+
       send(
         view.pid,
         {{:workspace_opened, seq, node_now, "/wrong/path"},
@@ -3565,15 +3526,12 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert assigns(view)[:active_project_path] == nil
     end
 
-
     test "local render carries data-node-id=local on the dashboard root", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/projects")
 
       assert html =~ ~s(data-node-id="local")
     end
   end
-
-
 
   describe "directory picker" do
     # wx-based directory picker flow (EvoDash.DirectoryPicker + the
@@ -4772,7 +4730,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # The per-test isolated config dir holds NO provider profile yet: the
       # picker loads successfully but has nothing to offer.
       # `wb_task=1`: the composer owns the picker controls asserted below.
-      {:ok, view, _html} = live(conn, ~p"/projects?#{[project: tmp_dir, wb_task: "1"]}")
+      {:ok, view, _html} = mount_project(conn, tmp_dir, %{wb_task: "1"})
       await_async_loads(view)
 
       assert assigns(view)[:model_selection_ready?] == true
@@ -5502,7 +5460,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
     test "wb_task=1 mounts straight into the composer", %{conn: conn, tmp_dir: tmp_dir} do
       path = repo!(Path.join(tmp_dir, "overview-wb-task"))
 
-      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: path, wb_task: "1"}}")
+      {:ok, view, _html} = mount_project(conn, path, %{wb_task: "1"})
 
       assert has_element?(view, "#workbench-task-composer")
       refute has_element?(view, "#workbench-project-overview")
@@ -5753,10 +5711,13 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
         send(test_pid, {:remote_path_expanded, remote_node, "~/remote-proj"})
         {:ok, remote_home}
       end)
+
       {:ok, view, _html} =
         live(conn, "/projects?project=" <> URI.encode("~/remote-proj") <> "&node=" <> id)
+
       assert_receive {:remote_path_expanded, ^remote_node, "~/remote-proj"},
                      async_wait_budget()
+
       # The expander's REMOTE answer is what the resolution validated next, and
       # that validation is a real `:erpc` on a fake node: the open is refused
       # instead of activating a path this host invented.
@@ -5767,13 +5728,16 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       refute html =~ System.user_home()
     end
   end
+
   describe "remote (viewed) node" do
     test "a remote ?project= the daemon cannot resolve never activates and never reaches the composer",
          %{conn: conn, tmp_dir: tmp_dir} do
       remote_path = "/remote/projects/#{Path.basename(tmp_dir)}"
       {id, remote_node} = install_remote_target!()
+
       {:ok, view, _html} =
         live(conn, "/projects?project=" <> URI.encode(remote_path) <> "&node=" <> id)
+
       # A remote workspace open resolves ON the remote node
       # (`WorkspaceEdit.resolve_open/2` → `workspace_for_path/2` + `dir?/2`); an
       # unreachable daemon cannot validate the path, so the page keeps no
@@ -5788,7 +5752,6 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == remote_path))
     end
   end
-
 
   describe "recent activity" do
     test "shows a project task with an honest status", %{conn: conn, tmp_dir: tmp_dir} do
@@ -6164,7 +6127,7 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
     end)
 
     # `wb_task=1`: the composer owns the picker controls asserted below.
-    {:ok, view, _html} = live(conn, ~p"/projects?#{[project: tmp_dir, wb_task: "1"]}")
+    {:ok, view, _html} = mount_project(conn, tmp_dir, %{wb_task: "1"})
 
     first_task = await_view_batch(view.pid)
     assert first_task != view.pid
@@ -6669,7 +6632,6 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
       assert persistent_state_opt(task) == false
     end
   end
-
 
   describe "directory picker" do
     test "directory_pick with the picker disabled pushes unavailable", %{conn: conn} do
