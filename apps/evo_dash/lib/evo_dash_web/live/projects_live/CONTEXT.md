@@ -222,8 +222,6 @@ The page still spawns `PhysicalPath.maybe_spawn/1` on every selection change alt
 `ProjectComponents.project_settings_tab/1` and `project_settings_panel/1` (`ProjectSettings.tab/1` / `panel/1`) have no caller left in `lib/`; `project_settings_body/1` is the live one and is rendered only by `WorkspaceSettingsComponent`.
 `toggle_project_settings` still flips `show_project_settings` and forces a `genesis.toml` read, but no template reads that assign, so `#overview-add-repository` / `#task-form-add-repository` do not open `details#workbench-task-settings` from the server.
 The page-context `project_config` / `worktree_script` / `commands` assigns are still loaded with the batch and refreshed by `Project.refresh_config/2`, but no template renders them any more.
-`ProjectFlow.activate/2` (`project_flow.ex`) and `StatePersistence.clear_node_state/1` (`state_persistence.ex`) still write the removed editor assigns (`workspace_name_input`, `workspace_description_input`, `workspace_member_input` in both; those plus `workspace_saving` in the latter) as harmless no-op assigns — both files are outside this node's write scope.
-
 <!-- genesis:local -->
 
 ## Local — page test inventory
