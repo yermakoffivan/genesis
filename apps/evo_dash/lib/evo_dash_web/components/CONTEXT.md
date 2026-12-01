@@ -122,6 +122,11 @@ Both capsules share ONE grammar (outer `details.capsule.dropdown.dropdown-top` +
 
 - `Helpers.format_duration/1` is the ONE millisecond duration formatter (`"#{Float.round(ms / 1000, 1)}s"` for an integer — `0` → `"0.0s"` — and `""` otherwise), imported through `use EvoDashWeb, :html`; `WorkbenchActiveTasks.format_elapsed/1` is a different unit (elapsed SECONDS), not a duplicate.
 
+### Project shortcut rows carry the workspace POINT, pages still publish an OS path
+
+- `WorkbenchProjects` row identity is the workspace point (`data-workbench-project`/`-project-point`), while `Layouts.app` receives `workbench_project` from each page and several still pass an OS path or exec path (`projects_live.html.heex` derives it from `git_project`), so `is-current` and the hook's `sync()` label match (`anchor.dataset.workbenchProject === this.project`) only line up once the page-side value is the point; the hook falls back to the last path segment, never crashes.
+- The sidebar header keeps the `gettext("Recent projects")` msgid even though the rows are workspaces; changing the copy is an i18n/product decision, not a rename.
+
 ### `phx-click` + JS hook on the same element — double firing
 
 `phx-click` + a `phx-hook` on the SAME element sends BOTH the hook's handling AND the `phx-click` event; don't put both on one element unless a matching `handle_event/3` clause exists.
