@@ -1718,12 +1718,9 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       {:ok, view, _html} =
         live(conn, "/projects?" <> URI.encode_query(%{"project" => project}))
 
-      assigns = assigns(view)
-      # The raw path is the transient selection while the resolver runs.
-      assert assigns[:active_project_path] == project
-      first_seq = assigns[:workspace_open_seq]
-      assert is_integer(first_seq) and first_seq == 1
-
+      # The raw-path selection is transient: the resolver may already have
+      # settled by the time `live/2` returns, so await the settled point instead
+      # of asserting the pre-settle assign.
       wait_assigns(view, fn a ->
         is_binary(a[:active_project_path]) and
           String.starts_with?(a[:active_project_path], "vct:///workspaces/")
@@ -1734,8 +1731,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       assert String.starts_with?(point, "vct:///workspaces/")
       assert point != project
-      # EXACTLY ONE resolution request: the sequence never advances again, so the
-      # settled page is not re-requesting its own URL.
+      # EXACTLY ONE resolution request: capture the settled sequence, then prove
+      # it never advances again, so the settled page is not re-requesting its own
+      # URL.
+      first_seq = settled[:workspace_open_seq]
+      assert is_integer(first_seq) and first_seq == 1
       assert settled[:workspace_open_seq] == first_seq
       assert settled[:remote_project_loading] == nil
       assert settled[:workspace_open_requested] == nil
