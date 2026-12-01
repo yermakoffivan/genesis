@@ -320,6 +320,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     if node != (socket.assigns[:current_node] || node()) or pending_remote? do
       {:noreply, socket}
     else
+      send_update(EvoDashWeb.WorkbenchTopBar, id: "workbench-top-actions", refresh: true)
       {:noreply, reload_vct(socket)}
     end
   end
