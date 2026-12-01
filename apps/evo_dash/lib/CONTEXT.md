@@ -60,9 +60,10 @@ Task status updates are broadcast on `EvoGit.PubSub` topic `"tasks"` as node-ide
 
 When AgentScheduler processes these, it broadcasts `{:scheduler_config_updated, node}` (publishing node atom) on `EvoGit.PubSub` topic `"scheduler_config"`.
 
-#### 3. Foreign Repository Management (ProjectsLive — in-memory per-project)
+#### 3. Workspace Management (ProjectsLive → EvoGit.VCT)
 
-Foreign repos are loaded from `genesis.toml` via `EvoGit.ProjectConfig.foreign_repos/1` when a project is opened. Add/remove operations modify the in-memory list in LiveView socket assigns. When a task is started, foreign repos are passed as `foreign_repos` in opts to `TaskRegistry.start_task/2`.
+A project IS a workspace (`docs/workspace-model.md`), so the Projects page owns no repository list of its own: opening a path resolves the workspace that covers it (linking the repository and creating the workspace when the registry has none) and every edit goes through `NodeContext`'s workspace API (`create_workspace/4,5`, `workspace_for_path/2`, `rename_workspace/3`, `set_workspace_description/3`, `add_workspace_member/4`, `remove_workspace_member/3`, `reorder_workspace_members/3`, `delete_workspace/2`).
+When a task is started, the workspace POINT (`vct:///workspaces/<slug>`) is the admission `path` — the members are the task's repositories — and no `foreign_repos` opt exists (`docs/workspace-model.md` §4).
 
 #### 4. Configuration File Management (SettingsLive → EvoGit.Config)
 
@@ -146,7 +147,7 @@ The export is the full-fidelity consumer: `TaskExportController.fetch_page/3` pa
 
 | LiveView | Route | Purpose |
 |----------|-------|---------|
-| `ProjectsLive` | `GET /`, `GET /projects` (same LiveView + action, direct route, no redirect); `GET /dashboard` (`:system_dashboard` action) | Projects page — project tabs, task form, task cards, project settings |
+| `ProjectsLive` | `GET /`, `GET /projects` (same LiveView + action, direct route, no redirect); `GET /dashboard` (`:system_dashboard` action) | Projects page — workspace palette, project overview, task form, task cards, project settings (name/description/members) |
 | `HomeLive` | `GET /assistant` (`GET /help` is a 302 alias preserving the query string) | Genesis Assistant page — a conversation is ONE long-lived interactive agent session (one agent id, one worktree, many messages) addressed as `/assistant?session=<agent_id>`; the one-shot `:reflect` task remains the fallback when interactive sessions are unavailable. The page has no conversation rail: the list is the shared app-layout sidebar's Conversations section (`EvoDashWeb.HomeLive.SessionList.session_list/1`, async load owned by `EvoDashWeb.LiveHooks.NodeAware`), and approvals render as a fixed-height `#approval-status-bar` strip above the composer plus ONE `#approval-dialog` modal (`EvoDashWeb.HomeLive.ApprovalDialog`). Session model, send path and fallback triggers: `evo_dash_web/live/home_live/CONTEXT.md` |
 | `TasksLive` | `GET /tasks` | Task history page — status filters, pagination, archive, cancel/force-kill, review links |
 | `ReviewLive` | `GET /review/:task_id` (+ `:commit` action) | Code review page — diff viewer, merge/reject/resume, GitHub PR creation |
