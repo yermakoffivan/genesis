@@ -32,6 +32,9 @@ defmodule EvoGit.Sandbox.MacOS do
   restricted to the worktree, tmp paths, genesis dirs, and
   package-manager/toolchain cache dirs, with deny-write rules for sensitive
   dirs as defense in depth.
+  A VCT WORKSPACE spec (`Spec.workspace_write_paths` non-nil) narrows the
+  genesis (config/data) grant to the workspace's OWN context path, keeping every
+  other file under `data_dir` unwritable through a shell.
 
   ## Spellings, credential carveouts, fcntl
 
@@ -244,7 +247,8 @@ defmodule EvoGit.Sandbox.MacOS do
           :task_tmpdir,
           :write_roots,
           :read_only_cwd,
-          :git_metadata_dir
+          :git_metadata_dir,
+          :workspace_write_paths
         ])
 
     spec = Spec.build(:macos, spec_opts)
@@ -364,8 +368,16 @@ defmodule EvoGit.Sandbox.MacOS do
     # Genesis config/data dirs (e.g. `~/Library/Application Support/genesis`
     # on macOS — NOT under /tmp or the repo): the runtime reads and writes
     # config, credentials, state, and logs there.
+    #
+    # A VCT WORKSPACE spec (`spec.workspace_write_paths` non-nil) NARROWS this
+    # group to exactly the paths it carries — the workspace's own CONTEXT.md
+    # anchor — so a shell in a workspace run can reach that one context path but
+    # NOT the rest of `data_dir` (every other task's state and every other
+    # workspace's CONTEXT.md stay unwritable). An ordinary spec
+    # (`workspace_write_paths == nil`) renders `[config_dir, data_dir]` exactly
+    # as before, byte-identically.
     genesis_rw_rules =
-      [spec.config_dir, spec.data_dir]
+      genesis_write_paths(spec)
       |> Enum.reject(&is_nil/1)
       |> Enum.flat_map(&spellings(&1, spellings_fun))
       |> Enum.map_join("\n    ", &rw_rule/1)
@@ -515,6 +527,14 @@ defmodule EvoGit.Sandbox.MacOS do
     |> String.replace(~r/\n{3,}/, "\n\n")
     |> String.trim()
   end
+
+  # The genesis-scoped (config/data) write paths of the profile: the FULL
+  # config/data dirs for an ordinary spec, or EXACTLY the workspace's own paths
+  # for a VCT WORKSPACE spec — see `Spec.workspace_write_paths`.
+  defp genesis_write_paths(%Spec{workspace_write_paths: nil} = spec),
+    do: [spec.config_dir, spec.data_dir]
+
+  defp genesis_write_paths(%Spec{workspace_write_paths: paths}), do: paths
 
   # One read+write allowance pair for a structural path (every group grants
   # both: a sandboxed command reads back what it writes).

@@ -55,6 +55,7 @@ defmodule EvoGit.Core.ContextNode do
 
   alias EvoGit.Adapters.Git
   alias EvoGit.Core.ContextScope
+  alias EvoGit.Core.Workspace
   alias EvoGit.Platform
 
   @type t :: %__MODULE__{
@@ -104,7 +105,7 @@ defmodule EvoGit.Core.ContextNode do
     worktrees = Keyword.get(opts, :member_worktrees, node.member_worktrees)
 
     if is_map(workspace) and map_size(workspace) > 0 do
-      case split_workspace_path(node.path) do
+      case split_workspace_path(workspace, node.path) do
         :workspace_root ->
           :workspace_root
 
@@ -113,6 +114,11 @@ defmodule EvoGit.Core.ContextNode do
             nil -> :workspace_root
             worktree -> {:member, worktree, member_relative_path(relative)}
           end
+
+        # A workspace-level path that names no member is not a member scope: it
+        # is never ignored (the view directory is not a git repository).
+        :unknown_member ->
+          :workspace_root
       end
     else
       :non_workspace
@@ -435,12 +441,14 @@ defmodule EvoGit.Core.ContextNode do
   defp workspace_root_node?(node_path), do: node_path in [".", "./"]
 
   # Renders one stage per member the node path REACHES: every member for the
-  # workspace root, exactly the one named by `"./<member-id>/…"` otherwise.
+  # workspace root, exactly the one named by `"./<member-id>/…"` otherwise, and
+  # NONE for a first segment that names no member (the rule is decided once, in
+  # `EvoGit.Core.Workspace.scope_for_node_path/2`).
   # Each member's chain is rendered ONCE (members are addressed by id).
   defp workspace_member_stages(workspace, member_worktrees, node_path, context_max) do
     members = workspace_members(workspace)
 
-    case split_workspace_path(node_path) do
+    case split_workspace_path(workspace, node_path) do
       :workspace_root ->
         Enum.flat_map(members, fn member ->
           member_chain(member, member_worktrees, "", context_max, :shared)
@@ -452,6 +460,9 @@ defmodule EvoGit.Core.ContextNode do
         |> Enum.flat_map(fn member ->
           member_chain(member, member_worktrees, relative_path, context_max, :all)
         end)
+
+      :unknown_member ->
+        []
     end
   end
 
@@ -506,26 +517,13 @@ defmodule EvoGit.Core.ContextNode do
   defp member_stage_label(id, ""), do: "#{id}/CONTEXT.md"
   defp member_stage_label(id, path), do: "#{id}/#{path}/CONTEXT.md"
 
-  # Splits a workspace-relative node path: `"./"` is the workspace root,
-  # `"./<member-id>"` is that member's root and `"./<member-id>/src/auth"` is
-  # inside it. A path with no member segment is treated as the workspace root
+  # Splits a workspace-relative node path through the ONE shared rule
+  # (`EvoGit.Core.Workspace.scope_for_node_path/2`): `"./"` is the workspace
+  # root, `"./<member-id>"` is that member and `"./<member-id>/src/auth"` is
+  # inside it. A first segment that names NO member reaches no member at all
   # (there is nothing else at the workspace level).
-  defp split_workspace_path(node_path) when node_path in [".", "./", "", nil], do: :workspace_root
-
-  defp split_workspace_path(node_path) when is_binary(node_path) do
-    case node_path |> normalize_relpath() |> String.replace_prefix("./", "") do
-      "" ->
-        :workspace_root
-
-      stripped ->
-        case String.split(stripped, "/", parts: 2) do
-          [member_id, relative_path] -> {:member, member_id, relative_path}
-          [member_id] -> {:member, member_id, ""}
-        end
-    end
-  end
-
-  defp split_workspace_path(_node_path), do: :workspace_root
+  defp split_workspace_path(workspace, node_path),
+    do: Workspace.scope_for_node_path(workspace, node_path)
 
   defp member_relative_path(""), do: "./"
   defp member_relative_path(relative_path), do: "./" <> relative_path

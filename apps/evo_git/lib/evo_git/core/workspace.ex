@@ -196,20 +196,50 @@ defmodule EvoGit.Core.Workspace do
   def member_ids(_workspace), do: []
 
   @doc """
-  The members a workspace-RELATIVE node path reaches (`docs/workspace-model.md`
-  §3 "Member scope per agent").
+  The ONE rule that splits a workspace-RELATIVE node path into the member it
+  names — shared with `EvoGit.Core.ContextNode`'s prompt rendering.
 
-  `nil`, `""`, `"."`, `"./"` — or any path whose first segment is not a known
-  member `id` — reaches EVERY member (the workspace root scope). A node path
-  inside `"./<member-id>"` (with or without the `./` prefix, at any depth)
-  reaches exactly that member. Separators are normalized, so a Windows-style
-  `".\\<member-id>\\src"` scopes the same way.
+  * `:workspace_root` — `nil`, `""`, `"."`, `"./"` (the workspace itself);
+  * `{:member, id, relative_path}` — the path's first segment IS a member `id`
+    (`relative_path` is `""` for the member's root, else the member-relative
+    path without a `./` prefix, e.g. `"src/auth"`);
+  * `:unknown_member` — ANY other first segment.
+
+  An unknown first segment reaches NO member: a workspace node path is either
+  the workspace root or `"./<member-id>/…"`, so a path naming anything else is
+  not a member scope (`EvoGit.Core.ContextNode` renders no member stage for it).
+  Separators are normalized, so a Windows-style `".\\<member-id>\\src"` scopes
+  the same way.
+  """
+  @spec scope_for_node_path(t() | map() | term(), term()) ::
+          :workspace_root | {:member, String.t(), String.t()} | :unknown_member
+  def scope_for_node_path(workspace, node_path) do
+    case node_segments(node_path) do
+      [] ->
+        :workspace_root
+
+      [first | rest] ->
+        if member_id?(workspace, first),
+          do: {:member, first, Enum.join(rest, "/")},
+          else: :unknown_member
+    end
+  end
+
+  @doc """
+  The members a workspace-RELATIVE node path reaches (`docs/workspace-model.md`
+  §3 "Member scope per agent"), decided ONCE by `scope_for_node_path/2`.
+
+  The workspace root (`nil`, `""`, `"."`, `"./"`) reaches EVERY member; a node
+  path inside `"./<member-id>"` (with or without the `./` prefix, at any depth)
+  reaches exactly that member; a first segment that names NO member reaches NO
+  member. `[]` for a non-workspace value.
   """
   @spec members_for_node_path(t() | term(), term()) :: [Member.t()]
   def members_for_node_path(%__MODULE__{members: members} = workspace, node_path) do
-    case scoped_member_id(workspace, node_path) do
-      nil -> members
-      id -> Enum.filter(members, &(&1.id == id))
+    case scope_for_node_path(workspace, node_path) do
+      :workspace_root -> members
+      {:member, id, _relative_path} -> Enum.filter(members, &(&1.id == id))
+      :unknown_member -> []
     end
   end
 
@@ -276,16 +306,6 @@ defmodule EvoGit.Core.Workspace do
   defp role(_role, 0), do: @primary
   defp role(_role, _index), do: @member
 
-  defp scoped_member_id(%__MODULE__{} = workspace, node_path) do
-    case node_segments(node_path) do
-      [first | _rest] = _segments ->
-        if member?(workspace, first), do: first, else: nil
-
-      [] ->
-        nil
-    end
-  end
-
   defp node_segments(node_path) when is_binary(node_path) do
     node_path
     |> String.replace("\\", "/")
@@ -295,8 +315,31 @@ defmodule EvoGit.Core.Workspace do
 
   defp node_segments(_node_path), do: []
 
-  defp member?(%__MODULE__{members: members}, id),
+  # `true` when `id` names a member of a `%Workspace{}` OR of a STRING-/atom-keyed
+  # workspace facts map (the shape `EvoGit.Core.ContextNode` renders prompts
+  # from), so the node-path rule is decided identically by both callers.
+  defp member_id?(%__MODULE__{members: members}, id),
     do: Enum.any?(members, &(&1.id == id))
+
+  defp member_id?(%{} = workspace, id) when is_binary(id) do
+    workspace
+    |> raw_members()
+    |> Enum.any?(fn member -> raw_member_id(member) == id end)
+  end
+
+  defp member_id?(_workspace, _id), do: false
+
+  defp raw_members(%{} = workspace) do
+    case Map.get(workspace, "members") || Map.get(workspace, :members) do
+      members when is_list(members) -> Enum.filter(members, &is_map/1)
+      _absent -> []
+    end
+  end
+
+  defp raw_member_id(%{} = member),
+    do: Map.get(member, "id") || Map.get(member, :id)
+
+  defp raw_member_id(_member), do: nil
 
   defp slug_from_point(point) when is_binary(point) do
     case String.split(point, "/", trim: true) do

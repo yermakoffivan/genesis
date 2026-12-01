@@ -189,11 +189,31 @@ defmodule EvoGit.Core.WorkspaceTest do
              ]
     end
 
-    test "a first segment that is NOT a member id reaches every member", %{workspace: workspace} do
-      assert Enum.map(Workspace.members_for_node_path(workspace, "./docs"), & &1.id) == [
-               "alpha",
-               "beta"
-             ]
+    test "a first segment that is NOT a member id reaches NO member", %{workspace: workspace} do
+      # ONE rule shared with `EvoGit.Core.ContextNode`: a node path whose first
+      # segment is not a member id belongs to no member at all, so it renders no
+      # member context and reaches no member scope.
+      for path <- ["./docs", "./docs/x.md", "docs"] do
+        assert Workspace.members_for_node_path(workspace, path) == []
+        assert Workspace.scope_for_node_path(workspace, path) == :unknown_member
+      end
+    end
+
+    test "scope_for_node_path/2 is the ONE rule ContextNode splits on", %{workspace: workspace} do
+      assert Workspace.scope_for_node_path(workspace, "./") == :workspace_root
+
+      assert Workspace.scope_for_node_path(workspace, "./alpha/src") ==
+               {:member, "alpha", "src"}
+
+      assert Workspace.scope_for_node_path(workspace, "./alpha") == {:member, "alpha", ""}
+      assert Workspace.scope_for_node_path(workspace, "./gamma/src") == :unknown_member
+      assert Workspace.scope_for_node_path(:garbage, "./alpha") == :unknown_member
+    end
+
+    test "scope maths are total over the live spec's workspace struct too", %{
+      workspace: workspace
+    } do
+      assert Workspace.scope_for_node_path(workspace, ".\\beta\\src") == {:member, "beta", "src"}
     end
 
     test "Windows-style separators scope the same way", %{workspace: workspace} do

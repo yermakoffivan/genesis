@@ -20,6 +20,7 @@ defmodule EvoGit.AgentScheduler.Subagents do
   alias EvoGit.AgentScheduler.SchedMeta
   alias EvoGit.AgentScheduler.State
   alias EvoGit.AgentScheduler.Store
+  alias EvoGit.AgentScheduler.WorkspaceDispatch
   alias EvoGit.AgentScheduler.SubagentReattach
   alias EvoGit.AgentScheduler.Dispatch
 
@@ -168,7 +169,7 @@ defmodule EvoGit.AgentScheduler.Subagents do
     with :ok <- validate_subagent_depth(parent_id, subagent_depth, state),
          :ok <- validate_subagent_not_ignored(spec),
          :ok <-
-           validate_spatial_contract_for_spec(parent_id, parent_agent_state, spec, parent.depth) do
+           validate_spatial_contract_for_spec(parent_id, parent_agent_state, spec, parent) do
       :ok
     end
   end
@@ -228,11 +229,13 @@ defmodule EvoGit.AgentScheduler.Subagents do
 
   A **WORKSPACE** child (`spec.opts[:workspace]`, `docs/workspace-model.md` §3)
   is scoped BY MEMBER, never by repo ownership: its member ids must be a SUBSET
-  of the parent's, and no other repo rule applies at all.
+  of the parent's, and no other repo rule applies at all. The parent's authority
+  is its OWN live `%AgentSpec{}` (`parent_workspace/1`), never the summary row.
 
-  The 3-arity form treats the parent as the ROOT agent (depth 0) — it
-  exists for backward compatibility; the full validation runs through
-  `validate_single_subagent/5`, which passes the parent's real depth.
+  `parent` is the parent's `%EvoGit.AgentScheduler.SchedMeta{}` (the row the
+  scheduler holds, whose `spec` is the `%AgentSpec{}` the agent was spawned
+  from); the 3-arity form passes none, i.e. "no workspace facts known", which
+  refuses a workspace child.
   """
   @spec validate_spatial_contract_for_spec(
           pos_integer(),
@@ -240,25 +243,25 @@ defmodule EvoGit.AgentScheduler.Subagents do
           EvoGit.AgentSpec.t()
         ) :: :ok | {:error, term()}
   def validate_spatial_contract_for_spec(parent_id, parent_agent_state, spec) do
-    validate_spatial_contract_for_spec(parent_id, parent_agent_state, spec, 0)
+    validate_spatial_contract_for_spec(parent_id, parent_agent_state, spec, nil)
   end
 
   @spec validate_spatial_contract_for_spec(
           pos_integer(),
           AgentState.t(),
           EvoGit.AgentSpec.t(),
-          non_neg_integer()
+          SchedMeta.t() | EvoGit.AgentSpec.t() | nil
         ) :: :ok | {:error, term()}
   def validate_spatial_contract_for_spec(
         _parent_id,
-        %{context_node: parent_context} = parent_agent_state,
+        %{context_node: parent_context} = _parent_agent_state,
         spec,
-        _parent_depth
+        parent
       ) do
     if workspace_spec?(spec) do
       # A WORKSPACE child is scoped by MEMBER, not by repo ownership: it may only
       # reach members its parent already holds.
-      validate_workspace_member_scope(parent_agent_state, spec)
+      validate_workspace_member_scope(parent_workspace(parent), spec)
     else
       # Same-repo delegation: enforce spatial hierarchy for read-write agents
       parent_path = EvoGit.Agent.Tools.Shared.normalize_relpath(parent_context.path)
@@ -285,19 +288,54 @@ defmodule EvoGit.AgentScheduler.Subagents do
   def workspace_spec?(_spec), do: false
 
   @doc """
+  The PARENT'S actual workspace authority: the `%EvoGit.Core.Workspace{}` facts
+  of the spec the parent agent was spawned from, or `nil` when the parent is not
+  a workspace run.
+
+  A workspace run's `%EvoGit.AgentScheduler.AgentState{}` SUMMARY row carries NO
+  workspace field (and `Agent.Session.Summary.apply_updates/2` drops keys it does
+  not know), so `Store.get_agent_state/1` can NEVER be the source here — the
+  live spec is. Both channels of a spec are honoured by
+  `EvoGit.AgentScheduler.WorkspaceDispatch.spec/1`: the promoted `workspace`
+  field `AgentSpec.new/5` sets from the `:workspace` opt (the channel
+  `Runtime.Helpers.build_root_agent_spec/6` forwards at spawn time, and the one
+  `SubagentProcessing` gives every workspace CHILD), and a hand-built spec's own
+  opt.
+
+  TOTAL: a `%SchedMeta{}`, a bare `%AgentSpec{}`, an already-built
+  `%EvoGit.Core.Workspace{}`, its STRING-keyed facts map, `nil` and garbage all
+  answer the facts or `nil`, never a raise.
+  """
+  @spec parent_workspace(SchedMeta.t() | EvoGit.AgentSpec.t() | map() | term()) ::
+          EvoGit.Core.Workspace.t() | map() | nil
+  def parent_workspace(%SchedMeta{spec: spec}), do: parent_workspace(spec)
+  def parent_workspace(%EvoGit.AgentSpec{} = spec), do: WorkspaceDispatch.spec(spec)
+  def parent_workspace(%EvoGit.Core.Workspace{} = workspace), do: workspace
+
+  def parent_workspace(%{} = facts) do
+    if Map.has_key?(facts, "members") or Map.has_key?(facts, :members), do: facts, else: nil
+  end
+
+  def parent_workspace(_parent), do: nil
+
+  @doc """
   Validates that a WORKSPACE child only reaches members its parent already holds.
 
-  The parent's own `workspace` facts (`%AgentState{}.workspace`) are already
-  restricted to the members it may touch; a child may narrow that list (its
-  requested node path scopes it to one member or to all of the parent's
-  members), never widen it. A child naming a member outside the parent's list is
-  refused with `{:error, {:workspace_member_out_of_scope, msg}}`.
+  `parent` is the parent's OWN workspace authority, normalized by
+  `parent_workspace/1` — its live `%AgentSpec{}`/`%SchedMeta{}` (the real source,
+  see `parent_workspace/1`), its `%EvoGit.Core.Workspace{}`, or a STRING-keyed
+  facts map — already restricted to the members it may touch; a child may narrow
+  that list (its requested node path scopes it to one member or to all of the
+  parent's members), never widen it. A child naming a member outside the parent's
+  list — or naming none at all — is refused with
+  `{:error, {:workspace_member_out_of_scope, msg}}`, and so is ANY workspace
+  child of a parent that is not itself a workspace run.
   """
-  @spec validate_workspace_member_scope(map(), EvoGit.AgentSpec.t()) ::
+  @spec validate_workspace_member_scope(map() | term(), EvoGit.AgentSpec.t()) ::
           :ok | {:error, term()}
-  def validate_workspace_member_scope(parent_agent_state, %EvoGit.AgentSpec{} = spec) do
-    parent_ids = workspace_member_ids(Map.get(parent_agent_state, :workspace))
-    child_ids = workspace_member_ids(Keyword.get(spec.opts, :workspace))
+  def validate_workspace_member_scope(parent, %EvoGit.AgentSpec{} = spec) do
+    parent_ids = workspace_member_ids(parent_workspace(parent))
+    child_ids = workspace_member_ids(WorkspaceDispatch.spec(spec))
     out_of_scope = Enum.reject(child_ids, &(&1 in parent_ids))
 
     cond do
@@ -313,10 +351,14 @@ defmodule EvoGit.AgentScheduler.Subagents do
     end
   end
 
-  # The member ids of a workspace facts map (string-keyed, `"members"` in
-  # order); `nil`/garbage answers `[]`.
+  # The member ids of a workspace authority: a `%EvoGit.Core.Workspace{}` (the
+  # live spec's facts) or a string-keyed facts map (`EvoGit.Core.Workspace.to_map/1`
+  # and every live caller's shape); `nil`/garbage answers `[]`.
+  defp workspace_member_ids(%EvoGit.Core.Workspace{} = workspace),
+    do: EvoGit.Core.Workspace.member_ids(workspace)
+
   defp workspace_member_ids(%{} = workspace) do
-    case Map.get(workspace, "members") do
+    case Map.get(workspace, "members") || Map.get(workspace, :members) do
       members when is_list(members) -> members |> Enum.map(&member_id/1) |> Enum.reject(&is_nil/1)
       _ -> []
     end
@@ -324,7 +366,8 @@ defmodule EvoGit.AgentScheduler.Subagents do
 
   defp workspace_member_ids(_workspace), do: []
 
-  defp member_id(%{} = member), do: Map.get(member, "id")
+  defp member_id(%EvoGit.Core.Workspace.Member{id: id}), do: id
+  defp member_id(%{} = member), do: Map.get(member, "id") || Map.get(member, :id)
   defp member_id(_member), do: nil
 
   defp workspace_out_of_scope_msg(out_of_scope, parent_ids) do

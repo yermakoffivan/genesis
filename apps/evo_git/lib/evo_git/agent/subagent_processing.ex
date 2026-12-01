@@ -10,9 +10,13 @@ defmodule EvoGit.Agent.SubagentProcessing do
   ## A WORKSPACE parent merges PER MEMBER, never in its view directory
 
   A parent running as a WRITABLE WORKSPACE run (`%State{workspace: facts}`) sits
-  in a VIEW directory of member symlinks, not a git repository, so it skips the
-  same-repo merge step here: its children are merged per member by the workspace
-  runtime, and this stage never runs git in the view directory.
+  in a VIEW directory of member symlinks, not a git repository, so the same-repo
+  merge step below never runs git in the view directory. Its children commit
+  into EACH MEMBER'S own repository, so the batch is collected by
+  `EvoGit.AgentScheduler.WorkspaceMerge`: for every member a child actually
+  changed, the child's commit in that member is merged into the PARENT'S
+  worktree of the SAME member, one repository at a time, and the merged
+  per-member HEADs are recorded for the run's report.
 
   ## A TASK PAUSE freezes the batch — it never completes it
 
@@ -53,6 +57,7 @@ defmodule EvoGit.Agent.SubagentProcessing do
   alias EvoGit.Agent.Usage
   alias EvoGit.Agent.WorkspaceScope
   alias EvoGit.AgentScheduler
+  alias EvoGit.AgentScheduler.WorkspaceMerge
   alias EvoGit.AgentSpec
   alias EvoGit.Core.ContextNode
   alias EvoGit.Core.PhyloGraphNode
@@ -167,6 +172,7 @@ defmodule EvoGit.Agent.SubagentProcessing do
         state,
         repo_path,
         children,
+        workspace_children(specs_with_index, results),
         all_results,
         cross_repo_note,
         cross_repo_details,
@@ -178,14 +184,15 @@ defmodule EvoGit.Agent.SubagentProcessing do
 
   # The merge step of a batch of same-repo children.
   #
-  # A WORKSPACE parent skips it entirely: its cwd is a VIEW directory of member
-  # symlinks (never a git repository), children are merged PER MEMBER by the
-  # workspace runtime, and running git here would target the view directory —
-  # so the results are returned unmerged and uncut.
+  # A WORKSPACE parent merges PER MEMBER instead (its cwd is a VIEW directory of
+  # member symlinks, never a git repository, so running git here would target
+  # the view directory): `merge_workspace_children/4` collects every child's
+  # per-member commits into the PARENT's worktree of that member.
   defp maybe_merge_results(
          %State{} = state,
          repo_path,
          children,
+         workspace_children,
          all_results,
          cross_repo_note,
          cross_repo_details,
@@ -193,7 +200,13 @@ defmodule EvoGit.Agent.SubagentProcessing do
          subagent_usage
        ) do
     if workspace_parent?(state) do
-      {all_results, nil, subagent_usage}
+      merge_workspace_children(
+        state,
+        workspace_children,
+        all_results,
+        sync_commit_fn,
+        subagent_usage
+      )
     else
       # ONE merge report drives both the LLM note and branch cleanup.
       report = perform_merge(repo_path, children, state.node_path || "./")
@@ -208,6 +221,62 @@ defmodule EvoGit.Agent.SubagentProcessing do
 
       {all_results, merge_message, subagent_usage}
     end
+  end
+
+  # The WORKSPACE half of the merge step: every completed child's PER-MEMBER
+  # commits are merged into the parent's worktree of that same member
+  # (`EvoGit.AgentScheduler.WorkspaceMerge`), one repository at a time, and the
+  # merged HEADs are recorded for the run's report.
+  #
+  # The parent's checkpoint is synced ONLY when something actually merged (its
+  # HEAD is the PRIMARY member's worktree), so a batch that changed nothing
+  # keeps the pre-batch behaviour: no git call, no note.
+  defp merge_workspace_children(
+         %State{} = state,
+         children,
+         all_results,
+         sync_commit_fn,
+         subagent_usage
+       ) do
+    outcomes =
+      WorkspaceMerge.merge_children(
+        Map.get(state, :member_worktrees) || %{},
+        children,
+        parent_node_path: state.node_path || "./"
+      )
+
+    WorkspaceMerge.record_member_commits(outcomes)
+    if map_size(outcomes) > 0, do: sync_commit_fn.(state)
+
+    {all_results, WorkspaceMerge.format_note(outcomes), subagent_usage}
+  end
+
+  # The children of a batch that carry PER-MEMBER commits — the workspace
+  # counterpart of `collect_mergeable_results/3`. A child that failed, was
+  # paused, or produced no commit contributes nothing; each child keeps its
+  # spawn index, node path, branch and member commit map.
+  defp workspace_children(specs_with_index, results) do
+    specs_with_index
+    |> Enum.zip(results)
+    |> Enum.flat_map(fn {{index, spec}, result} ->
+      case result do
+        {:ok, %Result{member_commits: %{} = member_commits} = completed}
+        when map_size(member_commits) > 0 ->
+          [
+            %{
+              index: index,
+              node_path: spec.context_node.path,
+              agent_module: spec.agent_module,
+              objective: spec.objective,
+              branch: completed.branch,
+              member_commits: member_commits
+            }
+          ]
+
+        _other ->
+          []
+      end
+    end)
   end
 
   # `true` for a WORKSPACE parent (its state carries non-empty workspace facts).

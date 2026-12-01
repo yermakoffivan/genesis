@@ -27,10 +27,15 @@ defmodule EvoGit.Sandbox do
 
   A process that carries `Process.get(:workspace_members)` — the
   `%{id, path, worktree}` maps installed by the workspace runner, one per member
-  repository — runs a multi-repo WORKSPACE task. Its cwd is the workspace VIEW
-  directory (a real directory whose entries are symlinks to the members, and NOT
-  a git repository), while each member contributes its own real worktree the
-  agent is expected to modify.
+  repository — runs a multi-repo WORKSPACE task. That list is the ONE canonical
+  sandbox-fact carrier: the session/worker process installs it in
+  `EvoGit.Agent.Session.Setup`, and `EvoGit.ToolRuntime.Executor` re-installs
+  the identical shape inside every spawned tool task, so no dispatch path (a
+  foreground shell, a `run_with_partial/7` background read, a skill script) can
+  silently lose the grant. Its cwd is the workspace VIEW directory (a real
+  directory whose entries are symlinks to the members, and NOT a git
+  repository), while each member contributes its own real worktree the agent is
+  expected to modify.
 
   The dispatcher therefore hands the backend a POSITIVE structural grant instead
   of a narrowing:
@@ -40,10 +45,19 @@ defmodule EvoGit.Sandbox do
       root: it stays read-only (macOS emits its read-only allow, Linux/bwrap
       keep it inside the read-only root), and no real repository working tree is
       writable either.
-    * `git_metadata_dir: [member git metadata dir …]` — derived per member
-      worktree by the SAME `EvoGit.Sandbox.Helpers.git_metadata_dir/2` the spec
-      uses, so a linked worktree (`.git` is a `gitdir:` FILE) yields the
-      repository's COMMON dir (objects/refs/config are shareable there).
+    * `git_metadata_dir: [member git metadata dir …, vct root git metadata dir]`
+      — derived per member worktree by the SAME
+      `EvoGit.Sandbox.Helpers.git_metadata_dir/2` the spec uses, so a linked
+      worktree (`.git` is a `gitdir:` FILE) yields the repository's COMMON dir
+      (objects/refs/config are shareable there), plus the VCT ROOT repository's
+      own metadata dir: the workspace's `CONTEXT.md` commit runs `git` from the
+      workspace directory, so that repository must stay writable while the rest
+      of `data_dir` stays denied.
+    * `workspace_write_paths: [workspace context root]` — the workspace's own
+      physical directory (always present on a grant, `[]` when unknown). macOS
+      renders exactly this list as its genesis-scoped write grant for a
+      workspace spec INSTEAD of the config/data dirs, so a shell can reach this
+      run's CONTEXT.md anchor and no other task's data.
 
   A caller-supplied `:write_roots` is REPLACED by the member roots (the grant is
   what the workspace run means), `read_only_cwd` is NOT forced, and every other
@@ -282,8 +296,9 @@ defmodule EvoGit.Sandbox do
 
   A VCT WORKSPACE run (`Process.get(:workspace_members)` non-empty) gets the
   positive grant `write_roots: [member worktree …]` + `git_metadata_dir: [member
-  git dir …]` through the OPTIONAL `run/5`; an ordinary process keeps the
-  4-arity call.
+  git dir …, vct root git dir]` + `workspace_write_paths: [workspace context
+  root]` through the OPTIONAL `run/5`; an ordinary process keeps the 4-arity
+  call.
   """
   @spec run(String.t(), String.t(), [String.t()], String.t() | nil) ::
           {String.t(), non_neg_integer()}
@@ -331,8 +346,9 @@ defmodule EvoGit.Sandbox do
     caller can narrow the policy itself. A VCT WORKSPACE run
     (`Process.get(:workspace_members)` non-empty) gets its caller-supplied
     `:write_roots`/`:git_metadata_dir` REPLACED by the member worktree roots and
-    their git metadata dirs (see the moduledoc); an ordinary process's `opts`
-    list is passed through UNCHANGED.
+    their git metadata dirs plus the VCT root repository's metadata dir, with
+    `:workspace_write_paths` added for the macOS narrowing (see the moduledoc);
+    an ordinary process's `opts` list is passed through UNCHANGED.
 
   ## Returns
 
@@ -526,10 +542,14 @@ defmodule EvoGit.Sandbox do
   #
   # The structural spec GRANT for a VCT WORKSPACE run: the calling process
   # carries `Process.get(:workspace_members)` — one `%{id, path, worktree}` map per
-  # member repository (repo root + that agent's member worktree) — installed by
-  # the workspace runner. The run's cwd is the workspace VIEW directory (a real
-  # directory of member symlinks, NOT a git repository), so a `[cwd]` root would
-  # grant nothing useful while leaving the view writable.
+  # member repository (repo root + that agent's member worktree) — the ONE
+  # canonical carrier. The session/worker process installs it in
+  # `EvoGit.Agent.Session.Setup`, and `EvoGit.ToolRuntime.Executor` re-installs
+  # the SAME shape inside every spawned tool task (a spawned task has an empty
+  # process dictionary), so foreground shells, `run_with_partial/7` background
+  # reads and skill scripts all reach this grant. The run's cwd is the workspace
+  # VIEW directory (a real directory of member symlinks, NOT a git repository),
+  # so a `[cwd]` root would grant nothing useful while leaving the view writable.
   #
   #   * `write_roots` = each member worktree path, in MEMBER ORDER, deduplicated.
   #     The view dir is deliberately ABSENT (read-only), and so is every real
@@ -538,6 +558,18 @@ defmodule EvoGit.Sandbox do
   #     by the SAME `EvoGit.Sandbox.Helpers.git_metadata_dir/2` the spec uses, so
   #     a linked worktree (`.git` is a `gitdir:` FILE) yields its repository's
   #     COMMON dir (objects/refs/logs/config live there). Nils are dropped.
+  #     PLUS the VCT ROOT repository's git metadata (`<data_dir>/vct/.git`): the
+  #     workspace's own `CONTEXT.md` commit runs `git` with the workspace
+  #     directory as its cwd (the VCT root is discovered upward), so the grant
+  #     must keep that repository writable — while the REST of `data_dir` stays
+  #     denied.
+  #   * `workspace_write_paths` = the workspace's OWN physical directory (its
+  #     CONTEXT.md anchor), which macOS renders as the whole genesis grant for a
+  #     workspace spec INSTEAD of the config/data dirs — so a shell can reach
+  #     this run's context path and nothing else under `data_dir`. The key is
+  #     ALWAYS present on a grant (an empty list when the anchor is unknown), so
+  #     the macOS narrowing is a property of the grant, never of an incidental
+  #     process-dictionary entry.
   #
   # `[]` for an ordinary process (and whenever no member yields a worktree), which
   # keeps every dispatch path byte-identical: no extra option key, no changed
@@ -559,8 +591,14 @@ defmodule EvoGit.Sandbox do
             |> Enum.map(&member_git_metadata_dir/1)
             |> Enum.filter(&is_binary/1)
             |> Enum.uniq()
+            |> Kernel.++(vct_root_git_metadata_dirs())
+            |> Enum.uniq()
 
-          [write_roots: write_roots, git_metadata_dir: git_metadata_dirs]
+          [
+            write_roots: write_roots,
+            git_metadata_dir: git_metadata_dirs,
+            workspace_write_paths: workspace_write_paths()
+          ]
         end
 
       _other ->
@@ -588,6 +626,42 @@ defmodule EvoGit.Sandbox do
 
       _other ->
         nil
+    end
+  end
+
+  # The VCT ROOT repository's git metadata dir (`<data_dir>/vct/.git`): a
+  # workspace context commit runs `git` from the workspace's own directory, so
+  # git discovers THAT repository upward and needs its index/objects/refs
+  # writable even though the rest of `data_dir` stays denied. The root is read
+  # from the framework root `:genesis_repo_root` this run already carries (the
+  # VCT root for a workspace run), falling back to the total
+  # `EvoGit.VCT.root_dir/0`; a blank answer yields no entry.
+  defp vct_root_git_metadata_dirs do
+    case vct_root() do
+      root when is_binary(root) and root != "" ->
+        case EvoGit.Sandbox.Helpers.git_metadata_dir(root, root) do
+          dir when is_binary(dir) and dir != "" -> [dir]
+          _none -> []
+        end
+
+      _absent ->
+        []
+    end
+  end
+
+  defp vct_root do
+    case Process.get(:genesis_repo_root) do
+      root when is_binary(root) and root != "" -> root
+      _absent -> EvoGit.VCT.root_dir()
+    end
+  end
+
+  # The workspace's OWN physical directory (its CONTEXT.md anchor), granted by
+  # macOS as the single genesis-scoped write path of a workspace spec.
+  defp workspace_write_paths do
+    case Process.get(:workspace_context_root) do
+      root when is_binary(root) and root != "" -> [root]
+      _absent -> []
     end
   end
 
@@ -621,11 +695,12 @@ defmodule EvoGit.Sandbox do
 
   # Applies the process-scoped spec inputs to a caller's `opts`: the positive
   # GRANT of a workspace run, where the member worktree roots REPLACE a
-  # caller-supplied `:write_roots` (and the member git metadata dirs replace
-  # `:git_metadata_dir`). `read_only_cwd` is NOT forced for a grant — the
-  # explicit root list already leaves the workspace view dir read-only, and
-  # every other key (observability such as `:execution_id`) is preserved
-  # untouched.
+  # caller-supplied `:write_roots` (the member git metadata dirs plus the VCT
+  # root's replace `:git_metadata_dir`, and `:workspace_write_paths` narrows the
+  # macOS genesis grant to the workspace's own context path). `read_only_cwd` is
+  # NOT forced for a grant — the explicit root list already leaves the workspace
+  # view dir read-only, and every other key (observability such as
+  # `:execution_id`) is preserved untouched.
   defp merge_spec_opts(opts, :grant, spec_opts) do
     Enum.reduce(spec_opts, opts, fn {key, value}, acc -> Keyword.put(acc, key, value) end)
   end
