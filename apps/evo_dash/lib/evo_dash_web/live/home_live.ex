@@ -8,6 +8,10 @@ defmodule EvoDashWeb.HomeLive do
   id through `NodeContext.send_session_message/4`, and the conversation is
   addressed in the URL as `?session=<agent_id>`
   (`EvoDashWeb.HomeLive.SessionActions`).
+  A project- or workspace-scoped conversation runs READ-ONLY over the selected
+  repositories — a workspace's ordered members are its read/execution scope,
+  and the workspace point is the admission value it starts tasks with — while
+  the general conversation with no selection stays repo-less.
   When interactive sessions are unavailable on the node, the page falls back
   to the legacy one-shot `:reflect` task path (`NodeContext.start_task/3` with
   `mode: "reflect"` and NO `:path`) — one task per message.
