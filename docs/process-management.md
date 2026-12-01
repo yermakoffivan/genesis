@@ -371,7 +371,7 @@ every tool task:
 | `taskdir` | per-task tmpdir (`EvoGit.TaskTmpdir`) |
 | `max_timeout` | configured per-call ceiling (default `DelegationHints.max_tool_timeout/0`) |
 | `delegation_level` / `agent_module` | the receiving role |
-| `role` | role-guard inputs `%{repo_less:, foreign_repos:, repo_id:}` |
+| `role` | role-guard and workspace-scope inputs `%{repo_less:, repo_id:, vct_point:, workspace:, workspace_view:, member_worktrees:, workspace_context_root:, workspace_primary_worktree:, workspace_point:}` |
 
 `Request.new/1` takes a map or keyword list, ignores unknown keys, and defaults `delegation_level` to
 `:high` and `role` to the empty guards.

@@ -22,7 +22,7 @@ Run facts: `agent_module`, `mode`, `archive`, `custom_agent_id`, `objective`, `n
 
 Git: `branch` (the agent's own work branch), `base_commit` (the commit its worktree was created from), `current_commit` (the newest commit it produced), `anchor_ref` (the ref that keeps those commits reachable).
 
-Re-dispatch: `redispatch` (JSON) — the normalized fields needed to build the agent's `%AgentSpec{}` again: `agent_type`, `delegation_level`, `tools`, `max_turns`, `custom_agent_id`, `model_spec`, `node_path`, `repo_id`, `objective`, `task_number`, `task_local_id`, `foreign_repos`, plus the parent linkage and batch position.
+Re-dispatch: `redispatch` (JSON) — the normalized fields needed to build the agent's `%AgentSpec{}` again: `agent_type`, `delegation_level`, `tools`, `max_turns`, `custom_agent_id`, `model_spec`, `node_path`, `repo_id`, `objective`, `task_number`, `task_local_id`, plus the parent linkage and batch position.
 It never carries pids, funs, credentials or request options.
 
 Completion: `status='done'` + `result` (JSON: text, commit, repo id) + `current_commit`.

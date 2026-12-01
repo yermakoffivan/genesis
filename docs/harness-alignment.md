@@ -92,7 +92,7 @@ behaviour is to be *penalised* by our current shape.
 | Skills | `skill` (load one body) + **injected `<available_skills>` catalog** (republished only when the name/description digest changes) | 8 `skill_*` tools (list/read/add/edit/remove/enable/disable/where); enabled skills become tools; **no catalog injection** — discovery requires calling `skill_list` | propose catalog |
 | CONTEXT.md ops | **absent** (`AGENTS.md` instead) | `read_context`/`write_context`/`edit_context`/`search_context` | **we are ahead** |
 | History search | **absent** | `search_history` (git log + notes) | **we are ahead** |
-| Task control | **absent** (`schedule_*` for future turns only) | `run_command` — 12 commands (including `list_workspaces` / `workspace_members`, so VCT workspaces are listed and expanded; a workspace groups projects and runs at most as a read-only virtual node) + approval gate + self-reflective persona | **we are ahead** |
+| Task control | **absent** (`schedule_*` for future turns only) | `run_command` — 12 commands (including `list_workspaces` / `workspace_members`, so VCT workspaces are listed and expanded; a workspace groups its member repositories into one writable multi-repository run) + approval gate + self-reflective persona | **we are ahead** |
 | Terminal / PTY | 6 `terminal_*` tools | **absent** (no background process at all) | future |
 | Background jobs | `job_list`/`job_output`/`job_kill` | **absent** | future (pairs with shell) |
 | MCP | `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource` + dynamic server tools | **absent** | future |
@@ -210,7 +210,7 @@ delivered where the model already looks (tool descriptions), not in a role essay
 
 | Item | Recommendation |
 |---|---|
-| Spatial scope + sibling read-only + writable-foreign gating | **keep** (unique to us; `dsh` has no analog) |
+| Spatial scope + sibling read-only + workspace member writability | **keep** (unique to us; `dsh` has no analog) |
 | Commit-before-delegating / worktree isolation | **keep**, shorten |
 | Delegation imperative + parallel-waves guidance (Manager, TaskScheduler, GenesisPlanner) | **keep**, but move the "how to delegate" mechanics into the `subagent_*` tool descriptions (that is where `dsh` puts them) |
 | CONTEXT.md current-state doctrine (1075 chars, duplicated 4×) | **keep semantics, deduplicate** into one fragment |
@@ -293,7 +293,7 @@ changes model-visible timing (a 4-hour park looks like a hang from the agent's p
 | Model | `ApprovalOutcome = allowed-once \| rejected \| cancelled \| unavailable`; policy `ask \| never` (never resolves *inside* `decide()`, unpatchable); **no allow-always, no grant store** | approval only for `run_command` levels ≥2 (`CommandApproval`, 120 s window, fails closed; `:auto` bypass belongs to direct `EvoGit.CommandShell.execute(..., approval: :auto)` invocations from agent tools); everything else gated by **static classification** |
 | Escalation | `sandbox_permissions` + `justification` params; marker `[sandbox: escalation available — retry this exact <subject> once with …]`; `NEVER_SENTENCE` when approvals are off | none (no in-band escalation; backend chosen by config) |
 | Sandbox vocabulary | `read-only \| workspace-write \| danger-full-access` — **file effects only** (no network/process dimension); Landlock launcher | `[:sandbox] :mode` auto/enabled/disabled × backend auto/systemd/bwrap/sandbox-exec/none; resource + process limits; bwrap `:degraded`; per-task TMPDIR |
-| Static writes gating | none (approval is the only gate) | `@write_tools` (15) blocked repo-less and in read-only foreign repos; `Shared.validate_file_scope/3` node-scope enforcement on the 4 creating writers; shell pre-execution guard refusing `cd <main copy> && git checkout/switch/reset/merge/pull` |
+| Static writes gating | none (approval is the only gate) | `@write_tools` (17) blocked repo-less (a project-scoped read-only workspace session admits only `write_context`/`edit_context` on the workspace's own `CONTEXT.md`); `Shared.validate_file_scope/3` node-scope enforcement on the 4 creating writers; shell pre-execution guard refusing `cd <main copy> && git checkout/switch/reset/merge/pull` |
 
 Our gating is stronger and more opinionated; `dsh`'s is more *negotiable with the user*. Neither is a
 performance issue for model alignment — leave as is, but note that our refusal texts are long and prose-y
@@ -309,7 +309,7 @@ performance issue for model alignment — leave as is, but note that our refusal
    budget for it.
 2. **Worktree isolation per agent + commit DAG + reviewable branches** (`merge_and_report`,
    `genesis/agent_*`, merge-conflict auto-resolution). `dsh` offers a `create_worktree` tool and nothing else.
-3. **Hard write-scope enforcement** at dispatch (node scope, foreign-repo read-only, repo-less) — `dsh` has no
+3. **Hard write-scope enforcement** at dispatch (node scope, repo-less read-only sessions) — `dsh` has no
    equivalent; it relies on approval prompts.
 4. **Delegation depth 8 with typed roles** vs `maxDepth 1`, plus per-role delegation levels and turn budgets.
    Our recursive hierarchy is the product; `dsh`'s subagent is a helper.
@@ -460,7 +460,7 @@ authoritative comparison.
   `edit`, `bash`, `web_search`; internal dispatch keys (`read_file`/`write_file`/`edit_file`/`run_bash`/
   `run_powershell`/`search_web`) are unchanged, and every legacy spelling is accepted as an alias
   (case-insensitively), so `agents.toml` tool whitelists and any stale prompt keep working.
-- Normalisation runs at the TOP of `Tools.execute/5`, **before** the repo-less / read-only-foreign-repo write
+- Normalisation runs at the TOP of `Tools.execute/5`, **before** the repo-less write
   guards. This ordering is load-bearing: the shell is a write tool, so normalising after the guards would let a
   repo-less agent bypass the write block by calling `Bash`.
 - **`rg` deliberately keeps its name.** Decision: ripgrep is more powerful and far easier to distribute
@@ -504,7 +504,7 @@ authoritative comparison.
   `job_output`/`job_list`/`job_kill`
   are control tools (in both schema lists, never write, never serial); **starting** a background process is
   classified as a write CALL (`Tools.write_call?/2`) — it can mutate anything a foreground command can, so a
-  repo-less or read-only-foreign-repo agent must not start one, while it may still collect and kill its own
+  repo-less agent (including a read-only workspace session) must not start one, while it may still collect and kill its own
   jobs.
 - `EvoGit.BackgroundJobs` (supervised registry) is the bookkeeping layer; `EvoGit.Sandbox` gained
   `spawn_detached/1`, `kill_detached/1`, `detached_status/1` so every backend answers consistently, with the
