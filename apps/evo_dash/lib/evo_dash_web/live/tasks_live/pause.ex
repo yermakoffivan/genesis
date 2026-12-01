@@ -10,14 +10,14 @@ defmodule EvoDashWeb.TasksLive.Pause do
   needs NO confirmation (the card's control posts here directly), landing as
   `{{:resume_result, task_id}, result}`.
 
-  ## A VCT virtual node is never pausable
+  ## A workspace run is never pausable
 
-  A task started on a workspace point (`vct:///workspaces/<slug>`) owns no
-  branch to freeze, so BOTH pause entry points refuse it here: no confirmation
-  modal, no core call and no `:action_busy` marker. The core would answer
-  `{:error, :not_pausable}` anyway; this keeps the operator from ever opening a
-  confirmation that cannot succeed. `EvoDashWeb.TasksLive` keeps the thin
-  `handle_event/3` entry points.
+  A task admitted on a workspace point (`vct:///workspaces/<slug>`) is a
+  multi-repo workspace run, which this version cannot freeze, so BOTH pause
+  entry points refuse it here: no confirmation modal, no core call and no
+  `:action_busy` marker. The core answers `{:error, :not_pausable}` anyway;
+  this keeps the operator from ever opening a confirmation that cannot
+  succeed. `EvoDashWeb.TasksLive` keeps the thin `handle_event/3` entry points.
   """
 
   use Gettext, backend: EvoDashWeb.Gettext
@@ -26,17 +26,17 @@ defmodule EvoDashWeb.TasksLive.Pause do
 
   alias EvoDash.NodeContext
   alias EvoDash.SafeCall
-  alias EvoDashWeb.VirtualNodeFacts
+  alias EvoDashWeb.WorkspaceFacts
 
   @doc """
   Opens the pause confirmation modal for `task_id` — every OTHER confirmation
-  modal is closed, so exactly one is ever open — or flashes the VCT
-  virtual-node refusal instead.
+  modal is closed, so exactly one is ever open — or flashes the
+  not-pausable refusal instead.
   """
   @spec open_modal(Phoenix.LiveView.Socket.t(), term()) ::
           {:noreply, Phoenix.LiveView.Socket.t()}
   def open_modal(socket, task_id) do
-    if virtual_node_task?(socket, task_id) do
+    if refuse_pause?(socket, task_id) do
       {:noreply, put_flash(socket, :error, refusal())}
     else
       {:noreply,
@@ -56,9 +56,10 @@ defmodule EvoDashWeb.TasksLive.Pause do
   Confirms the pause: ASYNC under `EvoDash.SafeCall` so an exit becomes a value.
 
   The modal is closed, the card collapsed and the busy marker set immediately.
-  Defensive twin of `open_modal/2`: an id that resolves to a virtual-node row (a
-  row that became virtual while its modal was open) closes the modal, flashes
-  the same refusal and never calls `NodeContext.pause_task/2`.
+  Defensive twin of `open_modal/2`: an id that resolves to a row the page knows
+  cannot be frozen (a row that became a workspace run while its modal was
+  open) closes the modal, flashes the same refusal and never calls
+  `NodeContext.pause_task/2`.
   """
   @spec confirm(Phoenix.LiveView.Socket.t()) :: {:noreply, Phoenix.LiveView.Socket.t()}
   def confirm(socket) do
@@ -68,7 +69,7 @@ defmodule EvoDashWeb.TasksLive.Pause do
         {:noreply, socket}
 
       task_id ->
-        if virtual_node_task?(socket, task_id) do
+        if refuse_pause?(socket, task_id) do
           {:noreply,
            socket
            |> assign(:confirm_pause_task_id, nil)
@@ -116,11 +117,13 @@ defmodule EvoDashWeb.TasksLive.Pause do
     end
   end
 
-  # True when `task_id` names a row on this page that is a VCT VIRTUAL-NODE task
-  # (see `EvoDashWeb.VirtualNodeFacts`). Tolerant id compare — the page's rows
-  # carry the stored id and an event carries its string form — and FALSE for an
-  # id that is not on the current page, so no unrelated pause is ever refused.
-  defp virtual_node_task?(socket, task_id) do
+  # True when `task_id` names a row on this page that cannot be frozen (see
+  # `EvoDashWeb.WorkspaceFacts.pausable?/1`): a workspace run, or a legacy
+  # task created on a workspace point by an older build. Tolerant id compare —
+  # the page's rows carry the stored id and an event carries its string form —
+  # and FALSE for an id that is not on the current page, so no unrelated pause
+  # is ever refused.
+  defp refuse_pause?(socket, task_id) do
     case Map.get(socket.assigns, :tasks) do
       tasks when is_list(tasks) ->
         Enum.any?(tasks, fn
@@ -128,7 +131,7 @@ defmodule EvoDashWeb.TasksLive.Pause do
             id = Map.get(task, :id)
 
             not is_nil(id) and to_string(id) == to_string(task_id) and
-              VirtualNodeFacts.virtual_node?(task)
+              not WorkspaceFacts.pausable?(task)
 
           _task ->
             false
@@ -139,12 +142,12 @@ defmodule EvoDashWeb.TasksLive.Pause do
     end
   end
 
-  # The ONE refusal line for a pause on a VCT virtual node: the page declines it
-  # (no core call), because a workspace point has no branch to freeze.
-  # zh_CN: 虚拟节点任务在工作区点上运行，没有可冻结的分支，因此不可暂停
+  # The ONE refusal line for a pause the page declines (no core call), because
+  # a workspace run cannot be frozen in this version.
+  # zh_CN: 工作区任务（跨多个仓库的工作区运行）与交互式会话不支持暂停
   defp refusal,
     do:
       gettext(
-        "This task runs on a VCT virtual node, which has no branch to freeze — it can't be paused."
+        "This task can't be paused — workspace runs and interactive sessions are not pausable."
       )
 end
