@@ -27,7 +27,6 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   import Phoenix.LiveView, only: [put_flash: 3, push_patch: 2]
   import EvoDashWeb.Helpers, only: [mode_info_message: 1]
 
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.ProjectConfig
   alias EvoDash.NodeContext
   alias EvoDash.SafeCall
@@ -212,43 +211,6 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   # backslash UNC — the core predicate is host-OS independent).
   defp remote_absolute_path?(path) when is_binary(path) do
     String.starts_with?(path, "/") or EvoGit.Platform.absolute_path?(path)
-  end
-
-  # ───────────────────────────────────────────────────────────────────────────
-  # Foreign repo construction
-  # ───────────────────────────────────────────────────────────────────────────
-
-  @doc """
-  Builds a `%EvoGit.Core.ForeignRepo{}` for the given node.
-
-  On the LOCAL node (`node == nil or node == node()`) delegates to
-  `EvoGit.Core.ForeignRepo.new/3` — EXACT local behavior, including its
-  internal `Path.expand/1` tilde/relative expansion semantics and its
-  `writable:`/`base_sha:` opt coercion.
-
-  On a REMOTE node constructs the struct DIRECTLY with the raw `root` and NO
-  `Path.expand/1`: `ForeignRepo.new/3`'s expansion runs against the
-  DASHBOARD's OS, not the remote node's, so it mangles remote paths (a
-  Windows dashboard rewrites `/home/...` to a drive-letter path; a POSIX
-  dashboard cwd-joins `D:\\stuff\\repo`). The remote path is stored verbatim,
-  and `base_sha` is likewise kept RAW (never locally rewritten — only
-  `ForeignRepo.new/3` coerces/expands it, and it is never used for remote
-  roots). `writable` defaults to `false`, `base_sha` to `nil`.
-  """
-  @spec build_foreign_repo(node() | nil, String.t(), String.t(), keyword()) ::
-          EvoGit.Core.ForeignRepo.t()
-  def build_foreign_repo(node, id, path, opts \\ []) do
-    if node == nil or node == node() do
-      ForeignRepo.new(id, path, opts)
-    else
-      %ForeignRepo{
-        id: id,
-        root: path,
-        description: Keyword.get(opts, :description),
-        writable: Keyword.get(opts, :writable, false),
-        base_sha: Keyword.get(opts, :base_sha)
-      }
-    end
   end
 
   # The one pure, in-memory lookup behind an activation path: the VCT point of
@@ -523,20 +485,17 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   end
 
   @doc """
-  Resume-aware remote project activation: like `spawn_remote_project_activation/2`,
-  but when `resume_task_id` is a non-empty binary the spawned task overrides
-  the project-load result's `foreign_repos` with the resumed task's repos
-  (converted node-aware via `repos_from_task_data/2`) BEFORE sending
-  `{:async_remote_project, ...}`. The override runs INSIDE the supervised task
-  because for a genuine remote node `NodeContext.get_task_lite/2` is an `:erpc`
-  round-trip that must never block the LiveView process — and it lands after
-  the genesis.toml `foreign_repos` load, so the async continuation can never
-  clobber the task-derived repos (the local flow's task-repos-win precedence,
-  see `ProjectsLive.start_foreign_repos_restore/2`).
-  A missing task
-  or a task without foreign repos leaves the loaded repos unchanged.
+  Resume-aware remote project activation entry point: like
+  `spawn_remote_project_activation/2`, but accepts a `resume_task_id` for
+  call-site compatibility. Foreign repos are retired
+  (`docs/workspace-model.md` §4) and a workspace's members replace them, so the
+  resume id no longer overrides the project-load result — the loaded workspace
+  members stand as-is. Kept so existing callers still compile while the
+  remaining resume plumbing is migrated.
   """
   def spawn_remote_project_activation(socket, expanded, resume_task_id) do
+    _ = resume_task_id
+
     if socket.assigns[:remote_project_loading] == expanded do
       # Same path already loading (e.g. double Enter) — no re-spawn.
       socket
@@ -548,19 +507,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
       Task.Supervisor.start_child(EvoDash.TaskSupervisor, fn ->
         load_runner = EvoDash.Seam.get(:remote_project_load_runner, &remote_project_load/2)
-
-        result =
-          case load_runner.(node, expanded) do
-            {:ok, results} ->
-              case task_foreign_repos_for_resume(node, resume_task_id) do
-                nil -> {:ok, results}
-                task_repos -> {:ok, Map.put(results, :foreign_repos, task_repos)}
-              end
-
-            error ->
-              error
-          end
-
+        result = load_runner.(node, expanded)
         send(view_pid, {:async_remote_project, node, expanded, result})
       end)
 
@@ -586,104 +533,6 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   end
 
   def remote_open_overview_url(_socket, _path, _results), do: nil
-
-  @doc """
-  Converts persisted/in-memory foreign-repo data into `%EvoGit.Core.ForeignRepo{}`
-  structs, built node-aware via `build_foreign_repo/4` so a REMOTE node's roots
-  stay verbatim (no local `Path.expand` — the remote node's own OS understands
-  its paths) while LOCAL nodes keep `ForeignRepo.new/3`'s exact semantics.
-
-  `repos` is a list of `%ForeignRepo{}` structs and/or maps (string- OR
-  atom-keyed) — the shape `task.opts[:foreign_repos]` takes after a DB
-  round-trip or when read from a remote task via `EvoDash.NodeContext.get_task_lite/2`.
-  Extraction mirrors the tolerant semantics of
-  `ProjectsLive.convert_task_foreign_repos/1`: id falls back to
-  `"primary"`, root may be `"root"`/`"path"`-keyed, `writable` accepts the
-  literal `true` OR the string `"true"`, and `base_sha` is threaded only when a
-  non-empty binary. Unparseable entries (non-binary/missing root) are dropped.
-  Results are sorted primary-first (then by id).
-  """
-  @spec repos_from_task_data(node() | nil, list()) :: [EvoGit.Core.ForeignRepo.t()]
-  def repos_from_task_data(node, repos) when is_list(repos) do
-    repos
-    |> Enum.map(fn
-      %ForeignRepo{} = repo ->
-        repo
-
-      repo when is_map(repo) ->
-        id = Map.get(repo, "id") || Map.get(repo, :id) || "primary"
-        root = Map.get(repo, "root") || Map.get(repo, "path") || Map.get(repo, :root)
-        desc = Map.get(repo, "description") || Map.get(repo, :description)
-
-        # Tolerant writable check for string-keyed persisted shapes.
-        writable = Map.get(repo, "writable", Map.get(repo, :writable, false))
-        base_sha = Map.get(repo, "base_sha") || Map.get(repo, :base_sha)
-
-        if is_binary(id) and is_binary(root) do
-          opts =
-            if is_binary(desc) and desc != "" do
-              [description: desc]
-            else
-              []
-            end
-            |> Keyword.put(:writable, writable == true or writable == "true")
-            |> then(fn o ->
-              if is_binary(base_sha) and base_sha != "" do
-                Keyword.put(o, :base_sha, base_sha)
-              else
-                o
-              end
-            end)
-
-          build_foreign_repo(node, id, root, opts)
-        else
-          nil
-        end
-
-      _ ->
-        nil
-    end)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.sort_by(fn repo ->
-      {if(ForeignRepo.primary?(repo.id), do: 0, else: 1), repo.id}
-    end)
-  end
-
-  def repos_from_task_data(_node, _repos), do: []
-
-  # Node-aware foreign-repo restore for the resume-aware activation task:
-  # fetches the previous task (on the activation task's OWN node — for a
-  # genuine remote node this is an `:erpc` round-trip that must run here, in
-  # the supervised task, never in the LiveView process) and converts its
-  # `opts[:foreign_repos]` via `repos_from_task_data/2`. Returns `nil` when
-  # there is no resume task id, the task is missing/unknown, or it carries no
-  # (parseable) foreign repos — the caller then keeps the genesis.toml repos
-  # the project load produced.
-  defp task_foreign_repos_for_resume(node, resume_task_id) do
-    if is_binary(resume_task_id) and resume_task_id != "" do
-      task_runner =
-        EvoDash.Seam.get(:remote_resume_task_runner, &NodeContext.get_task_lite/2)
-
-      case task_runner.(node, resume_task_id) do
-        nil ->
-          nil
-
-        task ->
-          case task.opts[:foreign_repos] do
-            repos when is_list(repos) and repos != [] ->
-              case repos_from_task_data(node, repos) do
-                [] -> nil
-                converted -> converted
-              end
-
-            _ ->
-              nil
-          end
-      end
-    else
-      nil
-    end
-  end
 
   # The RPC-heavy remote activation sequence, run in the supervised task.
   # Returns `{:ok, results_map}` (the assigns the sync flow applied: the VCT

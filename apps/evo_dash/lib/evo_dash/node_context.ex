@@ -1065,7 +1065,7 @@ defmodule EvoDash.NodeContext do
     end
   end
 
-  # ── VCT workspaces (executable read-only virtual nodes) ──────────
+  # ── VCT workspaces (the PROJECT unit — see docs/workspace-model.md) ──
 
   @doc """
   Lists the Virtual Context Tree WORKSPACE links of the given node, newest
@@ -1073,9 +1073,9 @@ defmodule EvoDash.NodeContext do
 
   Delegates to `EvoGit.RemoteNode.workspaces/1`. Workspace links live OUTSIDE
   `vct:///projects/…`, so they never appear in `projects/1`; a workspace point
-  owns no OS path, is EXECUTABLE as a read-only virtual node through its own
-  point (the core rewrites that point to the workspace's physical directory),
-  and is never a member/OS task execution path.
+  IS the project unit (`docs/workspace-model.md`) — one agent scope over its
+  ordered member repositories, executed through its own point (the core
+  rewrites that point to the workspace's physical directory).
   Workspaces are uncapped (`EvoGit.VCT.max_projects/0` never evicts them). A
   failed remote call degrades to `[]` (the core turns a remote error into `[]`),
   so the dashboard never crashes or blocks on the workspace list.
@@ -1105,15 +1105,30 @@ defmodule EvoDash.NodeContext do
   end
 
   @doc """
+  Lists the Virtual Context Tree WORKSPACE entries of the given node, newest
+  first, with EVERY workspace's members ALREADY resolved, capped and ordered by
+  `opts` (`:limit`, like `workspaces/1`) — ONE node round trip for the roster.
+  Delegates to `EvoGit.RemoteNode.workspace_entries/2`. Same entry shape as
+  `workspace_entries/1`; a failed read (or an unusable answer) degrades to
+  `[]`, so the dashboard never crashes or blocks on the workspace roster.
+  """
+  @spec workspace_entries(node(), keyword()) :: [EvoGit.VCT.workspace_entry()]
+  def workspace_entries(node, opts) do
+    EvoDash.VCTScope.scoped(fn -> EvoGit.RemoteNode.workspace_entries(node, opts) end)
+  end
+
+  @doc """
   Creates or REPLACES a Virtual Context Tree workspace on the given node.
 
-  Delegates to `EvoGit.RemoteNode.create_workspace/4`. This is an IDEMPOTENT
-  UPSERT keyed by the SLUGIFIED `name` (`EvoGit.VCT.Table.point_segment/1`):
-  re-creating the same name REPLACES the stored name, members and description
-  and refreshes `last_opened_at` instead of adding a second row, so no duplicate
-  link ever appears. `members` is an ORDERED list of member refs (maps carrying
-  `"point"` and/or `"path"`; nothing needs to exist) and `opts[:description]` is
-  free-form text (blank becomes `nil`).
+  Delegates to `EvoGit.RemoteNode.create_workspace/5` with a `nil` description
+  (the core arity is `(name, description, members, opts)`, so this 4-arity
+  fills the description with `nil` — use `create_workspace/5` to set one).
+  This is an IDEMPOTENT UPSERT keyed by the SLUGIFIED `name`
+  (`EvoGit.VCT.Table.point_segment/1`): re-creating the same name REPLACES the
+  stored name, members and description and refreshes `last_opened_at` instead
+  of adding a second row, so no duplicate link ever appears. `members` is an
+  ORDERED list of member refs (maps carrying `"point"` and/or `"path"`;
+  nothing needs to exist).
 
   Returns `{:ok, %EvoGit.VCT.Link{}}` on success — a `kind: "workspace"` link
   with `path: nil` — or `{:error, reason}`: `:invalid_name` (a blank or
@@ -1125,8 +1140,22 @@ defmodule EvoDash.NodeContext do
   @spec create_workspace(node(), String.t(), [map()], keyword()) ::
           {:ok, EvoGit.VCT.Link.t()} | {:error, term()}
   def create_workspace(node, name, members, opts) do
+    create_workspace(node, name, nil, members, opts)
+  end
+
+  @doc """
+  Creates or REPLACES a Virtual Context Tree workspace with a description.
+
+  Delegates to `EvoGit.RemoteNode.create_workspace/5` — the core arity
+  `(name, description, members, opts)`. Same slug-keyed idempotent upsert and
+  return contract as `create_workspace/4`; `description` is free-form text
+  (blank becomes `nil`) and `opts` may pin the `slug`.
+  """
+  @spec create_workspace(node(), String.t(), String.t() | nil, [map()], keyword()) ::
+          {:ok, EvoGit.VCT.Link.t()} | {:error, term()}
+  def create_workspace(node, name, description, members, opts) do
     EvoDash.VCTScope.scoped(fn ->
-      EvoGit.RemoteNode.create_workspace(node, name, members, opts)
+      EvoGit.RemoteNode.create_workspace(node, name, description, members, opts)
     end)
   end
 
@@ -1163,6 +1192,121 @@ defmodule EvoDash.NodeContext do
   @spec workspaces_for(node(), term()) :: [EvoGit.VCT.Link.t()]
   def workspaces_for(node, project) do
     EvoDash.VCTScope.scoped(fn -> EvoGit.RemoteNode.workspaces_for(node, project) end)
+  end
+
+  @doc """
+  Returns the workspace of the given node that owns `path_or_point`.
+
+  Delegates to `EvoGit.RemoteNode.workspace_for_path/2`, which accepts a
+  project point (`vct:///projects/<name>`), a bare project name or an absolute
+  OS path and answers the workspace whose member list covers it. This is how
+  the dashboard opens an existing repository AS its project.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}`, `{:error, :not_found}`,
+  `{:error, :vct_unavailable}` (the node's VCT server is not running, never a
+  genuinely absent workspace), or a failed RPC's `{:error, {kind, reason}}`.
+  """
+  @spec workspace_for_path(node(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()}
+          | {:error, :not_found | :vct_unavailable | term()}
+  def workspace_for_path(node, path_or_point) do
+    EvoDash.VCTScope.scoped(fn -> EvoGit.RemoteNode.workspace_for_path(node, path_or_point) end)
+  end
+
+  @doc """
+  Renames a workspace on the given node (`key` is a workspace point or bare
+  name).
+
+  Delegates to `EvoGit.RemoteNode.rename_workspace/3`. Display-name only: the
+  immutable point, members and storage keys are untouched.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:not_found`, `:not_a_workspace`, `:invalid_point`, `:invalid_name`,
+  `:vct_unavailable`), or a failed RPC's `{:error, {kind, reason}}`.
+  """
+  @spec rename_workspace(node(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, term()}
+  def rename_workspace(node, key, name) do
+    EvoDash.VCTScope.scoped(fn -> EvoGit.RemoteNode.rename_workspace(node, key, name) end)
+  end
+
+  @doc """
+  Sets a workspace's description on the given node.
+
+  Delegates to `EvoGit.RemoteNode.set_workspace_description/3`. Returns
+  `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`, or a failed
+  RPC's `{:error, {kind, reason}}`.
+  """
+  @spec set_workspace_description(node(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, term()}
+  def set_workspace_description(node, key, description) do
+    EvoDash.VCTScope.scoped(fn ->
+      EvoGit.RemoteNode.set_workspace_description(node, key, description)
+    end)
+  end
+
+  @doc """
+  Adds one member ref to a workspace on the given node (`opts[:position]`
+  inserts it there, default appends).
+
+  Delegates to `EvoGit.RemoteNode.add_workspace_member/4`; membership edits
+  re-materialize the workspace directory and never move the point.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:member_exists`, `:not_found`, `:not_a_workspace`, `:vct_unavailable`), or
+  a failed RPC's `{:error, {kind, reason}}`.
+  """
+  @spec add_workspace_member(node(), term(), term(), keyword()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, term()}
+  def add_workspace_member(node, key, ref, opts) do
+    EvoDash.VCTScope.scoped(fn ->
+      EvoGit.RemoteNode.add_workspace_member(node, key, ref, opts)
+    end)
+  end
+
+  @doc """
+  Removes one member from a workspace on the given node, selected by member id,
+  point, absolute path or a ref map.
+
+  Delegates to `EvoGit.RemoteNode.remove_workspace_member/3`.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:member_not_found`, `:last_member`, `:not_found`, `:not_a_workspace`,
+  `:vct_unavailable`), or a failed RPC's `{:error, {kind, reason}}`.
+  """
+  @spec remove_workspace_member(node(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, term()}
+  def remove_workspace_member(node, key, member_id_or_ref) do
+    EvoDash.VCTScope.scoped(fn ->
+      EvoGit.RemoteNode.remove_workspace_member(node, key, member_id_or_ref)
+    end)
+  end
+
+  @doc """
+  Reorders a workspace's members on the given node; `member_ids` must be an
+  exact permutation of the current member ids.
+
+  Delegates to `EvoGit.RemoteNode.reorder_workspace_members/3`.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:invalid_member_order`, `:not_found`, `:not_a_workspace`,
+  `:vct_unavailable`), or a failed RPC's `{:error, {kind, reason}}`.
+  """
+  @spec reorder_workspace_members(node(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, term()}
+  def reorder_workspace_members(node, key, member_ids) do
+    EvoDash.VCTScope.scoped(fn ->
+      EvoGit.RemoteNode.reorder_workspace_members(node, key, member_ids)
+    end)
+  end
+
+  @doc """
+  Deletes a workspace link row on the given node (its members and their links
+  stay untouched).
+
+  Delegates to `EvoGit.RemoteNode.delete_workspace/2`.
+  Returns `:ok`, `{:error, :not_found}`, `{:error, :vct_unavailable}`, a failed
+  RPC's `{:error, {kind, reason}}`, or `{:error, {:unexpected_reply, other}}`
+  when the remote answered an unexpected shape.
+  """
+  @spec delete_workspace(node(), term()) :: :ok | {:error, term()}
+  def delete_workspace(node, key) do
+    EvoDash.VCTScope.scoped(fn -> EvoGit.RemoteNode.delete_workspace(node, key) end)
   end
 
   @doc """
