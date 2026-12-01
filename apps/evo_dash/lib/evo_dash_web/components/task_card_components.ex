@@ -19,9 +19,9 @@ defmodule EvoDashWeb.TaskCardComponents do
     * `TaskCardComponents.Errors` — the structured failure-record readers;
     * `TaskCardComponents.Session` — the interactive-session reply panel
       (`:awaiting_input` cards);
-    * `TaskCardComponents.VirtualNode` — the VCT VIRTUAL-NODE presentation
-      (badges, VCT point/path summary, expanded VCT panel, labelled VCT root
-      commit).
+    * `TaskCardComponents.Workspace` — the WORKSPACE presentation (name +
+      member-count badges, the VCT point line, the expanded member-roster
+      panel and the labelled workspace-context commit).
 
   Every public function of those submodules is re-exported here through
   `defdelegate`, so call sites keep using `EvoDashWeb.TaskCardComponents.<fun>`;
@@ -58,9 +58,20 @@ defmodule EvoDashWeb.TaskCardComponents do
                           agent_results: %{agent_id => %{state:, entry:, error:}}}}
 
   Only the EXPANDED view reads `detail.task`; the collapsed card renders from
-  the summary alone (`task_repos/2` derives its repo badges from the summary's
-  `commit_sha`/`branch_name` + `opts[:foreign_repos]`, enriched by the detail
-  result's `repos` map when it has landed).
+  the summary alone (`task_repos/2` derives its per-repository badges from the
+  task's workspace roster, enriched by the detail result's `repos` map when it
+  has landed, and stays `nil` for a legacy single-repo task).
+
+  ## Workspace runs
+
+  A workspace IS the project unit (`docs/workspace-model.md` §1): a task
+  admitted on a `vct:///workspaces/<slug>` point is a MULTI-REPO run that
+  writes one worktree per member, is never pausable and is never a read-only
+  node with zero repositories. The card reads every such fact through
+  `EvoDashWeb.WorkspaceFacts` and renders the `TaskCardComponents.Workspace`
+  presentation: name + member-count badges and the VCT point on the COLLAPSED
+  card, the member-roster panel with the labelled workspace-context commit on
+  the EXPANDED one. A legacy task renders byte-identically.
 
   ## The "Model" line
 
@@ -161,8 +172,8 @@ defmodule EvoDashWeb.TaskCardComponents do
   use EvoDashWeb, :html
 
   alias EvoDashWeb.ModelLabel
-  alias EvoDashWeb.TaskCardComponents.{Options, Repos, ResultRender, VirtualNode}
-  alias EvoDashWeb.VirtualNodeFacts
+  alias EvoDashWeb.TaskCardComponents.{Options, Repos, ResultRender, Workspace}
+  alias EvoDashWeb.WorkspaceFacts
 
   # Card readers implemented in the submodules and called directly by the
   # template below.
@@ -217,11 +228,6 @@ defmodule EvoDashWeb.TaskCardComponents do
   # status is `:awaiting_input`) the card renders the reply panel — see the
   # moduledoc's "Interactive sessions" section.
   attr(:session_agent_id, :any, default: nil)
-  # The physical OS path of a VCT VIRTUAL-NODE task's working directory, when
-  # the owning page knows it. Rendered only for a virtual node (see
-  # `EvoDashWeb.VirtualNodeFacts`); nil/blank renders nothing, so every
-  # existing caller keeps rendering byte-identically.
-  attr(:virtual_node_path, :string, default: nil)
   # Async pause/resume in-flight markers, keyed by the STRING form of a task id
   # with value `:pause` | `:resume` ("an async pause/resume call for that task
   # is in flight"). An entry disables BOTH of that task's pause/resume buttons
@@ -283,14 +289,19 @@ defmodule EvoDashWeb.TaskCardComponents do
     finished_at = Map.get(@task, :finished_at)
     finished_label = if finished_at, do: relative_time(finished_at)
     agent_count = Map.get(@task, :agent_count)
-    # VCT virtual node — owns no repository, so the card shows the VCT point
-    # (opts first, then the result's `vct` fact) and the labelled VCT ROOT
-    # commit instead of any branch/repo indicator. `card_result` is the
-    # lazily-fetched full row's result (nil until the detail lands).
-    virtual_node = VirtualNodeFacts.virtual_node?(@task)
+    # WORKSPACE run — the project unit is a workspace of git repositories
+    # (`docs/workspace-model.md`), so the card shows its display name, its
+    # member count and its VCT point, and the expanded card lists the member
+    # roster. Every read is total: a legacy task answers `false` / nil / [] and
+    # renders byte-identically. `card_result` is the lazily-fetched full row's
+    # result (nil until the detail lands).
+    workspace? = WorkspaceFacts.workspace?(@task)
+    workspace_name = WorkspaceFacts.name(@task)
+    workspace_point = WorkspaceFacts.point(@task)
+    workspace_members = WorkspaceFacts.members(@task)
+    workspace_member_count = WorkspaceFacts.member_count(@task)
     card_result = if is_map(lite), do: Map.get(lite, :result)
-    vct_point = VirtualNodeFacts.vct_point(@task) || VirtualNodeFacts.vct_root_point(card_result)
-    vct_root_commit = VirtualNodeFacts.vct_root_commit(card_result) %>
+    workspace_context_commit = WorkspaceFacts.context_commit(card_result) %>
     <div
       class={[
         "task-card min-w-0 rounded-xl border relative z-10 group has-[[open]]:z-30",
@@ -313,7 +324,11 @@ defmodule EvoDashWeb.TaskCardComponents do
         <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div class="flex flex-wrap items-center gap-2.5 mt-1">
             <span class="text-2xs font-semibold tracking-widest uppercase text-base-content/70">{@task.type}</span>
-            <VirtualNode.virtual_node_badges :if={virtual_node} />
+            <Workspace.workspace_badges
+              :if={workspace?}
+              name={workspace_name}
+              member_count={workspace_member_count}
+            />
             <span :if={@task.opts[:mode]} class="text-xs text-base-content/70">
               {@task.opts[:mode]}
             </span>
@@ -407,13 +422,13 @@ defmodule EvoDashWeb.TaskCardComponents do
           <.session_panel task={@task} />
         <% end %>
 
-        <!-- Multi-repo indicator — compact per-repo badges on the COLLAPSED
-             card only (the expanded detail view shows the full per-repo
-             section). Derived by `task_repos/2`: primary repo from the SUMMARY
-             (`commit_sha`/`branch_name`), foreign repos from the summary's
-             `opts[:foreign_repos]`, optionally enriched by the detail result's
-             `repos` map once it has landed. nil (single-repo tasks, legacy
-             rows) renders nothing. -->
+        <!-- Multi-repo indicator — compact per-repository badges on the
+             COLLAPSED card only (the expanded detail view shows the full
+             per-repo section). Derived by `task_repos/2`: one entry per
+             WORKSPACE member in member order, taken from the summary's roster
+             and enriched by the detail result's `repos` map once it has landed.
+             nil (a legacy single-repo task, or a workspace run whose result has
+             not landed) renders nothing. -->
         <% collapsed_repos = if @show_details, do: nil, else: task_repos(@task, @detail) %>
         <%= if collapsed_repos do %>
           <div class="-mt-3">
@@ -421,11 +436,11 @@ defmodule EvoDashWeb.TaskCardComponents do
           </div>
         <% end %>
 
-        <%!-- VCT virtual node: the point (and the physical path when the page
-             hands it in) — NEVER a branch, a commit or a "no changes" line. --%>
-        <%= if virtual_node and not @show_details do %>
+        <%!-- WORKSPACE run: the VCT point of the run (the workspace name rides
+             the badges above) — never a branch or commit line of its own. --%>
+        <%= if workspace? and not @show_details do %>
           <div class="-mt-3">
-            <VirtualNode.vct_summary point={vct_point} path={@virtual_node_path} />
+            <Workspace.workspace_summary name={workspace_name} point={workspace_point} />
           </div>
         <% end %>
 
@@ -651,14 +666,16 @@ defmodule EvoDashWeb.TaskCardComponents do
                global reduced-motion backstop stills it). --%>
           <div class="animate-detail-enter border-t border-base-200 pt-3 mt-1">
             <div class="space-y-4">
-              <%!-- VCT virtual node: the compact VCT panel (point, physical
-                   path, labelled VCT ROOT commit) replaces every repository
-                   affordance the task cannot honour. --%>
-              <%= if virtual_node do %>
-                <VirtualNode.vct_panel
-                  point={vct_point}
-                  path={@virtual_node_path}
-                  root_commit={vct_root_commit}
+              <%!-- WORKSPACE run: the member-roster panel — display name, VCT
+                   point, the ORDERED member table and the labelled
+                   workspace-context commit (a VCT-root commit, never a member
+                   branch commit). --%>
+              <%= if workspace? do %>
+                <Workspace.workspace_panel
+                  name={workspace_name}
+                  point={workspace_point}
+                  members={workspace_members}
+                  context_commit={workspace_context_commit}
                 />
               <% end %>
               <!-- Full-detail structured failure block — EXPANDED failed card
@@ -775,7 +792,7 @@ defmodule EvoDashWeb.TaskCardComponents do
                         </button>
                       </div>
                     </div>
-                    {render_result(card_result)}
+                    {render_result(card_result, workspace: @task)}
                   </div>
                 <% end %>
               </div>
@@ -1115,17 +1132,18 @@ defmodule EvoDashWeb.TaskCardComponents do
   defp action_busy(_busy, _task_id), do: nil
 
   # Is the task in a status a pause could act on AND one the core will accept?
-  # `:running`/`:pausing` only, and never an INTERACTIVE-session task or a VCT
-  # VIRTUAL NODE: the core refuses both with `{:error, :not_pausable}` (a
-  # virtual node owns no worktree/snapshot to freeze), so rendering the control
-  # would offer an action that can never succeed. `session_mode` is read
-  # defensively (hand-built maps may lack it → `"oneshot"`). `persistent_state`
-  # is deliberately NOT consulted — the summary does not carry it, and the
-  # `:not_resumable` refusal is surfaced by the TasksLive flash line instead.
+  # `:running`/`:pausing` only, and never an INTERACTIVE-session task or a
+  # WORKSPACE run: the core refuses both with `{:error, :not_pausable}` (a
+  # workspace run keeps one worktree per member and is forced non-persistent in
+  # this version), so rendering the control would offer an action that can never
+  # succeed. `session_mode` is read defensively (hand-built maps may lack it →
+  # `"oneshot"`). `persistent_state` is deliberately NOT consulted — the summary
+  # does not carry it, and the `:not_resumable` refusal is surfaced by the
+  # TasksLive flash line instead.
   defp pause_offered?(%{status: status} = task) when status in [:running, :pausing],
     do:
       Map.get(task, :session_mode, "oneshot") != "interactive" and
-        not VirtualNodeFacts.virtual_node?(task)
+        WorkspaceFacts.pausable?(task)
 
   defp pause_offered?(_task), do: false
 
@@ -1283,6 +1301,8 @@ defmodule EvoDashWeb.TaskCardComponents do
 
   defdelegate result_repos(data), to: Repos
   defdelegate task_repos(task, detail), to: Repos
+  defdelegate workspace_repos(task), to: Repos
+  defdelegate workspace_repos(task, result), to: Repos
   defdelegate result_repos_badges(assigns), to: Repos
 
   defdelegate render_result(data), to: ResultRender
