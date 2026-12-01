@@ -16,12 +16,19 @@ defmodule EvoDashWeb.WorkbenchTopBar do
   (each call still inside `EvoDash.SafeCall.run/1`), keyed with the monotonic
   request sequence AND the host's node, so a result that arrives after a reset
   (a refresh, a project/node switch) is dropped instead of rendered.
+
+  The bar also mounts `EvoDashWeb.WorkbenchGitHub` — the ONE owner of dashboard
+  GitHub state — as its last action. The top bar resolves the two facts that
+  component cannot know on its own: the PRIMARY member repository's OS path
+  (from the SAME registry result the rows use, never a `vct:` point) and the
+  parent's connection gate (`EvoDashWeb.RemoteGateComponents`).
   """
 
   use EvoDashWeb, :live_component
 
   alias EvoDash.{NodeContext, SafeCall, WorkbenchSidebarCache}
-  alias EvoDashWeb.{WorkbenchComponent, WorkbenchProjects}
+  alias EvoDashWeb.{DraftScope, RemoteGateComponents, WorkbenchComponent, WorkbenchProjects}
+  alias EvoDashWeb.ProjectsLive.Workspace
 
   # The sidebar keeps its own cap (5, in `EvoDashWeb.WorkbenchComponent`): the
   # top bar is the wider "jump somewhere else" surface and STILL stays a short
@@ -30,14 +37,25 @@ defmodule EvoDashWeb.WorkbenchTopBar do
 
   # The assigns the layout feeds the switcher (`refresh` is handled and then
   # dropped: it is a one-shot instruction, never a stored state).
-  @attrs [:project, :node_id, :current_node, :targets, :statuses, :git_project]
+  @attrs [
+    :project,
+    :active_project_path,
+    :node_id,
+    :current_node,
+    :targets,
+    :statuses,
+    :git_project,
+    :launch
+  ]
 
   attr :project, :string, default: nil
+  attr :active_project_path, :string, default: nil
   attr :node_id, :string, default: nil
   attr :current_node, :atom, default: nil
   attr :targets, :list, default: []
   attr :statuses, :map, default: %{}
   attr :git_project, :string, default: nil
+  attr :launch, :map, default: %{}
   attr :refresh, :boolean, default: false
 
   @impl true
@@ -45,11 +63,14 @@ defmodule EvoDashWeb.WorkbenchTopBar do
     {:ok,
      assign(socket,
        project: nil,
+       active_project_path: nil,
        node_id: nil,
        current_node: nil,
        targets: [],
        statuses: %{},
        git_project: nil,
+       launch: %{},
+       refresh: false,
        hosts: [],
        identity: nil,
        result: nil,
@@ -66,7 +87,9 @@ defmodule EvoDashWeb.WorkbenchTopBar do
     socket =
       socket
       |> assign(hosts: hosts, identity: {socket.assigns.project, socket.assigns.node_id, hosts})
-      |> assign(:refresh, false)
+      # Forwarded to `WorkbenchGitHub` for THIS render only: the next page
+      # render passes the attr default `false`, which clears it again.
+      |> assign(:refresh, true)
       |> reset()
 
     {:ok, read(socket, false)}
@@ -86,7 +109,9 @@ defmodule EvoDashWeb.WorkbenchTopBar do
         |> reset()
       end
 
-    {:ok, read(socket, true)}
+    # A plain re-render always resets the one-shot: it can never stay stuck at
+    # `true` after a `send_update(refresh: true)` was delivered once.
+    {:ok, socket |> assign(:refresh, false) |> read(true)}
   end
 
   # A component cannot own a `handle_info/2` (the message would land in the
@@ -154,8 +179,54 @@ defmodule EvoDashWeb.WorkbenchTopBar do
           </.link>
         </div>
       </details>
+      <%!-- zh_CN: GitHub Issues — 顶栏的仓库入口，由组件自身检测并发布状态 --%>
+      <.live_component
+        module={EvoDashWeb.WorkbenchGitHub}
+        id="workbench-github-owner"
+        project={@project}
+        active_project_path={@active_project_path || @project}
+        git_project={@git_project}
+        detection_path={detection_path(assigns)}
+        current_node_id={@node_id}
+        current_node={@current_node}
+        targets={@targets}
+        statuses={@statuses}
+        gate_active?={gate_active?(assigns)}
+        launch_assigns={@launch}
+        refresh={@refresh}
+      />
     </div>
     """
+  end
+
+  # -- GitHub owner inputs --------------------------------------------------
+
+  # The path that may reach the `gh` seam: the PRIMARY member repository of the
+  # selected workspace, resolved from the SAME registry result the rows use.
+  # A `vct:` point is an identity, never a filesystem path — with no matching
+  # workspace entry there is nothing to detect in.
+  defp detection_path(assigns) do
+    selection = assigns.active_project_path || assigns.project
+
+    entry =
+      (assigns.result || %{})
+      |> Map.get(assigns.node_id, [])
+      |> List.wrap()
+      |> Enum.find(&(is_map(&1) and Map.get(&1, :point) == selection))
+
+    cond do
+      is_map(entry) -> Workspace.primary_path(entry)
+      is_binary(selection) and not DraftScope.point?(selection) -> selection
+      true -> nil
+    end
+  end
+
+  # The parent's connection gate, computed from this bar's own statuses.
+  defp gate_active?(assigns) do
+    RemoteGateComponents.gate_active?(%{
+      current_node_id: assigns.node_id,
+      remote_status: Map.get(assigns.statuses || %{}, assigns.node_id)
+    })
   end
 
   # -- read path ------------------------------------------------------------
