@@ -211,8 +211,8 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
     } do
       root = tmp_root!()
       # The click-time add persists a ref carrying BOTH the point and the OS
-      # path, which is exactly the shape the core's duplicate check compares
-      # (point AND path equality), so this fixture can actually hit it.
+      # path; the core resolves it to the same repository as the absolute path
+      # submitted below.
       {point, [alpha | _rest]} = workspace_with_path_refs!(root, ["alpha", "beta"])
       before = persisted_entry(point)
       view = mount_editor(conn, point)
@@ -256,44 +256,71 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert has_element?(view, "#workspace-member-input[value='#{alpha.path}']")
     end
 
-    test "a repository added by its PROJECT POINT is NOT recognised as a duplicate (pinned defect)",
+    test "a repository that is already a member is refused by its PROJECT POINT and by its absolute path",
          %{conn: conn} do
       root = tmp_root!()
+      # The stored refs carry BOTH the point and the OS path (the shape a
+      # click-time add-by-path persists).
       {point, [alpha | _rest]} = workspace_with_path_refs!(root, ["alpha", "beta"])
       before = persisted_entry(point)
       view = mount_editor(conn, point)
 
-      # Reachable from the UI: the add form accepts a project point, and this
-      # one is ALREADY a member.
+      # The add form advertises `vct:///projects/…` as a valid value, and this
+      # point names the SAME repository the stored ref already covers: the core
+      # resolves both refs by repository identity, so it refuses the duplicate
+      # instead of minting a second member row.
       submit_member(view, alpha.point)
 
       await_settled(
         view,
         point,
-        &(length(WorkspaceView.members(&1)) == length(WorkspaceView.members(before)) + 1)
+        &(ordered_member_ids(&1) == ordered_member_ids(before))
       )
 
-      # PINNED PRODUCTION DEFECT (not asserted away): the add form advertises
-      # `vct:///projects/…` as a valid value, but
-      # `EvoGit.VCT.WorkspaceAdmin.handle_add_member/4`'s `duplicate_member?/2`
-      # compares the member's POINT **and** PATH, while a point-only ref arrives
-      # with `"path" => nil` (`EvoGit.VCT.Link.member/1`). The same repository
-      # therefore gets a SECOND member row for the identical point instead of
-      # `{:error, :member_exists}`.
-      entry = persisted_entry(point)
-
-      assert length(WorkspaceView.members(entry)) ==
-               length(WorkspaceView.members(before)) + 1
-
-      assert Enum.count(WorkspaceView.members(entry), &(&1.point == alpha.point)) == 2
-
-      # The asymmetry that makes it visible: the row it just wrote carries NO
-      # path, so a REPEAT of the same point IS refused — the first duplicate is
-      # the one that slips through.
       assert {:error, :member_exists} = WorkspaceEdit.add_member(node(), point, alpha.point)
 
-      assert length(WorkspaceView.members(persisted_entry(point))) ==
-               length(WorkspaceView.members(before)) + 1
+      # The roster keeps exactly ONE row for that repository (no duplicate, no
+      # re-ordering, no role change).
+      entry = persisted_entry(point)
+      assert ordered_member_ids(entry) == ordered_member_ids(before)
+      assert member_roles(entry) == member_roles(before)
+      assert Enum.count(WorkspaceView.members(entry), &(&1.point == alpha.point)) == 1
+
+      # The refusal is USER-VISIBLE: the mapped line reaches the page and the
+      # typed value stays on screen so it can be corrected and resubmitted.
+      assert assigns(view)[:flash]["error"] == "That repository is already part of this project."
+
+      assert has_element?(
+               view,
+               "#flash-error",
+               "That repository is already part of this project."
+             )
+
+      assert assigns(view)[:workspace_member_input] == alpha.point
+
+      # … and the REVERSE direction is refused too: a workspace whose member
+      # refs carry only their POINT still refuses the same repository added by
+      # its absolute path.
+      {point2, [gamma | _rest2]} = workspace!(root, ["gamma"])
+      before2 = persisted_entry(point2)
+      view2 = mount_editor(conn, point2)
+
+      submit_member(view2, gamma.path)
+
+      await_settled(
+        view2,
+        point2,
+        &(ordered_member_ids(&1) == ordered_member_ids(before2))
+      )
+
+      assert {:error, :member_exists} = WorkspaceEdit.add_member(node(), point2, gamma.path)
+
+      entry2 = persisted_entry(point2)
+      assert ordered_member_ids(entry2) == ordered_member_ids(before2)
+      assert Enum.count(WorkspaceView.members(entry2), &(&1.point == gamma.point)) == 1
+
+      assert assigns(view2)[:flash]["error"] == "That repository is already part of this project."
+      assert assigns(view2)[:workspace_member_input] == gamma.path
     end
 
     test "an absolute path that is not a directory on the node is refused with :repository_not_found",
@@ -783,8 +810,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   end
 
   # A workspace whose stored member refs carry BOTH the point and the OS path —
-  # the shape a click-time add-by-path persists, and therefore the only shape
-  # the core's duplicate check (point AND path equality) can detect.
+  # the shape a click-time add-by-path persists.
   defp workspace_with_path_refs!(root, basenames) do
     links = Enum.map(basenames, &repo!(root, &1))
 
