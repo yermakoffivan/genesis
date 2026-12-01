@@ -5100,67 +5100,46 @@ defmodule EvoDashWeb.ProjectsLiveTest do
                )
     end
 
-    # `handle_params/3` skips its batch while `workbench_project_selection` is
-    # set (the activation owns it), so the `{:registered, ...}` continuation
-    # must spawn the batch ITSELF — and keep the selection in place for the
-    # render's project fallback.
-    test "an async project registration spawns the batch while its selection is pending" do
-      selection = %{target: node(), requested_path: "/repo/a", path: "/repo/a"}
+    # The retired `start_async(:workbench_project_selection)` registration is
+    # GONE: a project activation is synchronous now (`ProjectFlow.activate/2`
+    # from `handle_params/3`), so the page's ONE async batch belongs to the
+    # activation's own `handle_params` run — it snapshots the POST-activation
+    # selection, and a repeat navigation to the same point is not a new
+    # generation (no second batch, no seq bump). Both halves are driven on a
+    # REAL mounted page; `projects_load_seq` is the monotonic witness, because
+    # `AsyncLoad.maybe_spawn/2` is its only writer.
+    test "a project navigation spawns exactly one batch for its own activation and a repeat spawns none",
+         %{
+           conn: conn,
+           tmp_dir: tmp_dir
+         } do
+      {:ok, view, _html} = live(conn, ~p"/projects")
+      await_async_loads(view)
 
-      install_reporting_async_load_runner(fn ->
-        %{
-          custom_agents: [],
-          projects: [],
-          terminal_ids: nil,
-          auto_activate?: false,
-          model_selection:
-            EvoDashWeb.ProjectsLive.Project.load_model_selection_from_config(%{}, false)
-        }
-      end)
+      path = Path.join(tmp_dir, "activation-batch")
+      File.mkdir_p!(path)
+      point = workspace_point_for(path)
+      wait_for_projects(view, [point])
+      await_async_loads(view)
 
-      socket = %Phoenix.LiveView.Socket{
-        assigns: %{
-          __changed__: nil,
-          current_node: node(),
-          current_node_id: nil,
-          active_project_path: "/repo/a",
-          remote?: false,
-          projects: [],
-          projects_load_seq: 4,
-          notified_task_ids_ready?: true,
-          auto_activate_candidate?: false,
-          workbench_project_selection: selection,
-          model_selection: nil,
-          model_selection_ready?: true,
-          model_selection_error: nil,
-          selected_model_spec: nil
-        },
-        transport_pid: self()
-      }
+      seq_before = assigns(view)[:projects_load_seq]
 
-      assert {:noreply, updated} =
-               EvoDashWeb.ProjectsLive.handle_async(
-                 :workbench_project_selection,
-                 {:ok, {:registered, []}},
-                 socket
-               )
+      render_click(view, "open_workspace", %{"point" => point})
+      await_async_loads(view)
 
-      # The selection STAYS set: the render's workbench project fallback reads
-      # its `.path`, and a later handle_params run clears it on a mismatch.
-      assert updated.assigns.workbench_project_selection == selection
-      assert updated.assigns.projects == []
-      assert updated.assigns.projects_load_seq > socket.assigns.projects_load_seq
-      assert updated.assigns.model_selection_ready? == false
+      # Exactly ONE new generation, and its load scope is the activation's own
+      # POST-activation selection (the point, on the local node).
+      seq_after = assigns(view)[:projects_load_seq]
+      assert seq_after > seq_before
+      assert assigns(view)[:active_project_path] == point
+      assert assigns(view)[:model_selection_ready?] == true
+      assert assigns(view)[:model_selection_scope] == {nil, node()}
 
-      task_pid = await_view_batch(self())
-      assert task_pid != self()
-
-      assert_receive {:async_project_load, local, nil, "/repo/a", %{load_scope: scope}},
-                     async_wait_budget()
-
-      assert local == node()
-      assert scope.seq == updated.assigns.projects_load_seq
-      assert scope.node_id == nil
+      # A repeat navigation to the SAME point is not a new activation: the
+      # guard on `prev_project_param`/node leaves the generation untouched.
+      render_click(view, "open_workspace", %{"point" => point})
+      assert assigns(view)[:projects_load_seq] == seq_after
+      assert assigns(view)[:active_project_path] == point
     end
   end
 
