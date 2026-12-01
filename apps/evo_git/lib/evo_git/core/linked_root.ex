@@ -1,39 +1,39 @@
 defmodule EvoGit.Core.LinkedRoot do
   @moduledoc """
-  ONE additional root handed to an agent, whatever its origin.
+  ONE additional root handed to an agent, built from VCT WORKSPACE MEMBERS.
 
-  `foreign_repos` (a task/config input) and a VCT workspace's members (link
-  metadata) express the SAME thing: an extra root an agent may read. They
-  therefore converge here, on one ordered list, so a prompt block, a sandbox
-  read grant and a read-only rule are written ONCE.
+  A workspace's member list (link metadata) expresses everything an agent needs
+  to know about the extra repositories it may read: an ordered set of roots,
+  each with the point naming it. They therefore converge here, on one ordered
+  list, so a prompt block, a sandbox read grant and a read-only rule are written
+  ONCE.
 
   ## Fields
 
   | Field | Meaning |
   |---|---|
-  | `id` | stable name: a foreign repo's id, or a workspace member's name (the last segment of its point) |
+  | `id` | stable name: the last segment of the member's point (its workspace symlink name) |
   | `root` | the absolute OS path the agent reads |
   | `point` | the VCT point naming that path (`"vct:///…"`), or `nil` when nothing links it |
   | `description` | free-form text (`nil` when absent) |
-  | `writable` | `true` only for a foreign repo marked writable; a workspace member is read-only BY CONSTRUCTION |
-  | `kind` | `:foreign_repo` or `:workspace_member` — the provenance |
+  | `writable` | ALWAYS `false` — a workspace member is read-only BY CONSTRUCTION |
+  | `kind` | ALWAYS `:workspace_member` — the provenance |
 
   ## The funnel
 
-  `for_task/2` is the ONE entry point a caller needs: it concatenates the
-  foreign-repo roots with the workspace-member roots, DEDUPES by normalized
-  absolute path (first wins, order preserved — foreign repos first), and
-  returns the points that could not be resolved so they can be reported to the
-  agent instead of being silently dropped.
+  `from_workspace_members/1` is the ONE entry point a caller needs: it turns a
+  workspace resolution into `{roots, missing_points}`, DEDUPES the roots by
+  normalized absolute path (first wins, order preserved) and returns the points
+  that could not be resolved so they can be reported to the agent instead of
+  being silently dropped.
 
   ## Totality
 
-  Every read behind this module (`EvoGit.VCT.link_for_path/1`,
-  `link_target/1`, `physical_path/1`) is TOTAL: an unreachable VCT degrades to
-  `nil`/`{:error, _}`, so nothing here raises and no read invents data.
+  Every read behind this module (`EvoGit.VCT.link_target/1`,
+  `physical_path/1`) is TOTAL: an unreachable VCT degrades to `nil`/
+  `{:error, _}`, so nothing here raises and no read invents data.
   """
 
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.Platform
   alias EvoGit.VCT
   alias EvoGit.VCT.Link
@@ -41,8 +41,8 @@ defmodule EvoGit.Core.LinkedRoot do
   @enforce_keys [:id, :root, :kind]
   defstruct [:id, :root, :point, :description, :kind, writable: false]
 
-  @typedoc "Where this root came from — the one semantic difference both inputs share."
-  @type kind :: :foreign_repo | :workspace_member
+  @typedoc "Where this root came from — only workspace members remain."
+  @type kind :: :workspace_member
 
   @type t :: %__MODULE__{
           id: String.t(),
@@ -52,38 +52,6 @@ defmodule EvoGit.Core.LinkedRoot do
           writable: boolean(),
           kind: kind()
         }
-
-  @doc """
-  Funnels `foreign_repos` entries into linked roots.
-
-  Accepts `%EvoGit.Core.ForeignRepo{}` structs and string-/atom-keyed maps
-  (normalized by `EvoGit.Core.ForeignRepo.normalize/1`). The PRIMARY repo and
-  every un-normalizable (`nil`) entry are DROPPED. Each remaining repo becomes
-  a `kind: :foreign_repo` root carrying its `writable` flag, with `point` read
-  from `EvoGit.VCT.link_for_path/1` (`nil` when the path is unlinked or the VCT
-  is unreachable). Input order is preserved.
-  """
-  @spec from_foreign_repos(term()) :: [t()]
-  def from_foreign_repos(repos) when is_list(repos) do
-    repos
-    |> Enum.map(&ForeignRepo.normalize/1)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.reject(&ForeignRepo.primary?(&1.id))
-    |> Enum.map(&from_foreign_repo/1)
-  end
-
-  def from_foreign_repos(_repos), do: []
-
-  defp from_foreign_repo(%ForeignRepo{} = repo) do
-    %__MODULE__{
-      id: repo.id,
-      root: repo.root,
-      point: point_for_root(repo.root),
-      description: repo.description,
-      writable: repo.writable == true,
-      kind: :foreign_repo
-    }
-  end
 
   @doc """
   Funnels a workspace resolution (the value returned by
@@ -100,6 +68,7 @@ defmodule EvoGit.Core.LinkedRoot do
       `:missing` refs plus any member whose path could not be resolved — so a
       caller can report them instead of dropping them silently.
 
+  Roots are DEDUPED by normalized absolute path (first wins, order preserved).
   Accepts the `{:ok, resolution}` tuple or the bare resolution map, plus a bare
   member list as a degenerate form. Anything else degrades to `{[], []}`.
   """
@@ -119,35 +88,8 @@ defmodule EvoGit.Core.LinkedRoot do
 
     missing = Enum.reverse(unresolved) ++ missing_points(resolution)
 
-    {Enum.reverse(roots), missing |> Enum.reject(&is_nil/1) |> Enum.uniq()}
+    {roots |> Enum.reverse() |> dedupe(), missing |> Enum.reject(&is_nil/1) |> Enum.uniq()}
   end
-
-  @doc """
-  THE funnel: `{roots, missing_points}` for a task's whole set of extra roots.
-
-  `foreign_repos` roots come first (in input order), then the workspace-member
-  roots, deduped by normalized absolute path (first wins) so the same project
-  reached through both inputs is granted once. `workspace_members` may be `[]`.
-  """
-  @spec for_task(term(), term()) :: {[t()], [String.t()]}
-  def for_task(foreign_repos, workspace_members) do
-    {member_roots, missing} = from_workspace_members(workspace_members)
-
-    {dedupe(from_foreign_repos(foreign_repos) ++ member_roots), missing}
-  end
-
-  # -- foreign repos ---------------------------------------------------------
-
-  # A foreign repo's point is the link CONTAINING its root: exact matches and
-  # sub-directory roots both answer the project/reserved point above them.
-  defp point_for_root(root) when is_binary(root) do
-    case VCT.link_for_path(root) do
-      %Link{point: point} -> non_blank(point)
-      _other -> nil
-    end
-  end
-
-  defp point_for_root(_root), do: nil
 
   # -- workspace members -----------------------------------------------------
 

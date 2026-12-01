@@ -1037,7 +1037,6 @@ defmodule EvoGit.AgentScheduler.WholeTreeResumeTest do
       archive: row.archive,
       persistent_state: Keyword.fetch!(ctx, :persistent_state),
       restore_agent_state: Keyword.fetch!(ctx, :restore_agent_state),
-      foreign_repos: row.foreign_repos || [],
       repo_notes: row.repo_notes,
       max_turns: row.max_turns,
       max_depth: row.max_depth,

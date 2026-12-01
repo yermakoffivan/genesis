@@ -662,19 +662,6 @@ defmodule EvoGit.AgentScheduler do
   end
 
   @doc """
-  Returns the foreign repo commits map for the given agent's SchedMeta.
-  Used by agents to track the latest known commit per foreign repo from
-  previous subagent completions.
-  """
-  @spec get_foreign_repo_commits(pos_integer()) :: %{atom() => String.t()}
-  def get_foreign_repo_commits(agent_id) do
-    case Store.get_sched_meta(agent_id) do
-      {:ok, meta} -> meta.foreign_repo_commits
-      :error -> %{}
-    end
-  end
-
-  @doc """
   Requests an LLM execution slot from the scheduler. Blocks the caller until a slot
   is granted (respects default_llm_max_concurrency and per-model concurrency).
   Returns :ok when granted. A 0-capacity model (peak hard-pause) does NOT fail

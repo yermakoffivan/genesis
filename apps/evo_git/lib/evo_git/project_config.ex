@@ -24,10 +24,10 @@ defmodule EvoGit.ProjectConfig do
 
     Resolution order: `script.<current_os>` → `script` (fallback). If neither exists, returns nil.
 
-  - `foreign_repos` — A map of foreign repository references. Each entry is a
-    TOML table with `path` (required), `description` (optional),
-    `writable` (optional boolean, default `false`), and `base_sha` (optional
-    string, default `nil` = HEAD) keys.
+  - `foreign_repos` — a RETIRED section: `read/1` returns it verbatim like any
+    other unknown key, but nothing in Genesis parses or forwards it any more
+    (the workspace member list is the replacement). A stored file may still
+    carry it; it is IGNORED.
 
   - `commands` — User-defined command shortcuts for the dashboard. Each entry
     is a name-command pair:
@@ -39,16 +39,12 @@ defmodule EvoGit.ProjectConfig do
     ```
   """
 
-  require Logger
-
-  alias EvoGit.Core.ForeignRepo
-
   @config_filename "genesis.toml"
 
   @top_level_comment """
   # genesis.toml — Genesis project configuration file.
   # This file controls per-project settings for Genesis agents, including worktree
-  # initialization scripts, foreign repository references, and dashboard commands.
+  # initialization scripts and dashboard commands.
   # Genesis agents read this file automatically; most users do not need to edit it.
   """
 
@@ -272,61 +268,6 @@ defmodule EvoGit.ProjectConfig do
     else
       "'''" <> content <> "'''"
     end
-  end
-
-  @doc """
-  Reads foreign repo configurations from genesis.toml.
-
-  Returns a list of `EvoGit.Core.ForeignRepo` structs, or an empty list if none configured.
-  Each entry under `[foreign_repos]` is a table with:
-
-  - `path` (required) - absolute path to the foreign repo
-  - `description` (optional) - human-readable description of the repo
-  - `writable` (optional) - boolean, whether the repo is writable (default `false`)
-  - `base_sha` (optional) - per-repo starting commit string, `nil` (= HEAD) by default
-  """
-  @spec foreign_repos(String.t()) :: [EvoGit.Core.ForeignRepo.t()]
-  def foreign_repos(repo_root) when is_binary(repo_root) do
-    case read(repo_root) do
-      %{"foreign_repos" => repos} when is_map(repos) ->
-        repos
-        |> Enum.flat_map(fn {id_str, config} ->
-          case build_foreign_repo(id_str, config) do
-            {:ok, repo} ->
-              [repo]
-
-            {:error, reason} ->
-              Logger.warning("Failed to parse foreign_repos '#{id_str}': #{reason}")
-              []
-          end
-        end)
-
-      _ ->
-        []
-    end
-  end
-
-  defp build_foreign_repo(id_str, config) when is_map(config) do
-    case Map.fetch(config, "path") do
-      {:ok, path} ->
-        description = Map.get(config, "description")
-        writable = Map.get(config, "writable", false)
-        base_sha = Map.get(config, "base_sha")
-
-        {:ok,
-         ForeignRepo.new(id_str, path,
-           description: description,
-           writable: writable,
-           base_sha: base_sha
-         )}
-
-      :error ->
-        {:error, "missing required 'path' key"}
-    end
-  end
-
-  defp build_foreign_repo(_id_str, _config) do
-    {:error, "invalid config (expected a TOML table)"}
   end
 
   @doc """

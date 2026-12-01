@@ -190,8 +190,7 @@ defmodule EvoGit.Agent.Session do
   The message is sent BEFORE the process stops, which is safe because Erlang guarantees signal
   ordering between two processes: the result always arrives before the monitor `:DOWN`.
   The session NEVER replies to the caller that started it — the scheduler owns that `from` reply,
-  because it also injects `agent_count`, rolls up `foreign_repo_commits` and routes subagent
-  results.
+  because it also injects `agent_count` and routes subagent results.
   A force cancel delivers NO result at all.
 
   The dispatch context may additionally carry a `:notify` sink: either a `{pid, tag}` tuple or a
