@@ -9,6 +9,7 @@ The `chatgpt_sign_in` event calls `ChatGPTSignInState.begin/4` (surface `:wizard
 `WelcomeLive.terminate/2` cancels a still-waiting flow through the SAME `ChatGPTSignInState.cancel/1` entry point `/settings` uses (total and quiet: a missing/garbage assign, a non-waiting `:idle`/`:ok`/`:error` phase or a dead flow cancels nothing and never raises), so leaving `/welcome` closes the loopback listener instead of waiting for the flow's own timeout.
 ## Intent
 `Setup` owns catalog-backed onboarding drafts and canonical provider-profile construction for the local-only `WelcomeLive` page.
+The page shows `gettext("Genesis %{version}")` from `Application.spec(:evo_git, :vsn)` — the ONLY dashboard version display.
 `Wizard` (`wizard.ex`, `EvoDashWeb.WelcomeLive.Wizard`) is the pure string-keyed DRAFT model and transition set for the wizard-shaped onboarding flow; it delegates steps, reasoning, schedule presets and identity to `EvoDashWeb.LLMSetup`.
 The parent page owns provider/variant selection, multi-model toggles, authentication UI, write ordering and asynchronous connection-test state.
 `Presentation` (`presentation.ex`, `EvoDashWeb.WelcomeLive.Presentation`) owns the pure view-model helpers and the step copy: catalog resolution by string, provider/variant/model rows, the schedule presets, the connection-test status shape and the user-facing messages.
