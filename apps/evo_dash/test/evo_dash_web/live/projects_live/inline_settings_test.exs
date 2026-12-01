@@ -139,6 +139,50 @@ defmodule EvoDashWeb.ProjectsLive.InlineSettingsTest do
     assert has_element?(view, "#{@settings} p", "Project Root")
   end
 
+  test "the retired foreign-repository EVENTS are gone, not merely unrendered", %{
+    conn: conn,
+    point: point
+  } do
+    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: point, wb_task: "1"}}")
+    await_workspace_details(view)
+
+    # The page keeps ONE delegating `handle_event/3` clause that routes through
+    # `EvoDashWeb.ProjectsLive.Events`, whose two event lists are the ONLY
+    # routing table and which defines NO catch-all. So a forged/stale click on
+    # a retired event name cannot fall through to a no-op either: it dies at
+    # the router. This drives the page's REAL entry point against ITS OWN live
+    # socket (no fabricated assigns).
+    socket = :sys.get_state(view.pid, @async_wait_budget_ms).socket
+
+    for event <-
+          ~w(add_foreign_repo save_foreign_repo remove_foreign_repo toggle_foreign_repo_writable) do
+      error =
+        assert_raise FunctionClauseError, fn ->
+          EvoDashWeb.ProjectsLive.handle_event(event, %{}, socket)
+        end
+
+      assert %FunctionClauseError{
+               module: EvoDashWeb.ProjectsLive.Events,
+               function: :handle,
+               arity: 3
+             } = error
+    end
+
+    # Nothing was created, the page is untouched, and the retired editor is
+    # still absent from the settings body.
+    # OBSERVED PRODUCTION BEHAVIOUR: a genuine client click carrying one of
+    # these names is not handled gracefully — the LiveView process raises and
+    # dies (there is no fallback `handle_event/3` clause anywhere), so the
+    # browser reconnects instead of the page silently ignoring it. Pinning that
+    # with a real `render_click/3` would tear down this test's own view, which
+    # is why the probe above stops at the same (real) boundary one call site
+    # short of the client.
+    html = render(view)
+    refute html =~ "add_foreign_repo"
+    refute html =~ "Add Foreign Repo"
+    assert has_element?(view, "#project-workspace-members [data-workspace-member-id]")
+  end
+
   # One workspace (the project unit) over a single real repository, seeded into a
   # PRIVATE VCT instance so this async test never observes — or damages —
   # another test's project registry. Returns `{point, display_name}`.

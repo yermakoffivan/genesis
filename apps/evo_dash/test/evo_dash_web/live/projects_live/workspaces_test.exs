@@ -128,15 +128,11 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       assert text(doc) =~ "No matching projects"
     end
 
-    test "no writable (or read-only) member notion is rendered" do
-      doc = palette([workspace("Alpha", members: [member("a", "primary", "Alpha Repo")])])
-
-      markup = Floki.raw_html(doc)
-      refute markup =~ "Writable"
-      refute markup =~ "writable"
-      refute markup =~ "Base SHA"
-      refute markup =~ "base_sha"
-    end
+    # NOTE: the retired per-member writability/read-only notion is refuted where
+    # member rows actually render — the Project Settings roster
+    # (`workspace_editor_test.exs`, "the member roster renders no per-member
+    # writability or starting-commit control") — not against the palette, which
+    # never rendered member flags at all (an absence there proved nothing).
   end
 
   describe "Palette index math" do
@@ -386,13 +382,22 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
                "Invalid repository: repos/alpha"
     end
 
-    test "a member ref carries no writable/base-sha notion" do
-      assert {:ok, ref} = Workspace.member_ref("/repos/alpha", node())
-      assert ref == %{"path" => "/repos/alpha"}
-      assert map_size(ref) == 1
-      refute Map.has_key?(ref, "writable")
-      refute Map.has_key?(ref, "base_sha")
-      refute Map.has_key?(ref, "read_only")
+    test "a member ref is classified as a path ref or a point ref, never a writable one" do
+      # The REAL classifications: an absolute OS path answers a `"path"` ref and
+      # a project point answers a `"point"` ref — one target key each, and
+      # neither carries the retired per-member writability/starting-commit
+      # notion.
+      assert {:ok, path_ref} = Workspace.member_ref("/repos/alpha", node())
+      assert path_ref == %{"path" => "/repos/alpha"}
+      assert Map.keys(path_ref) == ["path"]
+
+      assert {:ok, point_ref} = Workspace.member_ref("vct:///projects/alpha", node())
+      assert point_ref == %{"point" => "vct:///projects/alpha"}
+      assert Map.keys(point_ref) == ["point"]
+
+      for ref <- [path_ref, point_ref], field <- ["writable", "read_only", "base_sha"] do
+        refute Map.has_key?(ref, field), "expected #{inspect(ref)} to carry no #{field}"
+      end
     end
   end
 

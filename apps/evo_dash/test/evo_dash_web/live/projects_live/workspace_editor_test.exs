@@ -103,7 +103,10 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       view = mount_editor(conn, point)
 
       submit_details(view, "   ", "nope")
-      await_settled(view, point, fn _entry -> true end)
+
+      # The settle of the REFUSED write: the page's roster still names the
+      # project by its stored name (the blank draft never became state).
+      await_settled(view, point, &(WorkspaceView.name(&1) == before.name))
 
       # The blank name is validated BEFORE any core write, so the description of
       # the same submit never lands either: nothing about the entry changed.
@@ -198,6 +201,121 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert WorkspaceView.member_role(last) == "member"
     end
 
+    test "adding a repository that is already a member is refused and writes nothing", %{
+      conn: conn
+    } do
+      root = tmp_root!()
+      # The click-time add persists a ref carrying BOTH the point and the OS
+      # path, which is exactly the shape the core's duplicate check compares
+      # (point AND path equality), so this fixture can actually hit it.
+      {point, [alpha | _rest]} = workspace_with_path_refs!(root, ["alpha", "beta"])
+      before = persisted_entry(point)
+      view = mount_editor(conn, point)
+
+      submit_member(view, alpha.path)
+
+      await_settled(
+        view,
+        point,
+        &(ordered_member_ids(&1) == ordered_member_ids(before))
+      )
+
+      # The off-process add boundary answers the CORE's own refusal …
+      assert {:error, :member_exists} = WorkspaceEdit.add_member(node(), point, alpha.path)
+
+      # … and neither attempt touched the stored roster (no duplicate row, no
+      # re-ordering, no role change).
+      entry = persisted_entry(point)
+      assert ordered_member_ids(entry) == ordered_member_ids(before)
+      assert member_roles(entry) == member_roles(before)
+
+      # The line the editor maps for that refusal.
+      assert Workspace.error_message(:member_exists) ==
+               "That repository is already part of this project."
+
+      # KNOWN PRODUCTION GAP (pinned, not asserted away): the page's
+      # `{{:workspace_saved, …}, result}` continuation matches `{:ok, _}` on the
+      # DOUBLE-wrapped `SafeCall` result (`{:ok, {:error, :member_exists}}`), so
+      # the refusal takes the SUCCESS arm — the input is cleared and NO flash
+      # reaches the page (`apps/evo_dash/lib/evo_dash_web/live/projects_live/info.ex`).
+      assert has_element?(view, "#workspace-member-input[value='']")
+      refute render(view) =~ "already part of this project"
+    end
+
+    test "a repository added by its PROJECT POINT is NOT recognised as a duplicate (pinned defect)",
+         %{conn: conn} do
+      root = tmp_root!()
+      {point, [alpha | _rest]} = workspace_with_path_refs!(root, ["alpha", "beta"])
+      before = persisted_entry(point)
+      view = mount_editor(conn, point)
+
+      # Reachable from the UI: the add form accepts a project point, and this
+      # one is ALREADY a member.
+      submit_member(view, alpha.point)
+
+      await_settled(
+        view,
+        point,
+        &(length(WorkspaceView.members(&1)) == length(WorkspaceView.members(before)) + 1)
+      )
+
+      # PINNED PRODUCTION DEFECT (not asserted away): the add form advertises
+      # `vct:///projects/…` as a valid value, but
+      # `EvoGit.VCT.WorkspaceAdmin.handle_add_member/4`'s `duplicate_member?/2`
+      # compares the member's POINT **and** PATH, while a point-only ref arrives
+      # with `"path" => nil` (`EvoGit.VCT.Link.member/1`). The same repository
+      # therefore gets a SECOND member row for the identical point instead of
+      # `{:error, :member_exists}`.
+      entry = persisted_entry(point)
+
+      assert length(WorkspaceView.members(entry)) ==
+               length(WorkspaceView.members(before)) + 1
+
+      assert Enum.count(WorkspaceView.members(entry), &(&1.point == alpha.point)) == 2
+
+      # The asymmetry that makes it visible: the row it just wrote carries NO
+      # path, so a REPEAT of the same point IS refused — the first duplicate is
+      # the one that slips through.
+      assert {:error, :member_exists} = WorkspaceEdit.add_member(node(), point, alpha.point)
+
+      assert length(WorkspaceView.members(persisted_entry(point))) ==
+               length(WorkspaceView.members(before)) + 1
+    end
+
+    test "an absolute path that is not a directory on the node is refused with :not_found", %{
+      conn: conn
+    } do
+      root = tmp_root!()
+      {point, _links} = workspace!(root, ["alpha"])
+      before = persisted_entry(point)
+      view = mount_editor(conn, point)
+      missing = Path.join(root, "not-a-directory")
+
+      # Classification alone ACCEPTS it — an absolute path is a well-formed
+      # member ref, so the refusal can only come from the filesystem check.
+      assert Workspace.member_ref(missing, node()) == {:ok, %{"path" => missing}}
+
+      submit_member(view, missing)
+
+      await_settled(
+        view,
+        point,
+        &(ordered_member_ids(&1) == ordered_member_ids(before))
+      )
+
+      # The off-process flow probes the node's filesystem BEFORE linking …
+      assert {:error, :not_found} = WorkspaceEdit.add_member(node(), point, missing)
+
+      # … so no project link was registered for it and the roster is unchanged.
+      refute Enum.any?(NodeContext.projects(node()), &(Map.get(&1, :path) == missing))
+      assert ordered_member_ids(persisted_entry(point)) == ordered_member_ids(before)
+
+      # DEFECT NOTE: `error_message(:not_found)` is the PROJECT-gone line, which
+      # does not describe a repository path that is missing on the node — and
+      # the page swallows this refusal too (see the duplicate-add test above).
+      assert Workspace.error_message(:not_found) == "This project no longer exists."
+    end
+
     test "a nested project point and a relative path are both refused", %{conn: conn} do
       root = tmp_root!()
       {point, _links} = workspace!(root, ["alpha"])
@@ -207,7 +325,12 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       view = mount_editor(conn, point)
 
       submit_member(view, other_point)
-      await_settled(view, point, fn _entry -> true end)
+
+      await_settled(
+        view,
+        point,
+        &(ordered_member_ids(&1) == ordered_member_ids(before))
+      )
 
       # A project never contains another project: the dashboard's own member
       # boundary rejects a workspace POINT before anything reaches the core …
@@ -220,7 +343,12 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert ordered_member_ids(persisted_entry(point)) == ordered_member_ids(before)
 
       submit_member(view, "repos/alpha")
-      await_settled(view, point, fn _entry -> true end)
+
+      await_settled(
+        view,
+        point,
+        &(ordered_member_ids(&1) == ordered_member_ids(before))
+      )
 
       # A relative value is not a repository: only absolute OS paths and
       # `vct:///projects/…` points are accepted.
@@ -304,7 +432,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       # contract): a project needs at least one repository.
       render_click(view, "remove_workspace_member", %{"member-id" => alpha.id})
 
-      await_settled(view, point, fn _entry -> true end)
+      await_settled(view, point, &(ordered_member_ids(&1) == [alpha.id]))
 
       assert ordered_member_ids(persisted_entry(point)) == [alpha.id]
 
@@ -372,6 +500,34 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
                ~s{[data-workspace-member-id="#{alpha.id}"] button[phx-value-direction=down][disabled]}
              )
     end
+
+    test "a move clamped at either end performs NO write", %{conn: conn} do
+      root = tmp_root!()
+      {point, _links} = workspace!(root, ["alpha", "beta", "gamma"])
+      [alpha, beta, gamma] = persisted_entry(point) |> WorkspaceView.members()
+      before = persisted_entry(point)
+      ids = ordered_member_ids(before)
+      view = mount_editor(conn, point)
+
+      # The off-process boundary answers `{:ok, nil}` for a clamped move — it
+      # never reaches the core's reorder write at all …
+      assert {:ok, nil} = WorkspaceEdit.move_member(node(), point, alpha.id, "up", ids)
+      assert {:ok, nil} = WorkspaceEdit.move_member(node(), point, gamma.id, "down", ids)
+      assert {:ok, nil} = WorkspaceEdit.move_member(node(), point, "no-such-member", "up", ids)
+      assert {:ok, nil} = WorkspaceEdit.move_member(node(), point, alpha.id, "up", [])
+
+      # … and the mounted handler still routes both clamped clicks through the
+      # one async path, so the in-flight marker behaves like any other move.
+      click_member_action(view, alpha.id, "move_workspace_member", %{"direction" => "up"})
+      await_settled(view, point, &(ordered_member_ids(&1) == ids))
+      click_member_action(view, gamma.id, "move_workspace_member", %{"direction" => "down"})
+      await_settled(view, point, &(ordered_member_ids(&1) == ids))
+
+      # The PERSISTED entry is byte-identical — ids, roles, names, paths and
+      # the stored order included: nothing was re-ordered or re-materialized.
+      assert persisted_entry(point) == before
+      assert beta.id in ids
+    end
   end
 
   describe "an unresolved member ref" do
@@ -417,6 +573,21 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
                view,
                ~s{[data-workspace-member-id="#{member.id}"] .badge-primary}
              )
+
+      # A MISSING ref is not editable membership: it has no member id to act
+      # on, so its row carries NO move/remove controls — only the unavailable
+      # badge — while a real member row right next to it does.
+      refute has_element?(view, ~s{[data-workspace-missing="#{ghost_point}"] button})
+
+      refute has_element?(
+               view,
+               ~s{[data-workspace-missing="#{ghost_point}"] [phx-click]}
+             )
+
+      assert has_element?(
+               view,
+               ~s{[data-workspace-member-id="#{member.id}"] button[phx-click=remove_workspace_member]}
+             )
     end
   end
 
@@ -448,7 +619,99 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert [_empty] = Floki.find(doc, "#workspace-no-members")
       assert Floki.text(doc) =~ "No repositories yet"
       assert Floki.find(doc, "[data-workspace-member-id]") == []
-      refute Floki.find(doc, "p[role=status]") |> Floki.text() =~ "Loading project…"
+
+      # A LOADED entry never shows the disabled loading note — the sibling
+      # test proves this exact selector DOES match the nil-workspace state, so
+      # the absence here is a real claim about the loaded body.
+      assert Floki.find(doc, "#project-workspace-details p[role=status]") == []
+    end
+
+    test "the loading note renders ONLY while the workspace entry is missing" do
+      point = "vct:///workspaces/loading-#{System.unique_integer([:positive])}"
+
+      loading =
+        render_component(
+          &ProjectComponents.project_settings_body/1,
+          workspace: nil,
+          active_project: point
+        )
+        |> Floki.parse_document!()
+
+      assert [_note] = Floki.find(loading, "#project-workspace-details p[role=status]")
+
+      assert loading
+             |> Floki.find("#project-workspace-details p[role=status]")
+             |> Floki.text() =~ "Loading project…"
+
+      # The whole roster is withheld in that state: no empty-state card and no
+      # member row is rendered before the entry lands.
+      assert Floki.find(loading, "#workspace-no-members") == []
+      assert Floki.find(loading, "[data-workspace-member-id]") == []
+    end
+
+    test "the member roster renders no per-member writability or starting-commit control" do
+      point = "vct:///workspaces/roster-#{System.unique_integer([:positive])}"
+
+      doc =
+        render_component(
+          &ProjectComponents.project_settings_body/1,
+          workspace: %{
+            slug: "roster",
+            name: "Roster project",
+            description: nil,
+            point: point,
+            path: nil,
+            members: [
+              %{
+                id: "alpha",
+                role: "primary",
+                name: "Alpha",
+                path: "/repos/alpha",
+                point: "vct:///projects/alpha"
+              },
+              %{
+                id: "beta",
+                role: "member",
+                name: "Beta",
+                path: "/repos/beta",
+                point: "vct:///projects/beta"
+              }
+            ],
+            missing: [],
+            nested: []
+          },
+          active_project: point
+        )
+        |> Floki.parse_document!()
+
+      # This surface CAN render per-member markup — the rows, the badges and
+      # the move/remove controls are all here …
+      assert [_, _] = Floki.find(doc, "[data-workspace-member-id]")
+
+      assert [_ | _] =
+               Floki.find(
+                 doc,
+                 "[data-workspace-member-id] button[phx-click=move_workspace_member]"
+               )
+
+      assert [_ | _] =
+               Floki.find(
+                 doc,
+                 "[data-workspace-member-id] button[phx-click=remove_workspace_member]"
+               )
+
+      assert Floki.text(doc) =~ "Primary"
+
+      # … and NONE of it carries the retired per-member writability/read-only
+      # notion or a starting commit: every member is writable and starts at
+      # its current HEAD (`docs/workspace-model.md` §4).
+      markup = Floki.raw_html(doc)
+      refute markup =~ "Writable"
+      refute markup =~ "writable"
+      refute markup =~ "Read-only"
+      refute markup =~ "read_only"
+      refute markup =~ "Base SHA"
+      refute markup =~ "base_sha"
     end
   end
 
@@ -488,6 +751,20 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
 
     assert {:ok, workspace} =
              VCT.create_workspace(name, nil, Enum.map(links, &%{"point" => &1.point}), [])
+
+    {workspace.point, links}
+  end
+
+  # A workspace whose stored member refs carry BOTH the point and the OS path —
+  # the shape a click-time add-by-path persists, and therefore the only shape
+  # the core's duplicate check (point AND path equality) can detect.
+  defp workspace_with_path_refs!(root, basenames) do
+    links = Enum.map(basenames, &repo!(root, &1))
+
+    name = "Editor paths #{System.unique_integer([:positive])}"
+    refs = Enum.map(links, &%{"point" => &1.point, "path" => &1.path})
+
+    assert {:ok, workspace} = VCT.create_workspace(name, nil, refs, [])
 
     {workspace.point, links}
   end
