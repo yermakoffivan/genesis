@@ -6080,38 +6080,43 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
     end
 
     test "member options, workspace slug, point scope and missing refs" do
-      view = %{
-        resolved: [
-          %{point: "vct:///projects/alpha", path: "/tmp/alpha", name: "alpha"},
-          %{point: nil, path: "/tmp/beta", name: "beta"}
+      # A workspace ENTRY is the flat `workspace_entry` the page's roster holds
+      # (`:point`, `:name`, `:members`, `:missing`, `:nested`); `member_options/1`
+      # reads its RESOLVED members, each `%{id:, role:, name:, path:, point:}`.
+      entry = %{
+        point: "vct:///workspaces/my-slug",
+        name: "W",
+        members: [
+          %{
+            id: "alpha",
+            name: "alpha",
+            role: "primary",
+            path: "/tmp/alpha",
+            point: "vct:///projects/alpha"
+          },
+          %{id: "beta", name: "beta", role: "member", path: "/tmp/beta", point: nil}
         ],
         missing: [%{"point" => "vct:///projects/gone", "path" => nil}],
         nested: []
       }
 
-      options = Overview.member_options(view)
+      options = Overview.member_options(entry)
       assert Enum.map(options, & &1.path) == ["/tmp/alpha", "/tmp/beta"]
       # A member's key is its VCT point, falling back to the raw path.
       assert Enum.map(options, & &1.key) == ["vct:///projects/alpha", "/tmp/beta"]
       assert Enum.map(options, & &1.label) == ["alpha", "beta"]
+      assert Enum.map(options, & &1.role) == ["primary", "member"]
 
       assert Overview.workspace_slug("vct:///workspaces/my-slug") == "my-slug"
       assert Overview.workspace_slug(nil) == nil
       assert Overview.workspace_slug(42) == nil
 
-      point = "vct:///workspaces/w"
-
+      # `scope/1` describes the SELECTION: a workspace point plus the loaded
+      # roster entry that owns it.
       scope =
         Overview.scope(%{
-          overview_workspace_point: point,
-          workspaces: [
-            %{
-              workspace: %{point: point, name: "W"},
-              resolved: [%{point: "vct:///projects/alpha", path: "/tmp/alpha", name: "alpha"}],
-              missing: [],
-              nested: []
-            }
-          ],
+          active_project_path: entry.point,
+          projects: [entry],
           current_node_name: "Local"
         })
 
@@ -6120,49 +6125,53 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert scope.kind == :workspace
       assert scope.name == "W"
       assert scope.path == nil
-      assert scope.point == point
-      assert scope.exec_path == point
-      assert scope.virtual_node? == true
+      assert scope.point == entry.point
+      assert scope.exec_path == entry.point
+      assert scope.available? == true
+      assert length(scope.members) == 2
       assert scope.node_label == "Local"
 
-      missing = Overview.missing_refs(view)
-      assert length(missing) == 1
-      assert is_binary(hd(missing))
+      missing = Overview.missing_refs(entry)
+      assert missing == ["vct:///projects/gone"]
     end
 
-    test "load/2 reads a point through its physical directory and never a git identity" do
+    test "load/2 reads a point's recent tasks by the point and never a git identity" do
       point = "vct:///workspaces/load-unit"
       dir = Path.join(System.tmp_dir!(), "overview-load-#{System.unique_integer([:positive])}")
       File.mkdir_p!(dir)
       on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(dir) end)
 
-      # `load/2` runs its body inside `EvoDash.SafeCall.run/1` in the CALLER
-      # process, so a process-dictionary RPC stub reaches it. Only the VCT
-      # transport is stubbed; the task read stays the real local store read.
-      Process.put(:node_context_vct_rpc, fn _node, EvoGit.VCT, :physical_path, [requested] ->
-        case requested do
-          ^point -> {:ok, {:ok, dir}}
-          _other -> {:ok, {:error, :vct_unavailable}}
-        end
+      # A point is read with NO filesystem work: its recent tasks are the rows
+      # whose denormalized `project_path` IS the point (that is the key
+      # `load/2` filters on) and its git identity is always nil. `load/2` runs
+      # in the CALLER process, so a process-dictionary VCT transport stub
+      # proves the physical-path RPC is never consulted.
+      test_pid = self()
+
+      Process.put(:node_context_vct_rpc, fn _node, _mod, _fun, _args ->
+        send(test_pid, :vct_rpc_consulted)
+        {:ok, {:error, :vct_unavailable}}
       end)
 
       on_exit(fn -> Process.delete(:node_context_vct_rpc) end)
 
-      # (a) A resolvable point reads recent tasks through the RESOLVED physical
-      # directory (never the point) and reports no git identity.
-      fixture =
-        insert_task_fixture!(opts: [path: dir], status: :completed)
+      # (a) A point reads its own recent tasks and reports no git identity.
+      fixture = insert_task_fixture!(opts: [path: point], status: :completed)
 
       assert %{git: nil, tasks: tasks} = Overview.load(node(), point)
       assert Enum.any?(tasks, &(&1.id == fixture.id))
 
-      # (b) An unresolvable point reads nothing at all.
+      # (b) A point with no recorded task reads nothing at all.
       assert %{git: nil, tasks: []} = Overview.load(node(), "vct:///workspaces/other")
 
       # (c) An ordinary OS path keeps the git + tasks shape.
       assert %{git: git, tasks: path_tasks} = Overview.load(node(), dir)
       assert is_list(path_tasks)
       assert is_nil(git) or is_map(git)
+
+      # No physical-path resolution, no File read: the VCT transport was never
+      # consulted for any of the three reads above.
+      refute_received :vct_rpc_consulted
     end
   end
 
