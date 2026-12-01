@@ -471,7 +471,8 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   end
 
   describe "reordering the member roster" do
-    test "move down / up reorders the stored ids and keeps every member's role", %{conn: conn} do
+    test "move down / up reorders the stored ids and reassigns roles by position",
+         %{conn: conn} do
       root = tmp_root!()
       {point, _links} = workspace!(root, ["alpha", "beta", "gamma"])
       [alpha, beta, gamma] = persisted_entry(point) |> WorkspaceView.members()
@@ -488,18 +489,19 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       entry = persisted_entry(point)
       assert ordered_member_ids(entry) == [beta.id, alpha.id, gamma.id]
 
-      # PRODUCTION CONTRACT: a reorder only permutes the stored refs, it never
-      # re-assigns roles, so "primary" travels WITH its member instead of
-      # following position 0.
+      # PRODUCTION CONTRACT: the primary is POSITIONAL, so a reorder reassigns
+      # roles — the member that lands first is promoted and the previous primary
+      # is demoted.
       assert member_roles(entry) == [
-               {beta.id, "member"},
-               {alpha.id, "primary"},
+               {beta.id, "primary"},
+               {alpha.id, "member"},
                {gamma.id, "member"}
              ]
 
-      # The badge follows the member: the primary now renders SECOND.
-      assert has_element?(view, ~s{[data-workspace-member-id="#{alpha.id}"] .badge-primary})
-      assert has_element?(view, ~s{[data-workspace-member-id="#{beta.id}"] .badge-ghost})
+      # The badge follows POSITION: the new first member renders as primary and
+      # the demoted one as a plain member.
+      assert has_element?(view, ~s{[data-workspace-member-id="#{beta.id}"] .badge-primary})
+      assert has_element?(view, ~s{[data-workspace-member-id="#{alpha.id}"] .badge-ghost})
 
       click_member_action(view, gamma.id, "move_workspace_member", %{"direction" => "up"})
 

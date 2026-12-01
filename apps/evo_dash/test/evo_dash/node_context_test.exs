@@ -1920,9 +1920,9 @@ defmodule EvoDash.NodeContextVctTest do
                []
              ) == {:error, :member_exists}
 
-      # `:position` inserts (0-based, clamped) and every EXISTING id/role stays
-      # put: the new member is always "member", even at position 0, so the
-      # primary keeps its role but is no longer first.
+      # `:position` inserts (0-based, clamped). The primary is POSITIONAL, so an
+      # insert at position 0 promotes the NEW member and demotes the previous
+      # primary; every existing id still stays put.
       third = link_unique!("ws_add_c")
 
       assert {:ok, inserted} =
@@ -1939,7 +1939,9 @@ defmodule EvoDash.NodeContextVctTest do
                second.point
              ]
 
-      assert Enum.map(inserted.members, & &1.role) == ["member", "primary", "member"]
+      assert Enum.map(inserted.members, & &1.role) == ["primary", "member", "member"]
+      # The promoted HEAD is the new member; the old primary keeps its id.
+      assert hd(inserted.members).point == third.point
       assert Enum.at(inserted.members, 1).id == primary_member.id
       # The workspace still has exactly ONE primary.
       assert Enum.count(inserted.members, &(&1.role == "primary")) == 1
@@ -2058,9 +2060,9 @@ defmodule EvoDash.NodeContextVctTest do
 
       assert Enum.map(reordered.members, & &1.id) == [b_id, a_id]
       assert Enum.map(reordered.members, & &1.point) == [b.point, a.point]
-      # A reorder keeps every ref VERBATIM: the primary role travels with its
-      # member instead of being reassigned by position.
-      assert Enum.map(reordered.members, & &1.role) == ["member", "primary"]
+      # The primary is POSITIONAL: the reorder reassigns roles, so the new first
+      # member is promoted and the previous primary is demoted.
+      assert Enum.map(reordered.members, & &1.role) == ["primary", "member"]
 
       # An unchanged order is a NO-OP that still answers the entry.
       assert {:ok, same} =
