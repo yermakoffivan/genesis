@@ -26,8 +26,6 @@ defmodule EvoDashWeb.ProjectsLive do
     Commands,
     Palette,
     Workspace,
-    ForeignRepos,
-    VirtualNode,
     Overview,
     PhysicalPath
   }
@@ -99,19 +97,20 @@ defmodule EvoDashWeb.ProjectsLive do
       <% remote_gate? = EvoDashWeb.RemoteGateComponents.gate_active?(assigns) %>
       <% loading_project? = @remote_project_loading != nil and !empty_workbench? %>
       <% overview? = Overview.visible?(assigns) %>
-      <% workspace_selected? = is_binary(assigns[:overview_workspace_point]) %>
+      <% workspace_selected? = DraftScope.workspace_point?(@active_project_path) %>
       <% composing_task? =
         !remote_gate? and !loading_project? and !overview? and !@workbench_idle? and
-          (!workspace_selected? or @compose_task?) and not is_nil(@active_project) %>
+          not is_nil(@active_project) %>
       <% draft_scope = StatePersistence.draft_scope(assigns) %>
       <% git_project =
         cond do
           remote_gate? ->
             nil
 
-          # A VCT WORKSPACE is an executable but READ-ONLY virtual node: it owns
-          # no checkout, so the Git pane gets no project at all — never a member
-          # path (the workspace is not that member) and never the `vct:` point.
+          # A WORKSPACE is one agent scope over its member repositories: no
+          # member is "the" project repository, so the Git pane gets no project
+          # at all — never a member path and never the `vct:` point (which is
+          # not a checkout).
           workspace_selected? ->
             nil
 
@@ -242,9 +241,6 @@ defmodule EvoDashWeb.ProjectsLive do
               palette_search={@palette_search}
               palette_mode={@palette_mode}
               palette_selected_index={@palette_selected_index}
-              workspaces={@workspaces}
-              expanded_workspaces={@expanded_workspaces}
-              new_workspace_members={@new_workspace_members}
               path_suggestions={@path_suggestions}
               tauri_detected={@tauri_detected}
               platform={@platform}
@@ -282,10 +278,6 @@ defmodule EvoDashWeb.ProjectsLive do
                       {@active_project.name} · {@current_node_name || gettext("Local")}
                     </p>
                   </header>
-                  <EvoDashWeb.TaskFormComponents.virtual_node_note
-                    :if={EvoDashWeb.DraftScope.workspace_point?(@active_project_path)}
-                    point={@active_project_path}
-                  />
                   <EvoDashWeb.TaskFormComponents.task_form
                     prompt={@task_prompt}
                     mode={@task_mode}
@@ -293,7 +285,6 @@ defmodule EvoDashWeb.ProjectsLive do
                     starting_commit={@task_starting_commit}
                     resume_from={@task_resume_from}
                     show_options={false}
-                    virtual_node?={DraftScope.workspace_point?(@active_project_path)}
                     archive={@task_archive}
                     persist_agent_state?={@persist_agent_state?}
                     provider_profiles={@provider_profiles}
@@ -361,7 +352,6 @@ defmodule EvoDashWeb.ProjectsLive do
                   </EvoDashWeb.TaskFormComponents.task_form>
                   <RemoteView.task_configuration
                     inline={true}
-                    virtual_node?={DraftScope.workspace_point?(@active_project_path)}
                     point={PhysicalPath.active_point(assigns)}
                     physical_path={@physical_path}
                     active_project_path={@active_project_path}
@@ -378,15 +368,12 @@ defmodule EvoDashWeb.ProjectsLive do
                     project_config={@project_config}
                     worktree_script={@worktree_script}
                     commands={@commands}
-                    foreign_repos={@foreign_repos}
-                    foreign_repo_path_suggestions={@foreign_repo_path_suggestions}
-                    show_add_foreign_repo_form={@show_add_foreign_repo_form}
-                    new_repo_id={@new_repo_id}
-                    new_repo_path={@new_repo_path}
-                    new_repo_description={@new_repo_description}
-                    new_repo_base_sha={@new_repo_base_sha}
-                    editing_foreign_repo_id={@editing_foreign_repo_id}
-                    foreign_repo_edit_form={@foreign_repo_edit_form}
+                    workspace={Workspace.selected(assigns)}
+                    workspace_name_input={@workspace_name_input}
+                    workspace_description_input={@workspace_description_input}
+                    workspace_member_input={@workspace_member_input}
+                    workspace_saving={@workspace_saving}
+                    project_root={Workspace.primary_path(Workspace.selected(assigns))}
                     remote={@remote?}
                   />
                 </div>
@@ -506,16 +493,7 @@ defmodule EvoDashWeb.ProjectsLive do
           palette_mode: :menu,
           palette_selected_index: 0,
           projects: projects,
-          # VCT WORKSPACE views (`%{workspace: link, resolved: [link],
-          # missing: [ref], nested: [ref]}`) for the palette's Workspaces
-          # section, the points whose member list is expanded, and the ORDERED
-          # member refs chosen in the New Workspace form. All three are filled
-          # by the async load / palette events — never on the mount path.
-          workspaces: [],
-          expanded_workspaces: [],
-          new_workspace_members: [],
           path_suggestions: [],
-          foreign_repo_path_suggestions: [],
           show_project_settings: false,
           project_config: nil,
           # Mtime of the active project's genesis.toml captured WITH
@@ -525,14 +503,16 @@ defmodule EvoDashWeb.ProjectsLive do
           project_config_mtime: nil,
           worktree_script: nil,
           commands: %{},
-          foreign_repos: [],
-          show_add_foreign_repo_form: false,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          new_repo_base_sha: "",
-          editing_foreign_repo_id: nil,
-          foreign_repo_edit_form: nil,
+          # ONE workspace editor state (`EvoDashWeb.ProjectComponents` →
+          # project_settings): the pending name/description drafts (nil = use the
+          # stored value), the ordered-member input and the OFF-PROCESS save
+          # marker. `workspace_saving` is one of nil | :details | :add_member |
+          # :remove_member | :reorder and both disables the controls and names the
+          # action in flight.
+          workspace_name_input: nil,
+          workspace_description_input: nil,
+          workspace_member_input: "",
+          workspace_saving: nil,
           model_selection: nil,
           model_selection_scope: nil,
           model_selection_ready?: false,
@@ -558,15 +538,18 @@ defmodule EvoDashWeb.ProjectsLive do
           # Monotonic stale-guards for the async store reads.
           task_notifications_seq: 0,
           projects_seq: 0,
-          workspaces_seq: 0,
-          # Monotonic stale-guard for the ASYNC workspace create/replace. It is
-          # deliberately SEPARATE from `workspaces_seq`: `EvoGit.VCT` broadcasts
-          # `{:vct_updated, node}` BEFORE it replies, so the broadcast's
-          # `reload_vct/1` always bumps `workspaces_seq` first and a guard on
-          # that seq would drop every `{:workspace_created, …}` continuation
-          # (losing the flash, the return to the palette menu and the expanded
-          # row). Only a newer CREATE invalidates an older create's result.
-          workspace_create_seq: 0,
+          # Monotonic stale-guard for the ASYNC workspace editor mutations
+          # (details / add / remove / reorder). ONE seq for the whole editor:
+          # each spawn bumps it and every result is dropped unless it is the
+          # newest, so a burst of clicks can never apply an older shape.
+          workspace_save_seq: 0,
+          # Monotonic stale-guard + in-flight markers for the ASYNC open of a
+          # typed/selected path or point. `workspace_open_requested` is the
+          # VALUE whose `{:workspace_opened, …}` result is still wanted (nil
+          # when nothing is in flight), and `remote_project_loading` the same
+          # path for the remote-gate loading branch.
+          workspace_open_seq: 0,
+          workspace_open_requested: nil,
           # Monotonic stale-guard for the async clear-history batch.
           clear_history_seq: 0,
           # Monotonic stale-guards + in-flight markers for the two async
@@ -582,13 +565,6 @@ defmodule EvoDashWeb.ProjectsLive do
           # local node — the async load continuation then auto-activates the
           # newest-opened project (replaces the old synchronous mount seed).
           auto_activate_candidate?: false,
-          # Resume foreign-repos restore in flight for this task id (guards
-          # task_submit until the restore lands).
-          foreign_repos_restoring_from: nil,
-          # Guards the genesis.toml reload of an AsyncLoad batch against a
-          # resume-restored task foreign-repo list (see
-          # maybe_flag_resume_foreign_repos/1).
-          resume_foreign_repos_guard: false,
           # Prompt snapshot per attach-file picker id, taken when the native
           # file dialog opens (see handle_event("file_pick")) so the picked
           # file's text can be appended even if the user keeps typing while
@@ -617,15 +593,12 @@ defmodule EvoDashWeb.ProjectsLive do
           github_issues: GitHub.idle_issues(),
           github_fixing: nil,
           # Project OVERVIEW surface (EvoDashWeb.ProjectsLive.Overview): shown
-          # instead of the task composer when a project or a VCT workspace is
+          # instead of the task composer when a project or a workspace is
           # selected and the user did not explicitly ask to compose a task.
-          # `overview_workspace_point` is the URL's workspace token (nil for a
-          # project/no selection), `overview_draft_id` the per-navigation
-          # 24-char Assistant workbench draft id, and
-          # `overview_git`/`overview_tasks` the ASYNC payload (loaded by
-          # Overview.maybe_spawn/1, never on the mount path).
+          # `overview_draft_id` is the per-navigation 24-char Assistant
+          # workbench draft id, and `overview_git`/`overview_tasks` the ASYNC
+          # payload (loaded by Overview.maybe_spawn/1, never on the mount path).
           compose_task?: false,
-          overview_workspace_point: nil,
           overview_draft_id: nil,
           overview_git: nil,
           overview_tasks: nil,
@@ -737,18 +710,18 @@ defmodule EvoDashWeb.ProjectsLive do
         # must never leak across node contexts).
         |> assign(:staged_attachments, [])
         |> assign(:remote_project_loading, nil)
-        |> assign(:foreign_repos_restoring_from, nil)
-        |> assign(:resume_foreign_repos_guard, false)
+        # An in-flight open / workspace edit belongs to the previous node: its
+        # result must never activate a project (or rewrite a member list) on
+        # the newly viewed node.
+        |> assign(:workspace_open_requested, nil)
+        |> assign(:workspace_saving, nil)
+        |> assign(:workspace_name_input, nil)
+        |> assign(:workspace_description_input, nil)
+        |> assign(:workspace_member_input, "")
         |> assign(:github_status, nil)
         |> assign(:github_modal_open, false)
         |> assign(:github_issues, GitHub.idle_issues())
         |> assign(:github_fixing, nil)
-        # VCT workspaces are per-node registry rows: a remote view must never
-        # render (or keep expanding) another node's groups, and a half-built
-        # member selection from the old node must not be submitted here.
-        |> assign(:workspaces, [])
-        |> assign(:expanded_workspaces, [])
-        |> assign(:new_workspace_members, [])
       else
         socket
       end
@@ -774,14 +747,11 @@ defmodule EvoDashWeb.ProjectsLive do
           params["wb_home"] == "1" or
             Enum.all?(~w(project starting_commit resume_from), &is_nil(params[&1])),
         # Overview surface (EvoDashWeb.ProjectsLive.Overview): an explicit
-        # compose/resume intent in the URL keeps the task composer, a workspace
-        # point in `?project=` is remembered as the selection token (it is
-        # activated as a READ-ONLY VIRTUAL NODE, never through path activation),
-        # and every navigation mints a FRESH Assistant workbench draft id
-        # (handle_params does not re-run on the async re-renders, so the link
-        # stays stable for the page's lifetime).
+        # compose/resume intent in the URL keeps the task composer, and every
+        # navigation mints a FRESH Assistant workbench draft id (handle_params
+        # does not re-run on the async re-renders, so the link stays stable for
+        # the page's lifetime).
         compose_task?: overview_compose_task?(params),
-        overview_workspace_point: overview_workspace_point(params["project"]),
         overview_draft_id: Overview.draft_id()
       )
 
@@ -804,118 +774,42 @@ defmodule EvoDashWeb.ProjectsLive do
         do: assign(socket, :remote_project_loading, nil),
         else: socket
 
+    # The `?project=` value is the page's SELECTION: normally a workspace
+    # point (`vct:///workspaces/<slug>`), transiently a raw OS path while it is
+    # being resolved (a palette "open by path", a hand-typed URL, a Review
+    # "continue task" landing).
+    #
+    # Under the phase-2 workspace-as-project model a path and a point are the
+    # SAME selection type, and LOCAL and REMOTE open run the SAME flow
+    # (`EvoDash.NodeContext` is node-aware, so `WorkspaceEdit.resolve_open/2`
+    # answers on either side):
+    #
+    #   1. `ProjectFlow.activate/2` — the pure half, from the already-loaded
+    #      roster: it assigns the selection, resets the workspace editor drafts
+    #      and re-reads a LOCAL primary member's `genesis.toml`. No RPC.
+    #   2. `ProjectFlow.request_open/3` — for a raw path only, OFF-process: the
+    #      core resolves (or creates) the workspace that owns it and replies
+    #      `{{:workspace_opened, seq, node, value}, result}`, whose handler
+    #      reloads the roster and `push_patch`es to the resulting POINT, which
+    #      re-enters handle_params. It dedupes on the same in-flight value, so a
+    #      repeat run (overview ↔ composer) never re-spawns.
+    #
+    # A workspace point needs no resolution. Nothing is requested while the
+    # viewed target is pending/connecting — its resolution would fail — and a
+    # page that is not connected yet only seeds the assigns (the spawn's reply
+    # goes to the calling process, so a dead-render spawn is always lost).
     socket =
-      if socket.assigns[:current_node_id] != nil do
-        # Remote context. A `?project=` URL param — a plain remote open
-        # (`/projects?project=<remote path>&node=<id>`) or the Review-page
-        # "continue task" resume landing (`...&resume_from=<id>&starting_commit=<sha>`,
-        # which appends `project` + `node` via a manual `&node=` suffix) — is
-        # routed through the SAME async remote-activation machinery the
-        # palette remote open/select uses: `ProjectFlow.spawn_remote_project_activation/2`,
-        # or the resume-aware `/3` variant when `resume_from` is present (it
-        # additionally restores the previous task's foreign repos INSIDE the
-        # activation task). Remote paths NEVER touch the local filesystem:
-        # normalization is remote-aware (`ProjectFlow.normalize_remote_project_path/2`
-        # — no local `Path.expand`) and existence is validated via the
-        # `NodeContext.dir?/2` RPC in the activation task.
-        #
-        # Gating: while the selected target is pending/connecting (gate
-        # active) `@current_node` is still the LOCAL BEAM node, so nothing is
-        # activated — the connecting gate chrome renders instead. A URL
-        # project that already equals the active project (the push_patch after
-        # a successful activation re-runs handle_params with the normalized
-        # path) is a no-op — no activate→patch→activate loop (the
-        # same-path-in-flight guard in `spawn_remote_project_activation` covers
-        # double-Enter within one frame). All other remote handle_params runs
-        # (no project param) keep skipping local expansion / `File.dir?` /
-        # auto-load-newest entirely: a display-only remote project
-        # selection made via the palette must survive same-node handle_params
-        # runs; the node-switch clear above is what resets it.
-        #
-        # A WORKSPACE point is the one project param that is NOT a path: it is
-        # activated as a read-only VIRTUAL NODE before any remote
-        # normalization/existence RPC runs (VirtualNode.maybe_activate/2).
-        cond do
-          DraftScope.workspace_point?(project_path) ->
-            VirtualNode.maybe_activate(socket, project_path)
+      case project_path do
+        value when is_binary(value) and value != "" ->
+          socket
+          |> activate_selection(value)
+          |> maybe_request_open(value)
 
-          connected?(socket) and not ModelSelectionScope.pending_remote?(socket.assigns) and
-            not EvoDashWeb.RemoteGateComponents.gate_active?(socket.assigns) and
-            is_binary(project_path) and project_path != "" and
-              (project_path != socket.assigns.active_project_path or
-                 (present_param?(params["resume_from"]) and
-                    params["resume_from"] != prev_reconnect_params["resume_from"])) ->
-            case ProjectFlow.normalize_remote_project_path(
-                   socket.assigns[:current_node],
-                   project_path
-                 ) do
-              {:ok, expanded} ->
-                case params do
-                  %{"resume_from" => task_id} when is_binary(task_id) and task_id != "" ->
-                    ProjectFlow.spawn_remote_project_activation(socket, expanded, task_id)
-
-                  %{"wb_home" => "1"} ->
-                    select_remote_workbench_project(socket, project_path, expanded)
-
-                  _ ->
-                    ProjectFlow.spawn_remote_project_activation(socket, expanded)
-                end
-
-              # Blank/relative project params (stale/legacy URLs) are silently
-              # ignored — never Path.expand against the VM cwd, same as the
-              # local branch.
-              _ ->
-                socket
-            end
-
-          true ->
-            socket
-        end
-      else
-        if is_binary(project_path) do
-          # A WORKSPACE point is a read-only VIRTUAL NODE: activated as pure
-          # assigns, never normalized, `File.dir?`-checked or read
-          # (VirtualNode.maybe_activate/2).
-          cond do
-            DraftScope.workspace_point?(project_path) ->
-              VirtualNode.maybe_activate(socket, project_path)
-
-            true ->
-              case ProjectFlow.normalize_project_path(project_path) do
-                {:ok, expanded} when expanded == socket.assigns.active_project_path ->
-                  # Overview ↔ composer is a URL change, not a new activation.
-                  # In particular don't replace edited foreign repos with genesis.toml.
-                  socket
-
-                {:ok, expanded} ->
-                  if File.dir?(expanded) do
-                    activate_project(socket, expanded)
-                  else
-                    # Project path in URL is invalid, clear it. The notified-id set
-                    # is owned by the AsyncLoad seed / notification batches — no
-                    # store read here.
-                    assign(socket,
-                      active_project: nil,
-                      active_project_path: nil
-                    )
-                  end
-
-                # Relative or blank project params (stale/legacy URLs, or entries
-                # from previously-polluted projects) are silently ignored: never
-                # `Path.expand` against the VM cwd — the Windows desktop backend
-                # inherits the Tauri process cwd, so a relative input would join
-                # against the install dir. handle_params runs on every navigation,
-                # so no flash here; the param just doesn't activate a project.
-                {:error, _reason} ->
-                  socket
-              end
-          end
-        else
-          # No project in URL — the newest-opened project is auto-activated by
-          # the async load continuation once the projects land (see
+        _ ->
+          # No project in URL — the newest-opened workspace is auto-activated by
+          # the async load continuation once the roster lands (see
           # maybe_auto_activate_project/1). Nothing to load here.
           socket
-        end
       end
 
     # Spawn the grouped async node-aware load (custom agents, model profiles,
@@ -960,27 +854,16 @@ defmodule EvoDashWeb.ProjectsLive do
           socket
       end
 
-    # Preserve resume_from from URL query param (e.g. ?resume_from=task_id)
-    # and auto-expand the Advanced Options so the user sees it's filled in.
-    # Also restore foreign_repos from the original task so the "continue from
-    # here" workflow preserves multi-repo configuration — loaded in a
-    # supervised task (the previous task's row must never be fetched in the
-    # LiveView process), see start_foreign_repos_restore/2.
+    # Preserve resume_from from URL query param (e.g. ?resume_from=task_id) and
+    # auto-expand the Advanced Options so the user sees it is filled in. The
+    # task itself is restored from its lite row by the attachment/model modules
+    # — no store read happens here.
     socket =
       case params["resume_from"] do
         task_id when is_binary(task_id) and task_id != "" ->
-          socket =
-            socket
-            |> assign(:task_resume_from, task_id)
-            |> assign(:show_advanced, true)
-
-          if connected?(socket) and
-               (node_context_changed? or prev_project_param != project_path or
-                  prev_reconnect_params["resume_from"] != task_id) do
-            start_foreign_repos_restore(socket, task_id)
-          else
-            socket
-          end
+          socket
+          |> assign(:task_resume_from, task_id)
+          |> assign(:show_advanced, true)
 
         _ ->
           socket
@@ -1020,14 +903,119 @@ defmodule EvoDashWeb.ProjectsLive do
     end
   end
 
-  # Workspace member open: the overview's member row points at that member
-  # PROJECT, so the page leaves the workspace selection for the member's own
-  # overview/composer (EvoDashWeb.ProjectsLive.VirtualNode validates the row).
+  # --- Workspace (= project) editor events -------------------------------
+  #
+  # ONE editor per project, rendered by
+  # `EvoDashWeb.ProjectComponents.project_settings*` inside the composer's
+  # Project Settings disclosure. Every MUTATION is OFF-PROCESS
+  # (`WorkspaceEdit.*` → `NodeContext` → the core VCT, a registry write that
+  # can hang or exit) and reports back as
+  # `{{:workspace_saved, seq, node, point, action}, result}` — the `SafeCall`
+  # tag travels NESTED. `workspace_saving` is the ONE in-flight marker: it
+  # disables the controls and is cleared by every outcome (a spawn that cannot
+  # start clears it here, since `SafeCall.start/4` sends nothing then).
   @impl true
-  def handle_event("overview_open_member", %{"path" => path}, socket) when is_binary(path),
-    do: {:noreply, VirtualNode.open_member(socket, path)}
+  def handle_event(
+        "workspace_details_input",
+        %{"name" => name, "description" => description},
+        socket
+      ) do
+    {:noreply,
+     socket
+     |> assign(:workspace_name_input, name)
+     |> assign(:workspace_description_input, description)}
+  end
 
-  def handle_event("overview_open_member", _params, socket), do: {:noreply, socket}
+  @impl true
+  def handle_event("save_workspace_details", _params, socket) do
+    point = workspace_point(socket)
+    entry = Workspace.selected(socket.assigns)
+
+    if is_binary(point) and not is_nil(entry) do
+      node = socket.assigns[:current_node] || node()
+      current = Workspace.display_name(entry, point)
+      name = socket.assigns[:workspace_name_input] || current
+
+      description =
+        socket.assigns[:workspace_description_input] || text_of(Map.get(entry, :description))
+
+      {:noreply,
+       spawn_workspace_edit(socket, :details, fn ->
+         WorkspaceEdit.save_details(node, point, name, description, current)
+       end)}
+    else
+      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
+    end
+  end
+
+  @impl true
+  def handle_event("workspace_member_input", %{"member" => value}, socket),
+    do: {:noreply, assign(socket, :workspace_member_input, value)}
+
+  def handle_event("workspace_member_input", _params, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_event("add_workspace_member", _params, socket) do
+    point = workspace_point(socket)
+
+    if is_binary(point) do
+      node = socket.assigns[:current_node] || node()
+      value = socket.assigns[:workspace_member_input] || ""
+
+      {:noreply,
+       spawn_workspace_edit(socket, :add_member, fn ->
+         WorkspaceEdit.add_member(node, point, value)
+       end)}
+    else
+      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
+    end
+  end
+
+  @impl true
+  def handle_event("remove_workspace_member", %{"member-id" => member_id}, socket)
+      when is_binary(member_id) and member_id != "" do
+    point = workspace_point(socket)
+
+    if is_binary(point) do
+      node = socket.assigns[:current_node] || node()
+
+      {:noreply,
+       spawn_workspace_edit(socket, :remove_member, fn ->
+         WorkspaceEdit.remove_member(node, point, member_id)
+       end)}
+    else
+      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
+    end
+  end
+
+  def handle_event("remove_workspace_member", _params, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_event(
+        "move_workspace_member",
+        %{"member-id" => member_id, "direction" => direction},
+        socket
+      )
+      when is_binary(member_id) and member_id != "" and direction in ["up", "down"] do
+    point = workspace_point(socket)
+    entry = Workspace.selected(socket.assigns)
+
+    if is_binary(point) and not is_nil(entry) do
+      node = socket.assigns[:current_node] || node()
+      ids = Workspace.ordered_member_ids(entry)
+
+      # A pure reorder (`{:ok, nil}` = nothing moved) still goes through the
+      # one async path so the editor's in-flight marker behaves identically.
+      {:noreply,
+       spawn_workspace_edit(socket, :reorder, fn ->
+         WorkspaceEdit.move_member(node, point, member_id, direction, ids)
+       end)}
+    else
+      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
+    end
+  end
+
+  def handle_event("move_workspace_member", _params, socket), do: {:noreply, socket}
 
   # --- Project Management Events ---
 
@@ -1056,21 +1044,12 @@ defmodule EvoDashWeb.ProjectsLive do
 
   @impl true
   def handle_event("palette_mode", %{"mode" => mode_str}, socket) do
+    # Only the two path modes exist under the phase-2 model — the old
+    # "New workspace" form is gone (Project Settings owns member editing), so
+    # anything else falls back to the menu inside Palette.mode_atom/1.
     mode = Palette.mode_atom(mode_str)
 
-    socket =
-      socket
-      |> assign(:palette_mode, mode)
-
-    # Entering the workspace form always starts from an EMPTY member selection:
-    # a stale selection from a previous visit must never be submitted as a
-    # group the user did not build.
-    socket =
-      if mode == :new_workspace do
-        assign(socket, :new_workspace_members, [])
-      else
-        socket
-      end
+    socket = assign(socket, :palette_mode, mode)
 
     # Seed path suggestions when entering open_path mode (node-aware: remote
     # suggestions resolve against the remote daemon's filesystem)
@@ -1092,75 +1071,14 @@ defmodule EvoDashWeb.ProjectsLive do
     {:noreply, socket}
   end
 
-  # Expands/collapses ONE workspace's member list in the palette. Pure UI state
-  # (no store/RPC call): a workspace point is a read-only virtual node whose
-  # execution path is the point itself, so this event must not open, activate or
-  # launch anything.
-  @impl true
-  def handle_event("toggle_workspace", %{"point" => point}, socket)
-      when is_binary(point) and point != "" do
-    expanded = socket.assigns.expanded_workspaces |> Workspace.toggle_member(point)
-    {:noreply, assign(socket, :expanded_workspaces, expanded)}
-  end
-
-  def handle_event("toggle_workspace", _params, socket), do: {:noreply, socket}
-
-  # Opens ONE workspace point as a READ-ONLY VIRTUAL NODE (a `push_patch` whose
-  # `?project=` IS the point); only a point already in the LOADED workspace
-  # list is accepted — see EvoDashWeb.ProjectsLive.VirtualNode.open_workspace/2.
+  # Opens ONE project (a workspace) — a `push_patch` whose `?project=` IS the
+  # point; only a point already in the LOADED roster is accepted, see
+  # EvoDashWeb.ProjectsLive.ProjectFlow.open_workspace/2.
   @impl true
   def handle_event("open_workspace", %{"point" => point}, socket) when is_binary(point),
-    do: {:noreply, VirtualNode.open_workspace(socket, point)}
+    do: {:noreply, ProjectFlow.open_workspace(socket, point)}
 
   def handle_event("open_workspace", _params, socket), do: {:noreply, socket}
-
-  # Adds/removes ONE project link in the New Workspace member selection. New
-  # members APPEND, so `new_workspace_members` IS the click order (which the
-  # workspace stores verbatim). A missing/blank point is accepted and ignored.
-  @impl true
-  def handle_event("toggle_workspace_member", %{"point" => point}, socket)
-      when is_binary(point) and point != "" do
-    members = socket.assigns.new_workspace_members |> Workspace.toggle_member(point)
-    {:noreply, assign(socket, :new_workspace_members, members)}
-  end
-
-  def handle_event("toggle_workspace_member", _params, socket), do: {:noreply, socket}
-
-  # Creates or REPLACES a VCT workspace from the New Workspace form. ASYNC: the
-  # registry write AND the follow-up authoritative reload run in a supervised
-  # task (a registry `GenServer.call` can hang/exit and must never run in the
-  # LiveView process); the result arrives as `{:workspace_created, seq, node,
-  # result}`.
-  @impl true
-  def handle_event("create_workspace", %{"name" => name} = params, socket) do
-    node = socket.assigns[:current_node] || node()
-    seq = socket.assigns.workspace_create_seq + 1
-    parent = self()
-
-    members =
-      Workspace.member_refs(
-        socket.assigns.new_workspace_members,
-        socket.assigns.projects
-      )
-
-    description = Workspace.description_param(params)
-
-    Task.Supervisor.start_child(EvoDash.TaskSupervisor, fn ->
-      result =
-        case SafeCall.run(fn ->
-               AsyncLoad.create_workspace(node, name, members, description: description)
-             end) do
-          {:ok, value} -> value
-          {:error, reason} -> {:error, reason}
-        end
-
-      send(parent, {:workspace_created, seq, node, result})
-    end)
-
-    {:noreply, assign(socket, :workspace_create_seq, seq)}
-  end
-
-  def handle_event("create_workspace", _params, socket), do: {:noreply, socket}
 
   @impl true
   def handle_event("palette_keydown", %{"key" => key}, socket) do
@@ -1193,15 +1111,16 @@ defmodule EvoDashWeb.ProjectsLive do
     ProjectFlow.select_project(socket, params)
   end
 
-  # Forgets a project in the VCT project registry WITHOUT opening it. Works in
-  # BOTH local and remote contexts (the forget RPC is node-aware). ASYNC: the
-  # forget + the authoritative re-read run in one supervised task (never in the
-  # LiveView process — the registry call can hang/exit); the row disappears
-  # OPTIMISTICALLY on this render and the `{:projects_forgotten, seq, node,
-  # result}` continuation assigns the authoritative (absolute-path-filtered)
-  # list. A later `{:vct_updated, node}` broadcast corrects a failed forget.
-  # The selected index resets to 0 so keyboard navigation stays in sync with
-  # the shortened list.
+  # Forgets ("Forget project") ONE project — i.e. deletes its workspace LINK
+  # from the VCT registry WITHOUT touching the member repositories or their own
+  # links. Works in BOTH local and remote contexts (the call is node-aware).
+  # ASYNC: the delete + the authoritative re-read run in one supervised task
+  # (never in the LiveView process — a registry call can hang/exit); the row
+  # disappears OPTIMISTICALLY on this render and the `{:projects_forgotten, seq,
+  # node, result}` continuation assigns the authoritative list. A later
+  # `{:vct_updated, node}` broadcast corrects a failed forget. The selected
+  # index resets to 0 so keyboard navigation stays in sync with the shortened
+  # list.
   @impl true
   def handle_event("forget_project", %{"point" => point}, socket) do
     node = socket.assigns[:current_node] || node()
@@ -1217,13 +1136,13 @@ defmodule EvoDashWeb.ProjectsLive do
       |> assign(
         :projects,
         Enum.reject(socket.assigns.projects, fn entry ->
-          (Map.get(entry, :point) || entry.path) == point
+          Map.get(entry, :point) == point
         end)
       )
 
     Task.Supervisor.start_child(EvoDash.TaskSupervisor, fn ->
       result =
-        case SafeCall.run(fn -> NodeContext.forget_project(node, point) end) do
+        case SafeCall.run(fn -> NodeContext.delete_workspace(node, point) end) do
           {:ok, :ok} -> SafeCall.run(fn -> AsyncLoad.load_projects(remote?, node_id, node) end)
           {:ok, {:error, reason}} -> {:error, reason}
           {:error, reason} -> {:error, reason}
@@ -1491,55 +1410,26 @@ defmodule EvoDashWeb.ProjectsLive do
 
           project_path = params["project"]
 
-          cond do
-            not is_binary(project_path) or project_path == "" ->
-              socket
-
-            not is_nil(socket.assigns[:current_node_id]) ->
-              # Saved remote paths belong to the target filesystem, never the
-              # dashboard host. Activation validates them off-process and patches
-              # the URL, which triggers the correctly scoped picker reload.
-              if ModelSelectionScope.pending_remote?(socket.assigns) or
-                   EvoDashWeb.RemoteGateComponents.gate_active?(socket.assigns) do
+          socket =
+            case project_path do
+              value when is_binary(value) and value != "" ->
+                # The restored draft's project is a POINT (or a transient raw
+                # path that resolves to one off-process) — the same selection
+                # flow handle_params/3 runs, followed by a fresh picker/config
+                # generation scoped to the restored project.
                 socket
-              else
-                case ProjectFlow.normalize_remote_project_path(
-                       socket.assigns[:current_node],
-                       project_path
-                     ) do
-                  {:ok, expanded} ->
-                    ProjectFlow.spawn_remote_project_activation(
-                      socket,
-                      expanded,
-                      socket.assigns.task_resume_from
-                    )
+                |> activate_selection(value)
+                |> maybe_request_open(value)
+                |> AsyncLoad.maybe_spawn(socket.assigns[:current_node_id])
 
-                  {:error, _reason} ->
-                    socket
-                end
-              end
-
-            File.dir?(project_path) ->
-              # Activation invalidates the initial batch's captured path; replace
-              # it with a fresh generation scoped to the restored project.
-              socket
-              |> activate_project(project_path)
-              |> AsyncLoad.maybe_spawn(socket.assigns[:current_node_id])
-
-            true ->
-              socket
-          end
+              _ ->
+                socket
+            end
         else
           socket
         end
 
-      # Restore foreign repos from session AFTER activate_project, which loads
-      # repos from genesis.toml. The session-restored repos are the authoritative
-      # snapshot from before navigation/reload.
-      socket =
-        socket
-        |> StatePersistence.maybe_restore_foreign_repos(params["foreign_repos"])
-        |> maybe_restore_compose_task()
+      socket = maybe_restore_compose_task(socket)
 
       {:noreply, socket}
     end
@@ -1686,19 +1576,7 @@ defmodule EvoDashWeb.ProjectsLive do
   # --- Project Settings Events ---
 
   @impl true
-  def handle_event("toggle_add_foreign_repo_form", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:show_add_foreign_repo_form, !socket.assigns.show_add_foreign_repo_form)
-     |> assign(:new_repo_id, "")
-     |> assign(:new_repo_path, "")
-     |> assign(:new_repo_description, "")
-     |> assign(:new_repo_base_sha, "")
-     |> assign(:editing_foreign_repo_id, nil)
-     |> assign(:foreign_repo_edit_form, nil)}
-  end
 
-  @impl true
   def handle_event("toggle_project_settings", _params, socket) do
     new_show = !socket.assigns.show_project_settings
 
@@ -1717,211 +1595,6 @@ defmodule EvoDashWeb.ProjectsLive do
   end
 
   @impl true
-  def handle_event("add_foreign_repo", params, socket) do
-    repo_id_str = String.trim(params["repo_id"] || "")
-    path = String.trim(params["path"] || "")
-    description = String.trim(params["description"] || "")
-
-    # Read-write foreign repos: `writable` is the checkbox presence ("true" =
-    # checked → writable), `base_sha` is a trimmed optional per-repo starting
-    # commit (blank → nil = HEAD). Both are threaded through
-    # ProjectFlow.build_foreign_repo/4 → ForeignRepo.new/3 (which coerces
-    # them) for local nodes; remote nodes get the raw values in the struct.
-    writable = params["writable"] == "true"
-    base_sha = String.trim(params["base_sha"] || "")
-    base_sha = if base_sha == "", do: nil, else: base_sha
-
-    cond do
-      repo_id_str == "" ->
-        {:noreply, put_flash(socket, :error, gettext("Repo ID cannot be empty."))}
-
-      true ->
-        case ForeignRepos.validate_input(socket.assigns, path, base_sha) do
-          {:error, message} ->
-            {:noreply, put_flash(socket, :error, message)}
-
-          :ok ->
-            repo_id = repo_id_str
-
-            # Check if already exists in the current list
-            current_repos = socket.assigns.foreign_repos
-
-            if Enum.any?(current_repos, &(&1.id == repo_id)) do
-              {:noreply,
-               put_flash(
-                 socket,
-                 :error,
-                 gettext("Repo '%{id}' is already registered.", id: repo_id)
-               )}
-            else
-              # Node-aware construction: in a remote context the accepted path is
-              # a REMOTE node path — `ForeignRepo.new/3` would `Path.expand/1` it
-              # against the DASHBOARD's OS and mangle it (`/home/...` on a Windows
-              # dashboard, `D:\stuff` cwd-joined on POSIX). Remote contexts store
-              # the raw trimmed path via ProjectFlow.build_foreign_repo/4; local
-              # contexts keep `ForeignRepo.new/3`'s exact expansion semantics —
-              # except UNC/WSL roots on a non-Windows node, which bypass the
-              # expansion and are stored verbatim (ForeignRepos.build_for_node/4).
-              remote_context? =
-                socket.assigns.remote? or socket.assigns[:current_node] != node()
-
-              node = if remote_context?, do: socket.assigns[:current_node], else: node()
-
-              opts =
-                []
-                |> then(fn o ->
-                  if description != "", do: Keyword.put(o, :description, description), else: o
-                end)
-                |> Keyword.put(:writable, writable)
-                |> then(fn o ->
-                  if is_binary(base_sha), do: Keyword.put(o, :base_sha, base_sha), else: o
-                end)
-
-              repo = ForeignRepos.build_for_node(node, repo_id, path, opts)
-
-              updated_repos =
-                ForeignRepos.sort_by_primary([repo | current_repos])
-
-              {:noreply,
-               socket
-               |> assign(:foreign_repos, updated_repos)
-               |> assign(:show_add_foreign_repo_form, false)
-               |> assign(:new_repo_id, "")
-               |> assign(:new_repo_path, "")
-               |> assign(:new_repo_description, "")
-               |> assign(:new_repo_base_sha, "")
-               |> assign(:editing_foreign_repo_id, nil)
-               |> assign(:foreign_repo_edit_form, nil)
-               |> StatePersistence.maybe_persist_state()
-               |> put_flash(
-                 :info,
-                 gettext("Foreign repo '%{repo_id}' registered successfully.",
-                   repo_id: repo_id_str
-                 )
-               )}
-            end
-        end
-    end
-  end
-
-  @impl true
-  def handle_event("remove_foreign_repo", %{"repo_id" => repo_id_str}, socket) do
-    repo_id = repo_id_str
-
-    if repo_id == "primary" do
-      {:noreply, put_flash(socket, :error, gettext("Cannot remove the primary repository."))}
-    else
-      current_repos = socket.assigns.foreign_repos
-      updated_repos = Enum.reject(current_repos, &(&1.id == repo_id))
-
-      if length(updated_repos) == length(current_repos) do
-        {:noreply, put_flash(socket, :error, gettext("Repo '%{id}' not found.", id: repo_id))}
-      else
-        {:noreply,
-         socket
-         |> assign(:foreign_repos, updated_repos)
-         |> StatePersistence.maybe_persist_state()
-         |> put_flash(
-           :info,
-           gettext("Foreign repo '%{repo_id}' removed successfully.", repo_id: repo_id_str)
-         )}
-      end
-    end
-  end
-
-  @impl true
-  def handle_event("edit_foreign_repo", %{"repo_id" => repo_id}, socket) do
-    case Enum.find(socket.assigns.foreign_repos, &(&1.id == repo_id)) do
-      nil ->
-        # Unknown id → error flash (mirrors remove_foreign_repo's choice): a
-        # stale repo_id from an outdated render surfaces as a user-visible
-        # error instead of a crash.
-        {:noreply, put_flash(socket, :error, gettext("Repo '%{id}' not found.", id: repo_id))}
-
-      repo ->
-        {:noreply,
-         socket
-         |> assign(:editing_foreign_repo_id, repo_id)
-         |> assign(:foreign_repo_edit_form, %{
-           description: repo.description,
-           writable: repo.writable,
-           base_sha: repo.base_sha
-         })}
-    end
-  end
-
-  @impl true
-  def handle_event("save_foreign_repo", params, socket) do
-    repo_id = params["repo_id"]
-    path = String.trim(params["path"] || "")
-    description = String.trim(params["description"] || "")
-    # `writable` is the checkbox presence ("true" = checked → writable).
-    writable = params["writable"] == "true"
-    # `base_sha` is a trimmed optional per-repo starting commit (blank → nil).
-    base_sha = String.trim(params["base_sha"] || "")
-    base_sha = if base_sha == "", do: nil, else: base_sha
-
-    current_repos = socket.assigns.foreign_repos
-
-    if Enum.any?(current_repos, &(&1.id == repo_id)) do
-      case ForeignRepos.validate_input(socket.assigns, path, base_sha) do
-        {:error, message} ->
-          # Stay in edit mode on validation failure — keep the form + assigns
-          # so the user can fix the value without re-opening the editor.
-          {:noreply, put_flash(socket, :error, message)}
-
-        :ok ->
-          # Node-aware construction — same node resolution as add_foreign_repo:
-          # remote contexts rebuild the raw struct (root + base_sha stored
-          # verbatim, never Path.expand-ed against the dashboard's OS), local
-          # contexts keep ForeignRepo.new/3's exact expansion semantics —
-          # except UNC/WSL roots on a non-Windows node, which bypass the
-          # expansion and are stored verbatim (ForeignRepos.build_for_node/4).
-          remote_context? =
-            socket.assigns.remote? or socket.assigns[:current_node] != node()
-
-          node = if remote_context?, do: socket.assigns[:current_node], else: node()
-
-          opts =
-            []
-            |> then(fn o ->
-              if description != "", do: Keyword.put(o, :description, description), else: o
-            end)
-            |> Keyword.put(:writable, writable)
-            |> then(fn o ->
-              if is_binary(base_sha), do: Keyword.put(o, :base_sha, base_sha), else: o
-            end)
-
-          repo = ForeignRepos.build_for_node(node, repo_id, path, opts)
-
-          updated_repos =
-            current_repos
-            |> Enum.map(fn r -> if r.id == repo_id, do: repo, else: r end)
-            |> ForeignRepos.sort_by_primary()
-
-          {:noreply,
-           socket
-           |> assign(:foreign_repos, updated_repos)
-           |> assign(:editing_foreign_repo_id, nil)
-           |> assign(:foreign_repo_edit_form, nil)
-           |> StatePersistence.maybe_persist_state()
-           |> put_flash(
-             :info,
-             gettext("Foreign repo '%{repo_id}' updated successfully.", repo_id: repo_id)
-           )}
-      end
-    else
-      {:noreply, put_flash(socket, :error, gettext("Repo '%{id}' not found.", id: repo_id))}
-    end
-  end
-
-  @impl true
-  def handle_event("cancel_edit_foreign_repo", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:editing_foreign_repo_id, nil)
-     |> assign(:foreign_repo_edit_form, nil)}
-  end
 
   # --- Path / Directory Picker Events ---
 
@@ -1954,15 +1627,7 @@ defmodule EvoDashWeb.ProjectsLive do
   end
 
   @impl true
-  def handle_event("foreign_repo_path_input", %{"path" => value}, socket) do
-    # Foreign-repo paths are always LOCAL filesystem paths (project settings
-    # are a local dashboard concern), so suggestions resolve against the local
-    # node.
-    suggestions = Project.path_suggestions(node(), value, socket.assigns.projects)
-    {:noreply, assign(socket, :foreign_repo_path_suggestions, suggestions)}
-  end
 
-  @impl true
   def handle_event("directory_pick", %{"picker_id" => picker_id}, socket) do
     if socket.assigns.current_node == node() do
       # wx dialogs must only ever pop on the local node. The picker module is
@@ -2130,64 +1795,7 @@ defmodule EvoDashWeb.ProjectsLive do
     end
   end
 
-  # The closed-last-tab URL only needs its registered path to retain scope.
-  # Task configuration is loaded when the user enters the task composer.
-  defp select_remote_workbench_project(socket, requested_path, path) do
-    target = socket.assigns.current_node
-    selection = %{target: target, requested_path: requested_path, path: path}
-
-    if socket.assigns.workbench_project_selection == selection do
-      socket
-    else
-      socket
-      |> assign(:workbench_project_selection, selection)
-      |> start_async(:workbench_project_selection, fn ->
-        if NodeContext.dir?(target, path) do
-          projects =
-            AsyncLoad.filter_absolute_projects_for_node(target, NodeContext.projects(target))
-
-          if Enum.any?(projects, &(&1.path == path)),
-            do: {:registered, projects},
-            else: :unregistered
-        else
-          :not_a_directory
-        end
-      end)
-    end
-  end
-
   @impl true
-  def handle_async(:workbench_project_selection, result, socket) do
-    case {socket.assigns.workbench_project_selection, result} do
-      {nil, _} ->
-        {:noreply, socket}
-
-      {_, {:ok, {:registered, projects}}} ->
-        # `workbench_project_selection` deliberately STAYS set: the render's
-        # `workbench_project` fallback reads its `.path` and handle_params/3
-        # clears it on a project/node mismatch. Because its presence suppressed
-        # this run's batch (handle_params/3 skips maybe_spawn then), the batch
-        # is spawned HERE instead — the captured path is unchanged, so the
-        # result is not dropped as stale.
-        socket = assign(socket, :projects, projects)
-        {:noreply, AsyncLoad.maybe_spawn(socket, socket.assigns[:current_node_id])}
-
-      {%{path: path}, {:ok, :unregistered}} ->
-        {:noreply,
-         socket
-         |> assign(:workbench_project_selection, nil)
-         |> ProjectFlow.spawn_remote_project_activation(path)}
-
-      {%{path: path}, _} ->
-        {:noreply,
-         socket
-         |> assign(:workbench_project_selection, nil)
-         |> put_flash(
-           :error,
-           gettext("Directory does not exist on the remote node: %{path}", path: path)
-         )}
-    end
-  end
 
   # --- PubSub Handlers ---
 
@@ -2435,27 +2043,6 @@ defmodule EvoDashWeb.ProjectsLive do
   # `workspaces_seq` and the node; a failed/missing result KEEPS the current
   # list (the next VCT broadcast retries) and never crashes the page.
   @impl true
-  def handle_info({:workspaces_loaded, seq, node, result}, socket) do
-    if seq != socket.assigns.workspaces_seq or
-         node != (socket.assigns[:current_node] || node()) do
-      {:noreply, socket}
-    else
-      case result do
-        {:ok, workspaces} when is_list(workspaces) ->
-          expanded = socket.assigns.expanded_workspaces
-          known = Workspace.points(workspaces)
-
-          {:noreply,
-           socket
-           |> assign(:workspaces, workspaces)
-           |> assign(:expanded_workspaces, Enum.filter(expanded, &(&1 in known)))
-           |> Overview.maybe_spawn()}
-
-        _ ->
-          {:noreply, socket}
-      end
-    end
-  end
 
   # Continuation of the ASYNC workspace create/replace (see the
   # `create_workspace` event). On success the form is cleared, the palette
@@ -2466,43 +2053,6 @@ defmodule EvoDashWeb.ProjectsLive do
   # for this write reloads and bumps `workspaces_seq` BEFORE this reply lands,
   # so only a NEWER create may invalidate it.
   @impl true
-  def handle_info({:workspace_created, seq, node, result}, socket) do
-    if seq != socket.assigns.workspace_create_seq or
-         node != (socket.assigns[:current_node] || node()) do
-      {:noreply, socket}
-    else
-      case result do
-        {:ok, link} when is_map(link) ->
-          point = Map.get(link, :point)
-          label = Map.get(link, :name) || point
-
-          expanded =
-            case point do
-              point when is_binary(point) ->
-                [point | List.delete(socket.assigns.expanded_workspaces, point)]
-
-              _ ->
-                socket.assigns.expanded_workspaces
-            end
-
-          socket =
-            socket
-            |> assign(:new_workspace_members, [])
-            |> assign(:palette_mode, :menu)
-            |> assign(:expanded_workspaces, expanded)
-            |> put_flash(:info, gettext("Workspace %{name} saved.", name: label))
-            |> reload_vct()
-
-          {:noreply, socket}
-
-        {:error, reason} ->
-          {:noreply, put_flash(socket, :error, Workspace.error_message(reason))}
-
-        _ ->
-          {:noreply, socket}
-      end
-    end
-  end
 
   # Continuation of the ASYNC optimistic project forget (see the
   # `forget_project` event). The optimistic list already dropped the row;
@@ -2549,31 +2099,6 @@ defmodule EvoDashWeb.ProjectsLive do
   # resume landed) and the node; an empty result keeps the genesis.toml repos
   # the project load produced.
   @impl true
-  def handle_info({:foreign_repos_restored, task_id, node, result}, socket) do
-    if not is_nil(socket.assigns[:current_node_id]) or
-         task_id != socket.assigns.task_resume_from or
-         node != node() or node != (socket.assigns[:current_node] || node()) do
-      {:noreply, socket}
-    else
-      socket = assign(socket, :foreign_repos_restoring_from, nil)
-
-      case result do
-        {:ok, repos} when is_list(repos) and repos != [] ->
-          {:noreply, assign(socket, :foreign_repos, repos)}
-
-        {:ok, _} ->
-          {:noreply, socket}
-
-        {:error, _reason} ->
-          {:noreply,
-           put_flash(
-             socket,
-             :error,
-             gettext("Could not load the previous task's foreign repositories.")
-           )}
-      end
-    end
-  end
 
   # The VCT project + WORKSPACE lists are reloaded in a supervised task — the
   # registry/RPC read must never run in the LiveView process. A pending/error
@@ -2880,6 +2405,84 @@ defmodule EvoDashWeb.ProjectsLive do
      socket |> GitHub.maybe_check() |> Overview.maybe_spawn() |> PhysicalPath.maybe_spawn()}
   end
 
+  @impl true
+  def handle_info({{:workspace_opened, seq, node, value}, result}, socket) do
+    if seq != socket.assigns[:workspace_open_seq] or
+         node != socket.assigns[:current_node] or
+         value != socket.assigns[:workspace_open_requested] do
+      {:noreply, socket}
+    else
+      socket =
+        socket
+        |> assign(:workspace_open_requested, nil)
+        |> assign(:remote_project_loading, nil)
+
+      case result do
+        {:ok, entry} ->
+          point =
+            case entry do
+              %{point: p} when is_binary(p) and p != "" -> p
+              _ -> value
+            end
+
+          params =
+            if socket.assigns[:compose_task?] == true,
+              do: [project: point, wb_task: "1"],
+              else: [project: point]
+
+          to =
+            EvoDashWeb.WorkbenchComponent.navigation_path(
+              "/projects",
+              socket.assigns[:current_node_id],
+              params
+            )
+
+          socket =
+            socket
+            |> reload_vct()
+            |> activate_selection(point)
+
+          {:noreply, push_patch(socket, to: to)}
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, Workspace.error_message(reason))}
+      end
+    end
+  end
+
+  @impl true
+  def handle_info({{:workspace_saved, seq, node, point, action}, result}, socket) do
+    if seq != socket.assigns[:workspace_save_seq] or
+         node != socket.assigns[:current_node] or
+         point != socket.assigns[:active_project_path] do
+      {:noreply, socket}
+    else
+      socket = assign(socket, :workspace_saving, nil)
+
+      case result do
+        {:ok, _entry} ->
+          socket = reload_vct(socket)
+
+          case action do
+            :add_member ->
+              {:noreply, assign(socket, :workspace_member_input, "")}
+
+            :details ->
+              {:noreply,
+               socket
+               |> assign(:workspace_name_input, nil)
+               |> assign(:workspace_description_input, nil)}
+
+            _ ->
+              {:noreply, socket}
+          end
+
+        {:error, reason} ->
+          {:noreply, put_flash(socket, :error, Workspace.error_message(reason))}
+      end
+    end
+  end
+
   # Async remote project activation — the continuation for the task spawned by
   # ProjectFlow.spawn_remote_project_activation/2 (open_project/select_project
   # events + the palette Enter path). STALE-GUARD: the captured node must
@@ -2900,79 +2503,6 @@ defmodule EvoDashWeb.ProjectsLive do
   # remote_extras reload the push_patch triggers (see
   # `maybe_flag_resume_foreign_repos/1`).
   @impl true
-  def handle_info({:async_remote_project, node, path, result}, socket) do
-    cond do
-      node != socket.assigns[:current_node] ->
-        {:noreply, socket}
-
-      path != socket.assigns.remote_project_loading ->
-        {:noreply, socket}
-
-      true ->
-        case result do
-          {:ok, results} ->
-            overview_url = ProjectFlow.remote_open_overview_url(socket, path, results)
-            project_changed? = Map.get(socket.assigns, :active_project_path) != path
-
-            socket =
-              socket
-              |> assign(:remote_project_loading, nil)
-              |> assign(:remote_project_open_requested, nil)
-              |> assign(:projects, results.projects)
-              |> assign(:active_project, results.active_project)
-              |> assign(:active_project_path, results.active_project_path)
-              |> assign(:task_mode, results.task_mode)
-              |> assign(:task_mode_info, results.task_mode_info)
-              |> use_git_task_mode()
-              |> assign(:project_config, results.project_config)
-              |> assign(:project_config_mtime, nil)
-              |> assign(:worktree_script, results.worktree_script)
-              |> assign(:commands, results.commands)
-              |> assign(:foreign_repos, results.foreign_repos)
-              |> assign(:show_add_foreign_repo_form, false)
-              |> maybe_flag_resume_foreign_repos()
-              |> GitHub.maybe_reset(project_changed?)
-              |> GitHub.maybe_check()
-
-            # The remote activation result carries the project's own link point;
-            # resolve its physical path off-process (no-op when none arrived).
-            socket = PhysicalPath.maybe_spawn(socket)
-
-            same_project_url? = socket.assigns.workbench_reconnect_params["project"] == path
-
-            # A same-path patch does not trigger handle_params' project batch.
-            socket =
-              if same_project_url?,
-                do: AsyncLoad.maybe_spawn(socket, socket.assigns.current_node_id),
-                else: socket
-
-            cond do
-              overview_url ->
-                {:noreply, push_patch(socket, to: overview_url)}
-
-              same_project_url? ->
-                # URL-driven activation preserves the existing view intent
-                # without adding a duplicate browser-history entry.
-                {:noreply, Overview.maybe_spawn(socket)}
-
-              true ->
-                {:noreply, push_patch(socket, to: project_url(socket, path))}
-            end
-
-          {:error, :not_a_directory} ->
-            socket =
-              socket
-              |> assign(:remote_project_loading, nil)
-              |> assign(:remote_project_open_requested, nil)
-              |> put_flash(
-                :error,
-                gettext("Directory does not exist on the remote node: %{path}", path: path)
-              )
-
-            {:noreply, socket}
-        end
-    end
-  end
 
   # A repeat or OLDER generation for the same config dir is not a new change.
   # The third clause only relaxes generations across a CHANGED dir: the
@@ -2981,26 +2511,6 @@ defmodule EvoDashWeb.ProjectsLive do
   defp stale_config_generation?(nil, _dir, _generation), do: false
   defp stale_config_generation?({dir, handled}, dir, generation), do: generation <= handled
   defp stale_config_generation?(_handled, _dir, _generation), do: false
-
-  # When a resume-aware remote activation (see
-  # `ProjectFlow.spawn_remote_project_activation/3` — the URL-driven `?project=`
-  # + `resume_from` landing) just applied, `results.foreign_repos` already
-  # holds the RESUMED task's repos, restored node-aware inside the activation
-  # task. The continuation's push_patch below re-runs handle_params, whose
-  # AsyncLoad remote_extras reload would otherwise replace them with the
-  # project's genesis.toml repos a frame later — the same clobber the LOCAL
-  # resume flow avoids by running its task-repos restore AFTER the
-  # genesis.toml load. Flag the socket so the next AsyncLoad result skips the
-  # `:foreign_repos` key (and clears the flag). Plain activations (no pending
-  # resume) set nothing — their genesis.toml values are identical anyway, so
-  # the follow-up AsyncLoad refresh stays exactly as before.
-  defp maybe_flag_resume_foreign_repos(socket) do
-    if is_binary(socket.assigns.task_resume_from) and socket.assigns.task_resume_from != "" do
-      assign(socket, :resume_foreign_repos_guard, true)
-    else
-      socket
-    end
-  end
 
   # Auto-activates the newest project once the async seed has produced
   # the projects list (replaces the old synchronous mount-time auto-load). Only
@@ -3037,9 +2547,9 @@ defmodule EvoDashWeb.ProjectsLive do
          is_nil(socket.assigns[:current_node_id]) and
          is_nil(socket.assigns.active_project) do
       case List.first(socket.assigns.projects) do
-        %{path: project_path} when is_binary(project_path) ->
-          if File.dir?(project_path) do
-            activated = activate_project(socket, project_path)
+        %{point: project_path} when is_binary(project_path) ->
+          if is_binary(project_path) do
+            activated = activate_selection(socket, project_path)
 
             if socket.assigns.workbench_open_requested,
               do: open_project_palette(activated),
@@ -3053,49 +2563,6 @@ defmodule EvoDashWeb.ProjectsLive do
       end
     else
       socket
-    end
-  end
-
-  # Restores foreign_repos from a previous task's opts when resuming ("continue
-  # from here") — ASYNC: the previous task's row is fetched in a supervised
-  # task (a `get_task_lite/1` read never runs in the LiveView process) and the
-  # converted repos arrive as `{:foreign_repos_restored, task_id, node,
-  # result}`. `foreign_repos_restoring_from` marks the in-flight restore so
-  # task_submit can refuse to launch with a half-restored foreign-repo list.
-  #
-  # The lookup extracts `task.opts[:foreign_repos]` and converts the values to
-  # `%ForeignRepo{}` structs, tolerating every persisted shape:
-  #   - Fresh `%ForeignRepo{}` structs (from an in-memory task)
-  #   - Maps with `"root"` key (Jason-decoded from the DB, via `@derive {Jason.Encoder}`)
-  #   - Maps with `"path"` key (sessionStorage serialization format, as a fallback)
-  # Remote resume settings are restored by the remote activation task instead.
-  defp start_foreign_repos_restore(
-         %{assigns: %{current_node_id: target_id, current_node: target_node}} = socket,
-         _task_id
-       )
-       when not is_nil(target_id) or target_node != node(),
-       do: socket
-
-  defp start_foreign_repos_restore(socket, task_id) do
-    node = socket.assigns[:current_node] || node()
-    parent = self()
-
-    case Task.Supervisor.start_child(EvoDash.TaskSupervisor, fn ->
-           result =
-             SafeCall.run(fn ->
-               # Only `opts` is read here, so the lite read (no archive blob) suffices.
-               case TaskRegistry.get_task_lite(task_id) do
-                 nil -> []
-                 task -> ForeignRepos.from_task_opts(task.opts[:foreign_repos])
-               end
-             end)
-
-           send(parent, {:foreign_repos_restored, task_id, node, result})
-         end) do
-      # Only mark the restore in flight when the task really started — a spawn
-      # failure must not wedge the submit guard forever.
-      {:ok, _pid} -> assign(socket, :foreign_repos_restoring_from, task_id)
-      {:error, _reason} -> socket
     end
   end
 
@@ -3117,20 +2584,14 @@ defmodule EvoDashWeb.ProjectsLive do
     node_id = socket.assigns[:current_node_id]
     remote? = socket.assigns.remote? == true
     projects_seq = socket.assigns.projects_seq + 1
-    workspaces_seq = socket.assigns.workspaces_seq + 1
     parent = self()
 
     Task.Supervisor.start_child(EvoDash.TaskSupervisor, fn ->
       projects = SafeCall.run(fn -> AsyncLoad.load_projects(remote?, node_id, node) end)
       send(parent, {:projects_loaded, projects_seq, node_id, node, projects})
-
-      workspaces = SafeCall.run(fn -> AsyncLoad.load_workspaces(remote?, node_id, node) end)
-      send(parent, {:workspaces_loaded, workspaces_seq, node, workspaces})
     end)
 
-    socket
-    |> assign(:projects_seq, projects_seq)
-    |> assign(:workspaces_seq, workspaces_seq)
+    assign(socket, :projects_seq, projects_seq)
   end
 
   # ---------------------------------------------------------------------------
@@ -3146,33 +2607,6 @@ defmodule EvoDashWeb.ProjectsLive do
   end
 
   defp present_param?(value), do: is_binary(value) and String.trim(value) != ""
-
-  # The `?project=` value when it names a VCT WORKSPACE point (no OS path). Such
-  # a token is remembered as the overview's selection and activated as a
-  # read-only virtual node, never through OS path activation (the local branch
-  # rejects it as a non-absolute path, the remote branch fails its `dir?`
-  # check); its execution path IS the point, not a member.
-  defp overview_workspace_point("vct:///workspaces/" <> _ = point), do: point
-  defp overview_workspace_point(_project), do: nil
-
-  # Normalizes a URL-driven remote activation to its resolved project path,
-  # preserving empty-workbench and compose intent. Explicit opens use the
-  # ordinary overview URL instead.
-  defp project_url(socket, path) do
-    params = socket.assigns.workbench_reconnect_params
-
-    query =
-      [project: path] ++
-        Enum.reject([wb_home: params["wb_home"], wb_task: params["wb_task"]], fn {_, value} ->
-          is_nil(value)
-        end)
-
-    EvoDashWeb.WorkbenchComponent.navigation_path(
-      "/projects",
-      socket.assigns.current_node_id,
-      query
-    )
-  end
 
   defp git_task_draft?(%{
          "wb_task" => "1",
@@ -3229,17 +2663,6 @@ defmodule EvoDashWeb.ProjectsLive do
     else
       socket
     end
-  end
-
-  # Activation of an already-validated absolute OS path (the assigns, the
-  # genesis.toml read, the foreign repos and the GitHub re-detection) lives in
-  # `ProjectFlow.activate/2`. A VCT point is DEFENSIVE-rejected here: a
-  # read-only virtual node never describes a checkout, so it may only be
-  # activated as pure assigns.
-  defp activate_project(socket, path) do
-    if DraftScope.point?(path),
-      do: VirtualNode.activate(socket, path),
-      else: ProjectFlow.activate(socket, path)
   end
 
   # Picker transitions are pure and use only the already-loaded node bundle.
@@ -3370,6 +2793,102 @@ defmodule EvoDashWeb.ProjectsLive do
            :error,
            gettext("Failed to start task: %{reason}", reason: inspect(reason))
          )}
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Workspace selection + member editor continuations
+  # ---------------------------------------------------------------------------
+
+  # The SYNCHRONOUS half of a selection change: re-activating the SAME value
+  # (e.g. a repeated handle_params/3 run for one URL) is a no-op so the editor
+  # drafts and the palette are never reset under the user.
+  defp activate_selection(socket, value) when is_binary(value) do
+    if value == "" or
+         (socket.assigns[:active_project_path] == value and
+            is_nil(socket.assigns[:task_resume_from])) do
+      socket
+    else
+      ProjectFlow.activate(socket, value)
+    end
+  end
+
+  defp activate_selection(socket, _value), do: socket
+
+  # A raw OS path is only a TRANSIENT selection: it resolves to its workspace
+  # off-process and the resulting continuation patches the URL to the point.
+  defp maybe_request_open(socket, value) do
+    cond do
+      not is_binary(value) or value == "" ->
+        socket
+
+      DraftScope.workspace_point?(value) ->
+        socket
+
+      not connected?(socket) ->
+        socket
+
+      ModelSelectionScope.pending_remote?(socket.assigns) ->
+        socket
+
+      EvoDashWeb.RemoteGateComponents.gate_active?(socket.assigns) ->
+        socket
+
+      true ->
+        ProjectFlow.request_open(
+          socket,
+          value,
+          gettext("Directory does not exist: %{path}", path: value)
+        )
+    end
+  end
+
+  # The selected workspace's POINT (nil when the selection is a bare project).
+  defp workspace_point(socket) do
+    case socket.assigns[:active_project_path] do
+      path when is_binary(path) ->
+        case socket.assigns[:active_project] do
+          %{point: point} when is_binary(point) and point != "" ->
+            point
+
+          _ ->
+            if DraftScope.workspace_point?(path), do: path, else: nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp text_of(value) when is_binary(value), do: value
+  defp text_of(_value), do: ""
+
+  # ONE off-process member/details mutation: bump the generation, mark the
+  # editor busy, and ALWAYS clear both again (a failed spawn sends nothing, so
+  # the spawning arm clears its own marker).
+  defp spawn_workspace_edit(socket, action, fun) do
+    seq = (socket.assigns[:workspace_save_seq] || 0) + 1
+    point = workspace_point(socket)
+    node = socket.assigns[:current_node] || node()
+
+    socket =
+      socket
+      |> assign(:workspace_save_seq, seq)
+      |> assign(:workspace_saving, action)
+
+    case EvoDash.SafeCall.start(
+           self(),
+           {:workspace_saved, seq, node, point, action},
+           fun,
+           supervisor: EvoDash.TaskSupervisor
+         ) do
+      {:ok, _pid} ->
+        socket
+
+      {:error, _reason} ->
+        socket
+        |> assign(:workspace_saving, nil)
+        |> put_flash(:error, gettext("Could not save the project. Try again."))
     end
   end
 end
