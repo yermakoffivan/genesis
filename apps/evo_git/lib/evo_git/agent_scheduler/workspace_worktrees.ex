@@ -5,10 +5,13 @@ defmodule EvoGit.AgentScheduler.WorkspaceWorktrees do
   shared across the members (`docs/workspace-model.md` §3).
 
   A workspace run's agent works ABOVE the member repositories: each member gets
-  `<member_path>/.genesis/workers/<worker>` on the task's shared branch, based
-  on that member repository's current HEAD, so a member's real working tree is
-  never written. The agent's cwd is a synthetic VIEW directory holding one
-  directory symlink per member (`EvoGit.Runtime.Workspace.View`).
+  `<member_path>/.genesis/workers/<worker>` on the task's shared branch. A
+  CONTINUED/merge task seeds a per-member starting commit
+  (`spec.opts[:workspace_bases]`, the previous workspace task's `repos` map), and
+  a member is based on it when that commit RESOLVES in THAT member repository,
+  else on that member repository's current HEAD — so a member's real working
+  tree is never written. The agent's cwd is a synthetic VIEW directory holding
+  one directory symlink per member (`EvoGit.Runtime.Workspace.View`).
 
   Creation REUSES the single-repo pipeline verbatim — each member is created
   through `EvoGit.AgentScheduler.Worktrees.prepare_new_worktree/5` with a
@@ -67,8 +70,9 @@ defmodule EvoGit.AgentScheduler.WorkspaceWorktrees do
 
   @doc """
   Creates the worktree of EVERY member of `workspace` (in workspace order), each
-  based on that member repository's current HEAD and on the task's one shared
-  branch name.
+  based on the per-member SEEDED commit when `spec.opts[:workspace_bases]`
+  carries one that resolves in that member repository, else on that member
+  repository's current HEAD, and on the task's one shared branch name.
 
   `member_worktrees` is the `member_id => worktree_path` map `paths/3`
   answered. `spec` is the agent's spec; it is REBASED per member
@@ -127,10 +131,11 @@ defmodule EvoGit.AgentScheduler.WorkspaceWorktrees do
   defp do_ensure_all(workspace, member_worktrees, spec, meta, agent_id, branch_name) do
     paths = Map.new(pairs(member_worktrees))
     workspace_members = members(workspace)
+    seeded = seeded_bases(spec)
 
     workspace_members
     |> Enum.reduce_while({:ok, %{}, []}, fn member, {:ok, created, done} ->
-      case create_member(member, paths, spec, meta, agent_id, done) do
+      case create_member(member, paths, spec, meta, agent_id, seeded, done) do
         {:ok, id, path, done} ->
           {:cont, {:ok, Map.put(created, id, path), done}}
 
@@ -163,12 +168,12 @@ defmodule EvoGit.AgentScheduler.WorkspaceWorktrees do
   # One member's worktree, through the ORDINARY single-repo pipeline. `done`
   # carries what this call already created, so a later failure can undo exactly
   # that.
-  defp create_member(member, paths, spec, meta, agent_id, done) do
+  defp create_member(member, paths, spec, meta, agent_id, seeded, done) do
     case {member_id(member), member_path(member)} do
       {id, path} when is_binary(id) and is_binary(path) and path != "" ->
         case Map.get(paths, id) do
           worktree_path when is_binary(worktree_path) and worktree_path != "" ->
-            create_member_worktree(id, path, worktree_path, spec, meta, agent_id, done)
+            create_member_worktree(id, path, worktree_path, spec, meta, agent_id, seeded, done)
 
           _no_planned_path ->
             {:skip, done}
@@ -179,17 +184,18 @@ defmodule EvoGit.AgentScheduler.WorkspaceWorktrees do
     end
   end
 
-  defp create_member_worktree(id, path, worktree_path, spec, meta, agent_id, done) do
-    # The member's HEAD is resolved FIRST: a member path that is not a git
+  defp create_member_worktree(id, path, worktree_path, spec, meta, agent_id, seeded, done) do
+    # The member's base is resolved FIRST: a member path that is not a git
     # repository must fail before anything is written under it (in particular
     # before `.genesis/workers` is created at a path that does not exist).
-    with {:ok, base} <- member_head(path),
+    with {:ok, base} <- member_base(id, path, seeded),
          :ok <- ensure_workers_dir(path) do
       # The MEMBER spec is what the whole create pipeline runs on: it is the
       # argument of `prepare_new_worktree/5`, which passes it on to the prepare
-      # step, so the worktree is based at THIS member's HEAD on the shared
-      # branch (the agent's own spec, whose `phylo_node` is nil for a workspace
-      # root, is never dereferenced).
+      # step, so the worktree is based at THIS member's resolved base (its seeded
+      # commit when that resolves, else its HEAD) on the shared branch (the
+      # agent's own spec, whose `phylo_node` is nil for a workspace root, is
+      # never dereferenced).
       member_spec = member_spec(spec, id, path, base)
 
       case Worktrees.prepare_new_worktree(agent_id, path, worktree_path, member_spec, meta) do
@@ -221,8 +227,95 @@ defmodule EvoGit.AgentScheduler.WorkspaceWorktrees do
     end
   end
 
-  # The member repository's CURRENT HEAD is the base of that member's worktree —
-  # never the task's primary base: members are independent repositories.
+  @doc """
+  The commit ONE member's worktree is created from: the SEEDED commit, else that
+  member repository's current HEAD.
+
+  `seeded` is the runtime-only `spec.opts[:workspace_bases]` map a
+  continued/merge workspace task carries (`%{member_id => base_sha}`). A seeded
+  value is used ONLY when it resolves inside THAT member repository
+  (`Git.rev_parse(path, sha <> "^{commit}")`); a sha that does not resolve there
+  — a stale commit, or one belonging to a different repository — is IGNORED
+  with one `Logger.warning/1` and the member falls back to its HEAD. The answer
+  is therefore always the commit the worktree is actually based on, which is
+  exactly what `EvoGit.Runtime.Workspace.member_bases/2` reports as `base_sha`.
+
+  Answers `{:ok, sha}` or `{:error, {:worktree_create_failed, message}}` when
+  the member has no usable HEAD (the member's own error shape).
+  """
+  @spec member_base(term(), String.t() | nil, map() | nil) :: {:ok, String.t()} | {:error, term()}
+  def member_base(member_id, path, seeded) when is_binary(path) and path != "" do
+    case seeded_base(member_id, path, seeded) do
+      {:ok, sha} -> {:ok, sha}
+      :none -> member_head(path)
+    end
+  end
+
+  def member_base(_member_id, _path, _seeded),
+    do: {:error, {:worktree_create_failed, "no member repository path"}}
+
+  # The seeded base of ONE member when it resolves in THAT member repository, or
+  # `:none` (no seed / unusable seed) so the caller falls back to HEAD.
+  defp seeded_base(member_id, path, seeded) when is_map(seeded) do
+    case Map.get(seeded, member_id) do
+      sha when is_binary(sha) and sha != "" ->
+        case commit_in_repo(path, sha) do
+          {:ok, commit} ->
+            {:ok, commit}
+
+          :error ->
+            Logger.warning(
+              "WorkspaceWorktrees: seeded base #{inspect(sha)} for member " <>
+                "#{inspect(member_id)} does not resolve in #{path}; using that " <>
+                "member's HEAD instead"
+            )
+
+            :none
+        end
+
+      _unseeded ->
+        :none
+    end
+  end
+
+  defp seeded_base(_member_id, _path, _seeded), do: :none
+
+  # The COMMIT a sha names inside `path`, or `:error` when it is not a commit
+  # there (an unknown sha, a sha of another repository).
+  defp commit_in_repo(path, sha) do
+    case Git.rev_parse(path, sha <> "^{commit}") do
+      {:ok, output} when is_binary(output) ->
+        case String.trim(output) do
+          "" -> :error
+          commit -> {:ok, commit}
+        end
+
+      _unavailable ->
+        :error
+    end
+  end
+
+  # The runtime-only per-member seed map of a workspace spec (`:workspace_bases`,
+  # read under the atom spelling with the string spelling as a defensive
+  # fallback), or `nil`.
+  defp seeded_bases(%{opts: opts}) when is_list(opts) do
+    case Keyword.get(opts, :workspace_bases) do
+      bases when is_map(bases) ->
+        bases
+
+      _absent ->
+        case List.keyfind(opts, "workspace_bases", 0) do
+          {"workspace_bases", bases} when is_map(bases) -> bases
+          _none -> nil
+        end
+    end
+  end
+
+  defp seeded_bases(_spec), do: nil
+
+  # The member repository's CURRENT HEAD is the fallback base of that member's
+  # worktree — never the task's primary base: members are independent
+  # repositories.
   defp member_head(path) do
     case Git.rev_parse(path) do
       {:ok, output} when is_binary(output) ->

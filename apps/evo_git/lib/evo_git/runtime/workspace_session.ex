@@ -41,7 +41,17 @@ defmodule EvoGit.Runtime.WorkspaceSession do
   no repository itself: the per-member base map comes from the ONE shared
   `EvoGit.Runtime.Workspace.member_bases/2` — seeded from
   `opts[:workspace_bases]` (the previous workspace task's per-member commits)
-  when present, else each member repository's HEAD.
+  when such a commit RESOLVES in that member repository, else each member
+  repository's HEAD — and that same seed rides the session spec, so the member
+  worktrees are created from exactly the commit the report names.
+
+  ## The view directory is reclaimed
+
+  When the session ends (a close, a cancel or a kill) the phase removes the
+  task's whole `<data_dir>/workspace_views/<task_id>` tree
+  (`EvoGit.Runtime.Workspace.View.remove_task/2`) — best effort, after the
+  report and the per-member commits exist. A failed deletion is logged and never
+  changes the outcome.
 
   ## The report
 
@@ -69,6 +79,7 @@ defmodule EvoGit.Runtime.WorkspaceSession do
   alias EvoGit.AgentScheduler.SessionOpts
   alias EvoGit.Core.Workspace
   alias EvoGit.Runtime.Helpers
+  alias EvoGit.Runtime.Workspace.View
 
   require Logger
 
@@ -111,7 +122,9 @@ defmodule EvoGit.Runtime.WorkspaceSession do
   `:model_id` / `:model_id_locked`), `:agent` and the other session opts the
   scheduler and `EvoGit.AgentScheduler.SessionOpts.build/1` accept.
   `:workspace_bases` (the previous workspace task's per-member starting
-  commits) is consumed here for the base map and never forwarded to the spec.
+  commits) is consumed here for the base map AND forwarded into the writable
+  workspace spec, so every member worktree is based on the commit the report
+  names (it never reaches the task row).
 
   An explicit `session_mode: "oneshot"` is rejected (`ArgumentError`): that mode
   belongs to the one-shot `EvoGit.Runtime.Workspace` phase.
@@ -136,7 +149,11 @@ defmodule EvoGit.Runtime.WorkspaceSession do
           Keyword.get(opts, :workspace_bases)
         )
 
-      dispatch(objective, opts, point, bases, task_id)
+      # The session's outcome is reported/handled first; the run's private view
+      # directories are reclaimed afterwards, success AND failure.
+      result = dispatch(objective, opts, point, bases, task_id)
+      View.remove_task(task_id)
+      result
     else
       nil ->
         Logger.error(
@@ -186,8 +203,9 @@ defmodule EvoGit.Runtime.WorkspaceSession do
   # the workspace facts the scheduler and prompt assembly read) with this
   # phase's own identity forced on top. `:repo_less` is deleted because a
   # workspace session is the exact opposite: a writable multi-repository run,
-  # and `:workspace_bases` is a runtime-only locator key consumed here, so it
-  # never reaches the spec.
+  # and `:workspace_bases` (the runtime-only per-member seed map) stays in the
+  # opts so `EvoGit.AgentScheduler.SessionOpts.build/1` forwards it into the
+  # writable workspace spec.
   defp session_opts(objective, opts, point) do
     {agent_module, agent_opts} = Helpers.resolve_root_agent(opts, EvoGit.Agents.Manager)
 
@@ -198,8 +216,6 @@ defmodule EvoGit.Runtime.WorkspaceSession do
     |> Keyword.put(:objective, objective)
     |> Keyword.put(:session_mode, "interactive")
     |> Keyword.delete(:repo_less)
-    |> List.keydelete(:workspace_bases, 0)
-    |> List.keydelete("workspace_bases", 0)
   end
 
   # The canonical point is authoritative from admission; this phase never

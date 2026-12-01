@@ -20,7 +20,9 @@ defmodule EvoGit.Runtime.Workspace.View do
 
   Layout: `<data_dir>/workspace_views/<task_id>/<agent_local_id>/`, where the
   data dir resolves as `:data_dir` app env (the test seam) → the configured
-  data directory (`EvoGit.Platform.data_dir/0`).
+  data directory (`EvoGit.Platform.data_dir/0`). The directory belongs to its
+  run only: the runtime phase reclaims the task's whole tree (`remove_task/2`)
+  at the end of the run — success AND failure — once the report exists.
 
   Everything is TOTAL: a failure is answered as an error tuple (or, for the
   best-effort parts, logged and ignored) and nothing raises.
@@ -46,6 +48,18 @@ defmodule EvoGit.Runtime.Workspace.View do
       to_string(task_id),
       to_string(agent_local_id)
     ])
+  end
+
+  @doc """
+  The TASK-level directory holding every agent's view directory of one task:
+  `<data_dir>/workspace_views/<task_id>`.
+
+  Removing it reclaims a whole run in ONE call — the root agent, every
+  subagent and any crash-retry leftover.
+  """
+  @spec task_dir(String.t() | term(), keyword()) :: String.t()
+  def task_dir(task_id, opts \\ []) do
+    Path.join([data_dir(opts), "workspace_views", to_string(task_id)])
   end
 
   @doc """
@@ -88,12 +102,35 @@ defmodule EvoGit.Runtime.Workspace.View do
   @spec remove(String.t() | term()) :: :ok
   def remove(view_dir) when is_binary(view_dir) and view_dir != "" do
     remove_stale(view_dir)
-    _ = File.rm_rf(view_dir)
 
-    :ok
+    case File.rm_rf(view_dir) do
+      {:ok, _removed} ->
+        :ok
+
+      {:error, reason, path} ->
+        Logger.warning("Runtime.Workspace.View: could not remove #{path}: #{inspect(reason)}")
+
+        :ok
+    end
   end
 
   def remove(_view_dir), do: :ok
+
+  @doc """
+  Removes EVERY agent's view directory of one task (the whole
+  `<data_dir>/workspace_views/<task_id>` tree): best effort, TOTAL.
+
+  Called at the END of a workspace run — success AND failure — after the report
+  and the per-member commits exist, so nothing reads the view again. A task id
+  that is not a non-empty binary is a no-op.
+  """
+  @spec remove_task(String.t() | term(), keyword()) :: :ok
+  def remove_task(task_id, opts \\ [])
+
+  def remove_task(task_id, opts) when is_binary(task_id) and task_id != "",
+    do: remove(task_dir(task_id, opts))
+
+  def remove_task(_task_id, _opts), do: :ok
 
   # --- Internals ---
 

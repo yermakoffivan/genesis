@@ -42,7 +42,8 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
     5. the run answers a normal `{:ok, report}` — never an error;
     6. the agent's cwd was the view dir
        `<data_dir>/workspace_views/<task_id>/<agent_local_id>/`, holding one
-       id-named directory symlink per member.
+       id-named directory symlink per member — and the runtime reclaimed the
+       task's whole view tree when the run ended (success and failure alike).
 
   ## The INTERACTIVE workspace phase
 
@@ -231,6 +232,9 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
 
       assert {:ok, report} = Task.await(phase, @receive_timeout)
 
+      # The phase reclaimed the session's task-level view tree on close.
+      refute File.dir?(View.task_dir(task_id))
+
       # --- the per-member report ---------------------------------------------
       primary_id = primary_member_id(entry)
       assert Map.keys(report.repos) |> Enum.sort() == Enum.sort(member_ids)
@@ -270,6 +274,35 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
       # A workspace session forces `persistent_state: false`, so this run wrote
       # NO durable agent-state row (the honest not-found answer of the store).
       assert EvoGit.AgentState.load(task_id, agent_id) == {:error, :not_found}
+    end
+  end
+
+  describe "view directory reclaim" do
+    test "a FAILED workspace run still reclaims its view directory" do
+      %{slug: slug, point: point} = workspace_fixture!("view-failure", 1)
+      task_id = "ws-view-failed-#{unique()}"
+
+      # A non-retryable provider rejection ends the run at its FIRST turn — by
+      # which point the member worktree and the agent's view directory exist.
+      Application.put_env(:evo_git, @llm_seam, fn _context,
+                                                  _tools,
+                                                  _params,
+                                                  _agent_id,
+                                                  _retries ->
+        {:error, {:llm_request_rejected, "boom"}}
+      end)
+
+      assert {:ok, admitted} = RuntimeOpts.admit_task_path(path: point, persistent_state: true)
+
+      assert {nil, runtime_opts} =
+               RuntimeOpts.build_common_runtime_opts(admitted, task_id, :evolve)
+
+      assert {:error, _reason} = WorkspaceRuntime.run("fail to improve #{slug}", runtime_opts)
+
+      # The run failed, and the phase still reclaimed the WHOLE task-level view
+      # tree — no `<data_dir>/workspace_views/<task_id>` directory is left.
+      refute File.dir?(View.task_dir(task_id))
+      refute File.dir?(View.path(task_id, 1))
     end
   end
 
@@ -397,14 +430,16 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
       assert {:ok, _base} = Git.rev_parse(worktree_path)
     end
 
-    # The view dir holds ONE id-named DIRECTORY SYMLINK per member, each
-    # pointing at that member's worktree.
-    for member <- entry.members do
-      link = Path.join(seen.view_dir, member.id)
-      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(link)
-      assert File.read_link!(link) == Map.fetch!(seen.member_worktrees, member.id)
-      assert File.dir?(link)
-    end
+    # During the run the view dir held ONE id-named DIRECTORY SYMLINK per
+    # member, each pointing at that member's worktree ...
+    assert seen.view_dir_present
+    assert seen.view_links == seen.member_worktrees
+
+    # ... and the phase RECLAIMED the whole task-level view tree once the run
+    # ended (the member worktrees and their branch are the deliverable and
+    # survive it).
+    refute File.dir?(View.task_dir(task_id))
+    refute File.dir?(seen.view_dir)
 
     # The scripted call saw the REAL assembled objective (the prompt path ran).
     assert seen.prompt =~ objective
@@ -530,11 +565,20 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
       File.write!(Path.join(worktree_path, "work-#{member_id}.txt"), "work by #{member_id}\n")
     end
 
+    # What the view directory looks like DURING the run (it is reclaimed when
+    # the run ends, so this observation is the only chance to see it).
+    view_links =
+      Map.new(member_worktrees, fn {member_id, _worktree_path} ->
+        {member_id, File.read_link!(Path.join(view_dir, member_id))}
+      end)
+
     send(test_pid, {
       :seam,
       %{
         agent_id: agent_id,
         view_dir: view_dir,
+        view_dir_present: File.dir?(view_dir),
+        view_links: view_links,
         member_worktrees: member_worktrees,
         expected_worktrees: expected_worktrees,
         worker_name: worker_name,

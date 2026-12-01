@@ -20,9 +20,14 @@ defmodule EvoGit.Runtime.Workspace do
   `CONTEXT.md` renders first.
 
   Custom agent selection rides `EvoGit.Runtime.Helpers.build_root_agent_spec/6`
-  unchanged, and the spec opts carry the workspace facts the scheduler and the
-  prompt assembly read: `:workspace` (the canonical STRING-keyed map), the
-  canonical `:workspace_point` and the `:vct_point`.
+  unchanged: a plain evolve run defaults to `EvoGit.Agents.Manager`, while a
+  `mode: "custom"` workspace run runs the agents.toml agent at the WORKSPACE
+  level (`EvoGit.Agents.Custom`, resolved by `Helpers.resolve_root_agent/2`) —
+  exactly like `EvoGit.Runtime.Evolution`'s custom path, including the
+  `ArgumentError` raised BEFORE any repo I/O when the mode is custom and no
+  `:agent` id was supplied. The spec opts carry the workspace facts the
+  scheduler and the prompt assembly read: `:workspace` (the canonical
+  STRING-keyed map), the canonical `:workspace_point` and the `:vct_point`.
 
   ## The report and its bases
 
@@ -34,17 +39,21 @@ defmodule EvoGit.Runtime.Workspace do
 
   The per-member `base_sha` map comes from `member_bases/2`: each member's
   seeded starting commit from a previous workspace task (`opts[:workspace_bases]`,
-  a continued/merge task) when one is present, else that member repository's
-  current HEAD. `:workspace_bases` is a runtime-only locator key, consumed here
-  and never forwarded into the agent spec.
+  a continued/merge task) when that commit RESOLVES in that member repository,
+  else that member repository's current HEAD. `:workspace_bases` is a
+  runtime-only locator key: it is never persisted on the task row, and its
+  per-member seed rides the agent spec opts so
+  `EvoGit.AgentScheduler.WorkspaceWorktrees.ensure_all/5` bases every member
+  worktree on exactly the commit the report names as `base_sha`.
   """
 
-  alias EvoGit.Adapters.Git
   alias EvoGit.Agent.Result
   alias EvoGit.AgentScheduler
+  alias EvoGit.AgentScheduler.WorkspaceWorktrees
   alias EvoGit.Core.ContextNode
   alias EvoGit.Core.Workspace
   alias EvoGit.Runtime.Helpers
+  alias EvoGit.Runtime.Workspace.View
 
   require Logger
 
@@ -67,8 +76,11 @@ defmodule EvoGit.Runtime.Workspace do
 
   Before dispatch the per-member `base_sha` map is captured by `member_bases/2`:
   each member's starting commit seeded from `opts[:workspace_bases]` when a
-  continued/merge task put one there, else that member repository's HEAD. After
-  a successful run `complete/3` composes the report. `{:error, _}` and
+  continued/merge task put one there AND it resolves in that member repository,
+  else that member repository's HEAD. The same seed map rides the spec opts, so
+  every member worktree is created from the commit the report names. After a
+  successful run `complete/3` composes the report, then the run's private view
+  directories are reclaimed; a failed run reclaims them too. `{:error, _}` and
   `{:paused, _}` are propagated unchanged.
   """
   def run(objective, opts) when is_binary(objective) and is_list(opts) do
@@ -96,14 +108,19 @@ defmodule EvoGit.Runtime.Workspace do
   Builds the workspace root `%EvoGit.AgentSpec{}` WITHOUT dispatching.
 
   Exposed as a test seam. The spec has a `nil` phylogenetic node, the
-  evolve-simple `EvoGit.Agents.Manager` root agent (or the agents.toml custom
-  agent selected by `opts[:agent]`), a context node whose `repo` is the
-  workspace's physical directory, and the workspace facts in `opts`
-  (`:workspace`, `:workspace_point`, `:vct_point`). The runtime-only locator
-  keys (`:repo_path`, `:node_path`, `:workspace_bases`, the raw workspace opt)
-  are consumed here and never reach the spec.
+  evolve-simple `EvoGit.Agents.Manager` root agent (a `mode: "custom"` run gets
+  `EvoGit.Agents.Custom` plus the resolved agent opts instead), a context node
+  whose `repo` is the workspace's physical directory, and the workspace facts in
+  `opts` (`:workspace`, `:workspace_point`, `:vct_point`) together with the
+  runtime-only per-member seed (`:workspace_bases`) the worktree creation reads.
+  The runtime-only locator keys (`:repo_path`, `:node_path`, the raw workspace
+  opt) are consumed here and never reach the spec.
   """
   def build_spec(objective, opts \\ []) when is_binary(objective) and is_list(opts) do
+    # A custom-mode workspace run without its agent id is a SPEC error: raise
+    # BEFORE any repo/context I/O, exactly like `Runtime.Evolution.run/2`.
+    ensure_custom_agent!(opts)
+
     repo_path = Keyword.fetch!(opts, :repo_path)
     node_path = Keyword.get(opts, :node_path, "./")
     workspace = Workspace.from_opts(Keyword.get(opts, :workspace))
@@ -130,14 +147,20 @@ defmodule EvoGit.Runtime.Workspace do
       ])
       |> put_workspace_facts(workspace, point)
 
-    Helpers.build_root_agent_spec(
-      context_node,
-      nil,
-      EvoGit.Agents.Manager,
-      objective,
-      spec_opts,
-      nil
-    )
+    spec =
+      Helpers.build_root_agent_spec(
+        context_node,
+        nil,
+        default_root_module(opts),
+        objective,
+        spec_opts,
+        nil
+      )
+
+    # `Helpers.build_root_agent_spec/6` rebuilds the spec opts from its own
+    # fixed key list, so the runtime-only per-member seed is re-attached HERE —
+    # the ONE spec opt a workspace run adds beyond that list.
+    put_spec_seed(spec, opts)
   end
 
   @doc """
@@ -177,16 +200,31 @@ defmodule EvoGit.Runtime.Workspace do
 
         case AgentScheduler.run_agent(spec) do
           {:ok, %Result{} = result} ->
-            complete(result, bases, opts)
+            # The report (and the per-member commits it names) exists now, so
+            # the run's private VIEW directories are no longer needed.
+            report = complete(result, bases, opts)
+            reclaim_view(opts)
+            report
 
           {:paused, _info} = paused ->
             paused
 
           error ->
             Logger.error("Workspace failed: #{inspect(error)}")
+            reclaim_view(opts)
             error
         end
     end
+  end
+
+  # Best-effort reclaim of this run's view directories (the task-level
+  # `<data_dir>/workspace_views/<task_id>` tree, which covers the root agent,
+  # its subagents and any crash-retry leftover) — `EvoGit.Runtime.Workspace.View`
+  # never raises and never touches a member worktree. Called at the END of a
+  # run, AFTER the report and the per-member commits exist.
+  defp reclaim_view(opts) do
+    View.remove_task(Keyword.get(opts, :task_id))
+    :ok
   end
 
   @doc """
@@ -194,13 +232,17 @@ defmodule EvoGit.Runtime.Workspace do
 
   `seeded` is the runtime-only `:workspace_bases` map a continued/merge task
   carries — the starting commit a previous workspace task reported for that
-  member. A seeded value is used when `seeded` is a map and the value for that
-  member `id` is a non-empty binary; otherwise the member falls back to its
-  repository's current HEAD (`nil` when the path is nil/blank or the HEAD cannot
-  be read).
+  member. A seeded value is used ONLY when that commit resolves inside THAT
+  member repository, and the answer is the commit the member worktree is
+  actually created from: the resolution is the ONE shared
+  `EvoGit.AgentScheduler.WorkspaceWorktrees.member_base/3`. A seeded sha that
+  does not resolve there (a stale commit, or a sha from a different repository)
+  is IGNORED with one warning and the member falls back to its repository's
+  current HEAD (`nil` when the path is nil/blank or the HEAD cannot be read).
 
   Captured BEFORE dispatch so `workspace_report/4` can tell a changed member
-  from an untouched one.
+  from an untouched one, and guaranteed to agree with what the worktree
+  creation did.
   """
   @spec member_bases(Workspace.t(), map() | nil) ::
           %{optional(String.t()) => String.t() | nil}
@@ -210,23 +252,12 @@ defmodule EvoGit.Runtime.Workspace do
     end)
   end
 
-  defp member_base(member, seeded) when is_map(seeded) do
-    case Map.get(seeded, member.id) do
-      sha when is_binary(sha) and sha != "" -> sha
-      _unseeded -> member_head(member)
+  defp member_base(%Workspace.Member{id: id, path: path}, seeded) do
+    case WorkspaceWorktrees.member_base(id, path, seeded) do
+      {:ok, sha} -> sha
+      {:error, _reason} -> nil
     end
   end
-
-  defp member_base(member, _seeded), do: member_head(member)
-
-  defp member_head(%Workspace.Member{path: path}) when is_binary(path) and path != "" do
-    case Git.rev_parse(path) do
-      {:ok, sha} when is_binary(sha) and sha != "" -> sha
-      _unavailable -> nil
-    end
-  end
-
-  defp member_head(_member), do: nil
 
   # -- Spec facts ------------------------------------------------------------
 
@@ -244,6 +275,57 @@ defmodule EvoGit.Runtime.Workspace do
        do: Keyword.put(spec_opts, key, point)
 
   defp maybe_put_point(spec_opts, _key, _point), do: spec_opts
+
+  # The runtime-only per-member seed map rides the spec opts so the member
+  # worktrees are based on exactly the commits `member_bases/2` reports.
+  # Canonicalized to the ATOM key (the string spelling a decoded row carries is
+  # read and replaced); absent/nil/empty leaves the spec untouched.
+  defp put_spec_seed(spec, opts) do
+    case workspace_bases_opt(opts) do
+      bases when is_map(bases) and map_size(bases) > 0 ->
+        %{spec | opts: Keyword.put(spec.opts || [], :workspace_bases, bases)}
+
+      _absent ->
+        spec
+    end
+  end
+
+  defp workspace_bases_opt(opts) do
+    case Keyword.get(opts, :workspace_bases) do
+      nil ->
+        case List.keyfind(opts, "workspace_bases", 0) do
+          {"workspace_bases", bases} -> bases
+          _absent -> nil
+        end
+
+      bases ->
+        bases
+    end
+  end
+
+  # A `mode: "custom"` workspace run runs the agents.toml agent at the
+  # WORKSPACE level. The STRING spelling is what `RuntimeOpts` admits (it raises
+  # on atom modes); the atom spelling is accepted for a direct caller. Missing
+  # `:agent` under custom mode is a SPEC error — raise BEFORE any repo/context
+  # I/O, mirroring `EvoGit.Runtime.Evolution.run/2`.
+  defp ensure_custom_agent!(opts) do
+    if custom_mode?(Keyword.get(opts, :mode)) and Keyword.get(opts, :agent) in [nil, ""] do
+      raise ArgumentError,
+            "custom mode requires an agent id; pass agent: <id> (defined in agents.toml)"
+    end
+
+    :ok
+  end
+
+  defp default_root_module(opts) do
+    if custom_mode?(Keyword.get(opts, :mode)),
+      do: EvoGit.Agents.Custom,
+      else: EvoGit.Agents.Manager
+  end
+
+  defp custom_mode?(:custom), do: true
+  defp custom_mode?("custom"), do: true
+  defp custom_mode?(_mode), do: false
 
   # The canonical point of the workspace; the explicit opts are a fallback for a
   # spec built without workspace facts.

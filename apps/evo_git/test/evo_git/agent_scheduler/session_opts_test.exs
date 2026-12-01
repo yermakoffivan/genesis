@@ -313,14 +313,15 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       end
     end
 
-    test "a caller-supplied runtime-only locator never reaches the spec opts",
+    test "a caller-supplied runtime-only locator is consumed, except the workspace seed",
          %{tmp_dir: tmp} do
       %{workspace: workspace} = workspace_fixture!(tmp)
       bases = %{"m" => String.duplicate("a", 40)}
       locators = [[workspace_bases: bases], [{"workspace_bases", bases}], [repo_path: tmp]]
 
-      # Both workspace shapes, both spellings of `:workspace_bases`, and the
-      # workspace's physical directory as a leaked `:repo_path`.
+      # The workspace's physical directory as a leaked `:repo_path` is ALWAYS
+      # consumed, and so is the per-member seed for the READ-ONLY shape (which
+      # provisions no worktree).
       for shape <- [[], [repo_less: true]], locator <- locators do
         opts =
           base_opts(workspace.point, [task_id: "task-vct-workspace-locator"] ++ shape ++ locator)
@@ -328,12 +329,22 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
         assert {:ok, %AgentSpec{} = spec} = SessionOpts.build(opts)
         forwarded = Enum.map(spec.opts, &elem(&1, 0))
 
-        refute :workspace_bases in forwarded
         refute "workspace_bases" in forwarded
         refute :repo_path in forwarded
 
         # The workspace FACTS are still forwarded — they are the spec's payload.
         assert %{"point" => _} = Keyword.get(spec.opts, :workspace)
+
+        seeded? =
+          Enum.any?(locator, fn {key, _value} -> key in [:workspace_bases, "workspace_bases"] end)
+
+        # The WRITABLE workspace run is the ONE shape that forwards the seed (its
+        # member worktrees are based on it); the read-only shape drops it.
+        if shape == [] and seeded? do
+          assert Keyword.get(spec.opts, :workspace_bases) == bases
+        else
+          refute Keyword.has_key?(spec.opts, :workspace_bases)
+        end
       end
     end
 

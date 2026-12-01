@@ -46,13 +46,16 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   sessions are root-only in v1 (a subagent that lives across exchanges never
   satisfies the parent's exact-count subagent barrier).
 
-  Two keys are RUNTIME-ONLY locators and are always CONSUMED, never forwarded:
-  `:repo_path` (a workspace's physical directory, which the context node
-  already names) and `:workspace_bases` (the per-member starting commits a
-  continued workspace run seeds from). Both are dropped under the atom AND the
-  string spelling, so a decoded persisted opts row cannot smuggle one into a
-  session spec. `:workspace` is deliberately NOT among them: it is the
-  workspace FACTS a workspace run carries.
+  Two keys are RUNTIME-ONLY locators read under the atom AND the string
+  spelling (a decoded persisted opts row is string-keyed): `:repo_path` (a
+  workspace's physical directory, which the context node already names) is
+  always consumed, and `:workspace_bases` (the per-member starting commits a
+  continued workspace run seeds from) is dropped for every non-workspace shape
+  and RE-ADDED as a spec opt for a WRITABLE WORKSPACE run, because
+  `EvoGit.AgentScheduler.WorkspaceWorktrees.ensure_all/5` bases each member
+  worktree on the seeded commit that resolves in that member repository. It is
+  never persisted on the task row. `:workspace` is deliberately NOT among them:
+  it is the workspace FACTS a workspace run carries.
 
   ## A VCT point as `:path`
 
@@ -110,11 +113,12 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
 
   # RUNTIME-ONLY locator keys a runner consumes before it builds a session: the
   # workspace's physical directory (`:repo_path`) and the per-member starting
-  # commits (`:workspace_bases`, `%{member_id => base_sha}`). Forwarding either
-  # one would hand a session spec a locator that no session consumer reads and
-  # that a re-serialized opts map would carry forever, so BOTH spellings are
-  # dropped here — a decoded persisted row is string-keyed. `:workspace` is NOT
-  # in this list: it is the workspace FACTS a workspace run needs.
+  # commits (`:workspace_bases`, `%{member_id => base_sha}`). Both spellings are
+  # dropped from the general spec-opts pipeline — a decoded persisted row is
+  # string-keyed — and the writable WORKSPACE shape re-adds ONLY the seed map
+  # (canonical atom key), since its member worktrees are based on it.
+  # `:workspace` is NOT in this list: it is the workspace FACTS a workspace run
+  # needs.
   @runtime_only_keys [:repo_path, :workspace_bases]
 
   # The sched-meta table the scheduler's `@sched_table` names; `idle_sessions/0`
@@ -430,6 +434,7 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       |> delete_option(:member_worktrees)
       |> delete_option(:workspace_view)
       |> put_workspace_facts(workspace)
+      |> put_workspace_bases(opts)
       |> Keyword.put(:persistent_state, false)
 
     {:ok,
@@ -494,6 +499,30 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   # Consumed by the RUNNER, never by a session: dropped under both spellings.
   defp drop_runtime_only_keys(opts) do
     Enum.reduce(@runtime_only_keys, opts, fn key, acc -> delete_option(acc, key) end)
+  end
+
+  # The per-member SEED map a continued/merge workspace run carries is the ONE
+  # runtime-only key a WRITABLE WORKSPACE spec must forward: its member
+  # worktrees are based on it. Canonicalized to the atom key; absent/nil leaves
+  # the opts untouched.
+  defp put_workspace_bases(spec_opts, opts) do
+    case workspace_bases_opt(opts) do
+      %{} = bases -> Keyword.put(spec_opts, :workspace_bases, bases)
+      _absent -> spec_opts
+    end
+  end
+
+  defp workspace_bases_opt(opts) do
+    case Keyword.get(opts, :workspace_bases) do
+      nil ->
+        case List.keyfind(opts, "workspace_bases", 0) do
+          {"workspace_bases", bases} -> bases
+          _absent -> nil
+        end
+
+      bases ->
+        bases
+    end
   end
 
   defp maybe_put_mode(opts, nil), do: opts

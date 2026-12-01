@@ -34,6 +34,8 @@ defmodule EvoGit.Runtime.WorkspaceTest do
   """
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias EvoGit.Adapters.Git
   alias EvoGit.Agent.Result
   alias EvoGit.Agent.Usage
@@ -105,6 +107,110 @@ defmodule EvoGit.Runtime.WorkspaceTest do
       refute Keyword.has_key?(spec.opts, :workspace)
       refute Keyword.has_key?(spec.opts, :workspace_point)
       refute Keyword.has_key?(spec.opts, :vct_point)
+    end
+
+    test "keeps the runtime-only per-member SEED map in the spec opts" do
+      {workspace, _members} = workspace_dir!("seed-opts")
+      bases = %{"one" => String.duplicate("a", 40)}
+
+      spec =
+        WorkspaceRuntime.build_spec("x",
+          repo_path: workspace.path,
+          workspace: workspace,
+          workspace_bases: bases
+        )
+
+      # The seed rides the spec opts (canonical atom key, under BOTH caller
+      # spellings) so the member worktrees are based on it.
+      assert Keyword.get(spec.opts, :workspace_bases) == bases
+
+      string_spec =
+        WorkspaceRuntime.build_spec("x", [
+          {"workspace_bases", bases},
+          repo_path: workspace.path,
+          workspace: workspace
+        ])
+
+      assert Keyword.get(string_spec.opts, :workspace_bases) == bases
+      refute List.keyfind(string_spec.opts, "workspace_bases", 0)
+
+      plain =
+        WorkspaceRuntime.build_spec("x",
+          repo_path: workspace.path,
+          workspace: workspace
+        )
+
+      refute Keyword.has_key?(plain.opts, :workspace_bases)
+    end
+
+    test "a mode: \"custom\" run builds the Custom root with the resolved agent opts" do
+      EvoGit.TestSupport.ConfigDir.isolate!("evogit-workspace-custom")
+
+      {:ok, saved} =
+        EvoGit.CustomAgents.save(%{name: "Workspace Reviewer", prompt: "Review the workspace."})
+
+      {workspace, _members} = workspace_dir!("custom")
+
+      spec =
+        WorkspaceRuntime.build_spec("x",
+          repo_path: workspace.path,
+          workspace: workspace,
+          mode: "custom",
+          agent: saved.id
+        )
+
+      assert spec.agent_module == EvoGit.Agents.Custom
+      assert Keyword.get(spec.opts, :custom_agent_id) == saved.id
+      # The mode itself is a runtime decision, not a spec opt (`RuntimeOpts`
+      # admits the STRING spelling and rejects an atom one).
+      refute Keyword.has_key?(spec.opts, :mode)
+    end
+
+    test "a mode: :custom run accepts the atom spelling" do
+      EvoGit.TestSupport.ConfigDir.isolate!("evogit-workspace-custom-atom")
+
+      {:ok, saved} =
+        EvoGit.CustomAgents.save(%{name: "Atom Reviewer", prompt: "Review the workspace."})
+
+      {workspace, _members} = workspace_dir!("custom-atom")
+
+      spec =
+        WorkspaceRuntime.build_spec("x",
+          repo_path: workspace.path,
+          workspace: workspace,
+          mode: :custom,
+          agent: saved.id
+        )
+
+      assert spec.agent_module == EvoGit.Agents.Custom
+      assert Keyword.get(spec.opts, :custom_agent_id) == saved.id
+    end
+
+    test "custom mode without an agent id raises BEFORE any repo I/O" do
+      {workspace, _members} = workspace_dir!("custom-missing")
+
+      for mode <- ["custom", :custom] do
+        assert_raise ArgumentError, ~r/custom mode requires an agent id/, fn ->
+          WorkspaceRuntime.build_spec("x",
+            repo_path: workspace.path,
+            workspace: workspace,
+            mode: mode
+          )
+        end
+      end
+    end
+
+    test "a plain evolve spec still defaults to the Manager root" do
+      {workspace, _members} = workspace_dir!("plain-root")
+
+      spec =
+        WorkspaceRuntime.build_spec("x",
+          repo_path: workspace.path,
+          workspace: workspace,
+          mode: "simple"
+        )
+
+      assert spec.agent_module == EvoGit.Agents.Manager
     end
   end
 
@@ -214,6 +320,70 @@ defmodule EvoGit.Runtime.WorkspaceTest do
       assert_untouched_member!(second.repo, second.sha)
     end
 
+    test "bases each member worktree on the SEEDED commit when it resolves in THAT repo" do
+      {workspace, [first, second]} = real_workspace!("seeded")
+
+      # The previous workspace task's commit in member "one": a real commit
+      # reachable from that repository, NOT its current HEAD.
+      File.write!(Path.join(first.repo, "previous.txt"), "previous task\n")
+      assert {:ok, _} = Git.add(first.repo, "previous.txt")
+      assert {:ok, _} = Git.commit(first.repo, "previous task commit")
+      assert {:ok, previous} = Git.rev_parse(first.repo)
+      refute previous == first.sha
+
+      {spec, meta} = register_agent!(workspace, task_number: 7, task_local_id: 3)
+
+      # "one" is seeded with its OWN previous commit; "two" is seeded with a sha
+      # that names a commit only in member "one" (a different repository) and
+      # must be ignored there.
+      seeded = %{"one" => previous, "two" => previous}
+      spec = %{spec | opts: Keyword.put(spec.opts, :workspace_bases, seeded)}
+      paths = WorkspaceWorktrees.paths(workspace, meta, 3)
+
+      assert {:ok, created} = WorkspaceWorktrees.ensure_all(workspace, paths, spec, meta, meta.id)
+
+      # The seed RESOLVED for "one": its worktree starts AT that commit.
+      assert {:ok, ^previous} = Git.rev_parse(created["one"])
+
+      # The seed did NOT resolve in "two": HEAD fallback, never another
+      # repository's history.
+      assert {:ok, two_base} = Git.rev_parse(created["two"])
+      assert two_base == second.sha
+
+      # The report's base map names exactly the commits the worktrees used.
+      assert WorkspaceRuntime.member_bases(workspace, seeded) == %{
+               "one" => previous,
+               "two" => second.sha
+             }
+
+      assert :ok = WorkspaceWorktrees.cleanup(created, workspace)
+    end
+
+    test "an unusable seeded base falls back to HEAD with one warning" do
+      {workspace, [first, second]} = real_workspace!("seed-bogus")
+      bogus = String.duplicate("d", 40)
+
+      {bases, log} =
+        with_log(fn ->
+          WorkspaceRuntime.member_bases(workspace, %{"one" => "not-a-sha", "two" => bogus})
+        end)
+
+      assert bases == %{"one" => first.sha, "two" => second.sha}
+      assert log =~ "does not resolve"
+
+      {spec, meta} = register_agent!(workspace, task_number: 7, task_local_id: 3)
+      spec = %{spec | opts: Keyword.put(spec.opts, :workspace_bases, %{"one" => bogus})}
+      paths = WorkspaceWorktrees.paths(workspace, meta, 3)
+
+      assert {:ok, created} = WorkspaceWorktrees.ensure_all(workspace, paths, spec, meta, meta.id)
+      assert {:ok, one_base} = Git.rev_parse(created["one"])
+      assert one_base == first.sha
+      assert {:ok, two_base} = Git.rev_parse(created["two"])
+      assert two_base == second.sha
+
+      assert :ok = WorkspaceWorktrees.cleanup(created, workspace)
+    end
+
     test "a member that is not a git repository fails BEFORE anything is written under it" do
       {workspace, [first, _second]} = real_workspace!("nongit")
 
@@ -315,6 +485,22 @@ defmodule EvoGit.Runtime.WorkspaceTest do
       # The symlink target — the member worktree and its file — survives.
       assert File.dir?(worktree_path)
       assert File.read!(Path.join(worktree_path, "keep.txt")) == "keep\n"
+    end
+
+    test "remove_task/2 reclaims EVERY agent's view of one task" do
+      data = tmp_dir!("view-task-data")
+      task_root = View.task_dir("task-3", data_dir: data)
+
+      assert View.path("task-3", 1, data_dir: data) == Path.join(task_root, "1")
+      File.mkdir_p!(View.path("task-3", 1, data_dir: data))
+      File.mkdir_p!(View.path("task-3", 2, data_dir: data))
+
+      assert :ok = View.remove_task("task-3", data_dir: data)
+      refute File.dir?(task_root)
+
+      # An absent task id is a no-op (a hand-built run, a non-task caller).
+      assert :ok = View.remove_task(nil)
+      assert :ok = View.remove_task("")
     end
   end
 
