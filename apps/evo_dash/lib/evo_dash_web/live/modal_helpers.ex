@@ -14,6 +14,11 @@ defmodule EvoDashWeb.ModalHelpers do
   fetched. The assign it sets is a modal STATE — `%{state: :loading}`,
   `%{state: :ok, result: result}` or `%{state: :error, error: reason}` — so a
   not-yet-loaded card opens a "not loaded yet" modal instead of crashing.
+  Because the full-result body is rendered from the RESULT VALUE alone, a
+  WORKSPACE run's task row (its member roster) is attached to that value through
+  `EvoDashWeb.TaskCardComponents.ResultRender.with_workspace_roster/2`, so the
+  modal keeps each member's display name and role in member order; a legacy
+  task's value is stored untouched and renders byte-identically.
   `view_full_options/2` keeps reading the summary row's `opts` (always present
   in the summary projection), so it needs no detail fetch.
   """
@@ -27,7 +32,14 @@ defmodule EvoDashWeb.ModalHelpers do
         state =
           case Map.get(details, task_id) do
             %{state: :ok, task: task} when is_map(task) ->
-              %{state: :ok, result: Map.get(task, :result)}
+              %{
+                state: :ok,
+                result:
+                  EvoDashWeb.TaskCardComponents.ResultRender.with_workspace_roster(
+                    Map.get(task, :result),
+                    task
+                  )
+              }
 
             %{state: :error, error: reason} ->
               %{state: :error, error: reason}

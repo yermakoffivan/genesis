@@ -1093,9 +1093,11 @@ defmodule EvoDash.NodeContext do
   `EvoGit.AgentScheduler.RemoteAPI.workspace_entries/0`; remote → one `:erpc`
   call), so a caller that needs the members of every workspace never pays one
   call per entry.
-  Each entry is `%{workspace: link, members: [%{point: name: path:}], missing:
-  [ref], nested: [ref]}`: `members` are the resolved links FLATTENED in
-  STORED order, while `missing`/`nested` carry the STORED refs unexpanded. A
+  Each entry is the FLAT `EvoGit.VCT.workspace_entry/0` map — `%{slug, name,
+  description, point, path, members: [%{id, role, name, path, point}],
+  missing: [ref], nested: [ref]}` — i.e. the workspace's own facts at the top
+  level and its members in STORED order (`members` are the resolved member
+  entries; `missing`/`nested` carry the STORED refs unexpanded). A
   failed read (or an unusable answer) degrades to `[]`, so the dashboard never
   crashes or blocks on the workspace roster.
   """
@@ -1108,9 +1110,11 @@ defmodule EvoDash.NodeContext do
   Lists the Virtual Context Tree WORKSPACE entries of the given node, newest
   first, with EVERY workspace's members ALREADY resolved, capped and ordered by
   `opts` (`:limit`, like `workspaces/1`) — ONE node round trip for the roster.
-  Delegates to `EvoGit.RemoteNode.workspace_entries/2`. Same entry shape as
-  `workspace_entries/1`; a failed read (or an unusable answer) degrades to
-  `[]`, so the dashboard never crashes or blocks on the workspace roster.
+  Delegates to `EvoGit.RemoteNode.workspace_entries/2`. Same FLAT
+  `EvoGit.VCT.workspace_entry/0` shape as `workspace_entries/1` (`slug`, `name`,
+  `description`, `point`, `path` at the top level plus the ordered `members`);
+  a failed read (or an unusable answer) degrades to `[]`, so the dashboard
+  never crashes or blocks on the workspace roster.
   """
   @spec workspace_entries(node(), keyword()) :: [EvoGit.VCT.workspace_entry()]
   def workspace_entries(node, opts) do
@@ -1436,9 +1440,10 @@ defmodule EvoDash.NodeContext do
   the local node, `:erpc` for a remote one; there is NO opt whitelist at the RPC
   boundary). Known task opts: `:path` (absolute before enqueue), `:mode` (a
   STRING), `:starting_commit`, `:node_path`, `:archive`, `:quality_level`,
-  `:session_mode`, `:foreign_repos`, `:attachments`, `:agent`, `:model_spec` and
+  `:session_mode`, `:attachments`, `:agent`, `:model_spec` and
   `:persistent_state` (boolean, absent → the core default `true`; `false`
-  disables agent-state persistence for that task).
+  disables agent-state persistence for that task). A workspace run carries its
+  workspace facts through `:workspace` / `:workspace_point` / `:vct_point`.
 
   Returns `{:ok, task}` on success or `{:error, reason}` on failure.
   """
@@ -1568,9 +1573,10 @@ defmodule EvoDash.NodeContext do
       `"result"` key, which is why a single agent's result is loaded lazily
       through `get_agent_archive/3`
     * `:include_settings` — default `false`; when false the export-only JSON
-      columns (`"llm_settings"`, `"agent_settings"`, `"foreign_repos"`) are NOT
-      selected, so their keys are ABSENT (never `nil`) from every entry. The
-      streamed JSON export passes `true`
+      columns (`"llm_settings"`, `"agent_settings"`) are NOT selected, so their
+      keys are ABSENT (never `nil`) from every entry. The streamed JSON export
+      passes `true`. The RETIRED archive `foreign_repos` column is never mapped
+      at all, so that key is absent from every entry either way
     * `:include_total` — default `true`; pass `false` to skip the `count(*)`
       aggregate when the caller already knows the total — the core read then
       answers `total: nil`, which the normalization below degrades to `0`
@@ -1912,7 +1918,7 @@ defmodule EvoDash.NodeContext do
   WHOLE task — including commits made by recycled agents — is drawn. `task_id`
   is the task's STRING id, `repo_path` the absolute repository path, `live_tips`
   a list of live agent tip SHA/ref strings (nils allowed) and `opts` a keyword
-  list (e.g. `[limit: n]`, optional `:base_sha`/`:foreign_repos`). Returns
+  list (e.g. `[limit: n]`, optional `:base_sha`). Returns
   `{:ok, %{commits: [commit], refs: %{sha => [name]}}}` or `{:error, reason}` —
   the VERBATIM underlying value in BOTH the local and remote paths; only
   transport failures surface as `{:error, {kind, reason}}`.

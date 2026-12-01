@@ -9,8 +9,10 @@ defmodule EvoDashWeb.DraftScope do
   `%EvoGit.VCT.Link{}`, a plain map (atom or string keys) or a bare binary, and
   `store_key/2` turns it into the exact `sessionStorage` key the browser uses.
 
-  A workspace point IS an executable read-only virtual node: the core runs the
-  task inside the VCT tree, where the workspace's linked members are symlinks.
+  A workspace point IS the project unit of a WORKSPACE RUN: the core runs one
+  agent scope over the workspace's ORDERED member repositories, each member
+  getting its own per-agent worktree, and a member's changes land on an
+  `evogit-agent-*` branch of that member's repository (`docs/workspace-model.md`).
   `path/1` stays OS-only — it is the value File, git and project-config reads call.
   `exec_path/1` is the value task admission, interactive agent-session start and
   `link_project` take; a workspace's exec path is its own point, which the core
@@ -73,13 +75,6 @@ defmodule EvoDashWeb.DraftScope do
   @spec workspace_point?(term()) :: boolean()
   def workspace_point?(token),
     do: is_binary(token) and String.starts_with?(token, @workspace_prefix)
-
-  @doc """
-  True when the selection is a workspace — a point that is executable but owns
-  no git repository of its own (a read-only virtual node).
-  """
-  @spec virtual_node?(selection()) :: boolean()
-  def virtual_node?(selection), do: workspace?(selection)
 
   @doc """
   Returns the EXECUTION/ADMISSION path of a selection — the value a task start,

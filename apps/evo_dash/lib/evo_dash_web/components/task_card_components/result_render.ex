@@ -412,6 +412,46 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
   # Public API — render_result_full/1 renders full task result without truncation
   # ---------------------------------------------------------------------------
 
+  # The Full Result modal is reached from the task LIST, where the only row
+  # carrying a result is the lazily-fetched per-card detail. `tasks_live.ex`
+  # hands this renderer just the result VALUE, so the WORKSPACE ROSTER (the task
+  # row) rides along INSIDE that value under this ONE private key — attached by
+  # `EvoDashWeb.ModalHelpers.view_full_result/2` through
+  # `with_workspace_roster/2` — and is stripped before anything is rendered. A
+  # real result never carries this key (`EvoGit.Store.Codec` atomizes only the
+  # known result-data fields), and a legacy task's value is handed over
+  # untouched, so its Full Result modal is byte-identical to before.
+  @workspace_roster_key :__workspace_roster__
+
+  @doc """
+  Returns the result VALUE with the task ROW attached as its workspace roster.
+
+  The Full Result modal renderer (`render_result_full/1`) is handed only a
+  result value, never the task it belongs to — so this carries the roster along
+  for a WORKSPACE run, which is what lets the modal keep showing each member's
+  display name and role in MEMBER ORDER instead of the roster-less `repos` map
+  order. Any non-workspace task (and `nil`) answers the value UNCHANGED, so a
+  legacy task's modal is byte-compatible.
+  """
+  @spec with_workspace_roster(term(), term()) :: term()
+  def with_workspace_roster({:ok, %{} = data}, roster) do
+    if WorkspaceFacts.workspace?(roster) do
+      {:ok, Map.put(data, @workspace_roster_key, roster)}
+    else
+      {:ok, data}
+    end
+  end
+
+  def with_workspace_roster(%{} = data, roster) do
+    if WorkspaceFacts.workspace?(roster) do
+      Map.put(data, @workspace_roster_key, roster)
+    else
+      data
+    end
+  end
+
+  def with_workspace_roster(result, _roster), do: result
+
   # `truncate: false` = the Full Result MODAL body: THE complete, uncapped text
   # (no byte cap, no limit note) — reached only by an explicit user action
   # (`view_full_result`) and scrolled by the modal's own container.
@@ -423,7 +463,10 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
   # declared WITHOUT `attr`/`slot` metadata — callers pass a value, never an
   # assigns map.
   def render_result_full(assigns) do
-    render_result(assigns, truncate: false)
+    case strip_workspace_roster(assigns) do
+      {result, nil} -> render_result(result, truncate: false)
+      {result, roster} -> render_result(result, truncate: false, workspace: roster)
+    end
   end
 
   @doc """
@@ -444,7 +487,26 @@ defmodule EvoDashWeb.TaskCardComponents.ResultRender do
   def result_copy_text({:error, reason}), do: inspect(reason, limit: :infinity)
   def result_copy_text({:exit, reason}), do: inspect(reason, limit: :infinity)
   def result_copy_text(%{result: result}) when is_binary(result), do: result
-  def result_copy_text(result), do: inspect(result, pretty: true, limit: :infinity)
+
+  def result_copy_text(result) do
+    result |> strip_workspace_roster() |> elem(0) |> inspect(pretty: true, limit: :infinity)
+  end
+
+  # Splits the private roster carrier (`with_workspace_roster/2`) back out of a
+  # result value: `{clean_result, roster | nil}`. Every value without the key —
+  # i.e. every result not produced by `view_full_result/2` and every LEGACY
+  # task — comes back byte-identical with a nil roster.
+  defp strip_workspace_roster({:ok, %{} = data}) do
+    {roster, data} = Map.pop(data, @workspace_roster_key)
+    {{:ok, data}, roster}
+  end
+
+  defp strip_workspace_roster(%{} = data) do
+    {roster, data} = Map.pop(data, @workspace_roster_key)
+    {data, roster}
+  end
+
+  defp strip_workspace_roster(result), do: {result, nil}
 
   # Shared truncation classes for branch-name badges (all 3 render sites).
   # daisyUI `.badge` is `display: inline-flex; width: fit-content` with no
