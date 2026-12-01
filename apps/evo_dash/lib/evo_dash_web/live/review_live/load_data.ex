@@ -564,9 +564,14 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
   # The workspace-CONTEXT commit lives in the VCT ROOT repository, never on a
   # member branch, and an unresolved member has no path at all — so neither
   # issues a pointless git read (`commit_data: nil` renders the honest
-  # "no diff" state).
+  # "no diff" state). `workspace_context_commit` tells the page WHY that diff is
+  # missing: a deliberately diff-less workspace-context commit is NOT an
+  # unavailable commit, so the header must not claim it could not be loaded.
   defp commit_inspection(node, repos, repo_id, commit_sha, vct_commit_sha) do
     repo = Enum.find(repos, &(&1.repo_id == repo_id)) || Aggregates.primary(repos)
+
+    workspace_context_commit? =
+      is_binary(commit_sha) and is_binary(vct_commit_sha) and commit_sha == vct_commit_sha
 
     commit_header =
       (repo && Enum.find(repo.commits || [], &(&1.sha == commit_sha))) ||
@@ -576,8 +581,8 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
         }
 
     commit_data =
-      if (repo && is_binary(repo.repo_path) && is_binary(commit_sha)) and
-           commit_sha != vct_commit_sha do
+      if ((not workspace_context_commit? and repo) && is_binary(repo.repo_path)) and
+           is_binary(commit_sha) do
         case EvoDash.NodeContext.load_commit_files(node, repo.repo_path, commit_sha) do
           {:ok, data} -> data
           _ -> nil
@@ -586,9 +591,10 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
 
     %{
       inspect_commit_sha: commit_sha,
-      repo_path: repo && repo.repo_path,
+      repo_path: if(workspace_context_commit?, do: nil, else: repo && repo.repo_path),
       commit_header: commit_header,
-      commit_data: commit_data
+      commit_data: commit_data,
+      workspace_context_commit: workspace_context_commit?
     }
   end
 
