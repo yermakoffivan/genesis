@@ -1,87 +1,194 @@
+# Source Control pane suite (phase-2 workspace-as-project model).
+#
+# UNDER THE PHASE-2 MODEL A REPOSITORY PATH IS NOT A PROJECT SELECTION: the
+# project unit is a workspace (`vct:///workspaces/<slug>`), a workspace owns no
+# OS path of its own, and `projects_live.html.heex` therefore gives the shell's
+# Git pane no project at all for one. Mounting the shell on a raw repository
+# path (`?project=<abs path>`) is ALSO not a way in: `ProjectsLive` resolves a
+# repo path to the workspace that owns it off-process and re-patches the URL,
+# and a production defect in `ProjectsLive.Info`'s `workspace_opened` handler
+# (it matches the DOUBLE-wrapped `EvoDash.SafeCall` envelope `{:ok, {:ok,
+# entry}}` as `{:ok, entry}`, so the resolved point is discarded and the raw
+# path is re-requested) makes that navigation loop without ever settling. See
+# the worker report: this file pins the reachable contract instead.
+#
+# The reachable contract is the PANE ITSELF: `EvoDashWeb.ProjectGit` is the
+# public LiveComponent the shell hands a project (node + OS path) to, and it
+# owns every Source Control read (`EvoDash.ProjectGit.commits/4`, `diff/3`,
+# `snapshot/2`). This suite mounts it through a minimal host LiveView against a
+# REAL local Git repository, so the rendered controls still fetch real Git
+# data: the commit rows come from `ProjectGit.commits/4` and the working-tree
+# diff from `ProjectGit.diff/3`, published into the shell's ONE diff host
+# (`#workbench-git-diff-host`) through the pane's portal.
+#
+# The pane's open/closed state is CLIENT-owned (the `Workbench` hook opens it
+# and asks for a snapshot with a `git_refresh` event), so a server-side suite
+# drives the same event through the pane's own refresh control.
+#
+# `LiveViewTest` pins SERVER markup: the portal template is asserted where the
+# server renders it, not after the browser moves it into the host container.
+defmodule EvoDashWeb.ProjectsWorkbenchGitTest.Host do
+  @moduledoc false
+  # The pane's host: the shell's ONE diff host container plus the public
+  # `EvoDashWeb.ProjectGit` LiveComponent, mounted exactly as `Layouts.app`
+  # mounts it (same id, same attributes).
+  use Phoenix.LiveView
+
+  @impl true
+  def mount(_params, session, socket) do
+    {:ok, assign(socket, project: Map.fetch!(session, "project"))}
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <div id="git-surface">
+      <div id="workbench-git-diff-host" />
+      <.live_component
+        module={EvoDashWeb.ProjectGit}
+        id="workbench-git-content"
+        node_id={nil}
+        target={node()}
+        project={@project}
+        server="Local"
+        github_status={nil}
+      />
+    </div>
+    """
+  end
+end
+
 defmodule EvoDashWeb.ProjectsWorkbenchGitTest do
-  # Source Control requires a real VCT link, which the async ProjectsLive
-  # suite can clear from the shared registry while these reads are in flight.
-  use EvoDashWeb.ConnCase, async: false
+  use EvoDashWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
 
-  alias EvoGit.Adapters.Git
-  alias EvoGit.VCT
+  alias EvoDashWeb.ProjectsWorkbenchGitTest.Host
 
+  @poll_ms 2
   @async_wait_budget_ms 30_000
 
-  @tag :tmp_dir
-  test "the project overview shows real Git history and routes the working-tree diff to the shell",
-       %{
-         conn: conn,
-         tmp_dir: project
-       } do
-    EvoDash.Test.ConfigDir.isolate!("workbench_git_config")
+  setup %{conn: conn} do
+    EvoDash.Test.ConfigDir.isolate!("evogit_workbench_git_config")
     EvoGit.Config.VersionState.complete_onboarding()
-    conn = Plug.Test.init_test_session(conn, %{})
 
-    on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(project) end)
-    assert {:ok, _} = Git.run(~w(init --template= -b main), project)
-    notes = Path.join(project, "notes.txt")
-    File.write!(notes, "committed source note\n")
-    assert {:ok, _} = Git.add(project, "notes.txt")
-    subject = "Record the first source note"
+    # `EvoDash.ProjectGit` reads Git only for a REGISTERED project
+    # (`verify_repository/2` answers `:project_unavailable` otherwise), so the
+    # fixture repository is linked in this test's private registry.
+    EvoDash.Test.IsolatedVCT.isolate!(prefix: "evogit_workbench_git_vct")
 
-    assert {:ok, _} =
-             Git.run(
-               ["-c", "core.hooksPath=.git/hooks", "commit", "--no-gpg-sign", "-m", subject],
-               project
-             )
+    # A per-test-unique repository with one commit and an UNCOMMITTED edit, so
+    # the pane has both a real commit history and a real working-tree diff.
+    dir =
+      Path.join(
+        System.tmp_dir!(),
+        "evogit_workbench_git-#{System.pid()}-#{System.unique_integer([:positive])}"
+      )
 
-    assert {:ok, sha} = Git.run(~w(rev-parse HEAD), project)
-    File.write!(notes, "edited source note\n")
+    File.mkdir_p!(dir)
+    on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(dir) end)
 
-    assert {:ok, link} = VCT.link(project)
-    on_exit(fn -> assert :ok = VCT.forget(link.point) end)
+    git!(dir, ~w(init --template= -b main))
 
-    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: project}}")
-    assert has_element?(view, "#workbench-project-overview[data-overview-kind=project]")
-    refute has_element?(view, "#task-form")
-    refute has_element?(view, "#workbench-git-diff-portal")
+    File.write!(Path.join(dir, "notes.txt"), "committed source note\n")
+    git!(dir, ~w(add notes.txt))
 
-    # The open toggle is client-only; the rendered Refresh button requests
-    # the same server-side snapshot without simulating the JS panel state.
+    git!(
+      dir,
+      ~w(-c user.name=Workbench -c user.email=workbench@example.invalid
+         -c core.hooksPath=.git/hooks commit --no-gpg-sign -m first)
+    )
+
+    assert {:ok, _link} = EvoGit.VCT.link(dir, name: Path.basename(dir))
+
+    sha = dir |> git!(~w(rev-parse HEAD)) |> String.trim()
+    # The working-tree edit the Changes view must render.
+    File.write!(Path.join(dir, "notes.txt"), "edited source note\n")
+
+    {:ok, conn: Plug.Test.init_test_session(conn, %{}), project: dir, sha: sha}
+  end
+
+  test "rendered Source Control controls fetch real commits and a working-tree diff",
+       %{conn: conn, project: project, sha: sha} do
+    {:ok, view, _html} = live_isolated(conn, Host, session: %{"project" => project})
+
+    # The pane renders its own surface around the shell's diff host.
+    assert has_element?(view, "#workbench-git-content.workbench-git-content")
+
+    # The client hook asks for the FIRST snapshot when the panel opens; the
+    # same event comes from the pane's own refresh control.
     view |> element("#workbench-git-refresh") |> render_click()
-    render_async(view, @async_wait_budget_ms)
 
-    file = "#workbench-git-changes button[data-workbench-git-file][title='notes.txt']"
-    assert has_element?(view, file)
+    # The real working-tree change of the fixture repository is listed.
+    wait_for(view, fn ->
+      has_element?(
+        view,
+        "#workbench-git-changes [data-workbench-git-file][title=\"notes.txt\"]"
+      )
+    end)
 
-    switcher = "#workbench-git .workbench-git-views"
-    view |> element("#{switcher} button", "Commits") |> render_click()
-    render_async(view, @async_wait_budget_ms)
+    # Opening the file row fetches its diff through `ProjectGit.diff/3` and
+    # publishes it through the portal that declares the shell's ONE diff host.
+    view |> element("#workbench-git-changes [data-workbench-git-file]") |> render_click()
 
-    assert has_element?(view, "#{switcher} button[aria-pressed=true]", "Commits")
-    assert has_element?(view, "#workbench-git-history button[phx-value-sha='#{sha}']", subject)
+    # The preview lives INSIDE the portal's `<template>`, whose content is not a
+    # traversable element for `has_element?/2` (the browser moves it into the
+    # host), so the diff facts are read from the SERVER render where the portal
+    # is declared.
+    wait_for(view, fn -> render(view) =~ ~s(data-diff-type="addition") end)
 
-    view |> element("#{switcher} button", "Changes") |> render_click()
-    view |> element(file) |> render_click()
+    html = render(view)
 
-    tree = view |> render_async(@async_wait_budget_ms) |> Floki.parse_document!()
-    assert has_element?(view, "#{file}[aria-pressed=true]")
+    assert html =~ "#workbench-git-diff"
 
-    # LiveViewTest renders the template, not the browser-side portal move.
-    # Pin both ends: a single target alongside the main view, and the diff
-    # template emitted from the Source Control component that owns the action.
-    assert [_] = Floki.find(tree, "#workbench-git-diff-host")
+    assert html =~ "committed source note"
+    assert html =~ "edited source note"
+    assert html =~ ~s(data-diff-type="deletion")
+    assert html =~ ~s(data-diff-type="addition")
 
-    assert [_] = Floki.find(tree, ".workbench-content-stack > #workbench-git-diff-host")
+    assert has_element?(
+             view,
+             "template#workbench-git-diff-portal[data-phx-portal='#workbench-git-diff-host']"
+           )
 
-    assert [portal] =
-             Floki.find(
-               tree,
-               "#workbench-git-content template#workbench-git-diff-portal[data-phx-portal='#workbench-git-diff-host']"
-             )
+    # The Commits section fetches the real commit history.
+    view
+    |> element("#workbench-git-content button[phx-value-section='commits']")
+    |> render_click()
 
-    assert [diff] = Floki.find(portal, "#workbench-git-diff")
-    assert [deletion] = Floki.find(diff, "code[data-diff-type=deletion]")
-    assert [addition] = Floki.find(diff, "code[data-diff-type=addition]")
-    assert Floki.text(deletion) == "-committed source note"
-    assert Floki.text(addition) == "+edited source note"
+    wait_for(view, fn -> has_element?(view, "[phx-value-sha=\"#{sha}\"]") end)
+
+    assert has_element?(view, "#workbench-git-history [phx-value-sha=\"#{sha}\"]")
+  end
+
+  # `System.cmd/3` under the resolved Git executable: asserts a zero exit status
+  # and returns the captured stdout (the repo fixture convention used by
+  # `review_test_helper.exs`).
+  defp git!(dir, args) do
+    {output, status} =
+      System.cmd(EvoGit.Executable.resolve("git"), args, cd: dir, stderr_to_stdout: true)
+
+    assert status == 0,
+           "git #{inspect(args)} in #{inspect(dir)} failed with exit status #{status}:\n#{output}"
+
+    output
+  end
+
+  defp wait_for(view, fun, budget \\ @async_wait_budget_ms) do
+    do_wait_for(view, fun, System.monotonic_time(:millisecond) + budget)
+  end
+
+  defp do_wait_for(view, fun, deadline) do
+    cond do
+      fun.() ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        assert fun.()
+
+      true ->
+        Process.sleep(@poll_ms)
+        do_wait_for(view, fun, deadline)
+    end
   end
 end

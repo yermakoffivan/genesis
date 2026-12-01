@@ -1,18 +1,31 @@
 defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
   @moduledoc """
-  Pure unit tests for the Windows project-open path fix and the cross-OS
-  remote-project-path fix: `ProjectFlow.normalize_project_path/1` (the guard
-  that stops relative input from being `Path.expand`-joined against the BEAM
-  cwd), `normalize_remote_project_path/2` (absolute remote paths pass through
-  verbatim, tilde input expands via the injectable `:remote_path_expand_runner`
-  seam), `absolute_path_for_node?/2`, the node-aware foreign-repo seams
-  `build_foreign_repo/4` / `repos_from_task_data/2` (local node →
-  `ForeignRepo.new/3`; remote node → RAW root, no local `Path.expand`),
-  `Project.load_foreign_repos/3`, and `Project.path_suggestions/2,3`.
+  Pure unit tests for the dashboard's path + roster helpers under the phase-2
+  workspace model (`docs/workspace-model.md`), where a PROJECT **IS** A
+  WORKSPACE: a project is one or more git repositories behind one editable
+  name, and its selection value is the workspace point
+  (`vct:///workspaces/<slug>`).
 
-  Pure functions — no LiveView harness or DB setup. Tests run on Linux CI but
-  pin the REMOTE behavior regardless of host OS, so the remote branches use a
-  fake non-local node atom.
+  Covered here:
+
+    * `ProjectFlow.normalize_project_path/1` — the guard that stops relative
+      input from being `Path.expand`-joined against the BEAM cwd;
+    * `ProjectFlow.normalize_remote_project_path/2` — absolute remote paths
+      pass through verbatim, tilde input expands via the injectable
+      `:remote_path_expand_runner` seam;
+    * `ProjectFlow.absolute_path_for_node?/2` — host-OS-independent absolute
+      classification for a remote node;
+    * `Project.path_suggestions/2,3` — suggestions come from the loaded
+      workspace entries' RESOLVED MEMBER PATHS plus the filesystem;
+    * `AsyncLoad.filter_absolute_projects/1` — the renderability filter;
+    * `ProjectFlow.link_point_for/2` — the in-memory lookup from a repository
+      path to the workspace point that owns it;
+    * `ProjectFlow.activate/2` — the SYNCHRONOUS `handle_params/3` half, which
+      reads only the already-loaded roster (no RPC, no filesystem probe).
+
+  Pure functions — no LiveView harness and no DB setup. Tests run on Linux CI
+  but pin the REMOTE behavior regardless of host OS, so the remote branches use
+  a fake non-local node atom.
   """
 
   use ExUnit.Case, async: true
@@ -20,7 +33,6 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
   alias EvoDashWeb.ProjectsLive.AsyncLoad
   alias EvoDashWeb.ProjectsLive.Project
   alias EvoDashWeb.ProjectsLive.ProjectFlow
-  alias EvoGit.Core.ForeignRepo
 
   # Differs from `node()` (:nonode@nohost) so the remote branches run; the
   # tests never connect to it.
@@ -70,67 +82,6 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
 
       refute String.contains?(expanded, File.cwd!()),
              "tilde expansion must not be cwd-joined"
-    end
-  end
-
-  describe "path_suggestions/2" do
-    test "relative input and relative project entries never surface" do
-      assert Project.path_suggestions("Test", []) == []
-      # A stale cwd-joined project entry (from the pre-fix behavior) must not
-      # render in the palette.
-      assert Project.path_suggestions("Test", [%{path: "Test"}]) == []
-    end
-
-    test "absolute project entries match once, relative entries are filtered" do
-      # `/tmp` also triggers filesystem suggestions — assert membership and
-      # uniqueness rather than exact equality (project links win on dedup).
-      result =
-        Project.path_suggestions("/tmp", [
-          %{path: "/tmp", name: "tmp"},
-          %{path: "Test"}
-        ])
-
-      assert "/tmp" in result
-      assert Enum.count(result, &(&1 == "/tmp")) == 1
-      refute "Test" in result
-    end
-
-    @tag :tmp_dir
-    test "absolute input yields only absolute suggestions; a trailing slash lists contents",
-         %{tmp_dir: tmp_dir} do
-      subdir = Path.join(tmp_dir, "alpha")
-      File.mkdir_p!(subdir)
-
-      # The tmp dir's own basename appears in its parent listing, so the
-      # suggestions are non-empty; every entry must be absolute.
-      result = Project.path_suggestions(tmp_dir, [])
-      assert result != []
-      assert Enum.all?(result, &EvoGit.Platform.absolute_path?/1)
-
-      # A trailing slash lists the directory's OWN contents immediately.
-      slash_result = Project.path_suggestions(tmp_dir <> "/", [])
-      assert subdir in slash_result
-      assert Enum.all?(slash_result, &String.starts_with?(&1, tmp_dir <> "/"))
-      refute tmp_dir in slash_result
-    end
-
-    test "bare tilde lists the home directory's entries" do
-      home = Path.expand("~")
-
-      result = Project.path_suggestions("~", [])
-
-      # Children of home only — home itself must NOT appear (the pre-fix behavior
-      # listed the PARENT of home filtered by the home basename). Vacuous-pass on
-      # an empty HOME is acceptable: the pin is that home itself never appears.
-      assert Enum.all?(result, &String.starts_with?(&1, home <> "/"))
-      refute home in result
-    end
-
-    test "project links match by substring of the full path" do
-      result =
-        Project.path_suggestions("proj", [%{path: "/home/test/sources/project", name: "project"}])
-
-      assert result == ["/home/test/sources/project"]
     end
   end
 
@@ -248,309 +199,215 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
     end
   end
 
-  describe "build_foreign_repo/4 — node-aware foreign-repo construction" do
-    test "local (and nil) node delegates to ForeignRepo.new/3, inheriting its coercion" do
-      assert ProjectFlow.build_foreign_repo(node(), "original", "~/work/repo",
-               description: "original"
-             ) ==
-               ForeignRepo.new("original", "~/work/repo", description: "original")
+  describe "path_suggestions/2 — workspace member paths" do
+    test "relative input and non-workspace entries surface nothing" do
+      assert Project.path_suggestions("Test", []) == []
 
-      assert ProjectFlow.build_foreign_repo(nil, "x", "/tmp/foo", description: "d") ==
-               ForeignRepo.new("x", "/tmp/foo", description: "d")
-
-      # Literal `true` / non-blank sha survive untouched.
-      opts = [writable: true, base_sha: "abc123"]
-
-      assert ProjectFlow.build_foreign_repo(node(), "x", "/abs/repo", opts) ==
-               ForeignRepo.new("x", "/abs/repo", opts)
-
-      assert %ForeignRepo{writable: true, base_sha: "abc123"} =
-               ProjectFlow.build_foreign_repo(node(), "x", "/abs/repo", opts)
-
-      # ForeignRepo.new/3 coercion rules: only the literal `true` is writable,
-      # blank shas become nil — the local branch must inherit exactly that.
-      assert %ForeignRepo{writable: false} =
-               ProjectFlow.build_foreign_repo(node(), "x", "/abs/repo", writable: "true")
-
-      assert %ForeignRepo{base_sha: nil} =
-               ProjectFlow.build_foreign_repo(node(), "x", "/abs/repo", base_sha: "")
-
-      assert %ForeignRepo{writable: false, base_sha: nil} =
-               ProjectFlow.build_foreign_repo(node(), "x", "/abs/repo")
+      # A plain map is not a workspace entry (`Workspace.resolved_members/1`
+      # reads `:members`), so its `:path` never reaches the palette — the
+      # roster is workspaces only.
+      assert Project.path_suggestions("Test", [%{path: "Test"}]) == []
+      assert Project.path_suggestions(node(), "", [%{path: "/tmp"}]) == []
     end
 
-    test "remote node stores POSIX, Windows and UNC roots verbatim (never cwd-joined)" do
-      for {id, root} <- [
-            {"posix", "/home/user/repo"},
-            {"win", "D:\\stuff\\repo"},
-            {"unc", "\\\\server\\share"}
-          ] do
-        repo = ProjectFlow.build_foreign_repo(@remote_node, id, root, description: "d")
+    test "a workspace member path is suggested when the query is a path substring" do
+      # NONEXISTENT absolute paths: filesystem suggestions stay empty, so the
+      # result is exactly the workspace's member path.
+      entry = workspace_entry("vct:///workspaces/alpha", "Alpha", ["/nonexistent/alpha/repo"])
 
-        # `==` proves the EXACT input round-tripped: no cwd-join and no
-        # drive-letter rewrite by the dashboard's local OS.
-        assert {repo.id, repo.root, repo.description} == {id, root, "d"},
-               "root rewritten for #{inspect(root)}"
-      end
-    end
+      assert Project.path_suggestions("/nonexistent/alpha", [entry]) == [
+               "/nonexistent/alpha/repo"
+             ]
 
-    test "remote node carries writable/base_sha raw (no coercion), defaulting false/nil" do
-      repo =
-        ProjectFlow.build_foreign_repo(@remote_node, "r", "D:\\stuff\\repo",
-          writable: true,
-          base_sha: "abc123"
-        )
+      # Case-insensitive infix match on the full member path.
+      assert Project.path_suggestions("ALPHA", [entry]) == ["/nonexistent/alpha/repo"]
+      assert Project.path_suggestions("/nonexistent/beta", [entry]) == []
 
-      assert {repo.writable, repo.base_sha} == {true, "abc123"}
-      assert repo.root == "D:\\stuff\\repo"
-
-      # Keyword.get/3 directly — a string `"true"` is kept verbatim, never run
-      # through ForeignRepo.new/3's writable?/1.
-      uncoerced =
-        ProjectFlow.build_foreign_repo(@remote_node, "r", "/home/user/repo",
-          writable: "true",
-          base_sha: "abc123"
-        )
-
-      assert {uncoerced.writable, uncoerced.base_sha} == {"true", "abc123"}
-
-      defaults = ProjectFlow.build_foreign_repo(@remote_node, "r", "/home/user/repo", [])
-
-      assert {defaults.writable, defaults.base_sha, defaults.root} ==
-               {false, nil, "/home/user/repo"}
-    end
-  end
-
-  describe "repos_from_task_data/2 — node-aware conversion of persisted task repos" do
-    # Converts `task.opts[:foreign_repos]` (post-Codec round trip or a remote task
-    # read: %ForeignRepo{} structs and/or string-/atom-keyed maps) into structs
-    # via build_foreign_repo/4. Unlike a RAW remote build call (which keeps a
-    # string "true" verbatim), repos_from_task_data normalizes "true" → true
-    # BEFORE delegating, so both tolerant inputs land as boolean writable.
-    test "keeps roots verbatim, threads writable/base_sha, sorts primary-first, drops junk" do
-      repos =
-        ProjectFlow.repos_from_task_data(@remote_node, [
-          %{
-            "id" => "win",
-            "root" => "D:\\stuff\\repo",
-            "description" => "w",
-            "writable" => "true",
-            "base_sha" => "abc123"
-          },
-          %{"id" => "posix", "path" => "/srv/repo2", "writable" => true}
+      # Only members whose path MATCHES surface — the sibling member does not.
+      mixed =
+        workspace_entry("vct:///workspaces/alpha", "Alpha", [
+          "/nonexistent/alpha/repo",
+          "/nonexistent/beta/repo"
         ])
 
-      # Sorted primary-first-then-id: posix < win.
-      assert [
-               %ForeignRepo{
-                 id: "posix",
-                 root: "/srv/repo2",
-                 writable: true,
-                 base_sha: nil,
-                 description: nil
-               },
-               %ForeignRepo{
-                 id: "win",
-                 root: "D:\\stuff\\repo",
-                 writable: true,
-                 base_sha: "abc123",
-                 description: "w"
-               }
-             ] = repos
+      assert Project.path_suggestions("/nonexistent/alpha", [mixed]) == [
+               "/nonexistent/alpha/repo"
+             ]
+    end
 
-      struct_repo = %ForeignRepo{id: "primary", root: "/a/b", description: "p"}
-      assert ProjectFlow.repos_from_task_data(@remote_node, [struct_repo]) == [struct_repo]
+    test "member paths are deduped across workspaces and capped at 8" do
+      token = "wsmember#{System.unique_integer([:positive, :monotonic])}"
 
-      assert ProjectFlow.repos_from_task_data(@remote_node, [
-               %{"id" => "b", "root" => "/b"},
-               %{"id" => "primary", "root" => "/p"}
-             ])
-             |> Enum.map(& &1.id) == ["primary", "b"]
+      entries =
+        for index <- 1..10 do
+          workspace_entry("vct:///workspaces/#{token}-#{index}", "#{token}-#{index}", [
+            "/nonexistent/#{token}/repo-#{index}"
+          ])
+        end
 
-      # Unparseable entries are dropped.
-      assert ProjectFlow.repos_from_task_data(@remote_node, [
-               %{"id" => "x", "root" => 42},
-               "junk",
-               %{}
-             ]) == []
+      result = Project.path_suggestions(token, entries)
 
-      assert ProjectFlow.repos_from_task_data(@remote_node, []) == []
+      assert length(result) == 8
+
+      assert result ==
+               entries
+               |> Enum.take(8)
+               |> Enum.map(fn entry -> hd(entry.members).path end)
+    end
+
+    @tag :tmp_dir
+    test "a member path also suggested by the filesystem appears once", %{tmp_dir: tmp_dir} do
+      token = "wsdedupe#{System.unique_integer([:positive, :monotonic])}"
+      path = Path.join(tmp_dir, token)
+      File.mkdir_p!(path)
+
+      entry = workspace_entry("vct:///workspaces/#{token}", token, [path])
+
+      result = Project.path_suggestions(path, [entry])
+
+      assert Enum.count(result, &(&1 == path)) == 1
+    end
+
+    @tag :tmp_dir
+    test "absolute input yields only absolute suggestions; a trailing slash lists contents",
+         %{tmp_dir: tmp_dir} do
+      subdir = Path.join(tmp_dir, "alpha")
+      File.mkdir_p!(subdir)
+
+      # The tmp dir's own basename appears in its parent listing, so the
+      # suggestions are non-empty; every entry must be absolute.
+      result = Project.path_suggestions(tmp_dir, [])
+      assert result != []
+      assert Enum.all?(result, &EvoGit.Platform.absolute_path?/1)
+
+      # A trailing slash lists the directory's OWN contents immediately.
+      slash_result = Project.path_suggestions(tmp_dir <> "/", [])
+      assert subdir in slash_result
+      assert Enum.all?(slash_result, &String.starts_with?(&1, tmp_dir <> "/"))
+      refute tmp_dir in slash_result
+    end
+
+    test "bare tilde lists the home directory's entries" do
+      home = Path.expand("~")
+
+      result = Project.path_suggestions("~", [])
+
+      # Children of home only — home itself must NOT appear (the pre-fix behavior
+      # listed the PARENT of home filtered by the home basename). Vacuous-pass on
+      # an empty HOME is acceptable: the pin is that home itself never appears.
+      assert Enum.all?(result, &String.starts_with?(&1, home <> "/"))
+      refute home in result
     end
   end
 
-  describe "Project.load_foreign_repos/3 — node-aware genesis.toml loading" do
-    test "remote node keeps POSIX and Windows roots verbatim; nil config yields []" do
-      config = %{
-        "foreign_repos" => %{
-          "original" => %{"path" => "/Source/original-proj", "description" => "legacy"},
-          "win" => %{"path" => "D:\\stuff\\repo"}
-        }
-      }
-
-      assert [
-               %{id: "original", root: "/Source/original-proj", description: "legacy"},
-               %{id: "win", root: "D:\\stuff\\repo", description: nil}
-             ] = Project.load_foreign_repos(@remote_node, "/ignored/repo_path", config)
-
-      assert Project.load_foreign_repos(@remote_node, "/ignored/repo_path", nil) == []
-    end
-
-    test "local node keeps the existing behavior (delegates to load_foreign_repos/2)" do
-      config = %{
-        "foreign_repos" => %{
-          "original" => %{"path" => "/Source/original-proj", "description" => "legacy"}
-        }
-      }
-
-      assert Project.load_foreign_repos(node(), "/ignored/repo_path", config) ==
-               Project.load_foreign_repos("/ignored/repo_path", config)
-    end
-  end
-
-  describe "path_suggestions/3 — node-aware project filter" do
-    test "remote node keeps absolute projects, drops relative ones, matches by substring" do
-      projects = [
-        %{path: "/home/user/proj", name: "proj"},
-        %{path: "C:\\work\\repo", name: "repo"},
-        %{path: "relative/repo", name: "rel"},
-        %{path: "D:Test", name: "vol"}
-      ]
+  describe "path_suggestions/3 — node-aware member filter" do
+    test "a remote node keeps cross-OS absolute member paths and drops relative ones" do
+      entry =
+        workspace_entry("vct:///workspaces/mixed", "Mixed", [
+          "/home/user/proj",
+          "C:\\work\\repo",
+          "relative/repo",
+          "D:Test",
+          nil
+        ])
 
       # Remote filesystem suggestions degrade to [] (no real daemon answers the
-      # RPC against the fake node), so the result IS the filtered projects.
-      result = Project.path_suggestions(@remote_node, "", projects)
+      # RPC against the fake node), so the result IS the filtered members.
+      result = Project.path_suggestions(@remote_node, "", [entry])
 
-      assert "/home/user/proj" in result
-      assert "C:\\work\\repo" in result
-      refute "relative/repo" in result
-      refute "D:Test" in result
+      assert result == ["/home/user/proj", "C:\\work\\repo"]
 
-      # Empty query matches ALL projects.
-      assert Project.path_suggestions(@remote_node, "", [
-               %{path: "/home/a", name: "a"},
-               %{path: "/home/b", name: "b"}
-             ]) == ["/home/a", "/home/b"]
-
-      # Case-insensitive infix match on the full path.
+      # Case-insensitive infix match on the full member path.
       for query <- ["proj", "Proj", "test/sources"] do
         assert Project.path_suggestions(@remote_node, query, [
-                 %{path: "/home/test/sources/project", name: "project"}
+                 workspace_entry("vct:///workspaces/proj", "proj", [
+                   "/home/test/sources/project"
+                 ])
                ]) == ["/home/test/sources/project"]
       end
+
+      assert Project.path_suggestions(@remote_node, "missing", [entry]) == []
     end
 
-    test "local node project filtering is unchanged" do
-      # Empty input produces no filesystem suggestions on either branch, so the
-      # result is exactly the locally-filtered projects.
-      result =
-        Project.path_suggestions(node(), "", [
-          %{path: "/tmp", name: "tmp"},
-          %{path: "relative/repo", name: "rel"}
+    test "the local node keeps its host predicate and drops relative members" do
+      entry =
+        workspace_entry("vct:///workspaces/local", "Local", [
+          "/home/user/proj",
+          "relative/repo",
+          nil
         ])
 
-      assert "/tmp" in result
-      refute "relative/repo" in result
+      # Empty input produces no filesystem suggestions, so the result is exactly
+      # the locally-filtered member paths.
+      assert Project.path_suggestions(node(), "", [entry]) == ["/home/user/proj"]
     end
   end
 
   describe "AsyncLoad.filter_absolute_projects/1" do
-    test "keeps POSIX, Windows-drive, UNC and VCT link entries; drops relative and junk" do
+    test "keeps every map-shaped roster row and drops anything else" do
       kept = [
         %{path: "/home/user/proj", name: "proj"},
-        %{path: "C:\\work\\repo", name: "repo"},
-        %{path: "D:/stuff", name: "stuff"},
-        %{path: "\\\\server\\share", name: "share"},
-        %EvoGit.VCT.Link{
-          point: "vct:///projects/proj",
-          path: "/home/user/proj",
-          name: "proj"
-        }
-      ]
-
-      dropped = [
         %{path: "relative/repo"},
-        %{path: "D:Test"},
-        %{path: "\\Test"},
         %{path: nil},
         %{},
-        "junk",
-        nil
+        workspace_entry("vct:///workspaces/proj", "proj", ["/home/user/proj"]),
+        %EvoGit.VCT.Link{point: "vct:///projects/proj", path: "/home/user/proj", name: "proj"}
       ]
+
+      dropped = ["junk", nil, [:a_list], 42]
 
       assert AsyncLoad.filter_absolute_projects(kept) == kept
 
       assert AsyncLoad.filter_absolute_projects(dropped) == [],
-             "expected every relative/junk entry to be dropped: #{inspect(dropped)}"
+             "expected every non-map entry to be dropped: #{inspect(dropped)}"
 
-      # Order is preserved and only the absolute entries survive a mixed list.
+      # Order is preserved and only the map-shaped entries survive a mixed list.
       assert AsyncLoad.filter_absolute_projects(dropped ++ kept) == kept
-    end
-  end
 
-  describe "AsyncLoad.filter_absolute_projects_for_node/2" do
-    test "the local node keeps the strict host predicate" do
-      kept = [
-        %{path: "/home/user/proj"},
-        %{path: "C:\\work\\repo"},
-        %{path: "D:/stuff"},
-        %{path: "\\\\server\\share"},
-        %EvoGit.VCT.Link{
-          point: "vct:///projects/proj",
-          path: "/home/user/proj",
-          name: "proj"
-        }
-      ]
-
-      dropped = [
-        %{path: "relative/repo"},
-        %{path: "D:Test"},
-        %{path: "\\Test"},
-        %{path: nil},
-        %{},
-        "junk",
-        nil
-      ]
-
-      assert AsyncLoad.filter_absolute_projects_for_node(node(), kept) == kept
-      assert AsyncLoad.filter_absolute_projects_for_node(node(), dropped) == []
-    end
-
-    test "a remote node accepts cross-OS absolutes and drops relative/non-binary" do
-      projects = [
-        %{path: "/home/user/proj"},
-        %{path: "C:\\work\\repo"},
-        %{path: "D:/stuff"},
-        %{path: "\\\\server\\share"},
-        %{path: "relative/repo"},
-        %{path: "D:Test"},
-        %{path: "\\Test"},
-        %{path: nil},
-        %{},
-        "junk",
-        nil
-      ]
-
-      assert AsyncLoad.filter_absolute_projects_for_node(@remote_node, projects) ==
-               Enum.take(projects, 4)
+      # A non-list degrades to [] instead of raising.
+      assert AsyncLoad.filter_absolute_projects(nil) == []
+      assert AsyncLoad.filter_absolute_projects(%{path: "/tmp"}) == []
     end
   end
 
   describe "ProjectFlow.link_point_for/2" do
-    test "returns the point of the first matching project and nil otherwise" do
-      projects = [
-        %{path: "/a", point: nil},
-        %{path: "/b", point: "vct:///projects/b"},
-        %{path: "/c", point: "vct:///projects/c"}
-      ]
+    test "a workspace entry matches one of its MEMBER paths and answers the workspace point" do
+      entry =
+        workspace_entry("vct:///workspaces/alpha", "Alpha", ["/a", "/b"])
 
-      assert ProjectFlow.link_point_for(projects, "/b") == "vct:///projects/b"
-      # A matching path with a nil point is skipped, never returned.
-      assert ProjectFlow.link_point_for(projects, "/a") == nil
-      assert ProjectFlow.link_point_for(projects, "/missing") == nil
-      assert ProjectFlow.link_point_for(projects, nil) == nil
+      assert ProjectFlow.link_point_for([entry], "/a") == "vct:///workspaces/alpha"
+      assert ProjectFlow.link_point_for([entry], "/b") == "vct:///workspaces/alpha"
+
+      # Exact member path only — a descendant or a substring is not the repo.
+      assert ProjectFlow.link_point_for([entry], "/a/sub") == nil
+      assert ProjectFlow.link_point_for([entry], "/miss") == nil
+      assert ProjectFlow.link_point_for([entry], nil) == nil
+      assert ProjectFlow.link_point_for([entry], 42) == nil
     end
 
-    test "accepts real VCT link structs" do
+    test "a legacy path+point entry matches by its own path" do
+      entry = workspace_entry("vct:///workspaces/alpha", "Alpha", ["/a"])
+
+      entries = [%{path: "/b", point: "vct:///projects/b"}, entry]
+
+      assert ProjectFlow.link_point_for(entries, "/b") == "vct:///projects/b"
+      assert ProjectFlow.link_point_for(entries, "/a") == "vct:///workspaces/alpha"
+
+      # A matching path with a nil point is skipped, never returned.
+      assert ProjectFlow.link_point_for([%{path: "/a", point: nil}], "/a") == nil
+      assert ProjectFlow.link_point_for(entries, "/missing") == nil
+    end
+
+    test "the FIRST matching entry wins" do
+      entries = [
+        workspace_entry("vct:///workspaces/first", "First", ["/shared"]),
+        workspace_entry("vct:///workspaces/second", "Second", ["/shared"])
+      ]
+
+      assert ProjectFlow.link_point_for(entries, "/shared") == "vct:///workspaces/first"
+    end
+
+    test "accepts real VCT link structs and ignores unusable input" do
       link = %EvoGit.VCT.Link{
         point: "vct:///projects/x",
         path: "/home/user/x",
@@ -558,13 +415,15 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
       }
 
       assert ProjectFlow.link_point_for([link], "/home/user/x") == "vct:///projects/x"
-    end
 
-    test "ignores absent, nil and non-binary points, and non-list collections" do
+      # Absent, nil and non-binary points are skipped — for a workspace entry
+      # too.
       for bad <- [
             [%{path: "/x"}],
             [%{path: "/x", point: nil}],
-            [%{path: "/x", point: 123}]
+            [%{path: "/x", point: 123}],
+            [%{point: nil, members: [%{path: "/x"}]}],
+            [%{point: 123, members: [%{path: "/x"}]}]
           ] do
         assert ProjectFlow.link_point_for(bad, "/x") == nil
       end
@@ -574,56 +433,138 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
     end
   end
 
-  describe "path_suggestions/2 — VCT link entries" do
-    test "a link whose path contains the query substring is suggested" do
-      token = "vctflow#{System.unique_integer([:positive, :monotonic])}"
-      # A NONEXISTENT absolute path: filesystem suggestions stay empty, so the
-      # result is exactly the link's path.
-      path = "/nonexistent/#{token}/proj"
+  describe "ProjectFlow.activate/2 — synchronous activation from the loaded roster" do
+    test "a workspace point becomes the selection with its entry name and no OS path" do
+      entry =
+        workspace_entry("vct:///workspaces/probe", "Probe WS", ["/nonexistent/probe"])
 
-      link = %EvoGit.VCT.Link{
-        point: "vct:///projects/#{token}",
-        path: path,
-        name: token
-      }
+      activated =
+        ProjectFlow.activate(socket(projects: [entry]), "vct:///workspaces/probe")
 
-      assert Project.path_suggestions(token, [link]) == [path]
+      assert activated.assigns.active_project_path == "vct:///workspaces/probe"
+
+      # A workspace owns no OS path of its own: the selection carries the point
+      # and the entry's display name.
+      assert activated.assigns.active_project == %{
+               name: "Probe WS",
+               point: "vct:///workspaces/probe",
+               path: nil
+             }
+
+      # Every per-checkout fact and workspace edit draft is reset.
+      assert activated.assigns.workspace_name_input == nil
+      assert activated.assigns.workspace_description_input == nil
+      assert activated.assigns.workspace_member_input == ""
+      assert activated.assigns.project_palette_open == false
+      assert activated.assigns.palette_mode == :menu
+      assert activated.assigns.palette_search == ""
+      assert activated.assigns.palette_selected_index == 0
+      assert activated.assigns.show_project_settings == false
+      assert activated.assigns.github_status == nil
+      assert activated.assigns.github_modal_open == false
+      assert activated.assigns.github_fixing == nil
+      assert activated.assigns.github_issues == EvoDashWeb.ProjectsLive.GitHub.idle_issues()
     end
 
-    test "caps matching project entries at 8" do
-      token = "vctflow#{System.unique_integer([:positive, :monotonic])}"
+    test "an entry absent from the roster falls back to the point's slug" do
+      activated = ProjectFlow.activate(socket(projects: []), "vct:///workspaces/not-loaded")
 
-      links =
-        for index <- 1..10 do
-          %EvoGit.VCT.Link{
-            point: "vct:///projects/#{token}-#{index}",
-            path: "/nonexistent/#{token}/proj-#{index}",
-            name: "#{token}-#{index}"
+      assert activated.assigns.active_project == %{
+               name: "not-loaded",
+               point: "vct:///workspaces/not-loaded",
+               path: nil
+             }
+    end
+
+    test "a genesis task mode settles to evolve_simple" do
+      for genesis_mode <- ["genesis_new", "genesis_existing"] do
+        activated =
+          ProjectFlow.activate(
+            socket(projects: [], task_mode: genesis_mode),
+            "vct:///workspaces/alpha"
+          )
+
+        # A workspace can never scaffold a new repository.
+        assert activated.assigns.task_mode == "evolve_simple"
+
+        assert activated.assigns.task_mode_info ==
+                 EvoDashWeb.Helpers.mode_info_message("evolve_simple")
+      end
+
+      # A non-genesis mode is left exactly as the page had it — `settle_task_mode/1`
+      # only rewrites a genesis mode.
+      activated = ProjectFlow.activate(socket(projects: [], task_mode: "evolve_simple"), "/abs/x")
+      assert activated.assigns.task_mode == "evolve_simple"
+      refute Map.has_key?(activated.assigns, :task_mode_info)
+    end
+
+    test "a non-point value passes through with no point and no OS path" do
+      activated = ProjectFlow.activate(socket(projects: []), "/abs/path")
+
+      assert activated.assigns.active_project_path == "/abs/path"
+
+      # The selection name is derived from the value's last segment (the
+      # sanitized slug), and a raw path still carries neither a point nor a
+      # path fact of its own.
+      assert activated.assigns.active_project == %{
+               name: "abs-path",
+               point: nil,
+               path: nil
+             }
+    end
+
+    test "a non-binary or blank value is a complete no-op" do
+      for value <- [nil, "", 42, %{point: "vct:///workspaces/alpha"}] do
+        base = socket(projects: [])
+
+        assert ProjectFlow.activate(base, value) == base,
+               "expected #{inspect(value)} to leave the socket untouched"
+      end
+    end
+  end
+
+  # A workspace roster entry: the core's flat `t:EvoGit.VCT.workspace_entry/0`.
+  defp workspace_entry(point, name, member_paths) do
+    %{
+      slug: String.replace_prefix(point, "vct:///workspaces/", ""),
+      name: name,
+      description: nil,
+      point: point,
+      path: nil,
+      members:
+        member_paths
+        |> Enum.with_index()
+        |> Enum.map(fn {path, index} ->
+          %{
+            id: "member-#{index + 1}",
+            role: if(index == 0, do: "primary", else: "member"),
+            name: "member-#{index + 1}",
+            path: path,
+            point: nil
           }
-        end
+        end),
+      missing: [],
+      nested: []
+    }
+  end
 
-      result = Project.path_suggestions(token, links)
-
-      assert length(result) == 8
-      assert result == Enum.map(Enum.take(links, 8), & &1.path)
-    end
-
-    @tag :tmp_dir
-    test "a link also produced by filesystem suggestions appears once", %{tmp_dir: tmp_dir} do
-      token = "vctdedupe#{System.unique_integer([:positive, :monotonic])}"
-      path = Path.join(tmp_dir, token)
-      File.mkdir_p!(path)
-
-      link = %EvoGit.VCT.Link{
-        point: "vct:///projects/#{token}",
-        path: path,
-        name: token
-      }
-
-      result = Project.path_suggestions(path, [link])
-
-      assert Enum.count(result, &(&1 == path)) == 1
-    end
+  # The minimal hand-built LiveView socket `activate/2` needs: the roster, the
+  # viewed node and a flash map (`put_flash/3` reads it).
+  defp socket(assigns) do
+    %Phoenix.LiveView.Socket{
+      assigns:
+        Map.merge(
+          %{
+            __changed__: nil,
+            flash: %{},
+            projects: [],
+            current_node: node(),
+            current_node_id: nil,
+            remote?: false
+          },
+          Map.new(assigns)
+        )
+    }
   end
 
   # Installs a fake for the `:remote_path_expand_runner` seam (resolved at CALL
@@ -636,20 +577,298 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
   end
 end
 
+defmodule EvoDashWeb.ProjectsLive.ProjectFlowWorkspaceTest do
+  @moduledoc """
+  The OFF-PROCESS halves of the workspace-as-project open flow
+  (`docs/workspace-model.md` §1/§2):
+
+    * `EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open/2` — resolving a
+      selection to its workspace on a node: a workspace point answers its
+      loaded entry, a project point answers the workspace whose member list
+      covers it, an unregistered repository directory is LINKED and becomes the
+      PRIMARY member of a new workspace named after its directory, and anything
+      that is not a directory on the node is a refusal;
+    * `ProjectFlow.request_open/3` — the LiveView boundary that runs that
+      resolution in a supervised `EvoDash.SafeCall` child and answers
+      `{{:workspace_opened, seq, node, value}, result}` (the `SafeCall` tag
+      travels NESTED), with `:remote_project_loading` holding the in-flight
+      value.
+
+  `async: true`: every test boots a PRIVATE VCT instance
+  (`EvoDash.Test.IsolatedVCT`, designated through the spawn chain, so the
+  `EvoDash.SafeCall` child resolves the same one) and builds its repositories in
+  its own `@tag :tmp_dir` tree, so no assertion depends on — or disturbs — the
+  run-wide link table.
+  """
+
+  use ExUnit.Case, async: true
+
+  alias EvoDashWeb.ProjectsLive.ProjectFlow
+  alias EvoDashWeb.ProjectsLive.WorkspaceEdit
+
+  setup do
+    # A private VCT + store designated for this test's spawn chain: the
+    # resolution itself and the `EvoDash.SafeCall` child it spawns both read
+    # THIS instance, so no other suite's links are observable here.
+    EvoDash.Test.IsolatedVCT.isolate!(prefix: "evogit_project_flow_ws_test")
+    :ok
+  end
+
+  describe "WorkspaceEdit.resolve_open/2 — a workspace point" do
+    @tag :tmp_dir
+    test "answers the loaded entry of that workspace", %{tmp_dir: tmp_dir} do
+      path = repo_dir!(tmp_dir, "alpha-repo")
+      workspace = create_workspace!("ws-open-#{unique()}", [path])
+
+      assert {:ok, entry} = WorkspaceEdit.resolve_open(node(), workspace.point)
+
+      assert entry.point == workspace.point
+      assert entry.name == workspace.name
+
+      assert [%{path: ^path, role: "primary"} | _rest] = entry.members
+
+      # The point is the immutable selection value, never the member path.
+      assert entry.point == "vct:///workspaces/#{entry.slug}"
+    end
+
+    test "an unknown workspace point is a :not_found refusal" do
+      assert {:error, :not_found} =
+               WorkspaceEdit.resolve_open(node(), "vct:///workspaces/#{unique()}")
+    end
+  end
+
+  describe "WorkspaceEdit.resolve_open/2 — a project point" do
+    @tag :tmp_dir
+    test "answers the workspace whose member list covers that project", %{tmp_dir: tmp_dir} do
+      path = repo_dir!(tmp_dir, "beta-repo")
+      {:ok, link} = EvoDash.NodeContext.link_project(node(), path, Path.basename(path))
+      workspace = create_workspace!("ws-project-#{unique()}", [path])
+
+      assert {:ok, entry} = WorkspaceEdit.resolve_open(node(), link.point)
+
+      assert entry.point == workspace.point
+      assert Enum.any?(entry.members, &(&1.point == link.point and &1.path == path))
+    end
+  end
+
+  describe "WorkspaceEdit.resolve_open/2 — an absolute OS path" do
+    @tag :tmp_dir
+    test "resolves to the workspace that already owns it, without duplicating it",
+         %{tmp_dir: tmp_dir} do
+      path = repo_dir!(tmp_dir, "gamma-repo")
+      workspace = create_workspace!("ws-owned-#{unique()}", [path])
+
+      assert [%{point: before_point}] = EvoDash.NodeContext.workspace_entries(node())
+
+      # The exact member path — and a path-boundary DESCENDANT of it — both
+      # answer the SAME workspace: opening a repo inside the project keeps the
+      # project.
+      subdir = Path.join(path, "packages")
+      File.mkdir_p!(subdir)
+
+      for selection <- [path, subdir] do
+        assert {:ok, entry} = WorkspaceEdit.resolve_open(node(), selection)
+        assert entry.point == workspace.point
+        assert entry.point == before_point
+      end
+
+      # Nothing was linked twice and no second workspace was created.
+      assert [%{point: ^before_point}] = EvoDash.NodeContext.workspace_entries(node())
+
+      assert Enum.count(EvoGit.VCT.projects(), &(&1.path == path)) == 1
+    end
+
+    @tag :tmp_dir
+    test "links an unregistered repository and creates a workspace named after its directory",
+         %{tmp_dir: tmp_dir} do
+      name = "ws-new-#{unique()}"
+      path = repo_dir!(tmp_dir, name)
+
+      refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == path))
+
+      assert {:ok, entry} = WorkspaceEdit.resolve_open(node(), path)
+
+      # The point is the workspace's own immutable identity; the name defaults
+      # to the repository's directory name.
+      assert entry.point == "vct:///workspaces/#{name}"
+      assert entry.slug == name
+      assert entry.name == name
+      assert is_binary(entry.path)
+      refute entry.path == path
+
+      # That repository is the FIRST (primary) member, and it is now LINKED.
+      assert [%{path: ^path, role: "primary"} | _rest] = entry.members
+
+      assert [%EvoGit.VCT.Link{point: project_point, path: ^path}] =
+               Enum.filter(EvoGit.VCT.projects(), &(&1.path == path))
+
+      assert Enum.any?(entry.members, &(&1.point == project_point))
+
+      # Exactly one workspace covers it, and re-opening the same path is a
+      # no-op that answers the SAME workspace.
+      assert [_only] = EvoDash.NodeContext.workspace_entries(node())
+      assert {:ok, reopened} = WorkspaceEdit.resolve_open(node(), path)
+      assert reopened.point == entry.point
+      assert [_still_only] = EvoDash.NodeContext.workspace_entries(node())
+    end
+
+    @tag :tmp_dir
+    test "a path that is not a directory on the node is a :not_found refusal",
+         %{tmp_dir: tmp_dir} do
+      path = Path.join([tmp_dir, "missing-#{unique()}", "repo"])
+
+      assert {:error, :not_found} = WorkspaceEdit.resolve_open(node(), path)
+
+      # A refusal links nothing.
+      assert EvoGit.VCT.projects() == []
+      assert EvoDash.NodeContext.workspace_entries(node()) == []
+    end
+  end
+
+  describe "WorkspaceEdit.resolve_open/2 — unusable input" do
+    test "blank and non-binary values are :not_found refusals" do
+      for value <- ["", "   ", nil, 42, %{path: "/tmp"}] do
+        assert {:error, :not_found} = WorkspaceEdit.resolve_open(node(), value),
+               "expected #{inspect(value)} to be refused"
+      end
+    end
+  end
+
+  describe "ProjectFlow.request_open/3 — the awaited LiveView open" do
+    @tag :tmp_dir
+    test "marks the value in flight, bumps the seq and answers from a supervised child",
+         %{tmp_dir: tmp_dir} do
+      path = repo_dir!(tmp_dir, "request-open-#{unique()}")
+      value = "  #{path}  "
+
+      requested = ProjectFlow.request_open(socket(), value, "MISSING")
+
+      # The marker holds the TRIMMED value; the current selection stays until
+      # the result lands and the palette closes immediately.
+      assert requested.assigns.workspace_open_requested == path
+      assert requested.assigns.remote_project_loading == path
+      assert requested.assigns.workspace_open_seq == 1
+      assert requested.assigns.project_palette_open == false
+      assert requested.assigns.flash == %{}
+
+      # The `EvoDash.SafeCall` tag travels NESTED inside the result message.
+      assert_receive {{:workspace_opened, seq, msg_node, ^path}, result}, 30_000
+
+      assert seq == requested.assigns.workspace_open_seq
+      assert msg_node == node()
+
+      # `SafeCall.run/1` wraps whatever the child returned, and
+      # `WorkspaceEdit.resolve_open/2` answers its OWN `{:ok, entry}` — so the
+      # message payload is double-wrapped. Pinned as-is: the page's continuation
+      # (`ProjectsLive.Info.handle/2`) matches the OUTER `{:ok, entry}`, so the
+      # nested value is what it inspects (reported, not fixed here).
+      assert {:ok, {:ok, entry}} = result
+      assert entry.point == "vct:///workspaces/#{Path.basename(path)}"
+    end
+
+    @tag :tmp_dir
+    test "a repeat request for the SAME in-flight value is a no-op", %{tmp_dir: tmp_dir} do
+      path = repo_dir!(tmp_dir, "request-repeat-#{unique()}")
+
+      first = ProjectFlow.request_open(socket(), path, "MISSING")
+
+      assert first.assigns.workspace_open_requested == path
+      assert first.assigns.workspace_open_seq == 1
+
+      second = ProjectFlow.request_open(first, path, "MISSING")
+
+      # The early return neither bumps the seq nor spawns a second child.
+      assert second == first
+      assert second.assigns.workspace_open_seq == 1
+
+      assert_receive {{:workspace_opened, 1, msg_node, ^path}, {:ok, {:ok, _entry}}}, 30_000
+      assert msg_node == node()
+
+      # ONE child, so ONE message. The equality above already proves the
+      # early-return branch; this short margin (5× the 10 ms test debounce) only
+      # catches a regression that spawns anyway.
+      refute_receive {{:workspace_opened, 2, _node, ^path}, _result}, 50
+    end
+
+    test "a blank value flashes the refusal and sets no loading marker" do
+      base = socket()
+
+      for blank <- ["", "   ", "\t\n "] do
+        refused = ProjectFlow.request_open(base, blank, "MISSING #{inspect(blank)}")
+
+        assert refused.assigns.flash["error"] == "MISSING #{inspect(blank)}"
+        refute Map.has_key?(refused.assigns, :workspace_open_requested)
+        refute Map.has_key?(refused.assigns, :remote_project_loading)
+        refute Map.has_key?(refused.assigns, :workspace_open_seq)
+      end
+
+      # A non-binary value takes the same refusal path.
+      refused = ProjectFlow.request_open(base, nil, "MISSING NIL")
+      assert refused.assigns.flash["error"] == "MISSING NIL"
+      refute Map.has_key?(refused.assigns, :workspace_open_requested)
+    end
+  end
+
+  # A real repository directory inside this test's own tmp tree.
+  defp repo_dir!(tmp_dir, name) do
+    path = Path.join(tmp_dir, name)
+    File.mkdir_p!(path)
+    path
+  end
+
+  # Links every path as a project link and creates the workspace over them IN
+  # ORDER (the first is primary) on the private VCT instance.
+  defp create_workspace!(name, paths) do
+    members =
+      Enum.map(paths, fn path ->
+        {:ok, link} = EvoDash.NodeContext.link_project(node(), path, Path.basename(path))
+        %{"path" => path, "point" => link.point}
+      end)
+
+    {:ok, workspace} =
+      EvoDash.NodeContext.create_workspace(node(), name, nil, members, [])
+
+    workspace
+  end
+
+  defp unique, do: System.unique_integer([:positive, :monotonic])
+
+  # The minimal hand-built LiveView socket `request_open/3` reads: the viewed
+  # node, the roster and a flash map (`put_flash/3` reads it).
+  defp socket do
+    %Phoenix.LiveView.Socket{
+      assigns: %{
+        __changed__: nil,
+        flash: %{},
+        projects: [],
+        current_node: node(),
+        current_node_id: nil,
+        remote?: false
+      }
+    }
+  end
+end
+
 defmodule EvoDashWeb.ProjectsLive.ProjectFlowVctTest do
   @moduledoc """
   DB-backed Virtual Context Tree (VCT) project-registry coverage.
 
-  Kept `async: false` on purpose: the `EvoGit.VCT` link table is a BEAM-global
-  singleton GenServer persisted on the run-wide test store, so registering or
-  forgetting a link mutates state every mounted page in the VM reads. This
-  module never clears the whole link table and only forgets the row it created.
+  `async: true` on a PRIVATE registry: `EvoDash.Test.IsolatedVCT.isolate!/1`
+  boots one uniquely-named `EvoGit.VCT` over its own store and designates it
+  through this test's spawn chain, so the link table this test writes is its
+  own — no other suite observes it and nothing here can disturb another test's
+  fixtures (no whole-table clear, no cross-suite rows).
   """
 
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias EvoDashWeb.ProjectsLive.AsyncLoad
   alias EvoDashWeb.ProjectsLive.ProjectFlow
+
+  setup do
+    EvoDash.Test.IsolatedVCT.isolate!(prefix: "evogit_project_flow_vct_test")
+    :ok
+  end
 
   test "a linked path is exposed by the registry once and re-linking keeps its point" do
     unique = System.unique_integer([:positive])
@@ -657,10 +876,6 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowVctTest do
     name = "genesis-vct-flow-#{unique}"
 
     assert {:ok, %EvoGit.VCT.Link{} = link} = EvoGit.VCT.link(path, name: name)
-
-    # Only ever forget the row THIS test created — other suites own rows on the
-    # shared store, so the table is never cleared wholesale.
-    on_exit(fn -> EvoGit.VCT.forget(link.point) end)
 
     assert link.path == path
     assert link.name == name
@@ -681,7 +896,8 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowVctTest do
 
     assert point == link.point
 
-    # The dashboard's pure lookup and absolute filter operate on the REAL rows.
+    # The dashboard's pure lookup and renderability filter operate on the REAL
+    # rows.
     assert ProjectFlow.link_point_for(EvoGit.VCT.projects(), path) == link.point
     assert ProjectFlow.link_point_for([link], path) == link.point
 

@@ -67,37 +67,45 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       assert Enum.sort(row_ids) == Enum.sort([task_id, sibling_id])
     end
 
-    test "review, foreign commit detail and its back link keep one task and primary project", %{
+    test "review, member commit detail and its back link keep one task and primary project", %{
       conn: conn
     } do
       {primary, primary_sha, base} = navigation_repo!("Agent change commit")
-      {foreign, foreign_sha, foreign_base} = navigation_repo!("Foreign navigation commit")
+      {api_repo, api_sha, api_base} = navigation_repo!("Member change commit")
 
-      # The commit page must not be able to read the foreign commit from primary.
-      assert {:error, _} = Git.run(["cat-file", "-e", foreign_sha <> "^{commit}"], primary)
+      # The commit page must not be able to read the SECOND MEMBER's commit from
+      # the primary member's repository.
+      assert {:error, _} = Git.run(["cat-file", "-e", api_sha <> "^{commit}"], primary)
 
-      task_id =
-        seed_multi_repo_task!(
-          primary,
-          primary_sha,
-          [
-            %{
-              "id" => "original",
-              "root" => foreign,
-              "writable" => true,
-              "base_sha" => foreign_base
-            }
-          ],
-          %{
-            "primary" => %{"commit_sha" => primary_sha, "branch_name" => "task-branch"},
-            "original" => %{"commit_sha" => foreign_sha, "branch_name" => "task-branch"}
-          },
-          base
-        )
+      # A project IS a workspace: ONE ordered roster of member repositories, the
+      # FIRST member being the primary. The ids are deliberately NOT in
+      # alphabetical order, so a page that sorted them would fail below.
+      members = [
+        workspace_member("web", "web", primary, role: "primary"),
+        workspace_member("api", "api", api_repo)
+      ]
+
+      repos = %{
+        "web" => %{
+          "commit_sha" => primary_sha,
+          "branch_name" => "task-branch",
+          "base_sha" => base
+        },
+        "api" => %{
+          "commit_sha" => api_sha,
+          "branch_name" => "task-branch",
+          "base_sha" => api_base
+        }
+      }
+
+      task_id = seed_workspace_task!(members, repos, base_sha: base)
 
       review = ~p"/review/#{task_id}"
       {:ok, view, _html} = live(conn, review)
       flush_review_load(view)
+      # A workspace run owns no repository path of its own, so the shell scope is
+      # the task's `project_path` when it has one and the PRIMARY member's repo
+      # otherwise — which is what the seeded row (no `:path` opt) produces.
       assert_review_shell(view, task_id, primary)
 
       generation = assigns(view).load_generation
@@ -105,34 +113,36 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       render_patch(view, commits)
       assert_patch(view, commits, async_wait_budget())
       assert assigns(view).load_generation == generation
-      assert repo_select_state(render(view)).selected == ["primary"]
+      # The FIRST roster member is active by default — never the alphabetically
+      # first id ("api" sorts before "web").
+      assert repo_select_state(render(view)).selected == ["web"]
 
       view
       |> element("#commits-repo-switch-form")
-      |> render_change(%{"repo_id" => "original"})
+      |> render_change(%{"repo_id" => "api"})
 
-      assert repo_select_state(render(view)).selected == ["original"]
-      assert assigns(view).repo_path == foreign
-      assert_review_shell(view, task_id, primary)
+      assert repo_select_state(render(view)).selected == ["api"]
+      assert assigns(view).repo_path == api_repo
+      assert_review_shell(view, task_id, primary, api_repo)
 
-      commit = ~p"/review/#{task_id}/commit/#{foreign_sha}?#{%{repo: "original"}}"
+      commit = ~p"/review/#{task_id}/commit/#{api_sha}?#{%{repo: "api"}}"
       view |> element(~s(#review-commits a[href="#{commit}"])) |> render_click()
       assert_patch(view, commit, async_wait_budget())
       flush_review_load(view)
 
-      assert has_element?(view, "#main-content h1", "Foreign navigation commit")
+      assert has_element?(view, "#main-content h1", "Member change commit")
       refute has_element?(view, "#review-commit-error")
       refute has_element?(view, "#review-tabs")
-      assert_review_shell(view, task_id, primary)
+      assert_review_shell(view, task_id, primary, api_repo)
 
-      back = ~p"/review/#{task_id}?#{%{repo: "original", tab: "commits"}}"
+      back = ~p"/review/#{task_id}?#{%{repo: "api", tab: "commits"}}"
       view |> element(~s(#main-content a[href="#{back}"]), "Back to review") |> render_click()
       assert_patch(view, back, async_wait_budget())
       flush_review_load(view)
 
       assert has_element?(view, "#review-tabs [phx-value-tab=commits][aria-pressed=true]")
-      assert repo_select_state(render(view)).selected == ["original"]
-      assert_review_shell(view, task_id, primary)
+      assert repo_select_state(render(view)).selected == ["api"]
+      assert_review_shell(view, task_id, primary, api_repo)
     end
 
     test "node switch and reconnect keep the exact commit URL without leaking local scope", %{
@@ -286,7 +296,14 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       {repo, sha, base}
     end
 
-    defp assert_review_shell(view, task_id, project) do
+    # `project` is the workbench HISTORY scope (the task's own project: a
+    # workspace run's `project_path`, or the PRIMARY member's repo when the row
+    # stores none). The Source Control pane is scoped to the repo the page is
+    # looking at — the active member — so it is passed separately when a test
+    # switches members (`shell_git_project` = the page's `repo_path`).
+    defp assert_review_shell(view, task_id, project, git_project \\ nil) do
+      git_project = git_project || project
+
       assert review_shell(view) == %{
                "data-workbench-page" => "review",
                "data-workbench-node" => "",
@@ -299,7 +316,7 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       assert has_element?(view, "#workbench-tabs[phx-update=ignore]")
       refute has_element?(view, "#workbench-tabs > *")
       assert has_element?(view, "#workbench-history-toggle")
-      assert has_element?(view, ~s(#workbench-git h2[title="#{project}"]))
+      assert has_element?(view, ~s(#workbench-git h2[title="#{git_project}"]))
     end
 
     defp assert_unscoped_review(view, node_id, task_id) do

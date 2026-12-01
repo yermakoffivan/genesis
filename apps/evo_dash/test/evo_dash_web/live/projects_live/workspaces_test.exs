@@ -1,678 +1,519 @@
 defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
   @moduledoc """
-  LiveView coverage for the VCT WORKSPACE surface of the Projects page: the
-  palette's "Workspaces" section and the New Workspace form
-  (`EvoDashWeb.ProjectComponents.palette_menu/1` + `palette_new_workspace/1`),
-  the `workspaces` / `expanded_workspaces` / `new_workspace_members` assigns and
-  the `toggle_workspace`, `toggle_workspace_member`, `open_workspace` and
-  `create_workspace` events in `EvoDashWeb.ProjectsLive`, and the ASYNC
-  `EvoDashWeb.ProjectsLive.AsyncLoad.load_workspaces/3` resolution.
+  The phase-2 WORKSPACE-AS-PROJECT surface, PURE half.
 
-  A workspace point (`path: nil`) runs as a READ-ONLY VIRTUAL NODE: it lists its
-  members, marks unresolvable refs as missing, and OPENS from the palette through
-  its own point (`?project=vct:///workspaces/<slug>`) — never through a member.
+  A project IS a workspace (`docs/workspace-model.md` §1): one palette row per
+  workspace entry keyed by its editable `name`, secondary line = description
+  (else the member names joined `" · "`), and exactly two actions (Open Project
+  by Path and — locally only — Create New Project). There is no separate
+  "Workspaces" section, no member picker and no New-Workspace flow: member
+  editing lives ONLY in Project Settings (mounted half:
+  `workspace_editor_test.exs`).
 
-  `async: true` — nothing here mutates a BEAM-global another concurrently
-  running module asserts on. The VCT link table IS run-wide shared, so every
-  project/workspace this file seeds carries a `System.unique_integer/1`
-  basename/name plus an `on_exit` `EvoGit.VCT.forget/1`, and every assertion is
-  scoped to THIS test's own unique points (row markup is extracted between row
-  boundaries instead of being refuted page-wide).
+  Everything here runs against in-memory entry maps and `render_component/2`,
+  so this module stays `async: true` and touches no registry, store or config
+  dir.
   """
-
-  # ProjectsLive tests clear the process-global VCT registry. A workspace test
-  # must retain its member fixtures until it finishes asserting the projection.
-  use EvoDashWeb.ConnCase, async: false
+  use ExUnit.Case, async: true
 
   import Phoenix.LiveViewTest
 
-  alias EvoGit.VCT
-
-  # Load-tolerant budget for the page's ASYNC work (the workspace views ride the
-  # same supervised task as the project batch). Bounded, so real breakage fails
-  # loudly instead of hanging.
-  @wait_budget_ms 30_000
-  # `:sys.get_state/2` timeout for `assigns/1`: the LiveView can be starved for
-  # seconds on a loaded host.
-  @assigns_timeout_ms 30_000
-
-  setup %{conn: conn} do
-    # `ProjectsLive` redirects a first-time user to /welcome
-    # (`EvoGit.Config.VersionState.onboarding_needed?/0` is true without a
-    # version-state file), so isolate the config dir per test through the
-    # process-local `:config_dir_fun` seam and mark onboarding complete — the
-    # same isolation `EvoDashWeb.ProjectsLiveTest.Helpers.set_onboarding_completed/1`
-    # applies. The mounted view and its supervised load tasks inherit the
-    # override through `$callers`, and the path-keyed config caches stay
-    # cache-safe because the directory is unique per test.
-    EvoDash.Test.ConfigDir.isolate!("evogit_workspaces_test_config")
-    EvoGit.Config.VersionState.complete_onboarding()
-
-    tmp_dir =
-      Path.join(System.tmp_dir!(), "evogit_workspaces_#{System.unique_integer([:positive])}")
-
-    File.mkdir_p!(tmp_dir)
-
-    on_exit(fn ->
-      # `forget_quietly/1` swallows its own failure; the REMOVAL stays loud (a
-      # tree that genuinely cannot be removed must fail the teardown).
-      forget_quietly(tmp_dir)
-      EvoDash.Test.FsCleanup.rm_rf!(tmp_dir)
-    end)
-
-    {:ok, conn: Plug.Test.init_test_session(conn, %{}), tmp_dir: tmp_dir}
-  end
-
-  describe "workspace surface in the project palette" do
-    test "the palette lists a workspace and expanding it reveals its resolved members", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      alpha = seed_project!(tmp_dir, unique("alpha"))
-      beta = seed_project!(tmp_dir, unique("beta"))
-      name = unique("ws-inspect")
-      description = "Grouping used by #{name}"
-
-      workspace = seed_workspace!(name, [member_ref(alpha), member_ref(beta)], description)
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      wait_for_workspaces(view, [workspace.point])
-
-      html = render_click(view, "open_project_palette", %{})
-
-      # The section header renders once workspaces exist, and the row carries
-      # the name, the point and the description.
-      assert html =~ "Workspaces"
-
-      # The section line states the CURRENT contract: a workspace runs as a
-      # READ-ONLY virtual node (every member is readable, only its own
-      # CONTEXT.md may change) — NOT the retired "not a runnable project" copy.
-      assert html =~
-               "A workspace runs as a read-only node: agents can read every member project"
-
-      refute html =~ "A workspace groups projects"
-      refute html =~ "not a runnable project"
-
-      row = workspace_row(html, workspace.point)
-
-      # The DOM hook (slug derived from the point: my name is alnum + dashes).
-      assert html =~ ~s(id="workspace-row-#{name}")
-      assert row =~ name
-      assert row =~ workspace.point
-      assert row =~ description
-      assert row =~ "2 members"
-      assert row =~ ~s(aria-expanded="false")
-
-      # The row's own OPEN action carries THIS workspace's point.
-      open = open_workspace_button(row)
-      assert open =~ ~s(phx-value-point="#{workspace.point}")
-      assert row =~ "Open workspace"
-
-      # Collapsed: no member rows for THIS workspace (a fresh link expands
-      # nothing, so nothing else in the palette renders one either).
-      refute row =~ "data-workspace-member"
-
-      expanded = render_click(view, "toggle_workspace", %{"point" => workspace.point})
-      row = workspace_row(expanded, workspace.point)
-
-      assert row =~ ~s(aria-expanded="true")
-      assert row =~ ~s(data-workspace-member="#{alpha.point}")
-      assert row =~ ~s(data-workspace-member="#{beta.point}")
-      # Resolved members render their display names, not just the refs.
-      assert row =~ alpha.name
-      assert row =~ beta.name
-      refute row =~ "data-workspace-missing"
-      refute row =~ "Missing"
-    end
-
-    test "a member ref that names no project renders as missing, its sibling stays resolved", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      alpha = seed_project!(tmp_dir, unique("present"))
-      gone_point = "vct:///projects/#{unique("gone")}"
-      gone_ref = %{"point" => gone_point, "path" => Path.join(tmp_dir, "gone")}
-
-      name = unique("ws-partial")
-      workspace = seed_workspace!(name, [member_ref(alpha), gone_ref], "one member is gone")
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      wait_for_workspaces(view, [workspace.point])
-
-      render_click(view, "open_project_palette", %{})
-      html = render_click(view, "toggle_workspace", %{"point" => workspace.point})
-      row = workspace_row(html, workspace.point)
-
-      # The dangling ref is surfaced as a visible warning marker...
-      assert row =~ ~s(data-workspace-missing="#{gone_point}")
-      assert row =~ "badge badge-warning"
-      assert row =~ "Missing"
-
-      # ...while the resolvable member still renders as a resolved project.
-      assert row =~ ~s(data-workspace-member="#{alpha.point}")
-      assert row =~ alpha.name
-      assert row =~ "2 members"
-    end
-
-    test "creating a workspace from the form saves the ordered members and returns to the menu",
-         %{conn: conn, tmp_dir: tmp_dir} do
-      alpha = seed_project!(tmp_dir, unique("alpha"))
-      beta = seed_project!(tmp_dir, unique("beta"))
-      name = unique("ws-create")
-      description = "Created from the form by #{name}"
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      wait_for_projects(view, [alpha.path, beta.path])
-      wait_for_workspaces(view, [])
-
-      render_click(view, "open_project_palette", %{})
-      html = render_click(view, "palette_mode", %{"mode" => "new_workspace"})
-
-      assert html =~ ~s(id="new-workspace-form")
-      assert html =~ ~s(id="new-workspace-name-input")
-      assert html =~ ~s(id="new-workspace-description-input")
-      assert html =~ "Create or update"
-
-      # Both seeded projects are offered as pickable members.
-      assert html =~ ~s(data-workspace-pick="#{alpha.point}")
-      assert html =~ ~s(data-workspace-pick="#{beta.point}")
-
-      # Pick BETA first, then ALPHA: the chips (and the stored members) must
-      # keep the CLICK order, not the project-list order.
-      html = render_click(view, "toggle_workspace_member", %{"point" => beta.point})
-      # HEEx renders a TRUE boolean `data-selected` as an empty-value attribute
-      # and omits it entirely when false, so presence/absence is the signal.
-      assert pick_row(html, beta.point) =~ "data-selected"
-      refute pick_row(html, alpha.point) =~ "data-selected"
-
-      html = render_click(view, "toggle_workspace_member", %{"point" => alpha.point})
-
-      assert selected_chips(html) == [beta.point, alpha.point]
-      # Position numbers are rendered on the chips (1. / 2.).
-      assert html =~ ">1.</span>"
-      assert html =~ ">2.</span>"
-      assert pick_row(html, beta.point) =~ "data-selected"
-      assert pick_row(html, alpha.point) =~ "data-selected"
-
-      view
-      |> element("#new-workspace-form")
-      |> render_submit(%{"name" => name, "description" => description})
-
-      # The registry write + the authoritative reload are ASYNC: wait for the
-      # menu to come back with the saved workspace loaded.
-      expected_point = "vct:///workspaces/#{name}"
-
-      wait_assigns(view, fn assigns ->
-        assigns[:palette_mode] == :menu and
-          expected_point in workspace_points(assigns[:workspaces])
-      end)
-
-      [link] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
-      on_exit(fn -> forget_quietly(link.point) end)
-
-      # The point derives from the name; the members are stored verbatim in
-      # click order.
-      assert link.name == name
-      assert link.description == description
-      assert Enum.map(link.members, & &1["point"]) == [beta.point, alpha.point]
-
-      html = render(view)
-
-      # Success flash, and the palette is back in MENU mode.
-      assert html =~ "Workspace #{name} saved."
-      assert html =~ ~s(id="palette-search-input")
-      refute html =~ ~s(id="new-workspace-form")
-
-      # The saved workspace is rendered, EXPANDED, with its identity + members.
-      assert count_occurrences(html, ~s(data-workspace-point="#{expected_point}")) == 1
-
-      row = workspace_row(html, expected_point)
-      assert row =~ name
-      assert row =~ description
-      assert row =~ "2 members"
-      assert row =~ ~s(aria-expanded="true")
-      assert row =~ ~s(data-workspace-member="#{beta.point}")
-      assert row =~ ~s(data-workspace-member="#{alpha.point}")
-      # The form's member selection was cleared on success.
-      assert assigns(view)[:new_workspace_members] == []
-    end
-
-    test "re-submitting the same name replaces the workspace instead of duplicating it", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      alpha = seed_project!(tmp_dir, unique("alpha"))
-      beta = seed_project!(tmp_dir, unique("beta"))
-      gamma = seed_project!(tmp_dir, unique("gamma"))
-      name = unique("ws-upsert")
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      wait_for_projects(view, [alpha.path, beta.path, gamma.path])
-      wait_for_workspaces(view, [])
-
-      expected_point = "vct:///workspaces/#{name}"
-
-      # ── first save: alpha + beta ────────────────────────────────────────
-      render_click(view, "open_project_palette", %{})
-      render_click(view, "palette_mode", %{"mode" => "new_workspace"})
-      render_click(view, "toggle_workspace_member", %{"point" => alpha.point})
-      render_click(view, "toggle_workspace_member", %{"point" => beta.point})
-
-      view
-      |> element("#new-workspace-form")
-      |> render_submit(%{"name" => name, "description" => "first description"})
-
-      wait_assigns(view, fn assigns ->
-        assigns[:palette_mode] == :menu and
-          expected_point in workspace_points(assigns[:workspaces])
-      end)
-
-      [first] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
-      on_exit(fn -> forget_quietly(first.point) end)
-
-      assert first.description == "first description"
-      assert Enum.map(first.members, & &1["point"]) == [alpha.point, beta.point]
-
-      html = render(view)
-      assert html =~ "first description"
-      assert count_occurrences(html, ~s(data-workspace-point="#{expected_point}")) == 1
-
-      # ── second save, SAME name: different description + member set ───────
-      render_click(view, "palette_mode", %{"mode" => "new_workspace"})
-      # Entering the form always starts from an empty member selection.
-      assert assigns(view)[:new_workspace_members] == []
-      render_click(view, "toggle_workspace_member", %{"point" => gamma.point})
-
-      view
-      |> element("#new-workspace-form")
-      |> render_submit(%{"name" => name, "description" => "second description"})
-
-      wait_assigns(view, fn assigns ->
-        assigns[:palette_mode] == :menu and
-          Enum.any?(assigns[:workspaces] || [], fn
-            %{workspace: %{point: point, description: "second description"}} ->
-              point == expected_point
-
-            _entry ->
-              false
-          end)
-      end)
-
-      html = render(view)
-
-      # Exactly ONE row for the point (an upsert, never a duplicate)...
-      assert count_occurrences(html, ~s(data-workspace-point="#{expected_point}")) == 1
-      assert count_occurrences(html, "Workspace #{name} saved.") == 1
-
-      # ...showing the REPLACED description and member set.
-      row = workspace_row(html, expected_point)
-      assert row =~ "second description"
-      refute row =~ "first description"
-      assert row =~ "1 members"
-      assert row =~ ~s(data-workspace-member="#{gamma.point}")
-      refute row =~ ~s(data-workspace-member="#{alpha.point}")
-      refute row =~ ~s(data-workspace-member="#{beta.point}")
-
-      # The registry agrees: one link for the point, newest values only.
-      [link] = Enum.filter(VCT.workspaces(), &(&1.point == expected_point))
-      assert link.description == "second description"
-      assert Enum.map(link.members, & &1["point"]) == [gamma.point]
-    end
-
-    test "project rows keep their actions while a workspace row offers only its Open action", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      alpha = seed_project!(tmp_dir, unique("alpha"))
-      name = unique("ws-not-runnable")
-      workspace = seed_workspace!(name, [member_ref(alpha)], "metadata only")
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      wait_for_projects(view, [alpha.path])
-      wait_for_workspaces(view, [workspace.point])
-
-      html = render_click(view, "open_project_palette", %{})
-
-      # ── existing project behavior is unchanged ─────────────────────────
-      row = project_row(html, alpha.path)
-      assert row =~ ~s(phx-click="select_project")
-      assert row =~ ~s(phx-value-path="#{alpha.path}")
-      # The forget sibling (not nested in the select button).
-      assert row =~ ~s(phx-click="forget_project")
-      assert row =~ ~s(phx-value-point="#{alpha.point}")
-
-      # Both existing palette actions survive, next to the new workspace action.
-      assert html =~ "Open Project by Path"
-      assert html =~ "Create New Project"
-      assert html =~ ~s(phx-value-mode="open_path")
-      assert html =~ ~s(phx-value-mode="new_project")
-      assert html =~ ~s(phx-value-mode="new_workspace")
-
-      # ── a workspace row offers OPEN, never project-row actions ──────────
-      ws_row = workspace_row(html, workspace.point)
-      refute ws_row =~ "select_project"
-      refute ws_row =~ "forget_project"
-      refute ws_row =~ "phx-value-path"
-
-      open = open_workspace_button(ws_row)
-      assert open =~ ~s(phx-click="open_workspace")
-      assert open =~ ~s(phx-value-point="#{workspace.point}")
-      assert ws_row =~ "Open workspace"
-      # The Open action is NOT an indexed palette item: the keyboard index math
-      # still covers projects + the three actions only.
-      refute open =~ "project-palette-item"
-
-      # Expanding it reveals members and keeps the same single Open action.
-      expanded = render_click(view, "toggle_workspace", %{"point" => workspace.point})
-      ws_row = workspace_row(expanded, workspace.point)
-      assert ws_row =~ ~s(data-workspace-member="#{alpha.point}")
-      refute ws_row =~ "select_project"
-      refute ws_row =~ "forget_project"
-      assert ws_row =~ ~s(phx-click="open_workspace")
-      assert count_occurrences(ws_row, ~s(phx-click="open_workspace")) == 1
-    end
-
-    test "Open workspace navigates to the workspace NODE overview at its point", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      alpha = seed_project!(tmp_dir, unique("alpha"))
-      name = unique("ws-open")
-      workspace = seed_workspace!(name, [member_ref(alpha)], "open me")
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      wait_for_projects(view, [alpha.path])
-      wait_for_workspaces(view, [workspace.point])
-
-      html = render_click(view, "open_project_palette", %{})
-      assert html =~ ~s(id="workspace-row-#{name}")
-
-      view
-      |> element(~s(#workspace-row-#{name} button[phx-click="open_workspace"]))
-      |> render_click()
-
-      # The URL names the workspace POINT (never a member, never an OS path).
-      assert %URI{path: "/projects", query: query} =
-               view |> assert_patch(@wait_budget_ms) |> URI.parse()
-
-      assert URI.decode_query(query) == %{"project" => workspace.point}
-
-      # `handle_params` activates the point as the read-only VIRTUAL NODE and
-      # closes the palette; the member roster arrives with the async load.
-      wait_for(view, fn ->
-        has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]") and
-          has_element?(
-            view,
-            ~s(#workbench-project-overview button[phx-click="overview_open_member"][phx-value-path="#{alpha.path}"])
-          )
-      end)
-
-      refute has_element?(view, "#project-omnibox")
-
-      current = assigns(view)
-      assert current[:active_project_path] == workspace.point
-
-      assert %{path: point, name: ^name, point: point, virtual_node?: true} =
-               current[:active_project]
-
-      assert has_element?(view, "[data-virtual-node-point]", workspace.point)
-    end
-
-    test "an open_workspace event for a point that is not loaded changes nothing", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      alpha = seed_project!(tmp_dir, unique("alpha"))
-      name = unique("ws-known")
-      workspace = seed_workspace!(name, [member_ref(alpha)], "loaded")
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      wait_for_projects(view, [alpha.path])
-      wait_for_workspaces(view, [workspace.point])
-
-      html = render_click(view, "open_project_palette", %{})
-      assert html =~ ~s(id="workspace-row-#{name}")
-
-      # Whatever the page had selected before the click (the auto-loaded newest
-      # project, or nothing) must survive it untouched.
-      active_before = assigns(view)[:active_project_path]
-      assert active_before != workspace.point
-
-      unknown = "vct:///workspaces/#{unique("not-loaded")}"
-
-      # A point outside the LOADED workspace list (plus malformed shapes) is
-      # ignored: no navigation, no activation, no crash. `:sys.get_state/2`
-      # drains our send and `render/1` flushes any queued patch notification,
-      # so the negative probe is causal.
-      for point <- [unknown, "not-even-a-point", nil, 123] do
-        render_click(view, "open_workspace", %{"point" => point})
-        :sys.get_state(view.pid, @assigns_timeout_ms)
-        render(view)
-        refute_patched(view)
-      end
-
-      refute has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]")
-      refute has_element?(view, "[data-virtual-node-point]")
-      # The palette is still open on the project list.
-      assert has_element?(view, "#project-omnibox")
-
-      current = assigns(view)
-      assert current[:project_palette_open] == true
-      assert current[:active_project_path] == active_before
-      refute current[:active_project_path] == workspace.point
-    end
-  end
-
-  # ---------------------------------------------------------------------------
-  # Fixtures
-  # ---------------------------------------------------------------------------
-
-  defp unique(prefix), do: "#{prefix}-#{System.unique_integer([:positive])}"
-
-  # Links `path` under a per-test-unique name and forgets that point on exit —
-  # the link table is store-backed and run-wide, so links outlive the test.
-  defp seed_project!(tmp_dir, basename) do
-    path = Path.join(tmp_dir, basename)
-    File.mkdir_p!(path)
-
-    assert {:ok, link} = VCT.link(path, name: basename)
-
-    on_exit(fn -> forget_quietly(link.point) end)
-
-    link
-  end
-
-  defp seed_workspace!(name, members, description) do
-    assert {:ok, link} = VCT.create_workspace(name, members, description: description)
-
-    on_exit(fn -> forget_quietly(link.point) end)
-
-    link
-  end
-
-  # The stored member-ref shape the palette submits (`"point"` + this node's
-  # OS path for that link).
-  defp member_ref(%{point: point, path: path}), do: %{"point" => point, "path" => path}
-
-  defp forget_quietly(key) do
-    try do
-      VCT.forget(key)
-    rescue
-      # Teardown-only rescue: a cleanup failure must never mask a test failure.
-      _ -> :ok
-    end
-  end
-
-  # ---------------------------------------------------------------------------
-  # Bounded waits (never `Process.sleep`, reuse: the peers' poll shape)
-  # ---------------------------------------------------------------------------
-
-  defp assigns(view), do: :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns
-
-  defp wait_assigns(view, predicate, timeout_ms \\ @wait_budget_ms) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-
-    poll = fn poll ->
-      current = assigns(view)
-
-      cond do
-        predicate.(current) ->
-          :ok
-
-        System.monotonic_time(:millisecond) >= deadline ->
-          flunk(
-            "wait_assigns timed out. Workspaces: " <>
-              inspect(workspace_points(current[:workspaces])) <>
-              ", projects: " <>
-              inspect(for(%{path: path} <- current[:projects] || [], do: path))
-          )
-
-        true ->
-          Process.sleep(2)
-          poll.(poll)
+  alias EvoDashWeb.ProjectComponents.Palette
+  alias EvoDashWeb.ProjectsLive.Palette, as: Index
+  alias EvoDashWeb.ProjectsLive.Workspace
+
+  @workspace_prefix "vct:///workspaces/"
+
+  describe "Palette.menu/1 — ONE flat row per workspace" do
+    test "renders exactly one row per workspace, carrying its open event and point" do
+      alpha = workspace("Alpha", members: [member("alpha-repo", "primary", "Alpha Repo")])
+      beta = workspace("Beta")
+      doc = palette([alpha, beta])
+
+      assert length(Floki.find(doc, "[data-workbench-project-point]")) == 2
+
+      for entry <- [alpha, beta] do
+        el = row(doc, entry.point)
+        assert attr(el, "phx-click") == "open_workspace"
+        assert attr(el, "phx-value-point") == entry.point
+        assert primary_line(el) == entry.name
       end
     end
 
-    poll.(poll)
-  end
+    test "a repository PATH is never a row's identity" do
+      path = "/home/user/work/alpha-repo"
+      entry = workspace("Alpha", members: [member("alpha-repo", "primary", "Alpha Repo", path)])
+      doc = palette([entry])
+      el = row(doc, entry.point)
 
-  # `ProjectsLive.mount/3` seeds `projects: []`; the real list arrives one frame
-  # later through the supervised async batch.
-  defp wait_for_projects(view, paths) do
-    wait_assigns(view, fn current ->
-      loaded = for %{path: path} <- current[:projects] || [], do: path
-      Enum.all?(List.wrap(paths), &(&1 in loaded))
-    end)
-  end
+      assert primary_line(el) == "Alpha"
+      assert secondary_line(el) == "Alpha Repo"
+      refute Floki.raw_html(doc) =~ path
+    end
 
-  # The VCT workspace VIEWS arrive through their own stale-guarded message
-  # (`{:workspaces_loaded, seq, node, result}`), also off-process.
-  defp wait_for_workspaces(view, points) do
-    wait_assigns(view, fn current ->
-      loaded = workspace_points(current[:workspaces])
-      Enum.all?(List.wrap(points), &(&1 in loaded))
-    end)
-  end
-
-  defp workspace_points(workspaces) do
-    for %{workspace: %{point: point}} <- workspaces || [], is_binary(point), do: point
-  end
-
-  # Rendered-outcome poll: the workspace member roster arrives through the async
-  # load, so the frame (not a named assign) is what settles.
-  defp wait_for(view, fun, timeout_ms \\ @wait_budget_ms) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-    poll_rendered(view, fun, deadline)
-  end
-
-  defp poll_rendered(view, fun, deadline) do
-    cond do
-      fun.() ->
-        :ok
-
-      System.monotonic_time(:millisecond) >= deadline ->
-        flunk(
-          "wait_for timed out on the rendered page. Workspaces: " <>
-            inspect(workspace_points(assigns(view)[:workspaces]))
+    test "the secondary line is the description, else the member names joined" do
+      described =
+        workspace("Described",
+          description: "Two repos, one scope.",
+          members: [member("a", "primary", "Alpha Repo"), member("b", "member", "Beta Repo")]
         )
 
-      true ->
-        Process.sleep(2)
-        poll_rendered(view, fun, deadline)
+      assert secondary_line(row(palette([described]), described.point)) ==
+               "Two repos, one scope."
+
+      plain =
+        workspace("Plain",
+          description: "   ",
+          members: [member("a", "primary", "Alpha Repo"), member("b", "member", "Beta Repo")]
+        )
+
+      assert secondary_line(row(palette([plain]), plain.point)) == "Alpha Repo · Beta Repo"
+
+      bare = workspace("Bare")
+      assert secondary_line(row(palette([bare]), bare.point)) == nil
+    end
+
+    test "the actions are exactly Open Project by Path and Create New Project" do
+      doc = palette([workspace("Alpha")])
+
+      assert Enum.map(action_buttons(doc), &attr(&1, "phx-value-mode")) == [
+               "open_path",
+               "new_project"
+             ]
+
+      assert Enum.map(action_buttons(doc), &attr(&1, "data-workbench-project-window")) == [
+               "open",
+               "create"
+             ]
+
+      assert text(doc) =~ "Open Project by Path"
+      assert text(doc) =~ "Create New Project"
+    end
+
+    test "a remote render hides Create New Project — creating a directory is local-only" do
+      doc = palette([workspace("Alpha")], remote: true)
+
+      assert [open] = action_buttons(doc)
+      assert attr(open, "phx-value-mode") == "open_path"
+      refute text(doc) =~ "Create New Project"
+    end
+
+    test "no separate Workspaces section, member picker or New-Workspace flow" do
+      doc = palette([workspace("Alpha", members: [member("a", "primary", "Alpha Repo")])])
+
+      markup = Floki.raw_html(doc)
+      refute markup =~ "New Workspace"
+      refute markup =~ "new_workspace"
+      refute markup =~ "toggle_workspace"
+      assert Floki.find(doc, "[data-workspace-member]") == []
+      assert Floki.find(doc, "[data-workspace-pick]") == []
+    end
+
+    test "the selection index marks its row and the footer carries the key hints" do
+      entries = [workspace("Alpha"), workspace("Beta")]
+      doc = palette(entries, selected: 1)
+
+      # A HEEx boolean attribute renders as bare PRESENCE and is omitted when
+      # false, so exactly ONE element in the whole palette carries the marker.
+      assert [_only] = Floki.find(doc, "[data-selected]")
+      assert Floki.attribute(row(doc, Enum.at(entries, 0).point), "data-selected") == []
+      assert Floki.attribute(row(doc, Enum.at(entries, 1).point), "data-selected") != []
+      assert [_footer] = Floki.find(doc, ".project-palette-footer")
+    end
+
+    test "a search with no match renders the empty line and no rows" do
+      doc = palette([workspace("Alpha")], search: "zzz-no-such-project")
+
+      assert Floki.find(doc, "[data-workbench-project-point]") == []
+      assert text(doc) =~ "No matching projects"
+    end
+
+    # NOTE: the retired per-member writability/read-only notion is refuted where
+    # member rows actually render — the Project Settings roster
+    # (`workspace_editor_test.exs`, "the member roster renders no per-member
+    # writability or starting-commit control") — not against the palette, which
+    # never rendered member flags at all (an absence there proved nothing).
+  end
+
+  describe "Palette index math" do
+    test "item_count counts every row plus both actions (one for a remote node)" do
+      entries = [workspace("Alpha"), workspace("Beta")]
+
+      assert Index.item_count(entries, "", false) == 4
+      assert Index.item_count(entries, "", true) == 3
+      assert Index.item_count(entries, "alpha", false) == 3
+      assert Index.item_count(entries, "zzz-no-such-project", false) == 2
+      assert Index.item_count([], "", false) == 2
+      assert Index.item_count([], "", true) == 1
+    end
+
+    test "next_index/prev_index reach every row and both actions, clamped at both ends" do
+      assert Index.next_index(0, 4) == 1
+      assert Index.next_index(2, 4) == 3
+      assert Index.next_index(3, 4) == 3
+      assert Index.prev_index(3) == 2
+      assert Index.prev_index(0) == 0
+    end
+
+    test "Enter on the last row index + 1 / + 2 switches palette_mode" do
+      entries = [workspace("Alpha"), workspace("Beta")]
+      base = Index.item_count(entries, "", false) - 2
+      assert base == 2
+
+      assert mode_after_enter(entries, base) == :open_path
+      assert mode_after_enter(entries, base + 1) == :new_project
+    end
+
+    test "a remote context clamps at Open by Path, so the create index is unreachable" do
+      entries = [workspace("Alpha"), workspace("Beta")]
+      base = Index.item_count(entries, "", false) - 2
+
+      assert Index.item_count(entries, "", true) == base + 1
+      assert Index.next_index(base, Index.item_count(entries, "", true)) == base
+    end
+
+    test "mode_atom/1 maps the rendered mode strings and ignores anything else" do
+      assert Index.mode_atom("open_path") == :open_path
+      assert Index.mode_atom("new_project") == :new_project
+      assert Index.mode_atom("menu") == :menu
+      assert Index.mode_atom("nonsense") == :menu
     end
   end
 
-  # ---------------------------------------------------------------------------
-  # Scoped HTML extraction — assertions must never depend on (or be satisfied
-  # by) a concurrently seeded workspace/project from another suite.
-  # ---------------------------------------------------------------------------
+  describe "Palette.filter_projects/2" do
+    test "matches name, slug, point, description, member name and member path" do
+      entry =
+        workspace("Alpha Project",
+          slug: "alpha-project",
+          description: "Shared config repo",
+          members: [member("alpha-repo", "primary", "Alpha Repo", "/repos/alpha-repo")]
+        )
 
-  # ONE workspace row: from its `data-workspace-point` marker up to the NEXT
-  # workspace row or the palette footer.
-  defp workspace_row(html, point) do
-    marker = ~s(data-workspace-point="#{point}")
+      for query <- [
+            "alpha project",
+            "ALPHA-PROJECT",
+            "vct:///workspaces/alpha-project",
+            "shared config",
+            "alpha repo",
+            "/REPOS/ALPHA-REPO"
+          ] do
+        assert Palette.filter_projects([entry], query) == [entry],
+               "expected #{inspect(query)} to match"
+      end
 
-    case index_of(html, marker) do
-      nil ->
-        flunk("no palette workspace row found for #{inspect(point)}")
+      assert Palette.filter_projects([entry], "no-such-thing") == []
+    end
 
-      start ->
-        rest = binary_part(html, start, byte_size(html) - start)
+    test "a blank or nil search keeps the entries unchanged" do
+      entries = [workspace("Alpha"), workspace("Beta")]
 
-        candidates =
-          [index_of(rest, ~s(id="workspace-row-), 1), index_of(rest, "project-palette-footer")]
-          |> Enum.reject(&is_nil/1)
-
-        binary_part(rest, 0, Enum.min(candidates ++ [byte_size(rest)]))
+      assert Palette.filter_projects(entries, "") == entries
+      assert Palette.filter_projects(entries, nil) == entries
+      assert Palette.filter_projects(entries, "   ") == entries
+      assert Palette.filter_projects(nil, "alpha") == []
     end
   end
 
-  # ONE project row (each is wrapped in `<div class="relative group">`), the
-  # same split the peer suite's `palette_row/2` helper uses.
-  defp project_row(html, path) do
-    marker = ~s(phx-value-path="#{path}")
+  describe "Workspace.secondary_line/1 and display_name/2" do
+    test "the description wins over the member names" do
+      entry =
+        workspace("Alpha",
+          description: "Shared config",
+          members: [member("a", "primary", "Alpha Repo", "/repos/a")]
+        )
 
-    html
-    |> String.split(~s(<div class="relative group">))
-    |> Enum.find(&String.contains?(&1, marker))
-    |> case do
-      nil -> flunk("no palette project row found for #{inspect(path)}")
-      row -> row
+      assert Workspace.secondary_line(entry) == "Shared config"
+    end
+
+    test "member names are joined, unresolved refs excluded, nil for none" do
+      entry =
+        workspace("Alpha",
+          members: [
+            member("a", "primary", "Alpha Repo", "/repos/a"),
+            %{id: "ghost", role: "member", name: "Ghost", path: nil, point: nil},
+            member("b", "member", "Beta Repo", "/repos/b")
+          ]
+        )
+
+      assert Workspace.secondary_line(entry) == "Alpha Repo · Beta Repo"
+      assert Workspace.secondary_line(workspace("Bare")) == nil
+      assert Workspace.secondary_line(nil) == nil
+    end
+
+    test "display_name prefers the entry name and falls back to the point's slug" do
+      entry = workspace("Alpha Project")
+      assert Workspace.display_name(entry, entry.point) == "Alpha Project"
+      assert Workspace.display_name(nil, @workspace_prefix <> "alpha-project") == "alpha-project"
+      assert Workspace.display_name(%{name: ""}, @workspace_prefix <> "beta-two") == "beta-two"
+    end
+
+    test "slug/1 is the point's last segment, sanitized; non-binaries answer empty" do
+      assert Workspace.slug(@workspace_prefix <> "alpha-two") == "alpha-two"
+      assert Workspace.slug(@workspace_prefix <> "Alpha Two!") == "Alpha-Two"
+      assert Workspace.slug(nil) == ""
+      assert Workspace.slug(:point) == ""
     end
   end
 
-  # The OPENING TAG of the element carrying `marker` (attribute assertions on
-  # one picker row without depending on attribute adjacency).
-  defp pick_row(html, point) do
-    marker = ~s(data-workspace-pick="#{point}")
+  describe "Workspace.primary_member/1 and primary_path/1" do
+    test "prefers the member whose role is primary, even when it is not first" do
+      primary = member("b", "primary", "Beta Repo", "/repos/b")
 
-    with start when is_integer(start) <- index_of(html, marker),
-         open when is_integer(open) <- last_index_of(html, "<", start),
-         close when is_integer(close) <- index_of(html, ">", start) do
-      binary_part(html, open, close - open + 1)
-    else
-      _ -> flunk("no palette member picker row found for #{inspect(point)}")
+      entry =
+        workspace("Alpha", members: [member("a", "member", "Alpha Repo", "/repos/a"), primary])
+
+      assert Workspace.primary_member(entry) == primary
+      assert Workspace.primary_path(entry) == "/repos/b"
+    end
+
+    test "falls back to the first member and answers nil without members" do
+      first = member("a", "member", "Alpha Repo", "/repos/a")
+      entry = workspace("Alpha", members: [first, member("b", "member", "Beta Repo", "/repos/b")])
+
+      assert Workspace.primary_member(entry) == first
+      assert Workspace.primary_path(entry) == "/repos/a"
+      assert Workspace.primary_member(workspace("Bare")) == nil
+      assert Workspace.primary_path(nil) == nil
     end
   end
 
-  # The OPENING TAG of the palette row's Open action (the row's ONE activation
-  # affordance, which is NOT an indexed palette item).
-  defp open_workspace_button(row) do
-    case Regex.run(~r/<button[^>]*phx-click="open_workspace"[^>]*>/, row) do
-      [tag] -> tag
-      _ -> flunk("no Open workspace action found in the palette workspace row")
+  describe "Workspace.resolved_members/1, launch gating and missing refs" do
+    test "resolved_members keeps only members with a real OS path" do
+      entry =
+        workspace("Alpha",
+          members: [
+            member("a", "primary", "Alpha Repo", "/repos/a"),
+            %{id: "ghost", role: "member", name: nil, path: "", point: "vct:///projects/ghost"}
+          ]
+        )
+
+      assert Enum.map(Workspace.resolved_members(entry), & &1.id) == ["a"]
+    end
+
+    test "launch is blocked only for a workspace entry with no resolved member" do
+      blocked = workspace("Alpha", members: [%{id: "ghost", role: "primary", path: nil}])
+
+      assert Workspace.launch_blocked?(blocked)
+
+      assert Workspace.launch_error_message(:no_resolved_members) ==
+               "This project has no repository yet. Add one in Project Settings before starting a task."
+
+      assert Workspace.launch_blocked?(nil) == false
+      assert Workspace.launch_blocked?(%{point: "vct:///projects/alpha"}) == false
+
+      assert Workspace.launch_blocked?(
+               workspace("Alpha", members: [member("a", "primary", "A", "/repos/a")])
+             ) == false
+
+      assert Workspace.launch_blocked?(workspace("Bare")) == true
+    end
+
+    test "missing_refs merges missing and nested refs, deduped and blank-free" do
+      entry =
+        workspace("Alpha",
+          missing: ["vct:///projects/ghost", "/repos/gone", "  "],
+          nested: ["vct:///workspaces/outer", "vct:///projects/ghost"]
+        )
+
+      assert Workspace.missing_refs(entry) == [
+               "vct:///projects/ghost",
+               "/repos/gone",
+               "vct:///workspaces/outer"
+             ]
+
+      assert Workspace.missing_refs(nil) == []
+    end
+
+    test "ordered_member_ids keeps stored order and drops blanks" do
+      entry =
+        workspace("Alpha",
+          members: [member("a", "primary", "A"), %{id: nil}, member("b", "member", "B")]
+        )
+
+      assert Workspace.ordered_member_ids(entry) == ["a", "b"]
+      assert Workspace.ordered_member_ids(nil) == []
     end
   end
 
-  # The `data-workspace-selected` chip values in DOCUMENT order (the click
-  # order the form submitted).
-  defp selected_chips(html) do
-    ~r/data-workspace-selected="([^"]*)"/
-    |> Regex.scan(html, capture: :all_but_first)
-    |> Enum.map(&hd/1)
+  describe "Workspace.move/3" do
+    test "moves one step in each direction" do
+      assert Workspace.move(["a", "b", "c"], "b", "up") == ["b", "a", "c"]
+      assert Workspace.move(["a", "b", "c"], "b", "down") == ["a", "c", "b"]
+      assert Workspace.move(["a", "b", "c"], "c", "up") == ["a", "c", "b"]
+    end
+
+    test "clamps at both ends and ignores an unknown id or a non-list" do
+      assert Workspace.move(["a", "b", "c"], "a", "up") == ["a", "b", "c"]
+      assert Workspace.move(["a", "b", "c"], "c", "down") == ["a", "b", "c"]
+      assert Workspace.move(["a", "b", "c"], "zzz", "up") == ["a", "b", "c"]
+      assert Workspace.move(["a", "b", "c"], "a", "sideways") == ["a", "b", "c"]
+      assert Workspace.move(nil, "a", "up") == nil
+    end
   end
 
-  defp count_occurrences(html, pattern) do
-    length(Regex.scan(Regex.compile!(Regex.escape(pattern)), html))
-  end
+  describe "Workspace.member_ref/2" do
+    test "an absolute path becomes a path ref" do
+      assert Workspace.member_ref("/repos/alpha", node()) == {:ok, %{"path" => "/repos/alpha"}}
 
-  defp index_of(string, pattern, from \\ 0) do
-    size = byte_size(string)
+      assert Workspace.member_ref("  /repos/alpha  ", node()) ==
+               {:ok, %{"path" => "/repos/alpha"}}
+    end
 
-    if from >= size do
-      nil
-    else
-      case :binary.match(string, pattern, scope: {from, size - from}) do
-        {idx, _len} -> idx
-        :nomatch -> nil
+    test "a project point becomes a point ref" do
+      assert Workspace.member_ref("vct:///projects/alpha", node()) ==
+               {:ok, %{"point" => "vct:///projects/alpha"}}
+    end
+
+    test "ANY workspace point is refused — workspaces never nest" do
+      assert Workspace.member_ref("vct:///workspaces/outer", node()) ==
+               {:error, :member_is_workspace}
+
+      assert Workspace.error_message({:member_is_workspace, "vct:///workspaces/outer"}) ==
+               "A project cannot contain another project: vct:///workspaces/outer"
+    end
+
+    test "a blank, relative or non-binary value is an invalid member" do
+      for value <- ["", "   ", "repos/alpha", "./alpha", nil, 42, :path] do
+        assert Workspace.member_ref(value, node()) == {:error, :invalid_member},
+               "expected #{inspect(value)} to be rejected"
+      end
+
+      assert Workspace.error_message({:invalid_member, "repos/alpha"}) ==
+               "Invalid repository: repos/alpha"
+    end
+
+    test "a member ref is classified as a path ref or a point ref, never a writable one" do
+      # The REAL classifications: an absolute OS path answers a `"path"` ref and
+      # a project point answers a `"point"` ref — one target key each, and
+      # neither carries the retired per-member writability/starting-commit
+      # notion.
+      assert {:ok, path_ref} = Workspace.member_ref("/repos/alpha", node())
+      assert path_ref == %{"path" => "/repos/alpha"}
+      assert Map.keys(path_ref) == ["path"]
+
+      assert {:ok, point_ref} = Workspace.member_ref("vct:///projects/alpha", node())
+      assert point_ref == %{"point" => "vct:///projects/alpha"}
+      assert Map.keys(point_ref) == ["point"]
+
+      for ref <- [path_ref, point_ref], field <- ["writable", "read_only", "base_sha"] do
+        refute Map.has_key?(ref, field), "expected #{inspect(ref)} to carry no #{field}"
       end
     end
   end
 
-  defp last_index_of(string, pattern, before) do
-    case :binary.matches(binary_part(string, 0, before), pattern) do
+  describe "Workspace.error_message/1" do
+    test "maps every documented core refusal to its own flash line" do
+      assert Workspace.error_message(:not_found) == "This project no longer exists."
+
+      assert Workspace.error_message(:last_member) ==
+               "A project needs at least one repository."
+
+      assert Workspace.error_message(:member_exists) ==
+               "That repository is already part of this project."
+
+      assert Workspace.error_message(:member_not_found) ==
+               "That repository is not part of this project."
+    end
+
+    test "a nested-workspace and an invalid-member pair render their ref" do
+      assert Workspace.error_message({:member_is_workspace, %{"point" => "vct:///workspaces/x"}}) ==
+               "A project cannot contain another project: vct:///workspaces/x"
+
+      assert Workspace.error_message({:invalid_member, %{"path" => "relative/one"}}) ==
+               "Invalid repository: relative/one"
+    end
+  end
+
+  ## Fixtures and selectors
+
+  defp unique, do: System.unique_integer([:positive])
+
+  defp workspace(name, attrs \\ []) do
+    slug = Keyword.get(attrs, :slug) || slugify(name) <> "-#{unique()}"
+
+    Map.merge(
+      %{
+        slug: slug,
+        name: name,
+        description: nil,
+        point: @workspace_prefix <> slug,
+        path: nil,
+        members: [],
+        missing: [],
+        nested: []
+      },
+      Map.new(attrs)
+    )
+  end
+
+  defp member(id, role, name, path \\ nil) do
+    %{id: id, role: role, name: name, path: path, point: "vct:///projects/#{id}"}
+  end
+
+  defp slugify(name) do
+    name
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9]+/, "-")
+    |> String.trim("-")
+  end
+
+  # Rendered ONCE and PARSED here: `render_component/2` answers an HTML binary
+  # and `Floki.find/2` needs a parsed document (a binary always finds nothing).
+  defp palette(entries, opts \\ []) do
+    render_component(
+      &Palette.menu/1,
+      projects: entries,
+      palette_search: Keyword.get(opts, :search, ""),
+      palette_selected_index: Keyword.get(opts, :selected, 0),
+      remote: Keyword.get(opts, :remote, false)
+    )
+    |> Floki.parse_document!()
+  end
+
+  # The document's visible text, for the copy assertions (a `=~` against the
+  # parsed document would never match — it is a list of nodes, not markup).
+  defp text(doc), do: doc |> Floki.text() |> String.trim()
+
+  defp socket(entries, index) do
+    %Phoenix.LiveView.Socket{
+      assigns: %{
+        __changed__: nil,
+        projects: entries,
+        palette_search: "",
+        palette_selected_index: index,
+        palette_mode: :menu,
+        current_node_id: nil,
+        current_node: node()
+      }
+    }
+  end
+
+  defp mode_after_enter(entries, index) do
+    entries
+    |> socket(index)
+    |> Index.handle_key("Enter", :menu)
+    |> then(& &1.assigns.palette_mode)
+  end
+
+  defp row(doc, point) do
+    case Floki.find(doc, ~s{[data-workbench-project-point="#{point}"]}) do
+      [row] -> row
+      other -> flunk("expected exactly one row for #{point}, got #{length(other)}")
+    end
+  end
+
+  defp action_buttons(doc), do: Floki.find(doc, "[data-workbench-project-window]")
+
+  defp attr(el, name), do: el |> Floki.attribute(name) |> List.first()
+
+  defp primary_line(el) do
+    el |> Floki.find("div.text-sm.font-medium") |> Floki.text() |> String.trim()
+  end
+
+  defp secondary_line(el) do
+    case Floki.find(el, "div.text-xs") do
       [] -> nil
-      matches -> matches |> List.last() |> elem(0)
+      [line | _] -> line |> Floki.text() |> String.trim()
     end
   end
 end

@@ -38,7 +38,7 @@ defmodule EvoDashWeb.ProjectsLive.LaunchOptionsTest do
         path: "/repo",
         mode: "simple",
         objective: "Fix issue #7\n\nIssue body",
-        foreign_repos: [:repo]
+        github_issue: 7
       ]
     ]
   end

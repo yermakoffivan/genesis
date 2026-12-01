@@ -4694,7 +4694,7 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert collapsed =~ workspace.name
     end
 
-    test "selecting a workspace runs in its own read-only virtual node, never a member",
+    test "selecting a workspace runs at the workspace point over its ordered members, never a member",
          %{
            conn: conn
          } do
@@ -4725,25 +4725,41 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert has_element?(view, title, workspace.name)
 
       selection = assigns(view).workspace
-      # A workspace is an executable READ-ONLY VIRTUAL NODE: its identity AND
-      # its execution/admission path are its own POINT.
-      assert selection.point == workspace.point
+      # A workspace IS the project unit: its identity AND its execution/admission
+      # path are its own POINT, while its ordered members are the read scope.
       assert selection.kind == :workspace
+      assert selection.point == workspace.point
       assert selection.name == workspace.name
       assert selection.path == workspace.point
       assert EvoDashWeb.DraftScope.workspace(selection) == workspace.point
       assert EvoDashWeb.DraftScope.project(selection) == nil
-      assert EvoDashWeb.DraftScope.virtual_node?(selection)
+      # The point itself carries the workspace namespace (no separate predicate).
+      assert EvoDashWeb.DraftScope.workspace_point?(selection.point)
       # `path/1` stays OS-only, while `exec_path/1` is the value a start takes.
       assert EvoDashWeb.DraftScope.path(selection) == nil
       assert EvoDashWeb.DraftScope.exec_path(selection) == workspace.point
-      # Members are DISPLAY-ONLY, in STORED order, and never an execution path.
-      assert selection.members |> hd() |> Map.fetch!(:path) == beta.path
+
+      # Members are the WRITABLE read scope, PRIMARY FIRST (beta is the first
+      # stored member), each carrying its stable id/role/name/path/point.
+      assert [primary, second] = selection.members
+      assert primary.role == "primary"
+      assert primary.path == beta.path
+      assert primary.point == beta.point
+      assert is_binary(primary.id) and primary.id != ""
+
+      assert second.role == "member"
+      assert second.path == alpha.path
       assert Enum.map(selection.members, & &1.path) == [beta.path, alpha.path]
+      assert Enum.all?(selection.members, &(is_binary(&1.name) and &1.name != ""))
+
+      # The unresolvable ref is REPORTED in `missing`, never substituted by a
+      # member and never dropped.
       assert Enum.map(selection.missing, &EvoDashWeb.HomeLive.Workspace.member_label/1) == [gone]
+      refute Enum.any?(selection.members, &(&1.point == gone))
+      refute gone in Enum.map(selection.members, &EvoDashWeb.HomeLive.Workspace.member_label/1)
 
       # The current block shows the workspace name, its POINT, the missing ref
-      # and the read-only explanation — never a member's OS path.
+      # and the workspace copy — never a member's OS path.
       html = render_click(view, "workspace_toggle")
 
       current =
@@ -4761,8 +4777,15 @@ defmodule EvoDashWeb.HomeLiveTest do
         |> Floki.text()
 
       assert readonly =~ "Read-only"
-      assert readonly =~ "CONTEXT.md"
+      assert readonly =~ "member repositories"
+      assert readonly =~ "Start a task"
+      refute readonly =~ "CONTEXT.md"
       assert has_element?(view, "#workspace-toggle[title='#{workspace.point}']")
+
+      # Settle the panel's async roster load, then close it so the send below is
+      # not refused while the selection is still loading.
+      wait_until(fn -> assigns(view).workspace_loading == false end)
+      render_click(view, "workspace_close")
 
       # The submitted message starts the session AT the workspace point — the
       # member's path is never handed to the runtime.
@@ -4770,14 +4793,23 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert_receive {:workspace_session_start, target, opts}
       assert target == node()
       assert opts[:objective] == "read this workspace"
+      assert opts[:repo_less] == true
+      # A member-bearing workspace IS admitted at its point.
+      assert opts[:path] == workspace.point
       assert opts[:assistant_workspace].kind == :workspace
       assert opts[:assistant_workspace].point == workspace.point
       assert opts[:assistant_workspace].path == workspace.point
       refute opts[:assistant_workspace].path == beta.path
-      assert opts[:assistant_workspace].members |> hd() |> Map.fetch!(:path) == beta.path
 
-      # A workspace owns no git repository, so no git surface is offered…
-      refute has_element?(view, "#workbench-git-toggle")
+      assert [member | _] = opts[:assistant_workspace].members
+      assert member.role == "primary"
+      assert member.path == beta.path
+
+      # A git surface takes the PRIMARY member's OS path, never the workspace
+      # point, so the shell offers its Git toggle for the workspace.
+      assert EvoDashWeb.HomeLive.Workspace.git_project(selection) == beta.path
+      refute String.starts_with?(EvoDashWeb.HomeLive.Workspace.git_project(selection), "vct:")
+      assert has_element?(view, "#workbench-git-toggle")
       # …while the workbench scope IS the workspace point, in both attributes.
       assert has_element?(view, ~s(#app-layout[data-workbench-project="#{workspace.point}"]))
 
@@ -4787,7 +4819,7 @@ defmodule EvoDashWeb.HomeLiveTest do
              )
     end
 
-    test "a workspace with no resolvable member still starts a read-only virtual-node session",
+    test "a workspace with no resolvable member stays a plain repo-less conversation",
          %{
            conn: conn
          } do
@@ -4806,8 +4838,9 @@ defmodule EvoDashWeb.HomeLiveTest do
       wait_until(fn -> match?(%{kind: :workspace}, assigns(view).workspace) end)
 
       selection = assigns(view).workspace
-      # Zero resolvable members is NOT an error: the virtual node still selects,
-      # still reports its missing refs, and never substitutes another project.
+      # Zero resolvable members is NOT an error: the workspace still selects at
+      # its point, still reports its missing refs, and never substitutes
+      # another project.
       assert selection.kind == :workspace
       assert selection.point == workspace.point
       assert selection.path == workspace.point
@@ -4818,9 +4851,14 @@ defmodule EvoDashWeb.HomeLiveTest do
       render_submit(view, "send_message", %{"message" => "hello empty workspace"})
       assert_receive {:workspace_session_start, target, opts}
       assert target == node()
+      assert opts[:objective] == "hello empty workspace"
+      assert opts[:repo_less] == true
       assert opts[:assistant_workspace].kind == :workspace
       assert opts[:assistant_workspace].path == workspace.point
       assert opts[:assistant_workspace].members == []
+      # …and it stays a PLAIN repo-less conversation: no `:path`, so the core is
+      # never handed an admission value it would refuse as unresolvable.
+      refute Keyword.has_key?(opts, :path)
     end
 
     test "clicking a workspace member selects that project with its own point", %{conn: conn} do
@@ -4842,6 +4880,83 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert selection.missing == []
       assert EvoDashWeb.DraftScope.project(selection) == alpha.point
       assert EvoDashWeb.DraftScope.workspace(selection) == nil
+    end
+
+    test "a workspace point URL resolves off-process and a stale answer never replaces a newer pick",
+         %{conn: conn} do
+      alpha = link_test_project!("url-alpha")
+      omega = link_test_project!("url-omega")
+      first = create_test_workspace!([member_ref(alpha)])
+      second = create_test_workspace!([member_ref(omega)])
+      first_point = first.point
+      second_point = second.point
+      draft = "123456789012345678901234"
+
+      # `?wb_project=` addressing a workspace POINT resolves the WORKSPACE — not
+      # a member — through the off-process `NodeContext.workspace_entries/1`
+      # read, so the connected mount returns before the selection lands.
+      {:ok, view, _} = live(conn, "/assistant?" <> workbench_query(first_point, draft))
+
+      wait_until(fn ->
+        match?(%{kind: :workspace, point: ^first_point}, assigns(view).workspace)
+      end)
+
+      stale = assigns(view).workspace
+      stale_seq = assigns(view).workspace_seq
+      chat_id = assigns(view).chat_id
+
+      assert stale.name == first.name
+      assert stale.path == first_point
+      assert Enum.map(stale.members, & &1.path) == [alpha.path]
+
+      # A NEWER pick wins…
+      open_picker(view, second_point)
+      render_click(view, "workspace_pick", %{"point" => second_point})
+
+      wait_until(fn ->
+        match?(%{kind: :workspace, point: ^second_point}, assigns(view).workspace)
+      end)
+
+      current = assigns(view).workspace
+      assert current.name == second.name
+      assert current.path == second_point
+      assert Enum.map(current.members, & &1.path) == [omega.path]
+      assert assigns(view).workspace_seq > stale_seq
+
+      # …and a LATE answer for the superseded selection (its older seq, same
+      # node scope and chat) is DROPPED instead of replacing the newer pick.
+      send(
+        view.pid,
+        {{:assistant_workspace_loaded, stale_seq, {nil, node()}, chat_id, :workspace},
+         {:ok, {:ok, stale}}}
+      )
+
+      assert assigns(view).workspace == current
+
+      # A pending/unknown REMOTE target never borrows the LOCAL workspace data:
+      # the same point URL selects nothing here instead of resolving locally.
+      {:ok, pending, _} =
+        live(
+          recycle(conn),
+          "/assistant?" <>
+            URI.encode_query(%{
+              "node" => "gone-target",
+              "wb_project" => first_point,
+              "wb_draft" => draft
+            })
+        )
+
+      assert assigns(pending).current_node_id == "gone-target"
+      assert assigns(pending).workspace == nil
+      refute has_element?(pending, "#workspace-current")
+
+      refute has_element?(
+               pending,
+               ".workbench-tab-rail > .workbench-context-title",
+               first.name
+             )
+
+      refute has_element?(pending, "#workbench-git-toggle")
     end
 
     test "a draft saved under the project point is restored from a path-spelled link", %{

@@ -2,7 +2,19 @@
 # This is not a *_test.exs file; Code.require_file/2 loads it once and waits
 # for compilation if the other suite is requiring it concurrently.
 defmodule EvoDashWeb.ReviewLiveTest.Helpers do
-  @moduledoc false
+  @moduledoc """
+  Shared fixtures and mount helpers for the review-page suites.
+
+  A project IS a workspace (`docs/workspace-model.md` §1): one immutable
+  `vct:///workspaces/<slug>` point over an ORDERED list of member git
+  repositories. A task admitted on a workspace point is a WORKSPACE RUN, so the
+  review page renders ONE card per member IN ROSTER ORDER — the roster is the
+  source of the entries, so a member with no changes keeps its card with a nil
+  branch and an unresolved member (nil path) keeps its card too. A LEGACY task
+  (no `:workspace` opt) carries no roster and still gets the single
+  `"primary"` entry, so it renders exactly as before.
+  """
+
   import ExUnit.Assertions
   import ExUnit.Callbacks
 
@@ -271,36 +283,140 @@ defmodule EvoDashWeb.ReviewLiveTest.Helpers do
     {change_sha, primary, base_sha}
   end
 
-  # Seeds a completed review task with per-repo result data: `foreign_repos`
-  # (string-keyed maps — the Store-codec round-trip shape the review page
-  # reads) in opts and a top-level `repos` map (string keys) in the result.
-  # The `repos` key is NOT in the Store codec's known result fields, so it
-  # round-trips as a STRING key — matching what the page actually reads.
-  def seed_multi_repo_task!(repo_path, change_sha, foreign_repos, repos_map, base_sha \\ nil) do
-    task_id = "review_test_multi_#{System.unique_integer([:positive])}"
+  # ---------------------------------------------------------------------------
+  # WORKSPACE-RUN fixtures (`docs/workspace-model.md` §1/§3)
+  #
+  # A project is a WORKSPACE: one `vct:///workspaces/<slug>` point over an
+  # ORDERED member list of real repositories. A task admitted on that point is a
+  # workspace run — its opts carry the `:workspace` facts and its result carries
+  # a `repos` map keyed by MEMBER ID, plus the workspace-context commit in the
+  # VCT root repository. Review renders one card per member, in roster order.
+  # ---------------------------------------------------------------------------
 
-    task = %TaskInfo{
-      id: task_id,
-      type: :evolve,
-      status: :completed,
-      base_sha: base_sha,
-      opts: [path: repo_path, objective: "Test objective", foreign_repos: foreign_repos],
-      ref: nil,
-      started_at: DateTime.utc_now(),
-      finished_at: DateTime.utc_now(),
-      logs: [],
-      review_status: nil,
-      result:
-        {:ok,
-         %{
-           commit_sha: change_sha,
-           branch_name: "task-branch",
-           result: "Agent summary",
-           pr_url: nil,
-           pr_title: nil,
-           repos: repos_map
-         }}
+  @workspace_point "vct:///workspaces/review-demo"
+  @workspace_name "Review Demo"
+  @workspace_root_sha "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+
+  def workspace_point, do: @workspace_point
+  def workspace_name, do: @workspace_name
+
+  # The workspace-context commit the result records in the VCT ROOT repository
+  # (stable, like the point, so a test can assert on it verbatim).
+  def workspace_root_sha, do: @workspace_root_sha
+
+  # ONE ordered roster member, in the STRING-keyed shape the `:workspace` opt
+  # carries (`EvoGit.Core.Workspace.to_map/1`: "id", "role", "name", "path",
+  # "point"). `path` may be `nil` for an UNRESOLVED member.
+  #
+  # Member ids are stable and deliberately NOT in alphabetical order: the roster
+  # ORDER is what the page must preserve (the first member is the primary), so
+  # tests build rosters whose ids would sort differently and pin the rendered
+  # order — a page that sorted by id would fail.
+  #
+  # Options: `:role` (default `"member"`; pass `role: "primary"` for the FIRST
+  # member) and `:point` (the member repository's `vct:///projects/<n>` link,
+  # default `nil`).
+  def workspace_member(id, name, path, opts \\ []) do
+    opts = Map.new(opts)
+
+    %{
+      "id" => id,
+      "role" => Map.get(opts, :role, "member"),
+      "name" => name,
+      "path" => path,
+      "point" => Map.get(opts, :point)
     }
+  end
+
+  # Seeds ONE completed WORKSPACE RUN through the real `EvoGit.Store.put_task/2`
+  # round trip and returns the task id.
+  #
+  # `members` is the ORDERED roster built with `workspace_member/4` (the FIRST
+  # member is the primary). `repos` is `%{member_id => %{"commit_sha" => sha |
+  # nil, "branch_name" => branch | nil, "base_sha" => base | nil}}`: a member
+  # with no changes keeps an entry with a nil `branch_name`, and a member with
+  # NO entry at all still renders, because the roster is the source of the
+  # entries — keep the map faithful and do not invent entries a test left out.
+  #
+  # Options: `:point` (default `workspace_point/0`), `:name` (default
+  # `workspace_name/0`), `:task_id` (default a unique
+  # `"review_test_workspace_<n>"`), `:objective` (default `"Test objective"`),
+  # `:base_sha` (the task row's `base_sha`; default = the primary member's
+  # `"base_sha"` from `repos`), `:status` (default `:completed`), `:error`
+  # (default `nil`), `:result_overrides` (a map merged into the result data map)
+  # and `:overrides` (a map merged into the `%TaskInfo{}` struct, applied last).
+  #
+  # Derived: `slug` is the point's last path segment; `primary` is the FIRST
+  # member; the top-level result `commit_sha`/`branch_name` MIRROR the primary
+  # member's `repos` entry. The task carries NO `:path` opt — a workspace run
+  # owns no repository path of its own (the workspace directory lives in the VCT
+  # tree, not in a member checkout).
+  #
+  # STORE SHAPE: `repos` and `vct` round-trip as STRING keys through the Store
+  # codec (they are not in `Codec`'s known result fields), while the five
+  # top-level result fields (`commit_sha`, `branch_name`, `result`, `pr_url`,
+  # `pr_title`) come back ATOM-keyed — which is what the review page matches.
+  def seed_workspace_task!(members, repos, opts \\ []) do
+    opts = Map.new(opts)
+
+    point = Map.get(opts, :point, @workspace_point)
+    name = Map.get(opts, :name, @workspace_name)
+
+    task_id =
+      Map.get(
+        opts,
+        :task_id,
+        "review_test_workspace_#{System.unique_integer([:positive])}"
+      )
+
+    objective = Map.get(opts, :objective, "Test objective")
+    slug = point |> String.split("/", trim: true) |> List.last()
+
+    primary = List.first(members) || %{}
+    primary_repos = Map.get(repos, Map.get(primary, "id")) || %{}
+
+    workspace = %{
+      "point" => point,
+      "slug" => slug,
+      "name" => name,
+      "members" => members
+    }
+
+    result_data =
+      %{
+        commit_sha: Map.get(primary_repos, "commit_sha"),
+        branch_name: Map.get(primary_repos, "branch_name"),
+        result: "Agent summary",
+        pr_url: nil,
+        pr_title: nil,
+        repos: repos,
+        vct: %{"point" => point, "commit_sha" => @workspace_root_sha}
+      }
+      |> Map.merge(Map.get(opts, :result_overrides, %{}))
+
+    task =
+      struct(
+        %TaskInfo{
+          id: task_id,
+          type: :evolve,
+          status: Map.get(opts, :status, :completed),
+          base_sha: Map.get(opts, :base_sha, Map.get(primary_repos, "base_sha")),
+          opts: [
+            workspace: workspace,
+            workspace_point: point,
+            vct_point: point,
+            objective: objective
+          ],
+          ref: nil,
+          started_at: DateTime.utc_now(),
+          finished_at: DateTime.utc_now(),
+          logs: [],
+          review_status: nil,
+          error: Map.get(opts, :error),
+          result: {:ok, result_data}
+        },
+        Map.get(opts, :overrides, %{})
+      )
 
     on_exit(fn -> delete_seeded_task!(task_id) end)
     EvoGit.Store.put_task(EvoGit.Store, task)
@@ -336,59 +452,6 @@ defmodule EvoDashWeb.ReviewLiveTest.Helpers do
            pr_title: nil
          }}
     }
-
-    on_exit(fn -> delete_seeded_task!(task_id) end)
-    EvoGit.Store.put_task(EvoGit.Store, task)
-
-    task_id
-  end
-
-  # VCT VIRTUAL-NODE fixture: a task started on a workspace point
-  # (`vct:///workspaces/<slug>`) executes in the VCT tree and owns NO git
-  # repository — no branch, no worktree, no commit, `repos: %{}`. Its opts carry
-  # `virtual_node: true` + `vct_point` (and NO `:path`), and its result's `vct`
-  # entry records the VCT ROOT commit. `overrides` may set any `%TaskInfo{}`
-  # field (a `:failed` task passes status/error/result), plus the presentation
-  # values `:point` / `:root_sha` (kept OUT of the struct). Returns the task id.
-  @virtual_node_point "vct:///workspaces/review-demo"
-  @virtual_node_root_sha "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
-
-  def virtual_node_point, do: @virtual_node_point
-  def virtual_node_root_sha, do: @virtual_node_root_sha
-
-  def seed_virtual_node_task!(overrides \\ %{}) do
-    overrides = Map.new(overrides)
-    point = Map.get(overrides, :point, @virtual_node_point)
-    root_sha = Map.get(overrides, :root_sha, @virtual_node_root_sha)
-    task_id = "review_test_virtual_#{System.unique_integer([:positive])}"
-
-    task =
-      struct(
-        %TaskInfo{
-          id: task_id,
-          type: :evolve,
-          status: :completed,
-          # NO `:path`: a virtual node owns no git repository.
-          opts: [virtual_node: true, vct_point: point, objective: "Test objective"],
-          ref: nil,
-          started_at: DateTime.utc_now(),
-          finished_at: DateTime.utc_now(),
-          logs: [],
-          review_status: nil,
-          result:
-            {:ok,
-             %{
-               "vct" => %{"point" => point, "commit_sha" => root_sha},
-               "commit_sha" => nil,
-               "branch_name" => nil,
-               "result" => "Agent summary",
-               "pr_url" => nil,
-               "pr_title" => nil,
-               "repos" => %{}
-             }}
-        },
-        Map.drop(overrides, [:point, :root_sha])
-      )
 
     on_exit(fn -> delete_seeded_task!(task_id) end)
     EvoGit.Store.put_task(EvoGit.Store, task)

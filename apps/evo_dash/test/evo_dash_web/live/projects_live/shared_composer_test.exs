@@ -1,4 +1,8 @@
 defmodule EvoDashWeb.ProjectsLive.TaskComposerTest do
+  # A project IS a workspace (`docs/workspace-model.md`): the page's selection is
+  # the workspace POINT (`vct:///workspaces/<slug>`), which is also the task's
+  # execution/admission path. Select through the URL, not through a mount action:
+  # no shared VCT mutations, app-env runner overrides, or task launches.
   use EvoDashWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
@@ -12,10 +16,10 @@ defmodule EvoDashWeb.ProjectsLive.TaskComposerTest do
   } do
     root = EvoDash.Test.ConfigDir.isolate!("evodash-task-composer")
     EvoGit.Config.VersionState.complete_onboarding()
-    project = Path.join(root, "project with spaces")
-    File.mkdir!(project)
+    point = seed_workspace!(root, "Task composer fixture")
 
-    {:ok, view, _} = live(conn, ~p"/projects?#{%{project: project}}")
+    {:ok, view, _} = live(conn, ~p"/projects?#{%{project: point}}")
+    assert has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]")
     refute has_element?(view, ".workbench-composer")
 
     view |> element("#overview-new-task", "New task") |> render_click()
@@ -23,7 +27,7 @@ defmodule EvoDashWeb.ProjectsLive.TaskComposerTest do
     assert %URI{path: "/projects", query: query} =
              view |> assert_patch(@async_wait_budget_ms) |> URI.parse()
 
-    assert URI.decode_query(query) == %{"project" => project, "wb_task" => "1"}
+    assert URI.decode_query(query) == %{"project" => point, "wb_task" => "1"}
     refute has_element?(view, "#workbench-project-overview")
 
     doc = view |> render() |> Floki.parse_document!()
@@ -47,9 +51,29 @@ defmodule EvoDashWeb.ProjectsLive.TaskComposerTest do
     assert_push_event(
       view,
       "persist_state",
-      %{project: ^project, quality_level: "high_quality"},
+      %{project: ^point, scope_token: ^point, quality_level: "high_quality"},
       @async_wait_budget_ms
     )
+  end
+
+  # One workspace (the project unit) over a single real repository, seeded into
+  # a PRIVATE VCT instance so this async test never observes — or damages —
+  # another test's project registry. `EvoDash.Test.IsolatedVCT.isolate!/1`
+  # designates the instance for this process, and `EvoDash.VCTScope` resolves
+  # that designation through `$callers`/`$ancestors` for the mounted page and
+  # the load tasks it supervises. Returns the workspace point.
+  defp seed_workspace!(root, name) do
+    EvoDash.Test.IsolatedVCT.isolate!(prefix: "evodash_workspace")
+
+    dir = Path.join(root, "primary repository")
+    File.mkdir!(dir)
+
+    {:ok, link} = EvoGit.VCT.link(dir, name: name)
+
+    {:ok, workspace} =
+      EvoGit.VCT.create_workspace(name, nil, [%{"path" => dir, "point" => link.point}], [])
+
+    workspace.point
   end
 end
 
@@ -70,16 +94,14 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
   } do
     root = EvoDash.Test.ConfigDir.isolate!("evodash-assistant-composer")
     EvoGit.Config.VersionState.complete_onboarding()
-    project = Path.join(root, "project with spaces")
-    File.mkdir!(project)
-    assert {:ok, link} = EvoGit.VCT.link(project, name: "Composer fixture")
-    on_exit(fn -> EvoGit.VCT.forget(link.point) end)
+    {point, name} = seed_workspace!(root, "Composer fixture")
 
-    {:ok, projects, _} = live(conn, ~p"/projects?#{%{project: project}}")
-    assert has_element?(projects, "#workbench-project-overview [data-overview-path]", project)
+    {:ok, projects, _} = live(conn, ~p"/projects?#{%{project: point}}")
+
+    assert has_element?(projects, "#workbench-project-overview[data-overview-kind=workspace]")
+    assert has_element?(projects, "#workbench-project-overview [data-overview-point]", point)
+    assert has_element?(projects, "#workbench-project-overview [data-overview-name]", name)
     refute has_element?(projects, ".workbench-composer")
-
-    await_assistant_link(projects, project)
 
     navigation =
       projects |> element("a#overview-chat-assistant", "Chat with Assistant") |> render_click()
@@ -87,18 +109,16 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
     assert {:error, {:live_redirect, %{to: url}}} = navigation
     assert %URI{path: "/assistant", query: query} = URI.parse(url)
     params = URI.decode_query(query)
-    assert %{"wb_project" => ^project, "wb_draft" => draft} = params
+    assert %{"wb_project" => ^point, "wb_draft" => draft} = params
     assert draft =~ ~r/\A[0-9a-f]{24}\z/
     refute Map.has_key?(params, "session")
 
     on_exit(fn ->
-      for token <- [project, link.point] do
-        EvoDash.ChatHistory.delete_draft({:workbench, {nil, node(), token, draft}})
-      end
+      EvoDash.ChatHistory.delete_draft({:workbench, {nil, node(), point, draft}})
     end)
 
     assert {:ok, assistant, _} = follow_redirect(navigation, conn, url)
-    await_project(assistant, project)
+    await_project(assistant, point)
 
     doc = assistant |> render() |> Floki.parse_document!()
     assert [_] = Floki.find(doc, ".workbench-composer")
@@ -113,11 +133,14 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
     assert has_element?(assistant, "#{@input}:not([disabled])")
     assert has_element?(assistant, "#{@shell} #chat-llm-selection")
     assert has_element?(assistant, "#{@shell} button[type=submit][form=chat-form]", "Send")
-    assert has_element?(assistant, ~s(#chat-header p[title="#{project}"]), link.name)
+
+    # A WORKSPACE selection's header names it by its display name and titles it
+    # by its own point — the member repository path is never the identity.
+    assert has_element?(assistant, ~s(#chat-header p[title="#{point}"]), name)
 
     assert has_element?(
              assistant,
-             ~s(#app-layout[data-workbench-draft="#{draft}"][data-workbench-draft-project="#{project}"])
+             ~s(#app-layout[data-workbench-draft="#{draft}"][data-workbench-draft-project="#{point}"])
            )
 
     message = "Draft a plan for <this project>."
@@ -129,79 +152,35 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
 
     GenServer.stop(assistant.pid)
     {:ok, reopened, _} = live(recycle(conn), url)
-    await_project(reopened, project)
+    await_project(reopened, point)
 
     assert has_element?(reopened, @input, message)
     refute has_element?(reopened, "#app-layout[data-workbench-session]")
   end
 
+  # One workspace (the project unit) over a single real repository, seeded into a
+  # PRIVATE VCT instance (see `TaskComposerTest`'s helper): the Assistant's
+  # workspace resolution runs in this page's spawn chain, so `EvoDash.VCTScope`
+  # reaches the same instance. Returns `{point, display_name}`.
+  defp seed_workspace!(root, name) do
+    EvoDash.Test.IsolatedVCT.isolate!(prefix: "evodash_assistant_workspace")
+
+    dir = Path.join(root, "primary repository")
+    File.mkdir!(dir)
+
+    {:ok, link} = EvoGit.VCT.link(dir, name: name)
+
+    {:ok, workspace} =
+      EvoGit.VCT.create_workspace(name, nil, [%{"path" => dir, "point" => link.point}], [])
+
+    {workspace.point, name}
+  end
+
+  # The page's OWN resolved selection assign: `EvoDashWeb.HomeLive.Workspace`
+  # keeps a workspace's POINT in `path` (it is the admission value), so the
+  # point is the settled evidence that the draft scope resolved.
   defp await_project(view, project) do
     await_project(view, project, System.monotonic_time(:millisecond) + @async_wait_budget_ms)
-  end
-
-  # The overview's Assistant entry point, awaited as the page's OWN rendered
-  # evidence. `Overview.assistant_path/1` stays nil until the connected mount's
-  # async VCT batch has APPLIED this project's registry row — `confirmed_scope?/2`
-  # matches the link in `assigns[:projects]` and the mount seeds `projects: []`
-  # (`{:async_project_load, …}` fills it a frame later) — so the overview first
-  # renders a DISABLED `button#overview-chat-assistant` beside the "Open this
-  # project through the project picker" hint. The enabled link IS the claim.
-  defp await_assistant_link(view, project) do
-    await_assistant_link(
-      view,
-      project,
-      System.monotonic_time(:millisecond) + @async_wait_budget_ms
-    )
-  end
-
-  defp await_assistant_link(view, project, deadline) do
-    selector = "#workbench-project-overview a#overview-chat-assistant[href]"
-
-    cond do
-      has_element?(view, selector) ->
-        :ok
-
-      System.monotonic_time(:millisecond) >= deadline ->
-        flunk("""
-        The Assistant link for #{project} did not render within #{@async_wait_budget_ms} ms.
-        #{assistant_entry_report(view)}\
-        """)
-
-      true ->
-        # The suites' poll cadence: a bounded receive, never a fixed wait.
-        receive do
-        after
-          @poll_interval_ms -> :ok
-        end
-
-        await_assistant_link(view, project, deadline)
-    end
-  end
-
-  # The failing render named clause by clause, so a timeout says WHICH overview
-  # state the page was still in instead of "an element was missing".
-  defp assistant_entry_report(view) do
-    doc = view |> render() |> Floki.parse_document!()
-    disabled? = Floki.find(doc, "button#overview-chat-assistant[disabled]") != []
-    hint? = Floki.find(doc, "#overview-assistant-project-picker") != []
-
-    """
-    Overview state at the deadline:
-      disabled button#overview-chat-assistant: #{disabled?}
-      project-picker hint rendered:           #{hint?}
-      loaded registry paths:                  #{inspect(registry_paths(view))}
-    """
-  end
-
-  defp registry_paths(view) do
-    %{socket: %{assigns: assigns}} = :sys.get_state(view.pid, @async_wait_budget_ms)
-
-    assigns[:projects]
-    |> List.wrap()
-    |> Enum.flat_map(fn
-      %{path: path} when is_binary(path) -> [path]
-      _other -> []
-    end)
   end
 
   defp await_project(view, project, deadline) do

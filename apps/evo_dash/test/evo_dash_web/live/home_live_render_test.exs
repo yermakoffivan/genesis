@@ -277,9 +277,10 @@ defmodule EvoDashWeb.HomeLiveRenderTest do
     assert text(scoped, "#assistant-welcome p") ==
              "Ask about this project, share an idea, or talk through a problem."
 
-    # A workspace selection is a READ-ONLY VIRTUAL NODE: the current block names
-    # the workspace, shows its POINT and explains the read-only contract in
-    # terms of CONTEXT.md — never a chat running inside a member repository.
+    # A workspace selection is the PROJECT UNIT: the current block names the
+    # workspace, shows its POINT and explains that the conversation reads the
+    # member repositories read-only — never a chat running inside a member
+    # repository.
     workspace =
       page(
         workspace: %{
@@ -299,7 +300,7 @@ defmodule EvoDashWeb.HomeLiveRenderTest do
     assert text(workspace, "#workspace-current") =~ "Workspace Group"
     assert text(workspace, "#workspace-current-path") == "vct:///workspaces/group"
     assert text(workspace, "#workspace-current-readonly") =~ "Read-only"
-    assert text(workspace, "#workspace-current-readonly") =~ "CONTEXT.md"
+    assert text(workspace, "#workspace-current-readonly") =~ "member repositories"
   end
 
   test "empty chat offers actionable prompts below the composer" do

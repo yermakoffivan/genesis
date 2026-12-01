@@ -3,6 +3,8 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
 
   import Phoenix.LiveViewTest
 
+  alias EvoDashWeb.ProjectsLive.TaskSubmit
+  alias EvoDashWeb.ProjectsLive.Workspace
   alias EvoDashWeb.TaskFormComponents
 
   # Unit tests for the server-driven layout decision behind the single-card
@@ -404,42 +406,7 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       refute html =~ ~s(phx-value-mode="reflect")
     end
 
-    test "a virtual node offers no selectable genesis mode, only evolution" do
-      html =
-        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
-          prompt: "",
-          mode: "evolve_simple",
-          virtual_node?: true
-        )
-
-      doc = parse(html)
-
-      # The DOM ids stay put (stable selectors), but both genesis stops are
-      # DISABLED and explained — a virtual node has no repository to scaffold.
-      for id <- ["mode-option-genesis_existing", "mode-option-genesis_new"] do
-        [button] = Floki.find(doc, "##{id}")
-        assert {"disabled", _} = List.keyfind(button |> elem(1), "disabled", 0)
-        assert {"aria-disabled", "true"} in elem(button, 1)
-        assert {"title", hint} = List.keyfind(elem(button, 1), "title", 0)
-        assert hint =~ "no repository to scaffold"
-      end
-
-      for id <- ["mode-option-evolve_simple", "mode-option-custom_agent"] do
-        [button] = Floki.find(doc, "##{id}")
-        refute List.keyfind(elem(button, 1), "disabled", 0)
-        refute List.keyfind(elem(button, 1), "aria-disabled", 0)
-      end
-
-      [hint] = Floki.find(doc, "#mode-capsule-virtual-node-hint")
-      assert Floki.text(hint) =~ "no repository to scaffold — only evolution applies"
-
-      # The evolved default is the active mode and the only one carried to the
-      # submit payload.
-      assert [_] = Floki.find(doc, "#mode-option-evolve_simple.capsule-item-active")
-      assert Floki.attribute(doc, "input[name=mode]", "value") == ["evolve_simple"]
-    end
-
-    test "a project target keeps every genesis stop enabled and shows no hint" do
+    test "a repository target keeps every genesis stop selectable" do
       html = render_component(&EvoDashWeb.TaskFormComponents.task_form/1, prompt: "")
 
       doc = parse(html)
@@ -449,8 +416,6 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
         refute List.keyfind(elem(button, 1), "disabled", 0)
         refute List.keyfind(elem(button, 1), "aria-disabled", 0)
       end
-
-      assert Floki.find(doc, "#mode-capsule-virtual-node-hint") == []
     end
 
     test "Launch button carries the server-rendered data-mode attribute" do
@@ -801,6 +766,289 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       assert Floki.find(parse(html), "div#staged-attachments") == []
       refute html =~ "staged-attachments"
       refute html =~ "pic.png"
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Workspace-as-project target (`docs/workspace-model.md` §1/§3/§4).
+  #
+  # A PROJECT IS A WORKSPACE, so the task form starts at the WORKSPACE level:
+  # when the selection's workspace entry is handed in (`:workspace_entry`) the
+  # form renders that workspace's ordered member roster READ-ONLY — there is no
+  # foreign-repo editor, no per-repo `writable` flag and no per-repo starting
+  # commit (the retired `foreign_repos` surface; §5 keeps "no per-member
+  # writability flag" as a non-goal). The roster is facts only; adding/removing
+  # repositories belongs to Project Settings, which the empty state links to.
+  #
+  # A workspace owns no single repository to scaffold, so genesis is settled to
+  # evolution before the form renders (`TaskSubmit.settle_ui_mode/2`, applied by
+  # `ProjectFlow.activate/2` and the `task_change` handler); the component
+  # itself stays target-agnostic.
+  # ---------------------------------------------------------------------------
+  describe "workspace-as-project target" do
+    test "renders the ordered member roster read-only (id, role, name, path)" do
+      entry =
+        workspace_entry(
+          members: [
+            member("alpha", "primary", "alpha-repo", "/tmp/ws/alpha", "vct:///projects/alpha"),
+            member("beta", "member", "beta-repo", "/tmp/ws/beta", "vct:///projects/beta")
+          ]
+        )
+
+      html =
+        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+          prompt: "",
+          mode: "evolve_simple",
+          workspace_entry: entry
+        )
+
+      doc = parse(html)
+
+      # The roster lives inside the task composer (below the editor), one row
+      # per stored member.
+      assert [composer] = Floki.find(doc, ".workbench-composer[data-composer-kind=task]")
+      [panel] = Floki.find(composer, "#task-form-workspace-members")
+
+      # READ-ONLY: the roster carries no form control and no event of its own —
+      # membership edits happen in Project Settings.
+      assert Floki.find(panel, "input, select, textarea") == []
+      assert Floki.find(panel, "button[phx-click], select[phx-change]") == []
+      assert Floki.find(doc, "#task-form-add-repository") == []
+
+      rows = Floki.find(panel, "li[data-workspace-member-id]")
+
+      assert Enum.map(rows, fn row ->
+               row |> Floki.attribute("data-workspace-member-id") |> List.first()
+             end) == ["alpha", "beta"]
+
+      # STORED order, the first member is the primary; role badge, display name
+      # and resolved absolute path per row.
+      assert Enum.map(rows, fn row -> text(Floki.find(row, ".badge") |> List.first()) end) ==
+               ["Primary", "Member"]
+
+      assert [first_row, second_row] = rows
+      assert text(first_row) =~ "alpha-repo"
+      assert text(first_row) =~ "/tmp/ws/alpha"
+      assert text(second_row) =~ "beta-repo"
+      assert text(second_row) =~ "/tmp/ws/beta"
+
+      # Every member resolved: no missing marker, no unresolved line, and the
+      # roster is not the hidden/empty variant.
+      assert Enum.all?(rows, fn row -> Floki.attribute(row, "data-workspace-missing") == [] end)
+      assert Floki.find(panel, "[data-workspace-unresolved]") == []
+      assert panel |> Floki.attribute("hidden") == []
+      assert Floki.find(doc, "#task-form-no-members") == []
+
+      # The retired foreign-repo surface is gone from the form entirely: the
+      # two per-repo form controls, the foreign-repo events and the copy. The
+      # positive roster above proves the form rendered something, so these
+      # refutations are not satisfied by an empty component.
+      assert Floki.find(panel, "input[name=writable], input[name=base_sha]") == []
+      assert Floki.find(doc, "[phx-click=add_foreign_repo]") == []
+      refute html =~ "foreign"
+      refute html =~ "writable"
+      refute html =~ "base_sha"
+    end
+
+    test "an empty workspace blocks the launch and points at Project Settings" do
+      entry = workspace_entry(members: [])
+
+      assert Workspace.launch_blocked?(entry)
+
+      html =
+        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+          prompt: "",
+          mode: "evolve_simple",
+          workspace_entry: entry,
+          launch_disabled: Workspace.launch_blocked?(entry)
+        )
+
+      doc = parse(html)
+
+      # The empty state REPLACES the roster (which stays in the DOM, hidden).
+      [panel] = Floki.find(doc, "#task-form-workspace-members")
+      assert panel |> Floki.attribute("hidden") == ["hidden"]
+
+      [empty] = Floki.find(doc, "#task-form-no-members")
+      assert text(empty) =~ "This workspace has no repository yet"
+      assert text(empty) =~ "Project Settings"
+
+      # The one affordance is the Project Settings entry point, never a
+      # repository editor inside the form.
+      [add] = Floki.find(doc, "#task-form-add-repository")
+      assert {"phx-click", "toggle_project_settings"} in elem(add, 1)
+      assert {"type", "button"} in elem(add, 1)
+
+      # A launch attempt is visibly blocked: the page feeds
+      # `Workspace.launch_blocked?/1` into `:launch_disabled`.
+      assert Floki.attribute(doc, "button#task-launch-button", "disabled") == ["disabled"]
+
+      # …and the refusal line the page flashes names the same fix.
+      message = Workspace.launch_error_message(:no_resolved_members)
+      assert message =~ "no repository yet"
+      assert message =~ "Project Settings"
+    end
+
+    test "a workspace with one resolved member is launchable and shows no refusal" do
+      entry =
+        workspace_entry(
+          members: [
+            member("alpha", "primary", "alpha-repo", "/tmp/ws/alpha", "vct:///projects/alpha")
+          ]
+        )
+
+      # The launch gate reads the resolved members: one resolved member is
+      # enough, so the page feeds `launch_disabled: false` to the form.
+      refute Workspace.launch_blocked?(entry)
+
+      html =
+        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+          prompt: "",
+          mode: "evolve_simple",
+          workspace_entry: entry,
+          launch_disabled: Workspace.launch_blocked?(entry)
+        )
+
+      doc = parse(html)
+
+      # The roster IS rendered, expanded and non-empty.
+      [panel] = Floki.find(doc, "#task-form-workspace-members")
+      assert panel |> Floki.attribute("hidden") == []
+      assert text(panel) =~ "alpha-repo"
+      assert text(panel) =~ "/tmp/ws/alpha"
+
+      assert Floki.find(doc, "#task-form-no-members") == []
+      assert Floki.find(doc, "#task-form-add-repository") == []
+      assert Floki.attribute(doc, "button#task-launch-button", "disabled") == []
+    end
+
+    test "a workspace whose only member is unresolved is still empty" do
+      entry =
+        workspace_entry(
+          members: [member("gone", "member", nil, nil, "vct:///projects/gone")],
+          missing: [%{"point" => "vct:///projects/gone"}]
+        )
+
+      # `Workspace.resolved_members/1` (a binary path), not the raw member list,
+      # is what the launch gate reads.
+      assert Workspace.launch_blocked?(entry)
+
+      html =
+        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+          prompt: "",
+          mode: "evolve_simple",
+          workspace_entry: entry,
+          launch_disabled: Workspace.launch_blocked?(entry)
+        )
+
+      doc = parse(html)
+
+      [panel] = Floki.find(doc, "#task-form-workspace-members")
+      assert panel |> Floki.attribute("hidden") == ["hidden"]
+      assert [_] = Floki.find(doc, "#task-form-no-members")
+      assert Floki.attribute(doc, "button#task-launch-button", "disabled") == ["disabled"]
+    end
+
+    test "a member ref that does not resolve keeps its missing state" do
+      entry =
+        workspace_entry(
+          members: [
+            member("alpha", "primary", "alpha-repo", "/tmp/ws/alpha", "vct:///projects/alpha"),
+            member("gone", "member", nil, nil, "vct:///projects/gone")
+          ],
+          missing: [%{"point" => "vct:///projects/gone"}]
+        )
+
+      # One resolved member is enough to launch.
+      refute Workspace.launch_blocked?(entry)
+
+      html =
+        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+          prompt: "",
+          mode: "evolve_simple",
+          workspace_entry: entry
+        )
+
+      doc = parse(html)
+
+      assert [resolved_row, unresolved_row] =
+               Floki.find(doc, "#task-form-workspace-members li[data-workspace-member-id]")
+
+      assert Floki.attribute(resolved_row, "data-workspace-missing") == []
+      assert Floki.attribute(unresolved_row, "data-workspace-missing") == ["true"]
+
+      # The unresolved row still shows its role and falls back to its id as the
+      # label and to the "not resolved" path text (never a blank row).
+      assert text(Floki.find(unresolved_row, ".badge") |> List.first()) == "Member"
+      assert text(unresolved_row) =~ "gone"
+      assert text(unresolved_row) =~ "Path not resolved"
+
+      # The stored unresolved ref is reported once, deduped, with the full text
+      # also in the title attribute.
+      [line] = Floki.find(doc, "#task-form-workspace-members [data-workspace-unresolved]")
+      assert text(line) == "Unresolved: vct:///projects/gone"
+      assert Floki.attribute(line, "title") == ["vct:///projects/gone"]
+
+      assert Floki.find(doc, "#task-form-no-members") == []
+    end
+
+    test "genesis is settled to evolution on a workspace target" do
+      point = "vct:///workspaces/phase-two"
+
+      # A workspace owns no single repository to scaffold, so the page settles
+      # the combined UI mode before the form renders.
+      assert TaskSubmit.settle_ui_mode("genesis_new", point) == "evolve_simple"
+      assert TaskSubmit.settle_ui_mode("genesis_existing", point) == "evolve_simple"
+      assert TaskSubmit.settle_ui_mode("evolve_simple", point) == "evolve_simple"
+      assert TaskSubmit.settle_ui_mode("custom_agent", point) == "custom_agent"
+      # Control: a plain repository path is never settled.
+      assert TaskSubmit.settle_ui_mode("genesis_new", "/tmp/plain-repo") == "genesis_new"
+
+      html =
+        render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+          prompt: "",
+          mode: TaskSubmit.settle_ui_mode("genesis_new", point),
+          workspace_entry:
+            workspace_entry(
+              members: [
+                member("alpha", "primary", "alpha-repo", "/tmp/ws/alpha", "vct:///projects/alpha")
+              ]
+            )
+        )
+
+      doc = parse(html)
+
+      # The settled mode is the one the form submits and renders as active.
+      assert Floki.attribute(doc, "form#task-form input[name=mode]", "value") == ["evolve_simple"]
+      assert [_] = Floki.find(doc, "#mode-option-evolve_simple.capsule-item-active")
+      assert Floki.find(doc, "#mode-option-genesis_new.capsule-item-active") == []
+      assert Floki.attribute(doc, "button#task-launch-button", "data-mode") == ["evolve_simple"]
+
+      # The component stays target-agnostic: the DOM ids stay put and it emits
+      # NO workspace/virtual-node mode hint of its own (the settle above is the
+      # only guard), so the genesis stops are not disabled by the form.
+      for id <- ["mode-option-genesis_existing", "mode-option-genesis_new"] do
+        [button] = Floki.find(doc, "##{id}")
+        refute List.keyfind(elem(button, 1), "disabled", 0)
+      end
+
+      refute html =~ "virtual-node"
+      refute html =~ "no repository to scaffold"
+    end
+
+    test "a non-workspace selection renders no member roster" do
+      for workspace_entry <- [nil, false, "not-an-entry"] do
+        html =
+          render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
+            prompt: "",
+            workspace_entry: workspace_entry
+          )
+
+        doc = parse(html)
+        assert Floki.find(doc, "#task-form-workspace-members") == []
+        assert Floki.find(doc, "#task-form-no-members") == []
+        assert Floki.find(doc, "#task-form-add-repository") == []
+      end
     end
   end
 
@@ -1239,5 +1487,37 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
   # A rendered element's class attribute split into its individual tokens.
   defp classes(element) do
     element |> Floki.attribute("class") |> List.first() |> to_string() |> String.split()
+  end
+
+  # An element's visible text, whitespace-normalized so an assertion never
+  # depends on the template's line breaks.
+  defp text(element) do
+    element
+    |> Floki.text()
+    |> String.split(~r/\s+/, trim: true)
+    |> Enum.join(" ")
+  end
+
+  # A flat `EvoGit.VCT.workspace_entry/0` fixture (atom-keyed, exactly the
+  # shape `EvoGit.VCT.workspace_entries/1` returns): the point's last segment is
+  # the immutable slug.
+  defp workspace_entry(opts) do
+    slug = Keyword.get(opts, :slug, "phase-two")
+
+    %{
+      slug: slug,
+      name: Keyword.get(opts, :name, "Phase Two"),
+      description: Keyword.get(opts, :description),
+      point: Keyword.get(opts, :point, "vct:///workspaces/#{slug}"),
+      path: Keyword.get(opts, :path, "/tmp/genesis/vct/workspaces/#{slug}"),
+      members: Keyword.get(opts, :members, []),
+      missing: Keyword.get(opts, :missing, []),
+      nested: Keyword.get(opts, :nested, [])
+    }
+  end
+
+  # ONE resolved workspace member (`t:EvoGit.VCT.member_entry/0`).
+  defp member(id, role, name, path, point) do
+    %{id: id, role: role, name: name, path: path, point: point}
   end
 end

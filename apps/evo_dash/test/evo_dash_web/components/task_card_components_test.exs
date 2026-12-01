@@ -134,10 +134,9 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
     end
 
     test "collapsed card shows the multi-repo indicator only when repos is present" do
-      # The collapsed indicator derives from the SUMMARY row
-      # (`opts[:foreign_repos]`, `commit_sha`) enriched by the lazily-fetched
-      # `detail` — the summary itself carries no `result`, so the per-repo
-      # `repos` map only reaches the card through `detail.task`.
+      # A legacy task's collapsed indicator is derived from the detail result's
+      # `repos` map: the summary itself carries no `result`, so the per-repo
+      # entries only reach the card through `detail.task`.
       html =
         render_component(&TaskCardComponents.task_card/1,
           task: %{
@@ -149,8 +148,7 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
             agent_count: 1,
             opts: [
               prompt: "multi repo task",
-              mode: "simple",
-              foreign_repos: [%{id: "legacy-api", root: "/tmp/legacy", writable: true}]
+              mode: "simple"
             ]
           },
           detail: %{
@@ -1215,215 +1213,239 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
   # `.task-card-panel` class names plus `data-variant` / `data-selected`, so a
   # utility-built elevation (`shadow-sm`, `hover:shadow-md`, `bg-base-100`) or a
   # `@focused`-driven border branch must never come back.
-  # A VCT "virtual node" task (`vct:///workspaces/<slug>`) owns NO repository:
-  # no branch, no worktree, no task commit, `repos: %{}`. Its opts carry
-  # `virtual_node: true` + the canonical `vct_point`, its result may carry
-  # `vct: %{point, commit_sha}` (a commit in the VCT ROOT repo, never a task
-  # branch). The card shows those facts and hides every repository affordance
-  # it cannot honour; a legacy task renders byte-identically.
-  describe "task_card/1 — VCT virtual node" do
-    test "the COLLAPSED card adds the Virtual node + Read-only badges and the VCT point" do
-      html = render_action_card(virtual_task())
-      tree = parse(html)
+  # A WORKSPACE is the project unit (`docs/workspace-model.md` §1): one
+  # immutable `vct:///workspaces/<slug>` point, an editable display name and an
+  # ORDERED member list of real git repositories. A task admitted on a
+  # workspace point is a WORKSPACE RUN: it writes one worktree per member and
+  # its result carries `repos: %{member_id => %{commit_sha, branch_name,
+  # base_sha}}` (the primary member mirrored into the top-level
+  # commit_sha/branch_name), plus the workspace-context `vct` commit. The card
+  # shows the workspace name, its VCT point and one entry per member IN MEMBER
+  # ORDER — never the retired read-only virtual-node vocabulary.
+  describe "task_card/1 — workspace run" do
+    test "the COLLAPSED card lists one entry per member in MEMBER ORDER (primary first, never alphabetical)" do
+      task = workspace_task()
 
-      badge_text = tree |> Floki.find(".badge") |> Floki.text()
-      assert badge_text =~ "Virtual node"
-      assert badge_text =~ "Read-only"
+      entries = TaskCardComponents.task_repos(task, nil)
 
-      assert html =~ "VCT point"
-      assert html =~ "vct:///workspaces/alpha"
-      refute html =~ "no changes"
-      refute html =~ "primary:"
+      # MEMBER order, NOT alphabetical (alphabetical would be alpha-web,
+      # mid-worker, zeta-api): the primary member always leads.
+      assert Enum.map(entries, & &1.id) == ["zeta-api", "alpha-web", "mid-worker"]
+      assert Enum.map(entries, & &1.name) == ["Zeta API", "Alpha Web", "Mid Worker"]
+      assert Enum.map(entries, & &1.role) == ["primary", "member", "member"]
+      # The roster is known from the summary; the outcomes are not yet.
+      assert Enum.all?(entries, &(&1.known? == false))
+
+      chips = repo_chips(render_action_card(task))
+
+      assert chips == ["Zeta API", "Alpha Web", "Mid Worker"]
+      refute chips == Enum.sort(chips)
     end
 
-    test "the physical OS path renders only when the page hands it in (mono, full value in title)" do
-      task = virtual_task()
+    test "no Read-only and no Virtual node badges render for a workspace run" do
+      collapsed = render_action_card(workspace_task())
 
-      without = render_action_card(task)
-      refute without =~ "/vct/workspaces/alpha"
-
-      html =
-        render_action_card(
-          task,
-          virtual_node_path: "/home/u/.local/share/genesis/vct/workspaces/alpha"
+      expanded =
+        render_component(&TaskCardComponents.task_card/1,
+          task: workspace_task(),
+          show_details: true,
+          detail: workspace_detail()
         )
 
-      assert html =~ "Path"
-      assert html =~ "/home/u/.local/share/genesis/vct/workspaces/alpha"
-
-      assert html =~
-               ~s(title="/home/u/.local/share/genesis/vct/workspaces/alpha")
-
-      # A blank path renders nothing extra (attr default / empty binary).
-      refute render_action_card(task, virtual_node_path: "") =~ "Path"
+      for html <- [collapsed, expanded] do
+        refute html =~ "Read-only"
+        refute html =~ "Virtual node"
+      end
     end
 
-    test "no branch, commit or repo indicator ever renders for a virtual node" do
-      task =
-        virtual_task(%{
-          commit_sha: "deadbeef",
-          branch_name: "genesis/agent_1",
-          opts: [
-            prompt: "virtual node objective",
-            mode: "simple",
-            virtual_node: true,
-            vct_point: "vct:///workspaces/alpha",
-            foreign_repos: [%{id: "legacy-api", root: "/tmp/legacy", writable: true}]
-          ]
-        })
+    test "the COLLAPSED card shows the workspace name and its VCT point" do
+      html = render_action_card(workspace_task())
 
-      html = render_action_card(task)
-
-      refute html =~ "legacy-api:"
-      refute html =~ "deadbeef"
-      refute html =~ "genesis/agent_1"
-      refute html =~ "no changes"
-
-      # The collapsed multi-repo indicator is suppressed at the source too.
-      assert TaskCardComponents.task_repos(task, nil) == nil
+      assert html =~ "Payments Platform"
+      assert html =~ "VCT point"
+      assert html =~ "vct:///workspaces/payments"
+      assert html =~ "3 repos"
     end
 
-    test "Pause is never offered for a virtual node (the core refuses it); Cancel and Force kill stay" do
-      running = virtual_task(%{status: :running}) |> render_action_card() |> parse()
+    test "the EXPANDED card renders the member roster panel with the labelled workspace-context commit" do
+      html =
+        render_component(&TaskCardComponents.task_card/1,
+          task: workspace_task(),
+          show_details: true,
+          detail: workspace_detail()
+        )
+
+      tree = parse(html)
+
+      assert [_panel] = Floki.find(tree, "#task-workspace-panel")
+
+      # Workspace identity: display name + VCT point.
+      assert html =~ "Payments Platform"
+      assert html =~ "VCT point"
+      assert html =~ "vct:///workspaces/payments"
+
+      # The ORDERED member roster (primary first), with each member's path.
+      names =
+        tree
+        |> Floki.find("#task-workspace-panel span.font-medium.text-base-content")
+        |> Enum.map(&(Floki.text(&1) |> String.trim()))
+
+      assert names == ["Zeta API", "Alpha Web", "Mid Worker"]
+      assert html =~ "Primary"
+      assert html =~ "/src/zeta-api"
+      assert html =~ "/src/alpha-web"
+      assert html =~ "/src/mid-worker"
+
+      # The context commit comes from the result's `vct` entry and is LABELLED
+      # so it can never be read as a member-branch commit.
+      assert html =~ "Workspace context commit"
+      assert html =~ "abcdef12"
+      assert html =~ ~s(title="abcdef1234567890")
+    end
+
+    test "the collapsed member badges render before the detail lands and enrich once it does" do
+      task = workspace_task()
+
+      # BEFORE the lazy detail result: one chip per member, no outcome claimed.
+      before_html = render_action_card(task)
+      assert repo_chips(before_html) == ["Zeta API", "Alpha Web", "Mid Worker"]
+      refute before_html =~ "1111aaaa"
+      refute before_html =~ "no changes"
+
+      # AFTER: each entry is enriched from the detail result's `repos` map.
+      entries = TaskCardComponents.task_repos(task, workspace_detail())
+
+      assert Enum.map(entries, & &1.id) == ["zeta-api", "alpha-web", "mid-worker"]
+      assert Enum.map(entries, & &1.commit_sha) == ["1111aaaa", "2222bbbb", "3333cccc"]
+      assert Enum.map(entries, & &1.changed?) == [true, true, false]
+      assert Enum.all?(entries, & &1.known?)
+
+      after_html = render_action_card(task, detail: workspace_detail())
+      assert repo_chips(after_html) == ["Zeta API:", "Alpha Web:", "Mid Worker:"]
+      assert after_html =~ "1111aaaa"
+      assert after_html =~ "2222bbbb"
+      assert after_html =~ "3333cccc"
+      assert after_html =~ "genesis/agent_ws"
+      assert after_html =~ "no changes"
+    end
+
+    test "Pause is never offered for a workspace run (the core refuses it); Cancel and Force kill stay" do
+      running = workspace_task(%{status: :running}) |> render_action_card() |> parse()
 
       assert Floki.find(running, "button[phx-click='open_pause_modal']") == []
       assert [_] = Floki.find(running, "button[phx-click='open_cancel_modal']")
       assert [_] = Floki.find(running, "ul.menu button[phx-click='open_force_kill_modal']")
 
-      # Resume is untouched (a pause can never exist, but the control keeps its
-      # status-only contract).
-      paused = virtual_task(%{status: :paused}) |> render_action_card() |> parse()
-      assert [_] = Floki.find(paused, "button[phx-click='resume_task']")
-      assert Floki.find(paused, "button[phx-click='open_pause_modal']") == []
+      # The public helper the card's private `pause_offered?/1` consults.
+      refute EvoDashWeb.WorkspaceFacts.pausable?(workspace_task())
 
-      # The same running status still offers Pause for an ordinary task.
-      ordinary = render_action_card(%{id: "t_oneshot", status: :running}) |> parse()
+      # An ordinary repo task in the same status still offers Pause.
+      ordinary = render_action_card(%{id: "t_repo", status: :running}) |> parse()
       assert [_] = Floki.find(ordinary, "button[phx-click='open_pause_modal']")
+      assert EvoDashWeb.WorkspaceFacts.pausable?(%{id: "t_repo"})
     end
 
-    test "the EXPANDED card renders the VCT panel with the point, path and LABELLED root commit" do
+    test "ResultRender lists per-member repositories in member order and labels the context commit" do
       html =
-        render_component(&TaskCardComponents.task_card/1,
-          task: virtual_task(),
-          show_details: true,
-          virtual_node_path: "/vct/workspaces/alpha",
-          detail: %{
-            state: :ok,
-            task: %{
-              result:
-                {:ok,
-                 %{
-                   result: "read the linked projects",
-                   commit_sha: "deadbeef",
-                   branch_name: "genesis/agent_1",
-                   tag: nil,
-                   pr_url: "https://example.com/pr/1",
-                   repos: %{},
-                   vct: %{
-                     "point" => "vct:///workspaces/alpha",
-                     "commit_sha" => "abcdef1234567890"
-                   }
-                 }}
-            }
-          }
-        )
-
-      tree = parse(html)
-
-      # The compact VCT panel is a task-card panel and carries the facts.
-      refute Floki.find(tree, ".task-card-panel") == []
-      assert html =~ "VCT virtual node"
-      assert html =~ "Read-only"
-      assert html =~ "VCT point"
-      assert html =~ "vct:///workspaces/alpha"
-      assert html =~ "Path"
-      assert html =~ "/vct/workspaces/alpha"
-
-      # The root commit is LABELLED (short sha, full value in title) — never a
-      # plain task commit.
-      assert html =~ "VCT root commit"
-      assert html =~ "abcdef12"
-      assert html =~ ~s(title="abcdef1234567890")
-
-      # No repository affordance leaks through the Agent Message renderer.
-      refute html =~ "genesis/agent_1"
-      refute html =~ "deadbeef"
-      refute html =~ "View PR"
-      refute html =~ "Repositories"
-      refute html =~ "No Changes"
-    end
-
-    test "ResultRender is VCT-aware — labelled VCT root commit, no branch/PR/repo badges" do
-      html =
-        TaskCardComponents.render_result(
-          {:ok,
-           %{
-             result: "done",
-             commit_sha: "deadbeef",
-             branch_name: "genesis/agent_1",
-             pr_url: "https://example.com/pr/1",
-             repos: %{"primary" => %{commit_sha: "deadbeef", branch_name: "genesis/agent_1"}},
-             vct: %{"point" => "vct:///workspaces/alpha", "commit_sha" => "abcdef1234567890"}
-           }}
-        )
+        workspace_result()
+        |> TaskCardComponents.render_result(workspace: workspace_task())
         |> rendered_to_string()
 
-      assert html =~ "done"
+      assert html =~ "workspace run complete"
+      assert html =~ "Repositories"
+      assert repo_chips(html) == ["Zeta API:", "Alpha Web:", "Mid Worker:"]
+
+      # A member without changes keeps its entry ("no changes"), never a nil.
+      assert html =~ "no changes"
+      # The workspace-context commit is labelled, never a member commit.
       assert html =~ "VCT point"
-      assert html =~ "vct:///workspaces/alpha"
-      assert html =~ "VCT root commit"
+      assert html =~ "vct:///workspaces/payments"
+      assert html =~ "Workspace context commit"
       assert html =~ "abcdef12"
 
-      refute html =~ "View PR"
-      refute html =~ "genesis/agent_1"
-      refute html =~ "deadbeef"
-      refute html =~ "primary:"
-      refute html =~ "Repositories"
+      refute html =~ "Read-only"
+      refute html =~ "Virtual node"
     end
 
-    test "a legacy result keeps the historical renderer byte-for-byte" do
-      html =
-        TaskCardComponents.render_result(
-          {:ok, %{result: "done", commit_sha: "aaaa1111", branch_name: "genesis/agent_1"}}
-        )
-        |> rendered_to_string()
-
-      assert html =~ "genesis/agent_1"
-      assert html =~ "aaaa1111"
-      refute html =~ "VCT root commit"
-      refute html =~ "VCT point"
-
-      # No Changes still renders its historical warning box.
-      no_changes =
-        TaskCardComponents.render_result({:ok, %{result: "idle", no_changes: true}})
-        |> rendered_to_string()
-
-      assert no_changes =~ "No Changes"
-      refute no_changes =~ "VCT"
-    end
-
-    test "task_repos/2 keeps the ordinary multi-repo indicator for a non-virtual task" do
-      ordinary =
-        review_task(%{
-          opts: [
-            prompt: "multi repo task",
-            mode: "simple",
-            foreign_repos: [%{id: "legacy-api", root: "/tmp/legacy"}]
-          ]
+    test "a legacy task without :workspace renders as before — single repo, no workspace panel" do
+      legacy =
+        summary_map(%{
+          id: "t_legacy",
+          status: :completed,
+          commit_sha: "aaaa1111",
+          branch_name: "genesis/agent_1"
         })
 
-      assert [%{id: "primary"} | rest] = TaskCardComponents.task_repos(ordinary, nil)
-      assert Enum.map(rest, & &1.id) == ["legacy-api"]
+      collapsed = render_action_card(legacy)
+
+      refute collapsed =~ "VCT point"
+      refute collapsed =~ "Payments Platform"
+      refute collapsed =~ "Read-only"
+      refute collapsed =~ "Virtual node"
+
+      # A legacy single-repo result reports no repository beyond primary.
+      detail = %{
+        state: :ok,
+        task: %{
+          result:
+            {:ok,
+             %{
+               result: "done",
+               commit_sha: "aaaa1111",
+               branch_name: "genesis/agent_1",
+               repos: %{
+                 "primary" => %{"commit_sha" => "aaaa1111", "branch_name" => "genesis/agent_1"}
+               }
+             }}
+        }
+      }
+
+      assert TaskCardComponents.task_repos(legacy, detail) == nil
+
+      expanded =
+        render_component(&TaskCardComponents.task_card/1,
+          task: legacy,
+          show_details: true,
+          detail: detail
+        )
+
+      assert Floki.find(parse(expanded), "#task-workspace-panel") == []
+      refute expanded =~ "VCT point"
+      refute expanded =~ "Member repositories"
     end
 
-    test "a legacy task renders unchanged — no VCT vocabulary at all" do
-      html = render_action_card(%{id: "t_legacy", status: :completed})
+    test "task_repos/2 keeps the ordinary primary-first multi-repo indicator for a legacy task" do
+      legacy = summary_map(%{id: "t_legacy_multi", status: :completed})
 
-      refute html =~ "Virtual node"
-      refute html =~ "Read-only"
-      refute html =~ "VCT point"
-      refute html =~ "VCT root commit"
-      assert html =~ "Started"
+      detail = %{
+        state: :ok,
+        task: %{
+          result:
+            {:ok,
+             %{
+               result: "done",
+               repos: %{
+                 "zeta-legacy" => %{
+                   "commit_sha" => "bbbb2222",
+                   "branch_name" => "genesis/agent_1"
+                 },
+                 "primary" => %{
+                   "commit_sha" => "aaaa1111",
+                   "branch_name" => "genesis/agent_1"
+                 },
+                 "alpha-legacy" => %{
+                   "commit_sha" => "cccc3333",
+                   "branch_name" => "genesis/agent_1"
+                 }
+               }
+             }}
+        }
+      }
+
+      entries = TaskCardComponents.task_repos(legacy, detail)
+
+      assert Enum.map(entries, & &1.id) == ["primary", "alpha-legacy", "zeta-legacy"]
+      assert Enum.at(entries, 0).commit_sha == "aaaa1111"
     end
   end
 
@@ -1701,27 +1723,102 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
     node |> Floki.attribute("class") |> Enum.join(" ") |> String.split()
   end
 
-  # A VCT workspace-point (VIRTUAL NODE) task in the summary-map shape: opts
-  # carry `virtual_node: true` + the canonical `vct_point`, and it owns no
-  # branch/worktree/commit.
-  defp virtual_task(overrides \\ %{}) do
+  # A WORKSPACE run in the summary-map shape (`docs/workspace-model.md` §1/§3):
+  # opts carry `:workspace` (the STRING-keyed map `Workspace.to_map/1`
+  # produces) with a point, slug, display name and an ORDERED member roster.
+  # Member order deliberately differs from alphabetical order: the primary
+  # `zeta-api` leads, ahead of `alpha-web`/`mid-worker`.
+  defp workspace_task(overrides \\ %{}) do
     summary_map(
       Map.merge(
         %{
-          id: "t_virtual",
+          id: "t_workspace",
           status: :completed,
           branch_name: nil,
           commit_sha: nil,
           opts: [
-            prompt: "virtual node objective",
+            prompt: "workspace objective",
             mode: "simple",
-            virtual_node: true,
-            vct_point: "vct:///workspaces/alpha"
+            workspace: %{
+              "point" => "vct:///workspaces/payments",
+              "slug" => "payments",
+              "name" => "Payments Platform",
+              "members" => [
+                %{
+                  "id" => "zeta-api",
+                  "role" => "primary",
+                  "name" => "Zeta API",
+                  "path" => "/src/zeta-api",
+                  "point" => "vct:///projects/zeta-api"
+                },
+                %{
+                  "id" => "alpha-web",
+                  "role" => "member",
+                  "name" => "Alpha Web",
+                  "path" => "/src/alpha-web",
+                  "point" => nil
+                },
+                %{
+                  "id" => "mid-worker",
+                  "role" => "member",
+                  "name" => "Mid Worker",
+                  "path" => "/src/mid-worker",
+                  "point" => nil
+                }
+              ]
+            }
           ]
         },
         Map.new(overrides)
       )
     )
+  end
+
+  # The workspace run's RESULT: one `repos` entry per member (primary mirrored
+  # into the top-level commit_sha/branch_name), `mid-worker` unchanged (nil
+  # branch), plus the workspace-context `vct` commit in the VCT root repo.
+  defp workspace_result do
+    {:ok,
+     %{
+       result: "workspace run complete",
+       commit_sha: "1111aaaa",
+       branch_name: "genesis/agent_ws",
+       repos: %{
+         "zeta-api" => %{
+           "commit_sha" => "1111aaaa",
+           "branch_name" => "genesis/agent_ws",
+           "base_sha" => "0000aaaa"
+         },
+         "alpha-web" => %{
+           "commit_sha" => "2222bbbb",
+           "branch_name" => "genesis/agent_ws",
+           "base_sha" => "0000bbbb"
+         },
+         "mid-worker" => %{
+           "commit_sha" => "3333cccc",
+           "branch_name" => nil,
+           "base_sha" => "0000cccc"
+         }
+       },
+       vct: %{
+         "point" => "vct:///workspaces/payments",
+         "commit_sha" => "abcdef1234567890"
+       }
+     }}
+  end
+
+  # The lazily-fetched detail envelope carrying `workspace_result/0`.
+  defp workspace_detail do
+    %{state: :ok, task: %{result: workspace_result()}}
+  end
+
+  # The per-repository CHIP labels a render emits, in DOM order — one per
+  # workspace member (the chip gains ":" once its outcome is known).
+  defp repo_chips(html) do
+    html
+    |> parse()
+    |> Floki.find("span.badge.badge-ghost.font-mono.font-medium")
+    |> Enum.map(&(Floki.text(&1) |> String.trim()))
   end
 
   # The 16-key summary projection shape (Store summary decode): no `result`
