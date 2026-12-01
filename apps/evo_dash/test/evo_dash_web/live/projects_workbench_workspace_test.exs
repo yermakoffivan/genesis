@@ -139,11 +139,25 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     refute has_element?(view, "#overview-no-members")
 
     # A workspace run is a WRITABLE multi-repo run: no read-only virtual-node
-    # machinery survives, and the page owns no Git/History pane for the point.
+    # machinery survives, and the page owns no GIT pane for the point (a Git
+    # pane needs a real checkout, and a workspace selection hands it none — no
+    # member path is ever substituted). The HISTORY pane IS keyed by the
+    # workspace point (the workbench is keyed by the point, not by an OS path)
+    # and it renders CLOSED: the rail's toggle advertises the collapsed state
+    # while the panel, its overlay and its resizer stay hidden until the client
+    # opens them (open/close is JS+CSS only).
     refute has_element?(view, "#virtual-node-read-only-note")
     refute has_element?(view, "[data-virtual-node-point]")
     refute has_element?(view, "#workbench-git-toggle")
-    refute has_element?(view, "#workbench-history-toggle")
+
+    assert has_element?(view, "#workbench-history-toggle[aria-expanded=\"false\"]")
+    assert has_element?(view, "#workbench-history[data-panel-state=\"closed\"][hidden]")
+    assert has_element?(view, "#workbench-history-overlay[hidden]")
+    assert has_element?(view, "#workbench-right-resize[hidden]")
+
+    # The layout publishes the workspace POINT as the workbench scope (an OS
+    # path only when a real project is selected).
+    assert has_element?(view, "#app-layout[data-workbench-project=\"#{workspace.point}\"]")
 
     # The scoped Assistant draft keeps the workspace identity.
     chat = "#workbench-project-overview a#overview-chat-assistant[href]"
@@ -203,24 +217,35 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
     render_patch(view, ~p"/projects?#{%{project: workspace.point, wb_home: "1"}}")
 
-    # The URL keeps the workspace identity, and the tab rail names the route:
-    # an empty workbench renders no project/workspace view, so the server-owned
-    # context title falls back to the page label (never the idle draft scope).
+    # The URL keeps the workspace identity, and the tab rail names the SELECTED
+    # workspace SCOPE: the workbench is keyed by the workspace POINT, so with no
+    # view rendered the server-owned context title falls back to that point's
+    # own basename (the workspace slug) — never the idle draft scope and never a
+    # member OS path.
     assert_patch(view, ~p"/projects?#{%{project: workspace.point, wb_home: "1"}}")
+
+    slug = Path.basename(workspace.point)
 
     assert has_element?(
              view,
-             ".workbench-tab-rail > .workbench-context-title[title=\"Projects\"]",
-             "Projects"
+             ".workbench-tab-rail > .workbench-context-title[title=\"#{slug}\"]",
+             slug
            )
+
+    # The layout publishes that same POINT as the workbench scope (`""` when
+    # nothing is selected); the pre-refactor layout published an OS path here.
+    assert has_element?(view, "#app-layout[data-workbench-project=\"#{workspace.point}\"]")
 
     # The page's draft scope still carries the workspace point.
     assert has_element?(view, "[data-task-draft-scope=\"#{workspace.point}\"]")
 
-    # A workspace owns no OS path, so the idle surface has no "window" to name.
+    # The idle surface names the SELECTION it kept (the workspace point), so it
+    # reports "no window selected" — the projects hint is for an EMPTY
+    # workbench. The pre-refactor layout knew no workspace project, so this
+    # pair was inverted.
     assert has_element?(view, "#workbench-idle")
-    assert has_element?(view, "#workbench-idle [data-workbench-idle-projects]:not([hidden])")
-    assert has_element?(view, "#workbench-idle [data-workbench-idle-window][hidden]")
+    assert has_element?(view, "#workbench-idle [data-workbench-idle-projects][hidden]")
+    assert has_element?(view, "#workbench-idle [data-workbench-idle-window]:not([hidden])")
     refute has_element?(view, "#workbench-project-overview")
     refute has_element?(view, "#task-form")
   end
@@ -255,16 +280,35 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     renamed = "Renamed workspace #{System.unique_integer([:positive])}"
     refute assigns(view)[:active_project].name == renamed
 
-    # The REAL editor events (the Project Settings form's own `phx-change` /
-    # `phx-submit`). `save_workspace_details` runs the rename OFF-PROCESS; its
-    # `{:workspace_saved, …}` continuation refreshes `:active_project`'s
-    # display name from the saved entry and reloads the authoritative roster.
-    render_change(view, "workspace_details_input", %{
-      "name" => renamed,
-      "description" => "renamed from the workbench editor"
-    })
+    # The Project Settings disclosure carries the ONE inline
+    # `EvoDashWeb.WorkspaceSettingsComponent`, and it lives in the task
+    # composer, so open the composer the way the URL does (`wb_task=1`): a
+    # PATCH on the SAME LiveView, never a remount.
+    mounted_pid = view.pid
 
-    render_click(view, "save_workspace_details", %{})
+    render_patch(view, ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}")
+    assert_patch(view, ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}")
+
+    # The component keeps no editor state in the page: it loads its OWN state
+    # for the point OFF-PROCESS, so the ENABLED name input is the deterministic
+    # "editor loaded" witness (it renders `disabled` behind "Loading project…"
+    # until the load answer lands).
+    wait_for(view, fn ->
+      has_element?(view, "#workspace-settings-inline #workspace-details-form") and
+        has_element?(view, "#workspace-settings-inline #workspace-name-input:not([disabled])")
+    end)
+
+    # The REAL editor events (the inline component's own `phx-change` /
+    # `phx-submit`, `phx-target`ed at `#workspace-settings-inline`): the submit
+    # acts on the draft the change seeded, and the save runs OFF-PROCESS. On
+    # success the component sends its bare `notify` (`{:workspace_settings_saved,
+    # node, point}`) to this LiveView, whose handler refreshes the page chrome
+    # and runs the off-process roster reload that re-derives the display name.
+    form = element(view, "#workspace-settings-inline #workspace-details-form")
+    params = %{"name" => renamed, "description" => "renamed from the workbench editor"}
+
+    render_change(form, params)
+    render_submit(form, params)
 
     # The selection NAME is refreshed the moment the save result lands (it is
     # what the composer top bar renders), not on the next activation.
@@ -281,9 +325,22 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
              ~s(.workbench-tab-rail > .workbench-context-title[title="#{workspace.name}"])
            )
 
+    # No remount and no page reload: the notify refreshes the SAME LiveView
+    # process (a reload would re-mount the page and replace this socket).
+    assert view.pid == mounted_pid
+
     # The slug-derived POINT (and so `active_project_path` and the draft
     # scope) is the immutable identity: byte-identical before and after.
     assert assigns(view)[:active_project_path] == before_path
+
+    # Back on the overview surface (another PATCH on the same LiveView): the
+    # rendered selection still IS this workspace, by point.
+    render_patch(view, ~p"/projects?#{%{project: workspace.point}}")
+    assert_patch(view, ~p"/projects?#{%{project: workspace.point}}")
+
+    wait_for(view, fn ->
+      has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]")
+    end)
 
     assert has_element?(
              view,
