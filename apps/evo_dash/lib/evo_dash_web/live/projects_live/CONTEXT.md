@@ -35,8 +35,9 @@ Cross-suite test mechanics: `test/evo_dash_web/live/CONTEXT.md`; widget detail: 
 | `../../components/project_components/project_settings.ex` | `panel/1`, `tab/1`, `body/1`, `link_identity/1` | the inline Project Settings editor (workspace details + ordered member editor) and the shared in-place window body |
 | `../../components/project_components/workspace.ex` | `point/1`, `slug/1`, `name/1`, `description/1`, `members/1`, `missing/1`, `nested/1`, `secondary/1`, `member_id/1`, `member_role/1`, `member_label/1`, `member_path/1`, `primary_path/1`, `ref_string/1` | PURE, total readers over a workspace entry/link for the components |
 | `../../components/task_form_components.ex` | `task_form/1`, `task_options_tab/1`, `persist_agent_state_toggle/1` | the shared composer surface (`#task-form`, `#task-launch-button`, the fused mode+speed and model capsules) |
+| `Info` (`info.ex`) | `handle/2` | the whole `handle_info/2` cluster moved verbatim out of the page module — PubSub broadcasts plus every async result continuation, same clause heads, same assigns, same `{:noreply, socket}` returns |
 
-`projects_live.ex` keeps only the `mount`/`handle_params`/`handle_event`/`handle_info`/`render` surface plus the inline `~H` template — every cohesive helper lives in a module above.
+`projects_live.ex` keeps only the `mount`/`handle_params`/`handle_event` surface, ONE `handle_info/2` catch-all delegating to `Info.handle/2`, and the `build_system_select/1` component — the page template is `projects_live.html.heex` and every cohesive helper lives in a module above or in `info.ex`.
 Workbench chrome and the project window are NOT here: `../../components/` (`workbench_component.ex`, `workbench_active_tasks.ex`) and `../draft_scope.ex` own them.
 
 ## API Surface
