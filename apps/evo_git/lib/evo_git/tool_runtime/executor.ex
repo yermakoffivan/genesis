@@ -478,6 +478,14 @@ defmodule EvoGit.ToolRuntime.Executor do
   # The WORKSPACE-run pd keys, installed ONLY when present: an absent fact
   # leaves the key unset, so an ordinary tool task's process dictionary is
   # exactly what it was before this ever existed.
+  #
+  # `:workspace_members` is the ONE canonical sandbox-fact carrier
+  # (`EvoGit.Sandbox.workspace_spec_opts/0` consumes it): the SAME
+  # `[%{id, path, worktree}]` list the session/worker installs, rebuilt here from
+  # the request role (`:member_worktrees` %{member_id => worktree} + the
+  # workspace map's member `"path"`), so the spawned tool task — foreground
+  # shells, `run_with_partial/7` background reads and skill scripts alike — gets
+  # the member-worktree write grant instead of an ordinary dispatch.
   defp install_workspace_role(role) do
     role = if is_map(role), do: role, else: %{}
 
@@ -487,6 +495,7 @@ defmodule EvoGit.ToolRuntime.Executor do
     put_present(:workspace_primary_worktree, Map.get(role, :workspace_primary_worktree))
     put_present(:workspace_point, Map.get(role, :workspace_point))
     put_present(:member_worktrees, Map.get(role, :member_worktrees))
+    put_present(:workspace_members, workspace_members(role))
   end
 
   defp put_present(key, value) when is_binary(value) and value != "", do: Process.put(key, value)
@@ -494,7 +503,91 @@ defmodule EvoGit.ToolRuntime.Executor do
   defp put_present(key, value) when is_map(value) and map_size(value) > 0,
     do: Process.put(key, value)
 
+  defp put_present(key, [_first | _rest] = value), do: Process.put(key, value)
+
   defp put_present(_key, _absent), do: :ok
+
+  # The `%{id, path, worktree}` list the sandbox turns into its positive
+  # write-root grant — the SAME shape `EvoGit.Agent.Session.Setup` installs in
+  # the session/worker process. MEMBER ORDER comes from the workspace map's
+  # `"members"` list when present (ids without a worktree are dropped, exactly
+  # like the setup path), with any remaining worktree ids appended in sorted
+  # order so the grant is deterministic. An empty list installs nothing.
+  defp workspace_members(role) do
+    worktrees = Map.get(role, :member_worktrees)
+    workspace = Map.get(role, :workspace)
+
+    if is_map(worktrees) and map_size(worktrees) > 0 do
+      ordered_ids =
+        workspace
+        |> workspace_member_ids()
+        |> Kernel.++(worktrees |> Map.keys() |> Enum.sort())
+
+      ordered_ids
+      |> Enum.uniq()
+      |> Enum.flat_map(fn member_id ->
+        case Map.get(worktrees, member_id) do
+          worktree when is_binary(worktree) and worktree != "" ->
+            [
+              %{
+                id: member_id,
+                path: workspace_member_path(workspace, member_id),
+                worktree: worktree
+              }
+            ]
+
+          _absent ->
+            []
+        end
+      end)
+    else
+      []
+    end
+  end
+
+  defp workspace_member_ids(workspace) when is_map(workspace) do
+    case Map.get(workspace, "members") do
+      members when is_list(members) ->
+        Enum.flat_map(members, fn
+          %{"id" => id} when is_binary(id) and id != "" -> [id]
+          %{id: id} when is_binary(id) and id != "" -> [id]
+          _other -> []
+        end)
+
+      _absent ->
+        []
+    end
+  end
+
+  defp workspace_member_ids(_workspace), do: []
+
+  # The member repository ROOT of a workspace map entry (the `base` the sandbox
+  # uses to resolve that member's git metadata). A workspace map is
+  # STRING-keyed in production; atom keys are tolerated so a hand-built role
+  # cannot silently lose the grant.
+  defp workspace_member_path(workspace, member_id) when is_map(workspace) do
+    workspace
+    |> workspace_member_ids_and_paths()
+    |> Enum.find_value(fn {id, path} -> if id == member_id, do: path end)
+  end
+
+  defp workspace_member_path(_workspace, _member_id), do: nil
+
+  defp workspace_member_ids_and_paths(workspace) do
+    case Map.get(workspace, "members") do
+      members when is_list(members) -> Enum.flat_map(members, &member_id_and_path/1)
+      _absent -> []
+    end
+  end
+
+  defp member_id_and_path(member) when is_map(member) do
+    id = Map.get(member, "id") || Map.get(member, :id)
+    path = Map.get(member, "path") || Map.get(member, :path)
+
+    if is_binary(id) and is_binary(path) and path != "", do: [{id, path}], else: []
+  end
+
+  defp member_id_and_path(_member), do: []
 
   # Only exact valid write/sudo tiers can wait on evaluator approval. Missing
   # tier means read; invalid values fail fast in the tool without this floor.

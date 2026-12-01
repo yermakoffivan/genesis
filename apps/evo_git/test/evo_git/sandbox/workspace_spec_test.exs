@@ -72,6 +72,8 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
     # The workspace marker is per-PROCESS; each test gets a fresh process, so
     # clearing it here is enough.
     Process.delete(:workspace_members)
+    Process.delete(:workspace_context_root)
+    Process.delete(:genesis_repo_root)
     None.reset_read_only_warning()
     Sandbox.reset_unisolated_warning()
 
@@ -133,6 +135,28 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
 
   defp view_dir(tmp_dir), do: Path.join(tmp_dir, "view")
 
+  # The VCT root repository a workspace run's framework root points at
+  # (`:genesis_repo_root`); its `.git` must stay writable for the workspace's own
+  # CONTEXT.md commit.
+  defp vct_root(tmp_dir), do: Path.join(tmp_dir, "vct")
+
+  defp context_root(tmp_dir), do: Path.join([vct_root(tmp_dir), "workspaces", "demo"])
+
+  # Installs the sandbox facts a workspace run carries on its process
+  # dictionary: the canonical `[%{id, path, worktree}]` carrier, the workspace
+  # CONTEXT.md anchor and the VCT root as the framework root.
+  defp install_workspace_facts(tmp_dir) do
+    members = workspace_members(tmp_dir)
+    Process.put(:workspace_members, members)
+    Process.put(:workspace_context_root, context_root(tmp_dir))
+    Process.put(:genesis_repo_root, vct_root(tmp_dir))
+    members
+  end
+
+  defp grant_git_metadata_dirs(members, tmp_dir) do
+    Enum.map(members, &Path.join(&1.path, ".git")) ++ [Path.join(vct_root(tmp_dir), ".git")]
+  end
+
   describe "run/4 — workspace threading" do
     test "an ordinary process still gets the 4-arity backend call (no extra keys)" do
       use_backend(RecordingBackend)
@@ -147,8 +171,7 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
       tmp_dir: tmp_dir
     } do
       use_backend(RecordingBackend)
-      members = workspace_members(tmp_dir)
-      Process.put(:workspace_members, members)
+      members = install_workspace_facts(tmp_dir)
 
       view = view_dir(tmp_dir)
 
@@ -163,8 +186,10 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
       # The view directory is NOT a write root.
       refute view in opts[:write_roots]
 
-      # EVERY member's git metadata dir rides the LIST.
-      assert opts[:git_metadata_dir] == Enum.map(members, &Path.join(&1.path, ".git"))
+      # EVERY member's git metadata dir rides the LIST, plus the VCT root
+      # repository's own metadata dir (the workspace CONTEXT.md commit runs git
+      # there).
+      assert opts[:git_metadata_dir] == grant_git_metadata_dirs(members, tmp_dir)
       refute Keyword.has_key?(opts, :read_only_cwd)
       refute_received {:backend_run, 4, _args}
     end
@@ -185,7 +210,7 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
 
     test "a backend without run/5 is still called through run/4", %{tmp_dir: tmp_dir} do
       use_backend(Run4OnlyBackend)
-      Process.put(:workspace_members, workspace_members(tmp_dir))
+      install_workspace_facts(tmp_dir)
 
       assert {"", 0} = Sandbox.run(view_dir(tmp_dir), "/usr/bin/env")
       assert_received {:backend_run, 4, [cwd, _executable, [], nil]}
@@ -214,8 +239,7 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
 
     test "a workspace run REPLACES caller write roots with the member grant", %{tmp_dir: tmp_dir} do
       use_backend(RecordingBackend)
-      members = workspace_members(tmp_dir)
-      Process.put(:workspace_members, members)
+      members = install_workspace_facts(tmp_dir)
 
       # A caller that asks for its own write root must NOT win: the member
       # worktrees are what the workspace run means.
@@ -234,9 +258,32 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
 
       assert_received {:backend_partial, 7, _args, narrowed}
       assert narrowed[:write_roots] == Enum.map(members, & &1.worktree)
-      assert narrowed[:git_metadata_dir] == Enum.map(members, &Path.join(&1.path, ".git"))
+      assert narrowed[:git_metadata_dir] == grant_git_metadata_dirs(members, tmp_dir)
+      # The macOS narrowing rides every grant: the workspace's OWN context path,
+      # never the whole data dir.
+      assert narrowed[:workspace_write_paths] == [context_root(tmp_dir)]
       # Observability keys are preserved untouched.
       assert narrowed[:execution_id] == "proc-1"
+    end
+
+    test "an ordinary process carries NO workspace grant keys" do
+      use_backend(RecordingBackend)
+
+      assert {:ok, "", 0} =
+               Sandbox.run_with_partial(
+                 System.tmp_dir!(),
+                 "/usr/bin/env",
+                 [],
+                 nil,
+                 5_000,
+                 nil,
+                 []
+               )
+
+      assert_received {:backend_partial, 7, _args, narrowed}
+      refute Keyword.has_key?(narrowed, :write_roots)
+      refute Keyword.has_key?(narrowed, :git_metadata_dir)
+      refute Keyword.has_key?(narrowed, :workspace_write_paths)
     end
   end
 
@@ -245,8 +292,7 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
 
     test "each member worktree is writable and the view dir is not", %{tmp_dir: tmp_dir} do
       use_backend(RecordingBackend)
-      members = workspace_members(tmp_dir)
-      Process.put(:workspace_members, members)
+      members = install_workspace_facts(tmp_dir)
 
       view = view_dir(tmp_dir)
 
@@ -254,20 +300,25 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
       assert_received {:backend_partial, 7, _args, narrowed}
 
       member_worktrees = Enum.map(members, & &1.worktree)
+      vct_git_dir = Path.join(vct_root(tmp_dir), ".git")
 
-      # Linux (systemd-run): ONE ReadWritePaths entry per member worktree, and
-      # none for the read-only view directory. The view stays the cwd.
+      # Linux (systemd-run): ONE ReadWritePaths entry per member worktree, plus
+      # the VCT root repository's metadata dir, and none for the read-only view
+      # directory. The view stays the cwd.
       linux = Linux.args(view, "bash", ["-c", "true"], view, narrowed)
       writable = systemd_read_write_paths(linux)
       assert Enum.all?(member_worktrees, &(&1 in writable))
+      assert vct_git_dir in writable
       refute view in writable
       assert "WorkingDirectory=#{view}" in linux
 
-      # bwrap: one writable bind per member worktree, none for the view dir,
-      # while the read-only root bind and the chdir stay.
+      # bwrap: one writable bind per member worktree (plus the VCT root's git
+      # metadata), none for the view dir, while the read-only root bind and the
+      # chdir stay.
       bwrap = Bwrap.args(view, "bash", ["-c", "true"], view, narrowed)
       binds = bwrap_writable_binds(bwrap)
       assert Enum.all?(member_worktrees, &(&1 in binds))
+      assert vct_git_dir in binds
       refute view in binds
 
       assert bwrap
@@ -278,12 +329,36 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
              |> Enum.chunk_every(2, 1, :discard)
              |> Enum.member?(["--chdir", view])
 
-      # macOS (Seatbelt): a file-write allow for every member worktree, none
-      # for the view dir, which keeps its read-only allow.
+      # macOS (Seatbelt): a file-write allow for every member worktree and the
+      # VCT root's git metadata, none for the view dir, which keeps its
+      # read-only allow.
       profile = MacOS.generate_profile(view, view, narrowed)
       assert Enum.all?(member_worktrees, &(profile =~ ~s{(allow file-write* (subpath "#{&1}"))}))
+      assert profile =~ ~s{(allow file-write* (subpath "#{vct_git_dir}"))}
       refute profile =~ ~s{(allow file-write* (subpath "#{view}"))}
       assert profile =~ ~s{(allow file-read* (subpath "#{view}"))}
+    end
+
+    test "macOS narrows the genesis grant to the workspace context path", %{tmp_dir: tmp_dir} do
+      install_workspace_facts(tmp_dir)
+      view = view_dir(tmp_dir)
+
+      # The SAME grant shape the dispatcher builds for a workspace run.
+      workspace_opts = [
+        write_roots: Enum.map(workspace_members(tmp_dir), & &1.worktree),
+        git_metadata_dir: grant_git_metadata_dirs(workspace_members(tmp_dir), tmp_dir),
+        workspace_write_paths: [context_root(tmp_dir)]
+      ]
+
+      profile = MacOS.generate_profile(view, view, workspace_opts)
+      assert profile =~ ~s{(allow file-write* (subpath "#{context_root(tmp_dir)}"))}
+      refute profile =~ ~s{(allow file-write* (subpath "#{EvoGit.Platform.data_dir()}"))}
+      refute profile =~ ~s{(allow file-write* (subpath "#{EvoGit.Platform.config_dir()}"))}
+
+      # An ORDINARY spec keeps its byte-identical config/data grant.
+      ordinary = MacOS.generate_profile(view, view, [])
+      assert ordinary =~ ~s{(allow file-write* (subpath "#{EvoGit.Platform.data_dir()}"))}
+      assert ordinary =~ ~s{(allow file-write* (subpath "#{EvoGit.Platform.config_dir()}"))}
     end
   end
 

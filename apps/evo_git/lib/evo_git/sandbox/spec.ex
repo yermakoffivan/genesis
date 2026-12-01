@@ -50,6 +50,14 @@ defmodule EvoGit.Sandbox.Spec do
       read-only policy needs: neither the directory's own `.git` nor a linked member's
       may be writable through the node. `:git_metadata_dir` (the struct field)
       stays a derived read of the FIRST dir (or `nil`).
+    * `:workspace_write_paths` — a VCT WORKSPACE run's genesis-scoped write
+      paths. ABSENT (`nil`) means "an ordinary spec": the renderers grant the
+      full config/data dirs exactly as before. PRESENT (a list, possibly empty)
+      marks a workspace spec, and macOS renders EXACTLY that list as its
+      genesis-scoped (config/data) write grant, so a shell reaches only the
+      workspace's own CONTEXT.md anchor instead of every task's files under
+      `data_dir`. The Linux and bwrap renderers never grant the config/data dirs
+      at all, so the key has no effect there.
 
   ## Injection seams (test seams)
 
@@ -131,6 +139,9 @@ defmodule EvoGit.Sandbox.Spec do
       (`nil` when empty), kept for backwards-compatible callers/tests.
     * `task_tmpdir` — managed per-task tmpdir that must be writable, or `nil`.
     * `config_dir` / `data_dir` — Genesis runtime dirs (read+write).
+    * `workspace_write_paths` — a VCT WORKSPACE run's genesis-scoped write
+      paths (replacing the config/data grant on macOS), or `nil` for an ordinary
+      spec.
     * `host_tmpdir` — macOS host `$TMPDIR` read source, `nil` elsewhere.
     * `git_binary_dir` — directory of a VENDORED git binary that needs a read
       rule (macOS only), `nil` when git comes from `PATH`.
@@ -164,6 +175,7 @@ defmodule EvoGit.Sandbox.Spec do
           task_tmpdir: String.t() | nil,
           config_dir: String.t(),
           data_dir: String.t(),
+          workspace_write_paths: [String.t()] | nil,
           host_tmpdir: String.t() | nil,
           git_binary_dir: String.t() | nil,
           network: :allow | :deny,
@@ -191,6 +203,7 @@ defmodule EvoGit.Sandbox.Spec do
             task_tmpdir: nil,
             config_dir: nil,
             data_dir: nil,
+            workspace_write_paths: nil,
             host_tmpdir: nil,
             git_binary_dir: nil,
             network: :allow,
@@ -402,6 +415,7 @@ defmodule EvoGit.Sandbox.Spec do
       task_tmpdir: Keyword.get_lazy(opts, :task_tmpdir, &Helpers.task_tmpdir_path/0),
       config_dir: Keyword.get(opts, :config_dir) || Platform.config_dir(),
       data_dir: Keyword.get(opts, :data_dir) || Platform.data_dir(),
+      workspace_write_paths: workspace_write_paths(opts),
       host_tmpdir: host_tmpdir(backend, opts),
       git_binary_dir: git_binary_dir(backend),
       network: Keyword.get(opts, :network, :allow),
@@ -492,6 +506,27 @@ defmodule EvoGit.Sandbox.Spec do
     |> List.wrap()
     |> Enum.filter(&(is_binary(&1) and &1 != ""))
     |> Enum.uniq()
+  end
+
+  # The VCT WORKSPACE run's genesis-scoped write paths. ABSENT (`:error`) or an
+  # explicit `nil` means "an ordinary spec" — the renderers keep their full
+  # config/data grant and render byte-identically. A list (even `[]`) marks a
+  # workspace spec; blank entries are dropped and a bare binary is accepted as a
+  # one-element list, because this option is contractually total.
+  defp workspace_write_paths(opts) do
+    case Keyword.fetch(opts, :workspace_write_paths) do
+      {:ok, nil} ->
+        nil
+
+      {:ok, paths} ->
+        paths
+        |> List.wrap()
+        |> Enum.filter(&(is_binary(&1) and &1 != ""))
+        |> Enum.uniq()
+
+      :error ->
+        nil
+    end
   end
 
   defp host_tmpdir(:macos, opts) do
