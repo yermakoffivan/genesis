@@ -2166,6 +2166,53 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert EvoDashWeb.ProjectsLive.ProjectFlow.activate(opened, entry.point).assigns.task_mode ==
                "evolve_simple"
     end
+
+    test "a create attempt that starts no resolution drops the intent per attempt" do
+      entry = activation_entry("vct:///workspaces/never-created", "/nonexistent/never-created")
+
+      # The palette's "Create New Project" action on the DISCONNECTED static
+      # render: the directory is created, but the connection gate inside
+      # `request_open/3` starts no resolution — so the one-shot intent must be
+      # dropped with the attempt instead of surviving for a later plain open to
+      # inherit (which would keep genesis and mis-settle the mode).
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "genesis-create-intent-#{System.unique_integer([:positive, :monotonic])}"
+        )
+
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      base =
+        project_socket(%{task_mode: "genesis_new", task_mode_info: "", projects: [entry]})
+
+      created =
+        EvoDashWeb.ProjectsLive.ProjectFlow.create_project(
+          %{base | transport_pid: nil},
+          %{"path" => dir}
+        )
+
+      assert created.assigns.project_create_intent == nil
+      assert Map.get(created.assigns, :workspace_open_requested) == nil
+      # Nothing settled the mode yet: the create attempt itself never ran an
+      # activation, so the page still sits on its pre-project default.
+      assert created.assigns.task_mode == "genesis_new"
+
+      # The plain activation that follows cannot inherit the dropped intent: it
+      # settles the leftover genesis mode on the evolve default.
+      assert EvoDashWeb.ProjectsLive.ProjectFlow.activate(created, entry.point).assigns.task_mode ==
+               "evolve_simple"
+
+      # Contrast: an activation that DOES carry the intent keeps genesis (the
+      # created workspace's primary member runs it), and consumes it.
+      kept =
+        base
+        |> Phoenix.Component.assign(:project_create_intent, true)
+        |> then(&EvoDashWeb.ProjectsLive.ProjectFlow.activate(&1, entry.point))
+
+      assert kept.assigns.task_mode == "genesis_new"
+      assert kept.assigns.project_create_intent == nil
+    end
   end
 
   # A flat `EvoGit.VCT.workspace_entry/0` fixture for the activation-intent
