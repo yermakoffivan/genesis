@@ -215,11 +215,11 @@ Once members became the only input — the project unit for both reads and write
 | `genesis.toml` `[foreign_repos]` | read and IGNORED by `EvoGit.ProjectConfig.read/1` |
 | prompts | gone: no `# Linked Projects` table, no writable-foreign clause, no per-role foreign paragraph |
 | dashboard, review, export, RPC | gone: no foreign-repo editor, events, assigns, badges, review derivation or remote mutation |
-| `EvoGit.Core.LinkedRoot` | retained members-only: `kind: :workspace_member`, `writable: false`, `from_workspace_members/1` the sole funnel |
+| `EvoGit.Core.LinkedRoot` | deleted |
 
 - A stored task row or agent archive still carries the old key or column; it is unmapped and unread.
 - The retired config section produces ONE warning per config path, latched in `:persistent_term` under a per-path key; `reset_foreign_repos_warning/1` is the test-only seam, and a malformed, empty or absent section is equally harmless.
-- `EvoGit.Core.LinkedRoot` has no producer and no consumer of its forwarded opts: nothing calls `from_workspace_members/1`, so the spec/state plumbing for `linked_roots` is vestigial.
+- `EvoGit.Core.LinkedRoot` is DELETED: the workspace member list is the only multi-root representation and the sole source of extra roots.
 - The invariant: there is no third way to express an extra root.
 
 ## 9. Rename map
@@ -248,7 +248,6 @@ Once members became the only input — the project unit for both reads and write
 | workspace execution (§6) | Implemented | one ordinary worktree per reached member (`EvoGit.AgentScheduler.WorkspaceWorktrees`), a private per-agent view directory (`EvoGit.Runtime.Workspace.View`), member-worktree write scope, per-member commits and the `repos` report (`EvoGit.Runtime.Helpers.workspace_report/4`) |
 | prompt teaching (§7) | Implemented | `EvoGit.Agent.WorkspacePrompt` renders the ONE `# Workspace` section, and a repository task's location block renders the single VCT line |
 | `foreign_repos` removal (§8) | Implemented | the struct, the foreign-worktree module, the task opt, the prompt block and every dashboard/RPC surface are deleted; `[foreign_repos]` is dropped with one warning per config path |
-| `LinkedRoot` retention (§8) | Implemented, vestigial | `EvoGit.Core.LinkedRoot` is members-only and has no producer |
 | remote `vct://<host>/…` links, global-context UI, capability links, nested links | Planned | unchanged from `virtual-tree.md` §12 |
 
 **Known gaps in the implemented set** (deliberate, recorded so nobody re-derives them):
@@ -269,4 +268,3 @@ Once members became the only input — the project unit for both reads and write
 2. What should a workspace do with two members whose points share a last segment — reject the member, suffix the symlink name, or keep the first occurrence that materialization takes?
 3. How visible must degraded materialization be: a dashboard warning, a refusal to run a workspace whose member symlinks are missing, or only a log?
 4. On deleting a workspace its tracked `CONTEXT.md` is removed from the working tree, uncommitted — should a removed workspace's context move into a history namespace instead?
-5. Should the vestigial `EvoGit.Core.LinkedRoot` be deleted now that no producer exists?
