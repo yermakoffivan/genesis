@@ -322,7 +322,7 @@ defmodule EvoDashWeb.ReviewLiveWorkspaceRunTest do
         assert Floki.find(card(html, id), "[phx-click='ignore']") == []
       end
 
-      assert Floki.text(card(html, "docs")) =~ "No changes in this repository"
+      assert Floki.text(card(html, "docs")) =~ "No code changes in this repository."
       assert Floki.text(card(html, "legacy")) =~ "Repository path unavailable"
     end
 

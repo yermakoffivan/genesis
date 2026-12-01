@@ -311,13 +311,12 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       render_patch(view, ~p"/projects?#{%{project: first_ws.point}}")
 
       wait_for(view, fn ->
-        has_element?(view, workspace_overview() <> " [data-overview-point]", first_ws.point)
+        has_element?(view, workspace_overview() <> " [data-overview-point]", first_ws.point) and
+          has_element?(
+            view,
+            ~s(.workbench-tab-rail > .workbench-context-title[title="#{first_ws.name}"])
+          )
       end)
-
-      assert has_element?(
-               view,
-               ~s(.workbench-tab-rail > .workbench-context-title[title="#{first_ws.name}"])
-             )
     end
 
     test "a workspace point keeps the workspace scope and renders its overview", %{
