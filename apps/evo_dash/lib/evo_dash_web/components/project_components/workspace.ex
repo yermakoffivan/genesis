@@ -18,21 +18,28 @@ defmodule EvoDashWeb.ProjectComponents.Workspace do
       }
 
   Every function here is total: a nil, a partially-built map, an unknown
-  `role` or a non-list member collection renders instead of raising.
+  `role` or a non-list member collection renders instead of raising, and BOTH
+  key shapes are accepted (the core's entry members are atom-keyed; a
+  JSON-restored one is string-keyed). `%EvoGit.VCT.Link{}` structs (atom keys)
+  read the same way.
   No function does I/O, none calls gettext and none raises.
+  The member entry readers are owned by `EvoDashWeb.ProjectsLive.Workspace` and
+  delegated from here.
   """
+
+  alias EvoDashWeb.ProjectsLive.Workspace, as: Entry
 
   @doc """
   The workspace's canonical point (`vct:///workspaces/<slug>`), or nil.
   """
-  def point(entry) when is_map(entry), do: blank_to_nil(Map.get(entry, :point))
+  def point(entry) when is_map(entry), do: blank_to_nil(field(entry, :point))
   def point(_entry), do: nil
 
   @doc """
   The immutable slug (the point's last segment), or nil.
   """
   def slug(entry) when is_map(entry) do
-    case blank_to_nil(Map.get(entry, :slug)) do
+    case blank_to_nil(field(entry, :slug)) do
       nil ->
         case point(entry) do
           nil -> nil
@@ -52,38 +59,28 @@ defmodule EvoDashWeb.ProjectComponents.Workspace do
   Never falls back to the point or a repository path — a project row's primary
   identity is the project's name, never a location.
   """
-  def name(entry) when is_map(entry), do: blank_to_nil(Map.get(entry, :name)) || slug(entry)
+  def name(entry) when is_map(entry), do: blank_to_nil(field(entry, :name)) || slug(entry)
   def name(_entry), do: nil
 
   @doc """
   The workspace description, or nil when absent/blank.
   """
-  def description(entry) when is_map(entry), do: blank_to_nil(Map.get(entry, :description))
-  def description(_entry), do: nil
+  defdelegate description(entry), to: Entry
 
   @doc """
   The resolved members in STORED order (first = primary); `[]` for any other shape.
   """
-  def members(entry) when is_map(entry) do
-    case Map.get(entry, :members) do
-      members when is_list(members) -> Enum.filter(members, &is_map/1)
-      _ -> []
-    end
-  end
-
-  def members(_entry), do: []
+  defdelegate members(entry), to: Entry
 
   @doc """
   The STORED member refs that resolve to nothing (a member's target need not exist).
   """
-  def missing(entry) when is_map(entry), do: list(Map.get(entry, :missing))
-  def missing(_entry), do: []
+  defdelegate missing(entry), to: Entry
 
   @doc """
   The STORED member refs naming another workspace (never expanded: no nesting).
   """
-  def nested(entry) when is_map(entry), do: list(Map.get(entry, :nested))
-  def nested(_entry), do: []
+  defdelegate nested(entry), to: Entry
 
   @doc """
   The row's SECONDARY line: the description when non-blank, else the ordered
@@ -102,23 +99,27 @@ defmodule EvoDashWeb.ProjectComponents.Workspace do
   @doc """
   A member's stable id, or nil.
   """
-  def member_id(member) when is_map(member), do: blank_to_nil(Map.get(member, :id))
-  def member_id(_member), do: nil
+  defdelegate member_id(member), to: Entry
 
   @doc """
   A member's role (`"primary"` | `"member"`), defaulting to `"member"`.
   """
-  defdelegate member_role(member), to: EvoDashWeb.ProjectsLive.Workspace
+  defdelegate member_role(member), to: Entry
 
   @doc """
-  A member's display label: its resolved link name, else its id, else nil.
+  A member's display label: its resolved link name, else its id, else its point.
   """
-  defdelegate member_label(member), to: EvoDashWeb.ProjectsLive.Workspace
+  defdelegate member_label(member), to: Entry
 
   @doc """
   A member's resolved absolute OS path, or nil.
   """
-  defdelegate member_path(member), to: EvoDashWeb.ProjectsLive.Workspace
+  defdelegate member_path(member), to: Entry
+
+  @doc """
+  A member's VCT point, or nil.
+  """
+  defdelegate member_point(member), to: Entry
 
   @doc """
   The PRIMARY member's resolved OS path (the first RESOLVED member in stored
@@ -167,8 +168,15 @@ defmodule EvoDashWeb.ProjectComponents.Workspace do
     end
   end
 
-  defp list(list) when is_list(list), do: list
-  defp list(_other), do: []
+  # TOTAL field reader over a map: the atom key wins, the string-key form is
+  # the fallback (a JSON-restored entry is string-keyed). Structs carry atom
+  # keys only. Callers guard the non-map shapes themselves.
+  defp field(map, key) when is_map(map) do
+    case Map.fetch(map, key) do
+      {:ok, value} -> value
+      :error -> Map.get(map, Atom.to_string(key))
+    end
+  end
 
   defp blank_to_nil(value) when is_binary(value) do
     if String.trim(value) == "", do: nil, else: value

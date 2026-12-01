@@ -364,9 +364,9 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
                     </button>
                   </span>
                 </div>
-                <%= if path = Workspace.member_path(member) do %>
-                  <span class="text-xs font-mono text-base-content/70 truncate" title={path}>
-                    {path}
+                <%= if detail = member_detail(member) do %>
+                  <span class="text-xs font-mono text-base-content/70 truncate" title={detail}>
+                    {detail}
                   </span>
                 <% end %>
               </li>
@@ -502,6 +502,18 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
       gettext("Primary")
     else
       gettext("Member")
+    end
+  end
+
+  # A member's dense secondary fact: its resolved OS path, joined with its VCT
+  # point when both exist (a point-only member still shows where it points).
+  defp member_detail(member) do
+    case Enum.filter(
+           [Workspace.member_path(member), Workspace.member_point(member)],
+           &is_binary/1
+         ) do
+      [] -> nil
+      parts -> Enum.join(parts, " · ")
     end
   end
 

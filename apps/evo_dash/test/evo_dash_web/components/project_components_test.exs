@@ -30,14 +30,17 @@ defmodule EvoDashWeb.ProjectComponentsTest do
   # containing block).
 
   describe "project_omnibox/1 rendering" do
-    test "trigger renders the active project name and path" do
+    test "trigger renders the active project name and never a path" do
       html =
         render_component(&ProjectComponents.project_omnibox/1,
           active_project: %{name: "my-project", path: "/home/user/my-project"}
         )
 
-      assert html =~ "my-project"
-      assert html =~ "/home/user/my-project"
+      assert trigger_label(html) == "my-project"
+      # A project's identity is its NAME: the trigger's secondary line carries
+      # the description/member prose, never a raw repository path.
+      assert trigger_secondary(html) == nil
+      refute html =~ "/home/user/my-project"
     end
 
     test "trigger renders the placeholder when no project is active" do
@@ -461,20 +464,70 @@ defmodule EvoDashWeb.ProjectComponentsTest do
       end
     end
 
-    test "trigger shows the active workspace's name with its materialized path beside it" do
-      entry = workspace_entry(name: "Alpha Group")
+    test "trigger shows the active workspace's description, never its path" do
+      entry = workspace_entry(name: "Alpha Group", description: "Shared tooling repo.")
       html = render_component(&ProjectComponents.project_omnibox/1, active_project: entry)
 
       assert trigger_label(html) == "Alpha Group"
-      assert trigger_secondary(html) == entry.path
+      assert trigger_secondary(html) == "Shared tooling repo."
+      refute html =~ entry.path
+      refute html =~ entry.point
     end
 
-    test "trigger falls back to the workspace point when it has no materialized path" do
-      entry = workspace_entry(name: "Alpha Group", path: nil)
+    test "trigger falls back to the ordered member names when there is no description" do
+      entry =
+        workspace_entry(
+          name: "Alpha Group",
+          path: nil,
+          members: [
+            member("core", "primary", "/home/user/core"),
+            member("docs", "member", "/home/user/docs")
+          ]
+        )
+
       html = render_component(&ProjectComponents.project_omnibox/1, active_project: entry)
 
       assert trigger_label(html) == "Alpha Group"
-      assert trigger_secondary(html) == entry.point
+      # The SAME secondary identity a palette row carries: ordered member names.
+      assert trigger_secondary(html) == "core · docs"
+      refute html =~ entry.point
+      refute html =~ "/home/user/core"
+      refute html =~ "/home/user/docs"
+    end
+
+    test "trigger looks the entry up in projects by point and renders its description" do
+      entry =
+        workspace_entry(
+          name: "Alpha Group",
+          description: "Resolved from the loaded roster."
+        )
+
+      # The trigger holds a STALE/partial selection: no description and no
+      # members of its own, but the same point the loaded entry carries.
+      html =
+        render_component(&ProjectComponents.project_omnibox/1,
+          active_project: %{name: "Alpha Group", point: entry.point},
+          projects: [entry]
+        )
+
+      assert trigger_label(html) == "Alpha Group"
+      assert trigger_secondary(html) == "Resolved from the loaded roster."
+    end
+
+    test "trigger renders no secondary line when the entry has neither description nor members" do
+      html =
+        render_component(&ProjectComponents.project_omnibox/1,
+          active_project: %{
+            name: "Bare Group",
+            point: "vct:///workspaces/bare-group",
+            description: nil,
+            members: []
+          }
+        )
+
+      assert trigger_label(html) == "Bare Group"
+      assert trigger_secondary(html) == nil
+      refute html =~ "vct:///workspaces/bare-group"
     end
   end
 
@@ -840,6 +893,76 @@ defmodule EvoDashWeb.ProjectComponentsTest do
       assert Floki.text(docs_row) =~ "/home/user/docs"
     end
 
+    test "each member row also renders its VCT point beside the resolved path" do
+      entry =
+        workspace_entry(
+          members: [
+            %{
+              id: "core",
+              role: "primary",
+              name: "Core Repo",
+              path: "/home/user/core",
+              point: "vct:///projects/core"
+            }
+          ]
+        )
+
+      doc = parse(render_settings(entry))
+      [row] = Floki.find(doc, "[data-workspace-member-id]")
+
+      assert Floki.text(row) =~ "/home/user/core"
+      assert Floki.text(row) =~ "vct:///projects/core"
+      # Both facts share ONE dense line, already carrying the point.
+      assert Floki.text(row) =~ "core"
+    end
+
+    test "a string-keyed member map renders its id, label, path and point" do
+      entry =
+        workspace_entry(
+          members: [
+            %{
+              "id" => "str-core",
+              "role" => "primary",
+              "name" => "Stringly Repo",
+              "path" => "/home/user/str-core",
+              "point" => "vct:///projects/str-core"
+            }
+          ]
+        )
+
+      doc = parse(render_settings(entry))
+      [row] = Floki.find(doc, "[data-workspace-member-id]")
+
+      # The row is keyed by the STRING id, never blank/"unnamed".
+      assert Floki.attribute(row, "data-workspace-member-id") == ["str-core"]
+      assert Floki.text(row) =~ "Primary"
+      assert Floki.text(row) =~ "Stringly Repo"
+      assert Floki.text(row) =~ "/home/user/str-core"
+      assert Floki.text(row) =~ "vct:///projects/str-core"
+      refute Floki.text(row) =~ "Unnamed repository"
+    end
+
+    test "a point-only member renders its point when it has no path" do
+      entry =
+        workspace_entry(
+          members: [
+            %{
+              "id" => "pointed",
+              "role" => "primary",
+              "name" => "Pointed Repo",
+              "path" => nil,
+              "point" => "vct:///projects/pointed"
+            }
+          ]
+        )
+
+      doc = parse(render_settings(entry))
+      [row] = Floki.find(doc, "[data-workspace-member-id]")
+
+      assert Floki.text(row) =~ "Pointed Repo"
+      assert Floki.text(row) =~ "vct:///projects/pointed"
+    end
+
     test "move controls carry the member id and direction and are disabled at the ends" do
       entry =
         workspace_entry(
@@ -1137,10 +1260,13 @@ defmodule EvoDashWeb.ProjectComponentsTest do
   end
 
   # The trigger's secondary line is the ONLY span inside the trigger carrying a
-  # `title` (the workspace's materialized path, else its point).
+  # `title` (the project's description, else its ordered member names); nil
+  # when the entry carries neither.
   defp trigger_secondary(html) do
-    [span] = Floki.find(parse(html), "button.project-palette-trigger span[title]")
-    span |> Floki.text() |> String.trim()
+    case Floki.find(parse(html), "button.project-palette-trigger span[title]") do
+      [] -> nil
+      [span | _] -> span |> Floki.text() |> String.trim()
+    end
   end
 
   # The trigger's primary line is its only non-empty span WITHOUT a `title`
