@@ -4654,6 +4654,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       open_project!(view, tmp_dir)
 
+      # The draft/restore identity is the workspace POINT (`restore_state` gates
+      # on the URL's `project`, i.e. the selection), so a raw OS path is
+      # rejected by the gate.
+      point = workspace_point_for(tmp_dir)
+
       # Simulate a sessionStorage restore on reload: the node gate passes and
       # the already-active project skips activate_project's mode re-detection,
       # so the persisted custom_agent choice survives.
@@ -4661,7 +4666,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
         "node" => "local",
         "task_mode" => "custom_agent",
         "selected_agent_id" => "my-agent",
-        "project" => tmp_dir
+        "project" => point
       })
 
       assert assigns(view)[:task_mode] == "custom_agent"
@@ -5771,7 +5776,8 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       # The URL carries the explicit composer step; assert the PARAMS so the
       # test is tolerant of encoding/ordering choices.
       query = view |> assert_patch() |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
-      assert query["project"] == path
+      # The workspace POINT is the selection identity the URL carries.
+      assert query["project"] == workspace_point_for(path)
       assert query["wb_task"] == "1"
     end
 
@@ -5789,14 +5795,17 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       tmp_dir: tmp_dir
     } do
       path = repo!(Path.join(tmp_dir, "overview-restored-draft"))
+      point = workspace_point_for(path)
       view = open_overview!(conn, path)
 
       assert has_element?(view, "#workbench-project-overview")
 
+      # The draft identity is the workspace POINT (the URL's selection), so a
+      # raw OS path would be dropped by the restore gate.
       render_click(view, "restore_state", %{
         "task_prompt" => "carry on with the saved objective",
         "node" => "local",
-        "project" => path
+        "project" => point
       })
 
       assert has_element?(view, "#workbench-task-composer")
@@ -6004,13 +6013,15 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
   describe "recent activity" do
     test "shows a project task with an honest status", %{conn: conn, tmp_dir: tmp_dir} do
       path = repo!(Path.join(tmp_dir, "overview-activity"))
+      # The runner receives the SELECTION (the workspace point), not the OS path.
+      point = workspace_point_for(path)
 
-      # Path-guarded: the fixture answers the row only for THIS project's path,
-      # so a re-read after an in-page selection change still sees an empty
-      # payload. The seam itself is chain-scoped (`EvoDash.Test.Seam.put/2`), so
-      # no other module's page runs this fun at all.
+      # Point-guarded: the fixture answers the row only for THIS project's
+      # selection, so a re-read after an in-page selection change still sees an
+      # empty payload. The seam itself is chain-scoped
+      # (`EvoDash.Test.Seam.put/2`), so no other module's page runs this fun at all.
       install_overview_runner(fn _node, candidate ->
-        if candidate == path do
+        if candidate == point do
           %{
             git: nil,
             tasks: [
