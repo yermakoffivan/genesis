@@ -488,7 +488,7 @@ defmodule EvoGit.Sandbox.BwrapTest do
     end
   end
 
-  describe "args/5 — read-only working directory (VCT virtual node)" do
+  describe "args/5 — read-only working directory (workspace view / repo-less spec)" do
     setup do
       redirect_xdg_config_home()
       :ok

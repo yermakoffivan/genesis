@@ -1029,7 +1029,8 @@ defmodule EvoGit.Agent.CompletionTest do
   end
 
   # A fresh, empty temp directory that is deliberately NOT a git repository —
-  # the shape a VCT virtual node works in (a workspace point's physical dir).
+  # the shape of a workspace run's view dir (and the workspace physical dir it
+  # mirrors with one directory symlink per member).
   defp non_git_dir!(label) do
     dir =
       Path.join(
