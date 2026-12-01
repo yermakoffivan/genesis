@@ -6,7 +6,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {load} = require('./workbench_test_support.cjs');
-const {placeMenu, nextIndex, itemIndexFor} = load('workbench_menu', '{placeMenu, nextIndex, itemIndexFor}');
+const {placeMenu, nextIndex, itemIndexFor, menuTarget} = load('workbench_menu', '{placeMenu, nextIndex, itemIndexFor, menuTarget}');
 
 const viewport = {width: 1000, height: 800};
 const menu = {width: 200, height: 100};
@@ -85,4 +85,68 @@ test('itemIndexFor reports -1 for an empty list', () => {
   assert.equal(itemIndexFor('Home', 0), -1);
   assert.equal(itemIndexFor('End', 0), -1);
   assert.equal(itemIndexFor('End', -1), -1);
+});
+test('placement never leaves the viewport, whatever the cursor and menu size', () => {
+  // A sweep, not a spot check: every landed rectangle stays inside the margins.
+  for (const width of [120, 200, 320]) {
+    for (const height of [60, 100, 240]) {
+      for (let x = -100; x <= 1100; x += 50) {
+        for (let y = -100; y <= 900; y += 50) {
+          const {left, top} = placed({x, y, width, height, viewport, margin: 8});
+          assert.ok(left >= 8 && left + width <= viewport.width - 8 + 1e-9,
+            `left  puts a px menu outside the viewport from x=`);
+          assert.ok(top >= 8 && top + height <= viewport.height - 8 + 1e-9,
+            `top  puts a px menu outside the viewport from y=`);
+        }
+      }
+    }
+  }
+});
+test('placement flips only on a strict overflow and keeps the cursor gap', () => {
+  // Exactly fitting against the far margin keeps the cursor position…
+  assert.deepEqual(at(792, 692), {left: 792, top: 692});
+  // …one pixel further flips to the cursor's left/above edge.
+  assert.deepEqual(at(793, 693), {left: 593, top: 593});
+});
+test('menuTarget reads the row link identity, the point winning over the path', () => {
+  const point = 'vct:///workspaces/foo';
+  assert.deepEqual(
+    {...menuTarget({workbenchProject: point, workbenchProjectPoint: point,
+      workbenchProjectName: 'Foo', workbenchNode: 'local'})},
+    {workbenchProject: point, workbenchProjectPoint: point,
+      workbenchProjectName: 'Foo', workbenchProjectNode: 'local'}
+  );
+  assert.deepEqual(
+    {...menuTarget({workbenchProject: '/repo/foo', workbenchProjectPoint: point,
+      workbenchProjectName: 'Foo', workbenchNode: 'remote-1'})},
+    {workbenchProject: '/repo/foo', workbenchProjectPoint: point,
+      workbenchProjectName: 'Foo', workbenchProjectNode: 'remote-1'},
+    'the point is the identity and the path is kept beside it'
+  );
+});
+test('menuTarget falls back to the path for a row that predates points', () => {
+  // An older row carries only `data-workbench-project`: both fields resolve to
+  // it instead of leaving the settings push with an empty scope.
+  assert.deepEqual({...menuTarget({workbenchProject: '/repo/foo'})},
+    {workbenchProject: '/repo/foo', workbenchProjectPoint: '/repo/foo',
+      workbenchProjectName: '', workbenchProjectNode: ''});
+  // …and a point-only row resolves both ways round.
+  assert.deepEqual({...menuTarget({workbenchProjectPoint: 'vct:///workspaces/bar'})},
+    {workbenchProject: 'vct:///workspaces/bar', workbenchProjectPoint: 'vct:///workspaces/bar',
+      workbenchProjectName: '', workbenchProjectNode: ''});
+});
+test('menuTarget round-trips the menu element and tolerates an absent dataset', () => {
+  // The menu copies the resolver's output into its own dataset, whose node key
+  // is spelled `workbenchProjectNode`; resolving it again is stable.
+  const target = {...menuTarget({workbenchProject: 'vct:///workspaces/foo',
+    workbenchProjectPoint: 'vct:///workspaces/foo', workbenchProjectName: 'Foo', workbenchNode: 'local'})};
+  assert.deepEqual({...menuTarget(target)}, target);
+  assert.deepEqual({...menuTarget()}, {workbenchProject: '', workbenchProjectPoint: '',
+    workbenchProjectName: '', workbenchProjectNode: ''});
+  assert.deepEqual({...menuTarget(undefined)}, {workbenchProject: '', workbenchProjectPoint: '',
+    workbenchProjectName: '', workbenchProjectNode: ''});
+  assert.deepEqual({...menuTarget({workbenchProject: '', workbenchProjectPoint: '',
+    workbenchProjectName: null, workbenchNode: null})},
+    {workbenchProject: '', workbenchProjectPoint: '', workbenchProjectName: '',
+      workbenchProjectNode: ''});
 });

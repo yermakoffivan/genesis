@@ -6,7 +6,7 @@ import {closeTab as closeTabIn, restore as restoreTabs, safeHref as safeHrefBase
 import {link, railMethods, TAB_KEY} from "./workbench_rail"
 import {historyMethods} from "./workbench_history"
 import {defaultDraftHref, exactHref, historyKey, navigationState, sameTabClick} from "./workbench_navigation"
-import {itemIndexFor, nextIndex, placeMenu} from "./workbench_menu"
+import {itemIndexFor, menuTarget, nextIndex, placeMenu} from "./workbench_menu"
 
 const ACCENT_KEY = "genesis-workbench.accent"
 const SIDEBAR_WIDTHS_KEY = "genesis-workbench.sidebar-widths"
@@ -741,10 +741,13 @@ const Workbench = {
     const link = row?.querySelector("a.workbench-project-link")
     if (!menu || !link) return
     const data = link.dataset || {}
-    menu.dataset.workbenchProject = data.workbenchProject || data.workbenchProjectPoint || ""
-    menu.dataset.workbenchProjectPoint = data.workbenchProjectPoint || menu.dataset.workbenchProject
-    menu.dataset.workbenchProjectName = data.workbenchProjectName || ""
-    menu.dataset.workbenchProjectNode = data.workbenchNode || ""
+    // ONE resolver for the row's identity: the point is the identity, the path is
+    // its legacy alias (see ./workbench_menu.js).
+    const target = menuTarget(data)
+    menu.dataset.workbenchProject = target.workbenchProject
+    menu.dataset.workbenchProjectPoint = target.workbenchProjectPoint
+    menu.dataset.workbenchProjectName = target.workbenchProjectName
+    menu.dataset.workbenchProjectNode = target.workbenchProjectNode
     // The server-rendered placeholder `#` becomes the row's real destination; the
     // row's own anchor still does the navigating (see activateProjectMenuItem).
     menu.querySelector('[data-workbench-project-menu-action="open"]')
@@ -776,17 +779,11 @@ const Workbench = {
   activateProjectMenuItem(action) {
     const menu = this.projectMenu()
     if (action === "settings") {
-      // A DOMStringMap is copied field by field (no reliance on spread support),
-      // and the point falls back to the project for an older row.
-      const data = menu?.dataset || {}
+      // A DOMStringMap is copied field by field through the menu resolver (no
+      // reliance on spread support), and the point falls back to the project for
+      // an older row.
       this.openProjectWindow({
-        dataset: {
-          workbenchProject: data.workbenchProject || "",
-          workbenchProjectPoint: data.workbenchProjectPoint || data.workbenchProject || "",
-          workbenchProjectName: data.workbenchProjectName || "",
-          workbenchProjectNode: data.workbenchProjectNode || "",
-          workbenchProjectWindow: "settings",
-        },
+        dataset: Object.assign(menuTarget(menu?.dataset), {workbenchProjectWindow: "settings"}),
         closest: () => null,
       })
     } else if (action === "open") {

@@ -664,3 +664,55 @@ test("a coarse pointer gets 16px inputs and a 44px row floor", () => {
   assert.equal(parseFloat(dial["--size-field"]) * 16 * 10, 44);
   assert.equal(parseFloat(dial["--size-field"]) * 16 * 8, 35.2);
 });
+test("the sidebar project edit button and menu rows carry their own touch floor", () => {
+  // The row floor above cannot reach these: the edit button is a SIBLING of the
+  // row link and the menu is a fixed overlay, so `workbench.css` owns both
+  // floors and the pinned lists above stay as they are.
+  const coarse = blocks("@media (pointer: coarse)", source["workbench.css"]).flatMap(leafRules);
+  const edit = coarse.filter(rule => rule.selectors.includes(".workbench-project-edit"));
+  assert.equal(edit.length, 1, "expected ONE coarse rule for the project edit button");
+  const editValues = values(edit[0].body);
+  assert.equal(editValues["min-inline-size"], "var(--touch-target)");
+  assert.equal(editValues["min-block-size"], "var(--touch-target)");
+  assert.equal(editValues.opacity, "1", "a coarse pointer has no hover to reveal the button with");
+  // A long press fires `contextmenu`, so the menu rows are tap targets too.
+  const items = coarse.filter(rule =>
+    rule.selectors.some(selector =>
+      selector.includes(".workbench-project-menu") && selector.includes('[role="menuitem"]')));
+  assert.equal(items.length, 1, "expected ONE coarse rule for the project menu rows");
+  assert.equal(values(items[0].body)["min-block-size"], "var(--touch-target)");
+});
+test("the project edit button keeps its slot and the menu is hidden by display", () => {
+  const rules = leafRules(source["workbench.css"]);
+  const edit = rules.find(rule => rule.selectors.includes(".workbench-project-edit"));
+  assert.ok(edit, "workbench.css: .workbench-project-edit is missing");
+  const button = values(edit.body);
+  assert.equal(button.opacity, "0", "the resting button hides by opacity alone");
+  assert.doesNotMatch(edit.body, /display:\s*none/,
+    "a display:none button leaves the tab order and loses its layout slot");
+  assert.equal(button["inline-size"], "var(--control-h-sm)");
+  assert.equal(button["block-size"], "var(--control-h-sm)");
+  // …and the row or the button's own focus reveals it, so tabbing never lands
+  // on an invisible control.
+  const reveal = rules.find(rule =>
+    rule.selectors.includes(".workbench-project-entry:focus-within .workbench-project-edit"));
+  assert.ok(reveal, "workbench.css: the row must reveal its edit button");
+  assert.equal(values(reveal.body).opacity, "1");
+  assert.ok(reveal.selectors.includes(".workbench-project-entry:hover .workbench-project-edit"));
+  assert.ok(reveal.selectors.includes(".workbench-project-edit:focus-visible"));
+  // The ONE server-rendered menu is anchored by JS on a fixed layer, and
+  // `display: flex` needs the `[hidden]` override beside it to stay hidden.
+  const menu = rules.find(rule => rule.selectors.includes(".workbench-project-menu"));
+  assert.ok(menu, "workbench.css: .workbench-project-menu is missing");
+  assert.equal(values(menu.body).position, "fixed");
+  assert.equal(values(menu.body).display, "flex");
+  const hidden = rules.find(rule => rule.selectors.includes(".workbench-project-menu[hidden]"));
+  assert.ok(hidden, "workbench.css: .workbench-project-menu[hidden] is missing");
+  assert.equal(values(hidden.body).display, "none");
+  const items = rules.filter(rule => rule.selectors.some(selector =>
+    selector.includes('.workbench-project-menu [role="menuitem"]') && !selector.includes(":")));
+  // The same selector twice: the --control-h-sm recipe and the coarse floor.
+  assert.deepEqual(items.map(rule => values(rule.body)["min-block-size"]).sort(),
+    ["var(--control-h-sm)", "var(--touch-target)"],
+    "workbench.css: the project menu item recipe or its coarse floor is missing");
+});

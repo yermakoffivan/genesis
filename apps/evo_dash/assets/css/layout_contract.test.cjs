@@ -673,17 +673,19 @@ test("the agents page root and the LiveDashboard iframe carry shell-fill", () =>
     `agents_live.html.heex: the agents page root must carry shell-fill (found "${pageRoot.join(" ")}")`
   );
 
-  const projects = readFileSync(join(APP_DIR, "lib/evo_dash_web/live/projects_live.ex"), "utf8");
+  // The LiveDashboard iframe lives in the PAGE TEMPLATE, not in
+  // `projects_live.ex` (which now holds only the mount/event surface).
+  const projects = readFileSync(join(APP_DIR, "lib/evo_dash_web/live/projects_live.html.heex"), "utf8");
   const iframe = projects.match(/<iframe\b[\s\S]*?>/);
-  assert.ok(iframe, "projects_live.ex: the LiveDashboard iframe is missing");
+  assert.ok(iframe, "projects_live.html.heex: the LiveDashboard iframe is missing");
   assert.match(
     iframe[0],
     /class="[^"]*\bshell-fill\b/,
-    "projects_live.ex: the LiveDashboard iframe must carry shell-fill"
+    "projects_live.html.heex: the LiveDashboard iframe must carry shell-fill"
   );
   assert.doesNotMatch(
     iframe[0],
     /calc\(\s*\d+(?:\.\d+)?(?:d|s|l)?vh/,
-    "projects_live.ex: the LiveDashboard iframe must not size itself from the viewport"
+    "projects_live.html.heex: the LiveDashboard iframe must not size itself from the viewport"
   );
 });

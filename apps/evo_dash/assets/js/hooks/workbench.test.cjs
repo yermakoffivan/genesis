@@ -211,3 +211,235 @@ test('the slice is DOM-free by construction — it ran with no globals at all', 
   assert.equal(typeof workbenchSyncNeeded, 'function');
   assert.equal(typeof syncStateSignature, 'function');
 });
+
+// --- the sidebar project shortcut contract --------------------------------
+//
+// The shipped hook is driven with hand-built seams (no DOM library): one fake
+// row link, one fake `#workbench-project-menu` and one fake settings window.
+// What is measured is the hook's own resolution — which row identity the menu
+// carries, which element the `settings` action pushes to, and which item a key
+// moves to.
+const {load} = require('./workbench_test_support.cjs');
+const menuModule = load('workbench_menu', '{placeMenu, nextIndex, itemIndexFor, menuTarget}');
+const POINT = 'vct:///workspaces/foo';
+const fakeDocument = {activeElement: null, addEventListener() {}, removeEventListener() {}};
+const {Workbench} = load('workbench', '{Workbench}', {
+  ...menuModule,
+  // Only the project-menu methods below are driven, so the rail/history mixins
+  // the object spreads at definition time stay empty.
+  railMethods: {}, historyMethods: {},
+  navigationState: () => ({traverse() {}}),
+  document: fakeDocument,
+  window: {innerWidth: 1000, innerHeight: 800, addEventListener() {}, removeEventListener() {}},
+});
+function fakeMenu({hidden = true} = {}) {
+  const nodes = {
+    settings: {matches: '[data-workbench-project-menu-action="settings"]', focus() { fakeDocument.activeElement = this; }},
+    open: {matches: '[data-workbench-project-menu-action="open"]', attrs: {},
+      setAttribute(name, value) { this.attrs[name] = value; }, focus() { fakeDocument.activeElement = this; }},
+  };
+  const items = [nodes.settings, nodes.open];
+  const el = {
+    dataset: {}, hidden, style: {}, width: 200, height: 100,
+    querySelector(selector) {
+      if (selector === '[data-workbench-project-menu-action="open"]') return nodes.open;
+      if (selector === '[role="menuitem"]') return items[0];
+      return null;
+    },
+    querySelectorAll(selector) { return selector === '[role="menuitem"]' ? items : []; },
+    getBoundingClientRect() { return {width: el.width, height: el.height, left: 0, top: 0}; },
+    contains() { return false; },
+  };
+  return {el, items, open: nodes.open};
+}
+function fakeRow(dataset) {
+  const link = {
+    dataset, focused: 0, clicked: 0,
+    href: '/projects?project=' + encodeURIComponent(dataset.workbenchProjectPoint || dataset.workbenchProject),
+    focus() { this.focused++; },
+    click() { this.clicked++; },
+    getAttribute(name) { return name === 'href' ? this.href : null; },
+    getBoundingClientRect() { return {left: 40, top: 20, bottom: 44, width: 200, height: 24}; },
+  };
+  return {dataset, link, querySelector: selector => selector === 'a.workbench-project-link' ? link : null};
+}
+function projectHook({menu, settings = {isConnected: true, open: false, shown: 0, showModal() { this.shown++; this.open = true; }}} = {}) {
+  const pushed = [];
+  const hook = Object.assign(Object.create(Workbench), {
+    el: {
+      querySelector: selector => ({
+        '#workbench-project-menu': menu.el,
+        '#workbench-project-settings-window': settings,
+      }[selector] ?? null),
+    },
+    pushEventTo(target, event, payload, callback) {
+      pushed.push({target, event, payload});
+      callback?.();
+    },
+  });
+  fakeDocument.activeElement = null;
+  return {hook, pushed, settings};
+}
+// The pushes are built inside the vm realm, so each payload is copied into a
+// local object before a deep comparison (a foreign prototype never deep-equals).
+const pushes = pushed => pushed.map(({target, event, payload}) => ({target, event, payload: {...payload}}));
+const contextMenuEvent = (row, {x = 980, y = 10} = {}) => ({
+  clientX: x, clientY: y, prevented: 0,
+  target: {closest: selector => selector === '[data-workbench-project-row]' ? row : null},
+  preventDefault() { this.prevented++; },
+});
+test('a right click on a project row opens the ONE server menu at the cursor with the row identity', () => {
+  const menu = fakeMenu();
+  const row = fakeRow({workbenchProject: POINT, workbenchProjectPoint: POINT,
+    workbenchProjectName: 'Foo', workbenchNode: 'local'});
+  const {hook} = projectHook({menu});
+  const event = contextMenuEvent(row);
+  hook.projectContextMenu(event);
+  assert.equal(event.prevented, 1, 'the native menu is suppressed on a project row');
+  assert.equal(menu.el.hidden, false, 'the server-rendered menu is only unhidden, never re-rendered');
+  assert.equal(menu.el.dataset.workbenchProject, POINT);
+  assert.equal(menu.el.dataset.workbenchProjectPoint, POINT);
+  assert.equal(menu.el.dataset.workbenchProjectName, 'Foo');
+  assert.equal(menu.el.dataset.workbenchProjectNode, 'local');
+  assert.equal(menu.open.attrs.href, row.link.href, 'the open item points at the row destination');
+  // 980 + 200 + 8 overflows 1000 → flipped to the cursor's left, inside the margin.
+  assert.deepEqual([menu.el.style.left, menu.el.style.top], ['780px', '10px']);
+});
+test('an editable target inside a row keeps the native menu', () => {
+  const menu = fakeMenu();
+  const row = fakeRow({workbenchProject: POINT});
+  const {hook} = projectHook({menu});
+  const event = {
+    clientX: 10, clientY: 10, prevented: 0,
+    target: {closest: selector => selector.includes('contenteditable') ? {} : row},
+    preventDefault() { this.prevented++; },
+  };
+  hook.projectContextMenu(event);
+  assert.equal(event.prevented, 0);
+  assert.equal(menu.el.hidden, true);
+});
+test('a settings trigger pushes {mode: "settings", point} to the workspace settings dialog and shows its window', () => {
+  const menu = fakeMenu();
+  const {hook, pushed, settings} = projectHook({menu});
+  hook.openProjectWindow({dataset: {workbenchProjectWindow: 'settings', workbenchProjectPoint: POINT}, closest: () => null});
+  assert.deepEqual(pushes(pushed), [{target: '#workspace-settings-dialog', event: 'prepare', payload: {mode: 'settings', point: POINT}}]);
+  assert.equal(settings.shown, 1, 'the settings window opens only after the push callback');
+  assert.equal(settings.open, true);
+  // A second prepare on an already-open window must not call showModal again.
+  hook.openProjectWindow({dataset: {workbenchProjectWindow: 'settings', workbenchProjectPoint: POINT}, closest: () => null});
+  assert.equal(settings.shown, 1);
+  assert.equal(pushed.length, 2);
+});
+test('the settings push tolerates a missing settings window', () => {
+  const menu = fakeMenu();
+  const pushed = [];
+  const hook = Object.assign(Object.create(Workbench), {
+    el: {querySelector: selector => selector === '#workbench-project-menu' ? menu.el : null},
+    pushEventTo(target, event, payload, callback) { pushed.push({target, event, payload}); callback?.(); },
+  });
+  assert.doesNotThrow(() =>
+    hook.openProjectWindow({dataset: {workbenchProjectWindow: 'settings', workbenchProjectPoint: POINT}, closest: () => null}));
+  assert.deepEqual({...pushed[0].payload}, {mode: 'settings', point: POINT});
+});
+test('the menu settings item reuses the resolved point and dismisses the menu', () => {
+  const menu = fakeMenu();
+  const row = fakeRow({workbenchProject: POINT, workbenchProjectPoint: POINT,
+    workbenchProjectName: 'Foo', workbenchNode: 'local'});
+  const {hook, pushed, settings} = projectHook({menu});
+  hook.openProjectMenu(row, {x: 10, y: 10});
+  hook.activateProjectMenuItem('settings');
+  assert.deepEqual(pushes(pushed), [{target: '#workspace-settings-dialog', event: 'prepare',
+    payload: {mode: 'settings', point: POINT}}]);
+  assert.equal(settings.shown, 1);
+  assert.equal(menu.el.hidden, true);
+});
+test('the open item navigates through the row anchor alone and pushes nothing', () => {
+  const menu = fakeMenu();
+  const row = fakeRow({workbenchProject: POINT, workbenchProjectPoint: POINT});
+  const {hook, pushed} = projectHook({menu});
+  hook.openProjectMenu(row, {x: 10, y: 10});
+  hook.activateProjectMenuItem('open');
+  assert.equal(row.link.clicked, 1, 'the row anchor is the ONE navigation owner');
+  assert.deepEqual(pushed, []);
+  assert.equal(menu.el.hidden, true);
+});
+test('a hidden menu is a no-op for open, close and key handling', () => {
+  const menu = fakeMenu();
+  const row = fakeRow({workbenchProject: POINT});
+  const {hook} = projectHook({menu});
+  // No menu node at all: every path stays silent.
+  const {hook: bare} = projectHook({menu: {el: null}});
+  assert.doesNotThrow(() => bare.openProjectMenu(row, {x: 0, y: 0}));
+  assert.doesNotThrow(() => bare.closeProjectMenu());
+  assert.doesNotThrow(() => bare.activateProjectMenuItem('settings'));
+  // A HIDDEN menu closes as a no-op and keeps its row reference untouched.
+  hook.openProjectMenu(row, {x: 0, y: 0});
+  hook.closeProjectMenu();
+  hook.closeProjectMenu();
+  assert.equal(menu.el.hidden, true);
+});
+test('Escape closes the menu and restores focus to the row link', () => {
+  const menu = fakeMenu();
+  const row = fakeRow({workbenchProject: POINT, workbenchProjectPoint: POINT});
+  const {hook} = projectHook({menu});
+  hook.openProjectMenu(row, {x: 10, y: 10});
+  const event = {key: 'Escape', prevented: 0, preventDefault() { this.prevented++; }};
+  assert.equal(hook.projectMenuKey(event), true);
+  assert.equal(event.prevented, 1);
+  assert.equal(menu.el.hidden, true);
+  assert.equal(row.link.focused, 1);
+});
+test('arrow keys wrap, Home/End jump and Enter is left to the native control', () => {
+  const menu = fakeMenu();
+  const row = fakeRow({workbenchProject: POINT, workbenchProjectPoint: POINT});
+  const {hook} = projectHook({menu});
+  hook.openProjectMenu(row, {x: 10, y: 10});
+  const key = name => ({key: name, prevented: 0, preventDefault() { this.prevented++; }});
+  const press = name => {
+    const event = key(name);
+    const handled = hook.projectMenuKey(event);
+    return {handled, prevented: event.prevented, at: menu.items.indexOf(fakeDocument.activeElement)};
+  };
+  // Opening focuses the first item.
+  assert.equal(menu.items.indexOf(fakeDocument.activeElement), 0);
+  assert.deepEqual(press('ArrowDown'), {handled: true, prevented: 1, at: 1});
+  assert.deepEqual(press('ArrowDown'), {handled: true, prevented: 1, at: 0}, 'the last item wraps to the first');
+  assert.deepEqual(press('ArrowUp'), {handled: true, prevented: 1, at: 1}, 'the first item wraps to the last');
+  assert.deepEqual(press('Home'), {handled: true, prevented: 1, at: 0});
+  assert.deepEqual(press('End'), {handled: true, prevented: 1, at: 1});
+  assert.deepEqual(press('Enter'), {handled: false, prevented: 0, at: 1}, 'Enter activates the real button');
+  assert.deepEqual(press('Tab'), {handled: false, prevented: 0, at: 1}, 'Tab keeps its native focus move…');
+  assert.equal(menu.el.hidden, true, '…and still dismisses the menu');
+});
+test('the keyboard context-menu gesture opens the menu at the focused row link', () => {
+  const menu = fakeMenu();
+  const row = fakeRow({workbenchProject: POINT, workbenchProjectPoint: POINT});
+  const {hook} = projectHook({menu});
+  const event = (key, shiftKey = false) => ({
+    key, shiftKey, prevented: 0,
+    target: {closest: selector => selector === '[data-workbench-project-row]' ? row : null},
+    preventDefault() { this.prevented++; },
+  });
+  const shiftF10 = event('F10', true);
+  assert.equal(hook.projectMenuKey(shiftF10), true);
+  assert.equal(shiftF10.prevented, 1);
+  assert.equal(menu.el.hidden, false);
+  hook.closeProjectMenu();
+  const plainF10 = event('F10');
+  assert.equal(hook.projectMenuKey(plainF10), false, 'plain F10 stays with the browser');
+  assert.equal(menu.el.hidden, true);
+  assert.equal(hook.projectMenuKey(event('ContextMenu')), true);
+  assert.equal(menu.el.hidden, false);
+});
+test('the contextmenu listener is delegated on the shell and removed on teardown', () => {
+  assert.match(src, /this\.el\.addEventListener\("contextmenu", this\.onProjectContextMenu\)/,
+    'mounted() must delegate contextmenu on the shell');
+  assert.match(src, /this\.el\.removeEventListener\("contextmenu", this\.onProjectContextMenu\)/,
+    'destroyed() must drop the contextmenu listener');
+  assert.match(src, /this\.onProjectContextMenu = event => this\.projectContextMenu\(event\)/);
+  // The menu is the ONE server-rendered node, looked up per use.
+  assert.match(src, /return this\.el\.querySelector\("#workbench-project-menu"\)/);
+  // Its items are `[role="menuitem"]` rows selected by their action attribute.
+  assert.match(src, /const PROJECT_MENU_ITEM = '\[role="menuitem"\]'/);
+  assert.match(src, /\[data-workbench-project-menu-action\]/);
+});

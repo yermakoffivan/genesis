@@ -1814,6 +1814,11 @@
     min-block-size: var(--touch-target);
     opacity: 1;
   }
+  /* A long press fires `contextmenu`, so the menu is NOT mouse-only: its rows
+     need the same finger floor as any other tap target. */
+  .workbench-project-menu [role="menuitem"] {
+    min-block-size: var(--touch-target);
+  }
 }
 
 /* The section's project menu is an OVERLAY anchored by JS: the hook writes
