@@ -4,12 +4,15 @@ defmodule EvoDashWeb.ProjectsLive.Events do
   The page keeps ONE delegating `handle_event/3` clause that calls
   `handle/3` here; this module maps every event name the page used to define to
   the cohesive support module that owns it:
-    * `Events.Project` — project/palette, workspace editor, remote-node,
-      project-settings, path/directory picker, `copied`/`tauri_detected`/
-      `platform_info`, `restore_state` and `run_command`.
+    * `Events.Project` — project/palette, remote-node, project-settings,
+      path/directory picker, `copied`/`tauri_detected`/`platform_info` and
+      `restore_state`.
     * `Events.Task` — task form (mode/quality/agent/model selection), the task
       launch, task management (cancel / clear history / delete) and the GitHub
       issue flows, plus the overview → composer bridge (`compose_task`).
+  The workspace editor's events are NOT routed here: they belong to
+  `EvoDashWeb.WorkspaceSettingsComponent`, which receives them itself through
+  `phx-target`.
   The lists below are the ONLY place an event name is routed, so an event that
   matches neither list falls out of `handle/3` exactly as an unknown event did
   before the split (no catch-all clause is defined — the old code had none).
@@ -17,12 +20,6 @@ defmodule EvoDashWeb.ProjectsLive.Events do
   alias EvoDashWeb.ProjectsLive.Events.{Project, Task}
 
   @project_events ~w(
-    workspace_details_input
-    save_workspace_details
-    workspace_member_input
-    add_workspace_member
-    remove_workspace_member
-    move_workspace_member
     open_project_palette
     close_project_palette
     palette_search
@@ -48,7 +45,6 @@ defmodule EvoDashWeb.ProjectsLive.Events do
     file_pick
     file_pick_manual
     remove_staged_attachment
-    run_command
   )
 
   @task_events ~w(

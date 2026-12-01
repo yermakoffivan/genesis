@@ -6,6 +6,7 @@ import {closeTab as closeTabIn, restore as restoreTabs, safeHref as safeHrefBase
 import {link, railMethods, TAB_KEY} from "./workbench_rail"
 import {historyMethods} from "./workbench_history"
 import {defaultDraftHref, exactHref, historyKey, navigationState, sameTabClick} from "./workbench_navigation"
+import {itemIndexFor, nextIndex, placeMenu} from "./workbench_menu"
 
 const ACCENT_KEY = "genesis-workbench.accent"
 const SIDEBAR_WIDTHS_KEY = "genesis-workbench.sidebar-widths"
@@ -16,6 +17,9 @@ const SIDEBAR_WIDTHS = {
   right: {default: 336, min: 264, max: 640},
 }
 const CENTER_MIN_WIDTH = 480
+// The project shortcut context menu keeps this gap to every viewport edge.
+const PROJECT_MENU_MARGIN = 8
+const PROJECT_MENU_ITEM = '[role="menuitem"]'
 let projectSidebarScrollTop = 0
 function applyAccent(el) {
   el.dataset.accentColor = read(localStorage, ACCENT_KEY, "") || el.dataset.workbenchAccentDefault
@@ -199,6 +203,7 @@ const Workbench = {
     this.railObserver = typeof ResizeObserver === "function"
       ? new ResizeObserver(() => this.syncTabOverflow()) : null
     this.onViewportResize = () => {
+      this.closeProjectMenu()
       this.sidebarViewportWidth = window.innerWidth
       this.syncSidebarWidths()
       projectPreview.reposition(this.el)
@@ -208,6 +213,7 @@ const Workbench = {
     }
     this.onResize = () => {
       // A narrower viewport makes the docked panel an overlay drawer — and that is not a remembered preference.
+      this.closeProjectMenu()
       if (!this.media.matches) {
         this.historyOpen = false
         this.gitOpen = false
@@ -234,6 +240,15 @@ const Workbench = {
       const overflow = this.el.querySelector("#workbench-tabs-overflow[open]")
       if (overflow && !overflow.contains(event.target)) overflow.open = false
     }
+    this.onProjectContextMenu = event => this.projectContextMenu(event)
+    // ONE dismiss handler for both document gestures: a press or a click outside
+    // the menu. Registered twice with the SAME function so teardown removes both.
+    this.onProjectMenuOutside = event => {
+      const menu = this.projectMenu()
+      if (!menu || menu.hidden || menu.contains?.(event.target)) return
+      this.closeProjectMenu()
+    }
+    this.onProjectMenuScroll = () => this.closeProjectMenu()
     // Middle click PINS a preview tab (the only keep-open gesture): no autoscroll, no new tab.
     this.onTabMouseDown = event => {
       if (event.button === 1 && event.target.closest("#workbench-tabs .workbench-tab")) event.preventDefault()
@@ -246,6 +261,9 @@ const Workbench = {
       this.pinTab(item.dataset.tabKey)
     }
     this.onKey = event => {
+      // The project shortcut context menu owns the keys while it is open (and the
+      // two context-menu gestures while it is closed) — everything else is ours.
+      if (this.projectMenuKey(event)) return
       if (this.resizeSidebarWithKey(event)) return
       if (this.cycleTabWithKey(event)) return
       if (event.key === "Enter" && event.target.closest(".project-palette-overlay")) {
@@ -328,6 +346,12 @@ const Workbench = {
     this.el.addEventListener("toggle", this.onCreateToggle, true)
     window.addEventListener("resize", this.onViewportResize)
     document.addEventListener("click", this.onOutsideCreate)
+    // The project shortcut context menu. `scroll` is registered in the CAPTURE
+    // phase (native scroll does not bubble) and removed with the same flag.
+    this.el.addEventListener("contextmenu", this.onProjectContextMenu)
+    document.addEventListener("pointerdown", this.onProjectMenuOutside)
+    document.addEventListener("click", this.onProjectMenuOutside)
+    window.addEventListener("scroll", this.onProjectMenuScroll, true)
     this.el.addEventListener("workbench:section", this.onNavigation)
     this.el.addEventListener("keydown", this.onKey)
     this.media.addEventListener("change", this.onResize)
@@ -362,6 +386,10 @@ const Workbench = {
     this.el.removeEventListener("toggle", this.onCreateToggle, true)
     window.removeEventListener("resize", this.onViewportResize)
     document.removeEventListener("click", this.onOutsideCreate)
+    this.el.removeEventListener("contextmenu", this.onProjectContextMenu)
+    document.removeEventListener("pointerdown", this.onProjectMenuOutside)
+    document.removeEventListener("click", this.onProjectMenuOutside)
+    window.removeEventListener("scroll", this.onProjectMenuScroll, true)
     this.el.removeEventListener("workbench:section", this.onNavigation)
     this.el.removeEventListener("keydown", this.onKey)
     this.media.removeEventListener("change", this.onResize)
@@ -651,8 +679,20 @@ const Workbench = {
   },
 
   openProjectWindow(trigger) {
-    const dialog = this.el.querySelector("#workbench-project-window")
     const mode = trigger.dataset.workbenchProjectWindow
+    // Settings opens its OWN window through the workspace settings dialog, so it
+    // returns before the project window's create/select handling (and its omnibox
+    // close) can run. Closing stays on the shared close-window path.
+    if (mode === "settings") {
+      const settings = this.el.querySelector("#workbench-project-settings-window")
+      this.pushEventTo("#workspace-settings-dialog", "prepare",
+        {mode: "settings", point: trigger.dataset.workbenchProjectPoint},
+        () => {
+          if (settings?.isConnected && !settings.open) settings.showModal()
+        })
+      return
+    }
+    const dialog = this.el.querySelector("#workbench-project-window")
     this.pushEventTo("#workbench-project-window-component", "prepare",
       {mode},
       () => {
@@ -677,6 +717,128 @@ const Workbench = {
     closeAnimated(dialog, {panel: dialog, attr: "data-window-state"})
   },
 
+  // THE project shortcut context menu is server-rendered ONCE inside the project
+  // section and is absent on history-only pages, so it is looked up per use: a
+  // patch can replace the node and a cached reference would go stale.
+  projectMenu() {
+    return this.el.querySelector("#workbench-project-menu")
+  },
+
+  // Right click on a project row (delegated on the shell). Editable targets keep
+  // their native menu, so a field inside a row stays usable.
+  projectContextMenu(event) {
+    const row = event.target.closest?.("[data-workbench-project-row]")
+    if (!row) return
+    if (event.target.closest?.("input, textarea, select, [contenteditable]")) return
+    event.preventDefault()
+    this.openProjectMenu(row, {x: event.clientX, y: event.clientY})
+  },
+
+  // Opening copies the row LINK's identity onto the menu element, so the settings
+  // push and the "open" item read one resolved scope instead of re-deriving it.
+  openProjectMenu(row, {x, y}) {
+    const menu = this.projectMenu()
+    const link = row?.querySelector("a.workbench-project-link")
+    if (!menu || !link) return
+    const data = link.dataset || {}
+    menu.dataset.workbenchProject = data.workbenchProject || data.workbenchProjectPoint || ""
+    menu.dataset.workbenchProjectPoint = data.workbenchProjectPoint || menu.dataset.workbenchProject
+    menu.dataset.workbenchProjectName = data.workbenchProjectName || ""
+    menu.dataset.workbenchProjectNode = data.workbenchNode || ""
+    // The server-rendered placeholder `#` becomes the row's real destination; the
+    // row's own anchor still does the navigating (see activateProjectMenuItem).
+    menu.querySelector('[data-workbench-project-menu-action="open"]')
+      ?.setAttribute("href", link.getAttribute("href") || "#")
+    menu.hidden = false
+    const rect = menu.getBoundingClientRect?.() || {}
+    const {left, top} = placeMenu({
+      x, y, width: rect.width, height: rect.height,
+      viewport: {width: window.innerWidth, height: window.innerHeight},
+      margin: PROJECT_MENU_MARGIN,
+    })
+    menu.style.left = left + "px"
+    menu.style.top = top + "px"
+    this.menuRow = row
+    menu.querySelector(PROJECT_MENU_ITEM)?.focus()
+  },
+
+  closeProjectMenu({restoreFocus = false} = {}) {
+    const menu = this.projectMenu()
+    if (!menu || menu.hidden) return
+    menu.hidden = true
+    const row = this.menuRow
+    this.menuRow = null
+    if (restoreFocus) row?.querySelector("a.workbench-project-link")?.focus({preventScroll: true})
+  },
+
+  // Resolve one menu item. The menu's own default was already dropped by the
+  // caller, so the row's anchor is the ONE navigation for "open".
+  activateProjectMenuItem(action) {
+    const menu = this.projectMenu()
+    if (action === "settings") {
+      // A DOMStringMap is copied field by field (no reliance on spread support),
+      // and the point falls back to the project for an older row.
+      const data = menu?.dataset || {}
+      this.openProjectWindow({
+        dataset: {
+          workbenchProject: data.workbenchProject || "",
+          workbenchProjectPoint: data.workbenchProjectPoint || data.workbenchProject || "",
+          workbenchProjectName: data.workbenchProjectName || "",
+          workbenchProjectNode: data.workbenchProjectNode || "",
+          workbenchProjectWindow: "settings",
+        },
+        closest: () => null,
+      })
+    } else if (action === "open") {
+      this.menuRow?.querySelector("a.workbench-project-link")?.click()
+    }
+    this.closeProjectMenu()
+  },
+
+  // One keyboard entry point, called FIRST from `onKey`: an open menu owns the
+  // arrows / Home / End / Escape / Tab, a closed one only the two context-menu
+  // gestures on a focused project row.
+  projectMenuKey(event) {
+    const menu = this.projectMenu()
+    if (menu && !menu.hidden) return this.projectMenuOpenKey(event, menu)
+    const row = event.target.closest?.("[data-workbench-project-row]")
+    if (!row) return false
+    if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return false
+    const link = row.querySelector("a.workbench-project-link")
+    if (!link) return false
+    const rect = link.getBoundingClientRect?.() || {}
+    event.preventDefault()
+    this.openProjectMenu(row, {x: rect.left, y: rect.bottom})
+    return true
+  },
+
+  projectMenuOpenKey(event, menu) {
+    if (event.key === "Escape") {
+      event.preventDefault()
+      this.closeProjectMenu({restoreFocus: true})
+      return true
+    }
+    // Tab keeps its native focus move; only the menu is dismissed.
+    if (event.key === "Tab") {
+      this.closeProjectMenu()
+      return false
+    }
+    const items = Array.from(menu.querySelectorAll(PROJECT_MENU_ITEM))
+    const current = this.projectMenuItemIndex(items)
+    let index = itemIndexFor(event.key, items.length)
+    if (event.key === "ArrowDown") index = nextIndex(current, items.length, 1)
+    else if (event.key === "ArrowUp") index = nextIndex(current, items.length, -1)
+    // Enter and Space are never intercepted: they activate the real button/anchor.
+    if (index < 0) return false
+    event.preventDefault()
+    items[index].focus()
+    return true
+  },
+
+  projectMenuItemIndex(items) {
+    return items.indexOf(document.activeElement)
+  },
+
   switchProject(tab) {
     const current = this.tabs.find(entry => entry.key === this.currentTab)
     const projectChanges = !tab || !sameScope(tab, {node: this.node, projectPath: this.project})
@@ -693,6 +855,15 @@ const Workbench = {
   },
 
   click(event) {
+    // A context-menu item is resolved BEFORE every other branch: its click must
+    // never also reach the project shortcut / tab handling underneath it.
+    const menuItem = event.target.closest?.("[data-workbench-project-menu-action]")
+    if (menuItem) {
+      event.preventDefault()
+      event.stopPropagation()
+      this.activateProjectMenuItem(menuItem.dataset.workbenchProjectMenuAction)
+      return
+    }
     if (event.target === this.pressedBackdrop) {
       const dialog = this.pressedBackdrop
       this.pressedBackdrop = null

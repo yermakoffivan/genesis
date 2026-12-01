@@ -636,6 +636,14 @@ defmodule EvoDashWeb.Layouts do
         targets={@remote_targets}
         statuses={@connection_statuses}
       />
+      <.live_component
+        :if={!@simple_nav}
+        module={EvoDashWeb.WorkspaceSettingsComponent}
+        id="workspace-settings-dialog"
+        dialog?={true}
+        node={@current_node}
+        node_id={@current_node_id}
+      />
 
       <dialog
         :if={!@simple_nav}

@@ -118,6 +118,8 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
       this.captureTab(); this.renderTabs(); this.renderHistory(); this.settleActivation(); this.maybeOpenDefaultDraft();
     },
   });
+  // LiveView supplies `handleEvent`; the fixture only has to let `mounted()` run.
+  hook.handleEvent = () => {};
   hook.mountHistory();
   api.attach(hook);
 
@@ -221,7 +223,7 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     const entries = options.rows ? putRows(options.rows) : {};
     const rail = addRail(), control = addOverflow(), left = addHandle('left'), right = addHandle('right');
     activeLayout = layout;
-    const live = Object.assign(Object.create(api.Workbench), {el: layout});
+    const live = Object.assign(Object.create(api.Workbench), {el: layout, handleEvent() {}});
     live.mounted();
     return {live, layout, rail, control, left, right, panel, center, inline, addOverflow, addHandle, addRail,
       historyContent, toggle, historyClose, fallback, overlay: nodes.get('#workbench-history-overlay'),
@@ -511,11 +513,16 @@ test('focused Agents replaces the exact destination through review and Back, ret
 
 test('a project shortcut restores its focused Agents route and does not navigate away from a local diff on a modifier click', () => {
   const agents = '/agents?node=local&task=task-1&agent=agent-2#graph';
-  const {hook, document, at, emit, navigated} = fixture({tabs: [saved('task', 'task-1', agents)]});
+  // A shortcut's identity is the workspace POINT, matching sync()'s
+  // `anchor.dataset.workbenchProject === this.project` lookup.
+  const workspace = 'vct:///workspaces/foo';
+  const {hook, document, at, emit, navigated} = fixture({tabs: [{...saved('task', 'task-1', agents), projectPath: workspace}]});
+  hook.project = workspace;
+  hook.el.dataset.workbenchProject = workspace;
   const anchor = document.createElement('a');
   anchor.className = 'workbench-project-link';
   anchor.href = OVERVIEW;
-  anchor.dataset = {workbenchNode: '', workbenchProject: '/repo'};
+  anchor.dataset = {workbenchNode: '', workbenchProject: workspace, workbenchProjectPoint: workspace};
   anchor.closest = selector => selector === 'button, a' ? anchor : null;
   const click = (overrides = {}) => {
     const event = {button: 0, target: anchor, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {}, ...overrides};
@@ -538,8 +545,8 @@ test('a project shortcut restores its focused Agents route and does not navigate
   assert.equal(click(), true);
   assert.equal(closed, 1, 'selecting the exact confirmed task route dismisses the local Git diff');
   assert.deepEqual(navigated, [agents]);
-  anchor.dataset.workbenchProject = '/another';
-  anchor.href = '/projects?project=%2Fanother';
+  anchor.dataset.workbenchProject = 'vct:///workspaces/bar';
+  anchor.href = '/projects?project=' + encodeURIComponent('vct:///workspaces/bar');
   assert.equal(click(), false, 'an explicit project with no remembered tab follows its own link');
   assert.deepEqual(navigated, [agents]);
 });
