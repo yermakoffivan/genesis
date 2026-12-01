@@ -140,20 +140,30 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
   def handle_status_result(socket, _path, _result_node, _result), do: socket
 
   @doc """
-  Opens the issues modal and fetches the default "open" list on a usable node.
+  Opens the issues modal and fetches the default "open" list for the resolved
+  repository path on a usable node (an unresolvable selection — a workspace
+  with no member repository — opens the modal unfetched).
   Results keep the `{:github_issues_result, path, node, state, result}` shape.
   """
   def open_modal(socket) do
-    %{active_project_path: path, current_node: current_node} = socket.assigns
+    %{current_node: current_node} = socket.assigns
 
-    if usable_node?(socket) and is_binary(path) do
+    # Open first; fetch only for a real REPOSITORY DIRECTORY on a usable node.
+    # A workspace point (`vct:///workspaces/<slug>`) names a project, not a
+    # checkout, so it must never reach the `gh` seam: without a resolvable
+    # repository path the modal opens unfetched instead of settling into an
+    # `{:enoent, point}` error.
+    socket =
       socket
       |> assign(:github_modal_open, true)
       |> assign(:github_fixing, nil)
       |> assign(:github_fix_request, nil)
-      |> fetch_issues(path, current_node, "open")
+
+    with true <- usable_node?(socket),
+         path when is_binary(path) <- detection_path(socket.assigns) do
+      fetch_issues(socket, path, current_node, "open")
     else
-      socket
+      _ -> socket
     end
   end
 
@@ -170,31 +180,37 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
   end
 
   @doc """
-  Re-fetches the issue list with a new "open"/"closed"/"all" state filter.
+  Re-fetches the issue list for the resolved repository path with a new
+  "open"/"closed"/"all" state filter.
   """
   def filter_state(socket, state) when state in ["open", "closed", "all"] do
-    %{active_project_path: path, current_node: current_node, github_modal_open: open?} =
-      socket.assigns
+    %{current_node: current_node, github_modal_open: open?} = socket.assigns
 
-    if open? and usable_node?(socket) and is_binary(path) do
+    # The RPC path is the repository directory (a workspace's primary member),
+    # never the selection's VCT point.
+    with true <- open? and usable_node?(socket),
+         path when is_binary(path) <- detection_path(socket.assigns) do
       fetch_issues(socket, path, current_node, state)
     else
-      socket
+      _ -> socket
     end
   end
 
   def filter_state(socket, _state), do: socket
 
   @doc """
-  Fetches a positive issue number's Markdown in the background. Results keep
+  Fetches a positive issue number's Markdown in the background, read in the
+  resolved repository path (never in the selection's VCT point). Results keep
   the `{:github_fix_result, path, node, number, result}` message shape.
   """
   def fix_issue(socket, number) when is_binary(number) do
-    %{active_project_path: path, current_node: current_node, github_modal_open: open?} =
-      socket.assigns
+    %{current_node: current_node, github_modal_open: open?} = socket.assigns
 
+    # Markdown is read through the `gh` CLI in the repository directory (a
+    # workspace's primary member), never in the selection's VCT point.
     with {issue_number, ""} when issue_number > 0 <- Integer.parse(number),
-         true <- open? and usable_node?(socket) and is_binary(path),
+         true <- open? and usable_node?(socket),
+         path when is_binary(path) <- detection_path(socket.assigns),
          false <- socket.assigns[:github_fixing] == issue_number do
       runner =
         EvoDash.Seam.get(:github_issue_markdown_runner) ||
