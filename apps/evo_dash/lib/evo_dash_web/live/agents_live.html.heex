@@ -35,9 +35,6 @@
           scoped_task_state={assigns[:scoped_task_state]}
           task_filter={TaskFilter.presentation(assigns)}
           left_view={@left_view}
-          virtual_node_task={assigns[:virtual_node_task] == true}
-          vct_point={assigns[:vct_point]}
-          vct_root_commit={assigns[:vct_root_commit]}
           agents={@agents}
           repo_trees={@repo_trees}
           selected_agent_id={@selected_agent_id}

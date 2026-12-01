@@ -527,21 +527,47 @@ defmodule EvoDashWeb.ReviewComponents.DiffViewer do
   end
 
   @doc """
-  Repo select option label: "<repo_id> — <truncated path>"; the path part is
-  dropped entirely when the repo map carries no usable path.
+  Repo select option label: "<member name> — <truncated path>" (the member name
+  falls back to the entry's `repo_id`, so a LEGACY single-repo entry renders
+  exactly as before); the path part is dropped entirely when the repo map
+  carries no usable path. Fields are read atom-key FIRST, then string-keyed, so
+  either map spelling works.
 
   Public so sibling review components (e.g. Stats.commits_list' repo selector)
   reuse the same option-label rendering as this module's own selectors.
   """
   def repo_option_label(repo) do
-    path = repo |> Map.get(:repo_path) |> truncate_string(30)
+    label = member_label(repo)
+    path = repo_path_label(repo)
+    if path == "", do: label, else: "#{label} — #{path}"
+  end
 
-    if path == "" do
-      "#{repo[:repo_id]}"
-    else
-      "#{repo[:repo_id]} — #{path}"
+  # A workspace member's display name when the entry carries one, else its repo
+  # id. Total: anything unusable renders as the empty label.
+  defp member_label(repo) do
+    name = repo_field(repo, :member_name)
+    id = repo_field(repo, :repo_id)
+
+    cond do
+      is_binary(name) and String.trim(name) != "" -> name
+      is_binary(id) -> id
+      true -> ""
     end
   end
+
+  defp repo_path_label(repo) do
+    case repo_field(repo, :repo_path) do
+      path when is_binary(path) -> truncate_string(path, 30)
+      _absent -> ""
+    end
+  end
+
+  # Atom key first, then the string-keyed variant, then nil.
+  defp repo_field(map, key) when is_map(map) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
+
+  defp repo_field(_map, _key), do: nil
 
   defp render_diff_content(file, file_path, context_level, loading?) do
     {lines, omitted_line_count} = if file.diff, do: parse_diff_lines_bounded(file), else: {[], 0}

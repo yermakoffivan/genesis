@@ -1,26 +1,175 @@
 defmodule EvoDashWeb.TaskCardComponents.Repos do
   @moduledoc """
-  Multi-repo support for the task card: `result_repos/1` (normalizes the
-  result `repos` key), `task_repos/2` (the collapsed card's per-repo
-  indicator) and the shared `result_repos_badges/1` badge row.
+  Per-repository facts for the task card.
+
+  A WORKSPACE RUN is a multi-repo task (`docs/workspace-model.md` §3): its
+  result carries `repos: %{member_id => %{commit_sha, branch_name, base_sha}}`
+  with an entry per member — an UNCHANGED member keeps an entry with a nil
+  branch ("no changes") — and the primary member is mirrored into the top-level
+  `commit_sha`/`branch_name`.
+
+  Three readers, one presentation:
+
+    * `workspace_repos/2` — the roster-aware one: ONE entry per workspace
+      member in MEMBER ORDER (primary first, never alphabetical), each
+      `%{id, name, role, commit_sha, branch_name, changed?}`;
+    * `task_repos/2` — the COLLAPSED card's indicator: the roster from the task
+      SUMMARY enriched by the lazily-fetched `detail` result, and `nil` for a
+      legacy task (or a workspace run whose result has not landed);
+    * `result_repos/1` — the legacy result normalization (`repos` map with no
+      roster around it): the `"primary"` entry first, then the rest sorted by
+      id, so a task created before the workspace model renders unchanged.
+
+  `result_repos_badges/1` renders either entry shape as one compact row per
+  repository, and a muted "no changes" for EVERY entry whose branch is nil.
   """
 
   use EvoDashWeb, :html
 
-  alias EvoDashWeb.TaskCardComponents.ResultRender
-  alias EvoDashWeb.VirtualNodeFacts
+  alias EvoDashWeb.TaskCardComponents.{ResultRender, Workspace}
+  alias EvoDashWeb.WorkspaceFacts
 
   # ---------------------------------------------------------------------------
-  # Public helpers — result_repos/1 (multi-repo "repos" result key)
+  # Public helpers — workspace_repos/2 (roster-aware)
+  # ---------------------------------------------------------------------------
+
+  @doc """
+  The workspace run's per-member repository entries, in MEMBER ORDER (primary
+  first): `%{id, name, role, commit_sha, branch_name, changed?}`.
+
+  `subject` provides the roster (a task summary, an opts keyword list, a
+  result — anything `EvoDashWeb.WorkspaceFacts` reads) and `result` the
+  `repos` facts; when `result` is nil the subject's own result is used.
+
+  Returns `nil` for a task that is not a workspace run, so the caller renders
+  nothing and a legacy card is byte-identical.
+  """
+  @spec workspace_repos(term(), term()) :: [map()] | nil
+  def workspace_repos(subject, result \\ nil) do
+    if WorkspaceFacts.workspace?(subject) do
+      entries =
+        if is_nil(result) do
+          WorkspaceFacts.repo_entries(subject)
+        else
+          WorkspaceFacts.repo_entries(subject, result)
+        end
+        |> Enum.map(fn entry ->
+          %{
+            id: entry.id,
+            name: entry.name || entry.id,
+            role: entry.role,
+            commit_sha: entry.commit_sha,
+            branch_name: entry.branch_name,
+            changed?: entry.changed?
+          }
+        end)
+
+      case entries do
+        [] -> nil
+        entries -> entries
+      end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Public helpers — task_repos/2 (COLLAPSED card indicator)
+  # ---------------------------------------------------------------------------
+
+  @doc """
+  The COLLAPSED card's per-repo indicator.
+
+  For a WORKSPACE run: one entry per member in MEMBER ORDER, derived from the
+  summary's workspace roster and enriched by the lazily-fetched `detail`
+  result. While no result has landed there is no per-repo outcome to report, so
+  the indicator is `nil` (the workspace badges and the VCT point identify the
+  task instead).
+
+  For a legacy task: `nil` unless the detail result carries MORE than the
+  primary repository, in which case the primary entry (from the summary's
+  `commit_sha`/`branch_name`) plus the result's other entries are returned.
+
+  TOTAL: `task` may be odd, `opts` nil, entries non-maps, `detail` nil or
+  `:loading`/`:error` — none of it raises.
+  """
+  def task_repos(task, detail) do
+    detail_result = detail_result(detail)
+
+    if WorkspaceFacts.workspace?(task) do
+      case WorkspaceFacts.result_repos(detail_result) do
+        empty when map_size(empty) == 0 -> nil
+        _reported -> workspace_repos(task, detail_result)
+      end
+    else
+      legacy_task_repos(task, detail_result)
+    end
+  end
+
+  # `detail.task`'s result — nil while the detail is missing, still loading or
+  # errored out (all treated identically: no enrichment).
+  defp detail_result(%{state: :ok, task: lite}) when is_map(lite), do: Map.get(lite, :result)
+  defp detail_result(_detail), do: nil
+
+  # A legacy multi-repo task (created before the workspace model): the primary
+  # repo comes from the SUMMARY, the remaining repos from the result's `repos`
+  # map. A single-repo task renders no indicator at all.
+  defp legacy_task_repos(task, detail_result) do
+    task = if is_map(task), do: task, else: %{}
+
+    case result_repos(detail_result) do
+      [_single] ->
+        nil
+
+      repos when is_list(repos) ->
+        summary_primary = %{
+          id: "primary",
+          commit_sha: Map.get(task, :commit_sha),
+          branch_name: Map.get(task, :branch_name)
+        }
+
+        [summary_primary | repos]
+        |> merge_detail_repos(repos)
+        |> primary_first()
+
+      _none ->
+        nil
+    end
+  end
+
+  # A non-nil detail value wins over the summary value, a nil one keeps it.
+  defp merge_detail_repos(entries, detail_repos) do
+    Enum.reduce(detail_repos, entries, fn %{id: id} = detail_entry, acc ->
+      case Enum.find_index(acc, &(&1.id == id)) do
+        nil ->
+          [detail_entry | acc]
+
+        index ->
+          List.update_at(acc, index, fn entry ->
+            %{
+              entry
+              | commit_sha: detail_entry.commit_sha || entry.commit_sha,
+                branch_name: detail_entry.branch_name || entry.branch_name
+            }
+          end)
+      end
+    end)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Public helpers — result_repos/1 (legacy result normalization)
   # ---------------------------------------------------------------------------
 
   @doc """
   Normalizes the `repos` result key into a deterministic list of per-repo
   entries `%{id:, commit_sha:, branch_name:}` — the `"primary"` repo first,
-  then writable foreign repos sorted by id. Returns `nil` when the result
-  carries no usable `repos` map (legacy results, error/crash results, summary
-  maps) so callers can guard with `if repos = result_repos(...) do` and render
-  nothing — legacy behavior stays byte-identical.
+  then the remaining repos sorted by id. Returns `nil` when the result carries
+  no usable `repos` map (legacy single-repo results, error/crash results,
+  summary maps) so callers can guard with `if repos = result_repos(...) do` and
+  render nothing.
+
+  This is the ROSTER-LESS reader: it serves a result handed over without its
+  task (`render_result_full/1` from the Full Result modal) and every task
+  created before the workspace model. Use `workspace_repos/2` when the roster
+  is available — member order and display names only come from it.
 
   Shape notes (see `EvoGit.Runtime.Helpers.report_map/5` + the Store Codec):
   the `repos` value is `%{repo_id => %{"commit_sha" => sha, "branch_name" =>
@@ -28,25 +177,12 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
   the top-level `"repos"` key is NOT in `@result_data_fields`, so it stays a
   string key with string-keyed inner maps (unknown keys are never atomized).
   Both atom and string keys are read defensively so in-memory (pre-encode)
-  results work identically. Non-map entries are dropped; `branch_name` nil
-  means "no changes" for the primary repo (or a failed branch creation for a
-  foreign repo).
+  results work identically. Non-map entries are dropped; a nil `branch_name`
+  means "no changes".
   """
   def result_repos({:ok, data}) when is_map(data), do: result_repos(data)
 
   def result_repos(data) when is_map(data) do
-    # A VCT virtual-node result carries `vct: %{...}` and an EMPTY `repos` map:
-    # the node owns no repository, so no repo badge may ever render for it.
-    if vct_facts?(data) do
-      nil
-    else
-      result_repos_from_map(data)
-    end
-  end
-
-  def result_repos(_), do: nil
-
-  defp result_repos_from_map(data) do
     case Map.get(data, :repos) || Map.get(data, "repos") do
       repos when is_map(repos) and map_size(repos) > 0 ->
         entries =
@@ -74,180 +210,32 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
     end
   end
 
-  # True when the result carries the virtual-node `vct` fact map (atom- or
-  # string-keyed — the Store round trip keeps it string-keyed).
-  defp vct_facts?(data) do
-    is_map(Map.get(data, :vct) || Map.get(data, "vct"))
-  end
+  def result_repos(_), do: nil
 
-  # `"primary"` first (contract: always present), then foreign repos sorted by
-  # id for deterministic rendering.
+  # `"primary"` first (the legacy contract: always present), then the remaining
+  # repos sorted by id for deterministic rendering.
   defp primary_first(entries) do
-    {primary, foreign} = Enum.split_with(entries, &(&1.id == "primary"))
-    primary ++ Enum.sort_by(foreign, & &1.id)
+    {primary, rest} = Enum.split_with(entries, &(&1.id == "primary"))
+    primary ++ Enum.sort_by(rest, & &1.id)
   end
 
   # ---------------------------------------------------------------------------
-  # Public helpers — task_repos/2 (COLLAPSED card multi-repo indicator)
+  # Public helpers — result_repos_badges/1 (shared badge row)
   # ---------------------------------------------------------------------------
-
-  @doc """
-  Derives the collapsed card's per-repo indicator from the task SUMMARY map,
-  enriched by the lazily-fetched `detail` once it has landed.
-
-  Sources, in order:
-
-    1. the primary repo, straight from the summary —
-       `%{id: "primary", commit_sha: task.commit_sha, branch_name: task.branch_name}`;
-    2. one entry per foreign repo in `opts[:foreign_repos]` (structs or maps) —
-       `%{id:, path:, description:, writable:, commit_sha: nil, branch_name: nil}`.
-       Entries without a usable string id, and any entry whose id is
-       `"primary"`, are skipped;
-    3. enrichment from `detail.task`'s result `repos` map (see
-       `result_repos/1`): a NON-nil detail `commit_sha`/`branch_name` overrides
-       the summary value, and detail-only repo ids absent from
-       `opts[:foreign_repos]` are added as badge-only entries.
-
-  Returns `nil` — so the caller renders NOTHING (legacy behaviour) — unless the
-  task is genuinely multi-repo: at least one foreign repo is configured, or the
-  detail result carries more than the primary repo. Otherwise the entries are
-  ordered primary-first, foreign repos sorted by id.
-
-  TOTAL: `task` may be odd, `opts` nil or not a keyword list, entries may be
-  non-maps, `detail` may be nil or `:loading`/`:error` — none of it raises.
-  """
-  def task_repos(task, detail) do
-    # A VCT virtual node owns no repository at all: there is no primary repo,
-    # no branch and no "no changes" line to report, so the collapsed
-    # multi-repo indicator is suppressed entirely.
-    if VirtualNodeFacts.virtual_node?(task) do
-      nil
-    else
-      task_repos_from(task, detail)
-    end
-  end
-
-  defp task_repos_from(task, detail) do
-    task = if is_map(task), do: task, else: %{}
-
-    summary_primary = %{
-      id: "primary",
-      commit_sha: Map.get(task, :commit_sha),
-      branch_name: Map.get(task, :branch_name),
-      path: nil,
-      description: nil,
-      writable: false
-    }
-
-    foreign = foreign_repo_entries(Map.get(task, :opts))
-    detail_repos = detail_result_repos(detail)
-
-    if foreign == [] and not more_than_primary?(detail_repos) do
-      nil
-    else
-      [summary_primary | foreign]
-      |> merge_detail_repos(detail_repos)
-      |> primary_first()
-    end
-  end
-
-  # `detail.task`'s result `repos` entries — nil while the detail is missing,
-  # still loading, or errored out (all treated identically: no enrichment).
-  defp detail_result_repos(%{state: :ok, task: lite}) when is_map(lite),
-    do: result_repos(Map.get(lite, :result))
-
-  defp detail_result_repos(_detail), do: nil
-
-  defp more_than_primary?(repos) when is_list(repos), do: length(repos) > 1
-  defp more_than_primary?(_repos), do: false
-
-  # Merge the detail result's per-repo entries into the summary-derived ones:
-  # a non-nil detail value wins, a nil detail value keeps the summary value,
-  # and detail-only ids are appended (badge-only entries, no path/description).
-  defp merge_detail_repos(entries, detail_repos) when is_list(detail_repos) do
-    Enum.reduce(detail_repos, entries, fn %{id: id} = detail_entry, acc ->
-      case Enum.find_index(acc, &(&1.id == id)) do
-        nil ->
-          [
-            %{
-              id: id,
-              commit_sha: detail_entry.commit_sha,
-              branch_name: detail_entry.branch_name,
-              path: nil,
-              description: nil,
-              writable: false
-            }
-            | acc
-          ]
-
-        index ->
-          List.update_at(acc, index, fn entry ->
-            %{
-              entry
-              | commit_sha: detail_entry.commit_sha || entry.commit_sha,
-                branch_name: detail_entry.branch_name || entry.branch_name
-            }
-          end)
-      end
-    end)
-  end
-
-  defp merge_detail_repos(entries, _detail_repos), do: entries
-
-  # `opts[:foreign_repos]` → normalized badge entries. Tolerant of a nil /
-  # non-keyword `opts` and of non-list / non-map entries.
-  defp foreign_repo_entries(opts) when is_list(opts) do
-    opts
-    |> foreign_repos_list()
-    |> Enum.flat_map(fn entry ->
-      case foreign_repo_entry(entry) do
-        nil -> []
-        entry -> [entry]
-      end
-    end)
-  end
-
-  defp foreign_repo_entries(_opts), do: []
-
-  defp foreign_repos_list(opts) do
-    Enum.find_value(opts, [], fn
-      {:foreign_repos, repos} when is_list(repos) -> repos
-      _ -> nil
-    end)
-  end
-
-  # `%EvoGit.Core.ForeignRepo{}` structs AND plain atom/string-keyed maps are
-  # accepted (settings round-trips hand either shape).
-  defp foreign_repo_entry(entry) when is_map(entry) do
-    case Map.get(entry, :id) || Map.get(entry, "id") do
-      id when is_binary(id) and id != "" and id != "primary" ->
-        %{
-          id: id,
-          commit_sha: nil,
-          branch_name: nil,
-          path:
-            Map.get(entry, :root) || Map.get(entry, "root") || Map.get(entry, :path) ||
-              Map.get(entry, "path"),
-          description: Map.get(entry, :description) || Map.get(entry, "description"),
-          writable: (Map.get(entry, :writable) || Map.get(entry, "writable")) == true
-        }
-
-      _ ->
-        nil
-    end
-  end
-
-  defp foreign_repo_entry(_entry), do: nil
 
   attr(:repos, :list, required: true)
   attr(:size_class, :string, default: "text-xs")
 
   @doc """
-  Renders the per-repo commit/branch badges for a task result carrying the
-  `repos` key (see `result_repos/1`): one compact row per repo —
-  `id: <short_sha> (<branch>)` — primary first, foreign repos sorted by id.
-  A nil branch renders just the short sha, plus a muted "no changes" hint for
-  the primary repo (its nil branch means the primary produced no commits).
+  Renders the per-repository commit/branch badges for a task result carrying
+  the `repos` key: one compact row per repository —
+  `name: <short sha> (<branch>)` — in the order the entries arrive (member
+  order for a workspace run, primary first for a legacy result).
+
+  A nil branch renders a muted "no changes" — for EVERY entry, not just the
+  primary one: a workspace member without changes keeps its entry with a nil
+  branch (`docs/workspace-model.md` §3). A sha always renders with its short
+  form; the full value stays in the badge's `title`.
   """
   def result_repos_badges(assigns) do
     ~H"""
@@ -255,12 +243,12 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
       <%= for repo <- @repos do %>
         <span class="inline-flex items-center gap-1.5 min-w-0">
           <span class="badge badge-ghost font-mono font-medium">
-            {repo.id}:
+            {repo_label(repo)}:
           </span>
           <%= if repo.commit_sha do %>
-            <span class="badge badge-ghost font-mono">
+            <span class="badge badge-ghost font-mono" title={repo.commit_sha}>
               <.icon name="hero-code-bracket" class="size-3 mr-1 opacity-60" />
-              {String.slice(repo.commit_sha, 0..6)}
+              {Workspace.short_sha(repo.commit_sha)}
             </span>
           <% end %>
           <%= if repo.branch_name do %>
@@ -269,15 +257,30 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
               <span class="truncate min-w-0">{repo.branch_name}</span>
             </span>
           <% else %>
-            <%= if repo.id == "primary" do %>
-              <span class="badge badge-ghost font-mono opacity-60">
-                <%!-- zh_CN: 主仓库本次无改动 --%>{gettext("no changes")}
-              </span>
-            <% end %>
+            <span :if={no_changes?(repo)} class="badge badge-ghost font-mono opacity-60">
+              <%!-- zh_CN: 该仓库本次无改动 --%>{gettext("no changes")}
+            </span>
           <% end %>
         </span>
       <% end %>
     </div>
     """
+  end
+
+  # A workspace entry carries a display name; a legacy entry is id-only.
+  defp repo_label(repo) do
+    case Map.get(repo, :name) do
+      name when is_binary(name) and name != "" -> name
+      _absent -> to_string(repo.id)
+    end
+  end
+
+  # Workspace entries answer through `changed?`; a legacy entry has no such key,
+  # so its historical rule (only the primary repo got the hint) still applies.
+  defp no_changes?(repo) do
+    case Map.fetch(repo, :changed?) do
+      {:ok, changed?} -> changed? == false
+      :error -> repo.id == "primary"
+    end
   end
 end

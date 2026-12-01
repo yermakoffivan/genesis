@@ -9,7 +9,7 @@ defmodule EvoDashWeb.AgentsLive.CommitGraphState do
   """
   import Phoenix.Component, only: [assign: 2, assign: 3]
   alias EvoDash.SafeCall
-  alias EvoDashWeb.AgentsLive.{CommitGraph, CommitGraphRefresh, Scope, VirtualNode}
+  alias EvoDashWeb.AgentsLive.{CommitGraph, CommitGraphRefresh, Scope}
 
   # Minimum interval between commit-graph fetches. Refreshes are already coalesced
   # by the agent-event flush; this further throttles the (heavier) per-repo git
@@ -51,7 +51,6 @@ defmodule EvoDashWeb.AgentsLive.CommitGraphState do
   # equal and skips).
   def maybe_load(socket, opts) do
     if socket.assigns.left_view != :commits or not Scope.available?(socket.assigns) or
-         not VirtualNode.commit_view_available?(socket.assigns) or
          socket.assigns[:scoped_task_state] in [:loading, :error, :missing] do
       socket
     else
@@ -154,11 +153,7 @@ defmodule EvoDashWeb.AgentsLive.CommitGraphState do
   def switch_left_view(socket, "tree"), do: assign(socket, :left_view, :tree)
 
   def switch_left_view(socket, "commits") do
-    if VirtualNode.commit_view_available?(socket.assigns) do
-      socket |> assign(:left_view, :commits) |> maybe_load(force: true)
-    else
-      assign(socket, :left_view, :tree)
-    end
+    socket |> assign(:left_view, :commits) |> maybe_load(force: true)
   end
 
   def switch_left_view(socket, _view), do: socket

@@ -178,9 +178,6 @@ defmodule EvoDashWeb.AgentsLive.Scope do
     |> assign(
       scoped_task: nil,
       scoped_page_load: nil,
-      virtual_node_task: false,
-      vct_point: nil,
-      vct_root_commit: nil,
       scoped_task_state:
         if(assigns[:task_scope_id], do: if(available?, do: :loading, else: :unavailable)),
       agents_loading: available?,

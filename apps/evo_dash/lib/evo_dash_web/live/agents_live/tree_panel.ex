@@ -18,8 +18,6 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
   """
   use EvoDashWeb, :html
 
-  alias EvoDashWeb.AgentsLive.VirtualNode
-
   attr(:agents_error, :any, default: nil)
   attr(:agents_loading, :boolean, required: true)
   attr(:left_view, :atom, required: true)
@@ -34,18 +32,8 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
   attr(:current_node_id, :any, default: nil)
   attr(:scoped_task_state, :atom, default: nil)
   attr(:task_filter, :map, default: nil)
-  attr(:virtual_node_task, :boolean, default: false)
-  attr(:vct_point, :any, default: nil)
-  attr(:vct_root_commit, :any, default: nil)
 
   def tree_panel(assigns) do
-    assigns =
-      assign(
-        assigns,
-        :effective_left_view,
-        VirtualNode.left_view(assigns.left_view, assigns.virtual_node_task)
-      )
-
     ~H"""
     <!-- Left Column: Tree + Legend -->
     <div class="agents-left-col">
@@ -81,18 +69,15 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
         <div class="flex shrink-0 flex-col gap-3 px-4 pt-4">
           <div class="flex flex-wrap items-center gap-2">
             <.icon name="hero-squares-2x2" class="size-5 shrink-0" />
-            <div
-              :if={not @virtual_node_task}
-              class="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-base-200/60 border border-base-300"
-            >
+            <div class="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-base-200/60 border border-base-300">
               <button
                 id="left-view-tree"
                 type="button"
                 class={[
                   "inline-flex min-h-[var(--control-h-sm)] items-center px-3 py-1 text-xs font-medium rounded-md transition-colors",
                   "pointer-coarse:min-h-[var(--touch-target)]",
-                  @effective_left_view == :tree && "bg-base-100 text-base-content shadow-sm",
-                  @effective_left_view != :tree && "text-base-content/70 hover:text-base-content"
+                  @left_view == :tree && "bg-base-100 text-base-content shadow-sm",
+                  @left_view != :tree && "text-base-content/70 hover:text-base-content"
                 ]}
                 phx-click="switch_left_view"
                 phx-value-view="tree"
@@ -105,8 +90,8 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
                 class={[
                   "inline-flex min-h-[var(--control-h-sm)] items-center px-3 py-1 text-xs font-medium rounded-md transition-colors",
                   "pointer-coarse:min-h-[var(--touch-target)]",
-                  @effective_left_view == :commits && "bg-base-100 text-base-content shadow-sm",
-                  @effective_left_view != :commits && "text-base-content/70 hover:text-base-content"
+                  @left_view == :commits && "bg-base-100 text-base-content shadow-sm",
+                  @left_view != :commits && "text-base-content/70 hover:text-base-content"
                 ]}
                 phx-click="switch_left_view"
                 phx-value-view="commits"
@@ -117,37 +102,16 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
             </div>
             <.task_filter_control :if={@task_filter} filter={@task_filter} />
           </div>
-          <div
-            :if={@virtual_node_task}
-            id="agents-virtual-node-notice"
-            class="flex items-start gap-2 rounded-lg border border-base-content/15 bg-base-content/5 px-3 py-2 text-xs text-base-content/80"
-          >
-            <.icon name="hero-share" class="size-4 shrink-0 text-base-content/60" />
-            <div class="min-w-0 space-y-1">
-              <%!-- zh_CN: VCT 虚拟节点 —— 该任务在 VCT 工作区虚拟节点上运行，没有自己的 git 分支或提交历史；上下文改动记录在 VCT 根仓库的提交中 --%>
-              <p>
-                {gettext(
-                  "This task runs on a VCT virtual node — it has no git history. Its context changes are recorded in the VCT root commit."
-                )}
-              </p>
-              <p :if={@vct_point} class="font-mono break-all text-base-content/70">
-                {gettext("VCT point")}: {@vct_point}
-              </p>
-              <p :if={@vct_root_commit} class="font-mono break-all text-base-content/70">
-                {gettext("VCT root commit")}: {@vct_root_commit}
-              </p>
-            </div>
-          </div>
           <.task_filter_status :if={@task_filter} filter={@task_filter} />
         </div>
 
         <%!-- Only the view body is re-keyed/animated. Keep the shared controls
         outside the scroller and the commit graph directly under its body. --%>
         <div
-          id={"agents-tree-body-#{@effective_left_view}"}
+          id={"agents-tree-body-#{@left_view}"}
           class={[
             "card-body p-4 wizard-step-enter",
-            @effective_left_view == :commits && "agents-tree-body-commits"
+            @left_view == :commits && "agents-tree-body-commits"
           ]}
         >
           <p
@@ -173,7 +137,7 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
             <% @scoped_task_state == :error -> %>
               <%!-- The retryable error above owns the first-load failure. --%>
             <% true -> %>
-              <%= if @effective_left_view == :tree do %>
+              <%= if @left_view == :tree do %>
                 <%= if @agents_loading and is_nil(@scoped_task_state) do %>
                   <div class="text-center py-16 bg-base-200/40 rounded-xl">
                     <.icon
@@ -247,7 +211,7 @@ defmodule EvoDashWeb.AgentsLive.TreePanel do
 
         <!-- Legend — compact chip cluster, bottom-right of the tree box -->
         <div class="agents-legend">
-          <%= if @effective_left_view == :tree do %>
+          <%= if @left_view == :tree do %>
             <span class="agents-legend-title">{gettext("Status Legend")}</span>
             <div
               id="agents-legend-pending"
