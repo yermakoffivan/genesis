@@ -104,13 +104,23 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
           <p class="assistant-menu-label">{current_label(@workspace)}</p>
           <p id="workspace-current-path" class="assistant-project-path">{@workspace.path}</p>
           <p
-            :if={@workspace.kind == :workspace}
+            :if={@workspace.kind == :workspace and not Workspace.empty_workspace?(@workspace)}
             id="workspace-current-readonly"
             class="assistant-project-path"
           >
             <span class="font-medium">{gettext("Read-only")}</span>
             <%!-- zh_CN: 只读说明——此对话可以读取工作区的成员仓库，但不能修改它们；任何修改都要通过启动任务来完成 --%>{gettext(
               "This conversation reads the workspace's member repositories. Start a task to make changes."
+            )}
+          </p>
+          <p
+            :if={Workspace.empty_workspace?(@workspace)}
+            id="workspace-current-empty"
+            role="status"
+            class="assistant-project-path"
+          >
+            <%!-- zh_CN: 空工作区提示——该工作区没有可解析的成员仓库，因此无法开始对话 --%>{gettext(
+              "This workspace has no resolvable member repository, so a conversation cannot read it. Add a member on the Projects page."
             )}
           </p>
           <ul
