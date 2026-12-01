@@ -4,19 +4,31 @@ defmodule EvoDashWeb.ProjectComponentsTest do
   import Phoenix.LiveViewTest
 
   alias EvoDashWeb.ProjectComponents
-  alias EvoGit.Core.ForeignRepo
-  alias EvoGit.VCT.Link
+  alias EvoDashWeb.ProjectComponents.Workspace
+  alias EvoDashWeb.ProjectsLive.Palette
+  # The member-value classifier lives on the ProjectsLive helper (the component
+  # module only re-exports the display readers).
+  alias EvoDashWeb.ProjectsLive.Workspace, as: LiveWorkspace
 
-  # Component-level tests for the command-palette project selector
-  # (`project_omnibox/1`): the client-side wiring that makes keyboard
-  # navigation and click-outside-to-close work, plus the trigger rendering.
+  # Component-level tests for the project surface under the WORKSPACE-AS-PROJECT
+  # model (`docs/workspace-model.md` §1/§2/§6): a project IS a workspace, so the
+  # palette lists ONE row per workspace keyed by its editable display name, and
+  # the project-settings surface is the editable name/description plus the
+  # ORDERED member repository editor.
   #
-  # Background: LiveView's keydown handler fires ONLY when the event target
-  # (the focused element) itself carries `phx-keydown` — it does NOT walk
-  # ancestors — so the binding must live on the search input, not the overlay
-  # div. Click-outside is guaranteed by `phx-click-away` on the overlay (the
-  # fixed backdrop alone is unreliable: it paints below the sidebar and was
-  # trapped in the topbar's `backdrop-filter` containing block).
+  # What is deliberately gone: the retired foreign-repo editor (no
+  # `foreign_repos`, no `build_foreign_repo`/`add_foreign_repo` events, no
+  # writable checkbox, no base-sha input, no `%EvoGit.Core.ForeignRepo{}`), the
+  # separate repo-link project list and the separate "Workspaces" section.
+  #
+  # Background kept from the earlier wiring: LiveView's keydown handler fires
+  # ONLY when the event target (the focused element) itself carries
+  # `phx-keydown` — it does NOT walk ancestors — so the binding must live on the
+  # search input, not the overlay div. Click-outside is guaranteed by
+  # `phx-click-away` on the overlay (the fixed backdrop alone is unreliable: it
+  # paints below the sidebar and was trapped in the topbar's `backdrop-filter`
+  # containing block).
+
   describe "project_omnibox/1 rendering" do
     test "trigger renders the active project name and path" do
       html =
@@ -97,30 +109,14 @@ defmodule EvoDashWeb.ProjectComponentsTest do
   describe "directory picker browse buttons" do
     test "every browse button keeps the hook but has no phx-click binding" do
       browse_buttons = [
-        {&ProjectComponents.project_omnibox/1,
-         [palette_open: true, palette_mode: :open_path, tauri_detected: true],
+        {[palette_open: true, palette_mode: :open_path, tauri_detected: true],
          "#project-path-browse-button"},
-        {&ProjectComponents.project_omnibox/1,
-         [palette_open: true, palette_mode: :new_project, tauri_detected: true],
-         "#new-project-location-browse-button"},
-        {&ProjectComponents.project_settings_tab/1,
-         [
-           active_project: "/home/user/project",
-           project_config: nil,
-           worktree_script: nil,
-           commands: %{},
-           foreign_repos: [],
-           show_add_foreign_repo: true,
-           new_repo_id: "",
-           new_repo_path: "",
-           new_repo_description: "",
-           tauri_detected: true,
-           platform: "linux"
-         ], "#foreign-repo-path-browse-button"}
+        {[palette_open: true, palette_mode: :new_project, tauri_detected: true],
+         "#new-project-location-browse-button"}
       ]
 
-      for {render, opts, selector} <- browse_buttons do
-        html = render_component(render, opts)
+      for {opts, selector} <- browse_buttons do
+        html = render_component(&ProjectComponents.project_omnibox/1, opts)
         assert attribute(html, selector, "phx-hook") == ["DirectoryPicker"]
         assert attribute(html, selector, "phx-click") == []
       end
@@ -135,7 +131,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
   describe "browse buttons in remote contexts" do
     test "every browse button is gated on tauri_detected and !remote" do
       cases = [
-        {"#project-path-browse-button", "#project-path-input", "placeholder", "Project path",
+        {"#project-path-browse-button", "#project-path-input",
          fn remote ->
            render_component(&ProjectComponents.project_omnibox/1,
              palette_open: true,
@@ -144,8 +140,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
              remote: remote
            )
          end},
-        {"#new-project-location-browse-button", "#new-project-path-input", "placeholder",
-         "Project path",
+        {"#new-project-location-browse-button", "#new-project-path-input",
          fn remote ->
            render_component(&ProjectComponents.project_omnibox/1,
              palette_open: true,
@@ -153,357 +148,24 @@ defmodule EvoDashWeb.ProjectComponentsTest do
              tauri_detected: true,
              remote: remote
            )
-         end},
-        {"#foreign-repo-path-browse-button", "#foreign-repo-path-input", "phx-hook",
-         "PathAutocomplete",
-         fn remote ->
-           render_component(&ProjectComponents.project_settings_tab/1,
-             active_project: "/home/user/project",
-             project_config: nil,
-             worktree_script: nil,
-             commands: %{},
-             foreign_repos: [],
-             show_add_foreign_repo: true,
-             new_repo_id: "",
-             new_repo_path: "",
-             new_repo_description: "",
-             tauri_detected: true,
-             remote: remote,
-             platform: "linux"
-           )
          end}
       ]
 
-      for {browse, input, input_attr, input_value, render} <- cases do
+      for {browse, input, render} <- cases do
         remote_html = render.(true)
         assert Floki.find(parse(remote_html), browse) == []
-        assert attribute(remote_html, input, input_attr) == [input_value]
+        assert attribute(remote_html, input, "placeholder") == ["Project path"]
 
         local_html = render.(false)
         assert attribute(local_html, browse, "phx-hook") == ["DirectoryPicker"]
-        assert attribute(local_html, input, input_attr) == [input_value]
+        assert attribute(local_html, input, "placeholder") == ["Project path"]
       end
-    end
-  end
-
-  # Foreign-repo path input autocomplete wiring: the input carries the
-  # PathAutocomplete hook, the `foreign_repo_path_input` change event (debounced
-  # 150ms), and a datalist fed by `@foreign_repo_path_suggestions` (local-only
-  # suggestions resolved via `Project.path_suggestions/3` in the LiveView).
-  describe "foreign repo path input autocomplete" do
-    test "input carries hook/list/change/debounce attributes and a datalist" do
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          project_config: nil,
-          worktree_script: nil,
-          commands: %{},
-          foreign_repos: [],
-          foreign_repo_path_suggestions: ["/tmp/alpha", "/tmp/beta"],
-          show_add_foreign_repo: true,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          tauri_detected: false,
-          platform: "linux"
-        )
-
-      assert attribute(html, "#foreign-repo-path-input", "phx-hook") == ["PathAutocomplete"]
-
-      assert attribute(html, "#foreign-repo-path-input", "list") == [
-               "foreign-repo-path-suggestions"
-             ]
-
-      assert attribute(html, "#foreign-repo-path-input", "phx-change") == [
-               "foreign_repo_path_input"
-             ]
-
-      assert attribute(html, "#foreign-repo-path-input", "phx-debounce") == ["150"]
-
-      # The datalist renders one <option> per suggestion
-      assert html =~ ~s(<datalist id="foreign-repo-path-suggestions">)
-      assert html =~ ~s(<option value="/tmp/alpha"></option>)
-      assert html =~ ~s(<option value="/tmp/beta"></option>)
-    end
-  end
-
-  # Multi-repo read-write foreign repos (writable flag + starting commit):
-  # the Add Foreign Repo form carries a `writable` checkbox and a `base_sha`
-  # input (value seeded from `new_repo_base_sha`), the repo-list rows render a
-  # "Writable" badge + base_sha `<code>` when present, and each non-primary repo
-  # row has an edit-in-place flow (`edit_foreign_repo` / `save_foreign_repo` /
-  # `cancel_edit_foreign_repo`). The component reads the three new assigns
-  # (`new_repo_base_sha`, `editing_foreign_repo_id`, `foreign_repo_edit_form`)
-  # defensively so it renders fine when they are absent.
-  describe "foreign repo writable/base_sha UI" do
-    test "add form renders the writable checkbox and base_sha input with the seeded value" do
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          project_config: nil,
-          worktree_script: nil,
-          commands: %{},
-          foreign_repos: [],
-          show_add_foreign_repo: true,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          new_repo_base_sha: "abc123",
-          tauri_detected: false,
-          platform: "linux"
-        )
-
-      assert [writable_input] = Floki.find(parse(html), "input[name=writable]")
-      assert Floki.attribute(writable_input, "type") == ["checkbox"]
-      assert Floki.attribute(writable_input, "value") == ["true"]
-      # default unchecked
-      assert Floki.attribute(writable_input, "checked") == []
-
-      assert [base_sha_input] = Floki.find(parse(html), "input[name=base_sha]")
-      assert Floki.attribute(base_sha_input, "value") == ["abc123"]
-    end
-
-    test "add form renders an empty base_sha value when new_repo_base_sha is absent" do
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          project_config: nil,
-          worktree_script: nil,
-          commands: %{},
-          foreign_repos: [],
-          show_add_foreign_repo: true,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          tauri_detected: false,
-          platform: "linux"
-        )
-
-      assert [base_sha_input] = Floki.find(parse(html), "input[name=base_sha]")
-      assert Floki.attribute(base_sha_input, "value") == [""]
-    end
-
-    test "repo list renders the writable badge and base_sha code for a writable repo" do
-      repo = %ForeignRepo{
-        id: "original",
-        root: "/Source/original",
-        description: "The original codebase",
-        writable: true,
-        base_sha: "abc123"
-      }
-
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          project_config: nil,
-          worktree_script: nil,
-          commands: %{},
-          foreign_repos: [repo],
-          show_add_foreign_repo: false,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          tauri_detected: false,
-          platform: "linux"
-        )
-
-      assert [badge] = Floki.find(parse(html), ".badge-warning")
-      assert Floki.text(badge) =~ "Writable"
-
-      assert [code] = Floki.find(parse(html), "code")
-      assert Floki.text(code) =~ "abc123"
-      assert html =~ "/Source/original"
-    end
-
-    test "repo list omits the writable badge and base_sha code for a read-only repo" do
-      repo = %ForeignRepo{
-        id: "original",
-        root: "/Source/original",
-        writable: false,
-        base_sha: nil
-      }
-
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          project_config: nil,
-          worktree_script: nil,
-          commands: %{},
-          foreign_repos: [repo],
-          show_add_foreign_repo: false,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          tauri_detected: false,
-          platform: "linux"
-        )
-
-      assert Floki.find(parse(html), ".badge-warning") == []
-      assert Floki.find(parse(html), "code") == []
-    end
-
-    test "repo rows carry the edit button with the repo id value" do
-      repo = %ForeignRepo{id: "original", root: "/Source/original"}
-
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          project_config: nil,
-          worktree_script: nil,
-          commands: %{},
-          foreign_repos: [repo],
-          show_add_foreign_repo: false,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          tauri_detected: false,
-          platform: "linux"
-        )
-
-      assert [edit_btn] = Floki.find(parse(html), "button[phx-click=edit_foreign_repo]")
-      assert Floki.attribute(edit_btn, "phx-value-repo_id") == ["original"]
-      assert html =~ "hero-pencil"
-    end
-
-    test "primary repo row has no edit or remove buttons" do
-      repo = %ForeignRepo{id: "primary", root: "/Source/project"}
-
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          project_config: nil,
-          worktree_script: nil,
-          commands: %{},
-          foreign_repos: [repo],
-          show_add_foreign_repo: false,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          tauri_detected: false,
-          platform: "linux"
-        )
-
-      assert Floki.find(parse(html), "button[phx-click=edit_foreign_repo]") == []
-      assert Floki.find(parse(html), "button[phx-click=remove_foreign_repo]") == []
-    end
-
-    test "editing_foreign_repo_id renders the inline edit form with the edit-form values" do
-      repo = %ForeignRepo{id: "original", root: "/Source/original", description: "old"}
-
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          project_config: nil,
-          worktree_script: nil,
-          commands: %{},
-          foreign_repos: [repo],
-          show_add_foreign_repo: false,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          editing_foreign_repo_id: "original",
-          foreign_repo_edit_form: %{
-            repo_id: "original",
-            path: "/Source/original",
-            description: "updated desc",
-            writable: true,
-            base_sha: "def456"
-          },
-          tauri_detected: false,
-          platform: "linux"
-        )
-
-      assert html =~ ~s(phx-submit="save_foreign_repo")
-      assert html =~ ~s(phx-click="cancel_edit_foreign_repo")
-
-      # repo_id is read-only display
-      assert [repo_id_input] = Floki.find(parse(html), "input[name=repo_id]")
-      assert Floki.attribute(repo_id_input, "readonly") != []
-      assert Floki.attribute(repo_id_input, "value") == ["original"]
-
-      # path is editable, seeded from the edit form
-      assert [path_input] = Floki.find(parse(html), "input[name=path]")
-      assert Floki.attribute(path_input, "readonly") == []
-      assert Floki.attribute(path_input, "value") == ["/Source/original"]
-
-      # description seeded from the edit form
-      assert [desc_input] = Floki.find(parse(html), "input[name=description]")
-      assert Floki.attribute(desc_input, "value") == ["updated desc"]
-
-      # writable checkbox checked from the edit form
-      assert [writable_input] = Floki.find(parse(html), "input[name=writable]")
-      assert Floki.attribute(writable_input, "checked") != []
-
-      # base_sha seeded from the edit form
-      assert [base_sha_input] = Floki.find(parse(html), "input[name=base_sha]")
-      assert Floki.attribute(base_sha_input, "value") == ["def456"]
-
-      # Save + Cancel buttons
-      assert [save_btn] = Floki.find(parse(html), "button[type=submit]")
-      assert Floki.text(save_btn) =~ "Save"
-      assert html =~ "hero-check"
-    end
-
-    test "inline edit form falls back to repo values when the edit-form map is absent" do
-      repo = %ForeignRepo{id: "original", root: "/Source/original", description: "old"}
-
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          project_config: nil,
-          worktree_script: nil,
-          commands: %{},
-          foreign_repos: [repo],
-          show_add_foreign_repo: false,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          editing_foreign_repo_id: "original",
-          tauri_detected: false,
-          platform: "linux"
-        )
-
-      assert html =~ ~s(phx-submit="save_foreign_repo")
-
-      assert [path_input] = Floki.find(parse(html), "input[name=path]")
-      assert Floki.attribute(path_input, "value") == ["/Source/original"]
-
-      assert [desc_input] = Floki.find(parse(html), "input[name=description]")
-      assert Floki.attribute(desc_input, "value") == ["old"]
-
-      assert [writable_input] = Floki.find(parse(html), "input[name=writable]")
-      assert Floki.attribute(writable_input, "checked") == []
-    end
-
-    test "nil editing_foreign_repo_id renders no inline edit form" do
-      repo = %ForeignRepo{id: "original", root: "/Source/original"}
-
-      html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          project_config: nil,
-          worktree_script: nil,
-          commands: %{},
-          foreign_repos: [repo],
-          show_add_foreign_repo: false,
-          new_repo_id: "",
-          new_repo_path: "",
-          new_repo_description: "",
-          tauri_detected: false,
-          platform: "linux"
-        )
-
-      refute html =~ ~s(phx-submit="save_foreign_repo")
-      refute html =~ ~s(phx-click="cancel_edit_foreign_repo")
-      # the read view still renders
-      assert html =~ "/Source/original"
     end
   end
 
   # New-project path input autocomplete wiring: the input carries the
   # PathAutocomplete hook, the `new_project_path_input` change event
-  # (debounced 150ms), and a datalist fed by `@path_suggestions` — mirroring
-  # the open-path palette input and the foreign-repo form.
+  # (debounced 150ms), and a datalist fed by `@path_suggestions`.
   describe "new project path input autocomplete" do
     test "input carries hook/list/change/debounce attributes and a datalist" do
       html =
@@ -539,8 +201,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
   end
 
   # Placeholder neutrality: the palette path inputs (open-path and new-project)
-  # use the neutral "Project path" placeholder — no example paths like
-  # "/home/user/my-project" baked into the UI.
+  # use the neutral "Project path" placeholder — no example paths baked in.
   describe "neutral placeholders" do
     test "open-path and new-project inputs use the neutral Project path placeholder" do
       open_html =
@@ -593,155 +254,182 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
   end
 
-  # The palette's project filter matches the VCT mount's `point` in addition to
-  # the display name and the OS path, so a user can find a project by the VCT
-  # point the registry owns. Entries without a point (nil or an absent key)
-  # must keep matching by name/path and never crash.
-  describe "filter_projects/2" do
-    test "matches the name, the OS path and the VCT point case-insensitively" do
-      projects = [
-        %Link{point: "vct:///projects/Alpha-One", path: "/home/user/alpha", name: "alpha"},
-        %Link{point: "vct:///projects/bravo", path: "/home/user/bravo", name: "bravo"}
-      ]
+  # ONE project list: the palette renders ONE row per WORKSPACE (never a bare
+  # repository-path row and never a separate "Workspaces" section), the row's
+  # primary line is the workspace's editable display name and its secondary
+  # line is the description, else the ordered member names.
+  describe "palette lists ONE row per workspace" do
+    test "renders one row per workspace keyed by its editable name" do
+      alpha = workspace_entry(name: "Alpha Group", description: "Shared tooling")
+      bravo = workspace_entry(name: "Bravo Group", description: "Docs and examples")
 
-      assert [%{name: "alpha"}] = ProjectComponents.filter_projects(projects, "alpha")
-      assert [%{name: "alpha"}] = ProjectComponents.filter_projects(projects, "ALPHA")
-
-      assert [%{name: "alpha"}] =
-               ProjectComponents.filter_projects(projects, "/HOME/USER/ALPHA")
-
-      assert [%{name: "alpha"}] = ProjectComponents.filter_projects(projects, "alpha-one")
-
-      assert [%{name: "alpha"}] =
-               ProjectComponents.filter_projects(projects, "VCT:///PROJECTS/ALPHA")
-    end
-
-    test "blank, whitespace-only and nil queries return the full list unchanged" do
-      projects = [
-        %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"},
-        %Link{point: nil, path: "/home/user/bravo", name: "bravo"}
-      ]
-
-      assert ProjectComponents.filter_projects(projects, "") == projects
-      assert ProjectComponents.filter_projects(projects, "   ") == projects
-      assert ProjectComponents.filter_projects(projects, " \t\n ") == projects
-      assert ProjectComponents.filter_projects(projects, nil) == projects
-    end
-
-    test "a non-binary query is stringified before matching" do
-      projects = [
-        %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
-      ]
-
-      assert ProjectComponents.filter_projects(projects, 42) == []
-
-      numbered = [
-        %Link{point: "vct:///projects/build-42", path: "/home/user/build-42", name: "build"}
-      ]
-
-      assert [%{name: "build"}] = ProjectComponents.filter_projects(numbered, 42)
-      assert ProjectComponents.filter_projects(numbered, "42") == numbered
-    end
-
-    test "entries with a nil point or an absent :point key still match by name and path" do
-      projects = [
-        %Link{point: nil, path: "/home/user/legacy", name: "legacy"},
-        %{name: "plain", path: "/home/user/plain"}
-      ]
-
-      assert [%{name: "legacy"}] = ProjectComponents.filter_projects(projects, "legacy")
-
-      assert [%{name: "legacy"}] =
-               ProjectComponents.filter_projects(projects, "/HOME/USER/LEGACY")
-
-      assert [%{name: "plain"}] = ProjectComponents.filter_projects(projects, "plain")
-
-      assert [%{name: "plain"}] =
-               ProjectComponents.filter_projects(projects, "/home/user/plain")
-    end
-
-    test "a query matching nothing returns an empty list" do
-      projects = [
-        %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
-      ]
-
-      assert ProjectComponents.filter_projects(projects, "missing") == []
-      assert ProjectComponents.filter_projects(projects, "vct:///other/place") == []
-    end
-  end
-
-  # The palette lists the VCT project registry: each row's primary line is the
-  # mount's friendly display `name` (falling back to the VCT `point`, then the
-  # OS `path`), its secondary line the OS `path`, and every row carries a
-  # SIBLING Forget button (the VCT point is the forget value) that is available
-  # on LOCAL and REMOTE nodes alike.
-  describe "palette project rows and Forget action" do
-    test "renders the Projects heading and one row per mount with name and path" do
       html =
         render_component(&ProjectComponents.project_omnibox/1,
           palette_open: true,
           palette_mode: :menu,
-          projects: [alpha_mount(), bravo_mount()]
+          projects: [alpha, bravo]
         )
 
-      assert html =~ "Projects"
-
-      rows = Floki.find(parse(html), "button[phx-click=select_project]")
+      rows = Floki.find(parse(html), "button[phx-click=open_workspace]")
       assert length(rows) == 2
 
-      assert Enum.map(rows, &Floki.attribute(&1, "phx-value-path")) == [
-               ["/home/user/alpha"],
-               ["/home/user/bravo"]
+      # The row's identity is the workspace POINT (the task/session admission
+      # value), also exposed to the workbench as `data-workbench-project-point`.
+      assert Enum.map(rows, &Floki.attribute(&1, "phx-value-point")) == [
+               [alpha.point],
+               [bravo.point]
              ]
 
+      assert Enum.map(rows, &Floki.attribute(&1, "data-workbench-project-point")) == [
+               [alpha.point],
+               [bravo.point]
+             ]
+
+      # Primary = display name; secondary = the description.
       assert Enum.map(rows, &row_lines/1) == [
+               %{primary: "Alpha Group", secondary: "Shared tooling", title: "Shared tooling"},
                %{
-                 primary: "alpha",
-                 path: "/home/user/alpha",
-                 title: "/home/user/alpha"
-               },
-               %{
-                 primary: "bravo",
-                 path: "/home/user/bravo",
-                 title: "/home/user/bravo"
+                 primary: "Bravo Group",
+                 secondary: "Docs and examples",
+                 title: "Docs and examples"
                }
              ]
     end
 
-    test "the Projects heading renders only when the filtered list is non-empty" do
+    test "a row's secondary line falls back to the ordered member names" do
+      entry =
+        workspace_entry(
+          description: nil,
+          members: [
+            member("core", "primary", "/home/user/core"),
+            member("docs", "member", "/home/user/docs")
+          ]
+        )
+
+      html =
+        render_component(&ProjectComponents.project_omnibox/1,
+          palette_open: true,
+          palette_mode: :menu,
+          projects: [entry]
+        )
+
+      assert [row] = Floki.find(parse(html), "button[phx-click=open_workspace]")
+
+      assert row_lines(row) == %{
+               primary: entry.name,
+               secondary: "core · docs",
+               title: "core · docs"
+             }
+    end
+
+    test "no bare repository-path row and no retired select_project action" do
+      entry = workspace_entry()
+
+      html =
+        render_component(&ProjectComponents.project_omnibox/1,
+          palette_open: true,
+          palette_mode: :menu,
+          projects: [entry]
+        )
+
+      doc = parse(html)
+
+      # A repository path is an implementation detail: it is never the row's
+      # value, and the retired path-keyed row action does not exist.
+      assert Floki.find(doc, "[phx-value-path]") == []
+      assert Floki.find(doc, "button[phx-click=select_project]") == []
+
+      points =
+        doc
+        |> Floki.find("button[phx-click=open_workspace]")
+        |> Floki.attribute("phx-value-point")
+
+      assert points == [entry.point]
+      assert Enum.all?(points, &String.starts_with?(&1, "vct:///workspaces/"))
+    end
+
+    test "no separate Workspaces section and no New Workspace form" do
+      entry = workspace_entry()
+
+      html =
+        render_component(&ProjectComponents.project_omnibox/1,
+          palette_open: true,
+          palette_mode: :menu,
+          projects: [entry]
+        )
+
+      # The palette's VCT points contain the lowercase `vct:///workspaces/`
+      # fragment; the retired section heading and form copy use a capital W.
+      refute html =~ "Workspaces"
+      refute html =~ "New Workspace"
+      refute html =~ "create_workspace"
+      refute html =~ "toggle_workspace"
+
+      assert Floki.find(parse(html), "form[phx-submit=create_workspace]") == []
+    end
+
+    test "the selected index marks exactly the addressed row" do
+      alpha = workspace_entry()
+      bravo = workspace_entry()
+
+      html =
+        render_component(&ProjectComponents.project_omnibox/1,
+          palette_open: true,
+          palette_mode: :menu,
+          projects: [alpha, bravo],
+          palette_selected_index: 1
+        )
+
+      # Phoenix renders the boolean `data-selected` attribute only for the
+      # addressed item (a `false` value emits no attribute at all).
+      doc = parse(html)
+      selected = doc |> Floki.find(".project-palette-item") |> Enum.filter(&selected?/1)
+
+      assert length(selected) == 1
+      assert Floki.attribute(hd(selected), "phx-value-point") == [bravo.point]
+    end
+
+    test "an empty search result renders no rows and says so" do
       html =
         render_component(&ProjectComponents.project_omnibox/1,
           palette_open: true,
           palette_mode: :menu,
           palette_search: "zzz-nothing",
-          projects: [alpha_mount(), bravo_mount()]
+          projects: [workspace_entry(), workspace_entry()]
         )
 
-      refute html =~ "Projects"
       assert html =~ "No matching projects"
-      assert Floki.find(parse(html), "button[phx-click=select_project]") == []
+      assert Floki.find(parse(html), "button[phx-click=open_workspace]") == []
       assert Floki.find(parse(html), "button[phx-click=forget_project]") == []
     end
+  end
 
-    test "renders one Forget button per mount carrying its VCT point" do
+  # Each palette row carries a SIBLING Forget button (the workspace point is
+  # the forget value, never a repository path) that is available on LOCAL and
+  # REMOTE nodes alike.
+  describe "palette project rows and Forget action" do
+    test "renders one Forget button per workspace carrying its point" do
+      alpha = workspace_entry(name: "Alpha Group")
+      bravo = workspace_entry(name: "Bravo Group")
+
       html =
         render_component(&ProjectComponents.project_omnibox/1,
           palette_open: true,
           palette_mode: :menu,
-          projects: [alpha_mount(), bravo_mount()]
+          projects: [alpha, bravo]
         )
 
       buttons = Floki.find(parse(html), "button[phx-click=forget_project]")
       assert length(buttons) == 2
 
       assert Enum.map(buttons, &Floki.attribute(&1, "phx-value-point")) == [
-               ["vct:///projects/alpha"],
-               ["vct:///projects/bravo"]
+               [alpha.point],
+               [bravo.point]
              ]
 
       assert Enum.map(buttons, &Floki.attribute(&1, "aria-label")) == [
-               ["Forget alpha"],
-               ["Forget bravo"]
+               ["Forget Alpha Group"],
+               ["Forget Bravo Group"]
              ]
 
       assert Enum.all?(buttons, fn button ->
@@ -751,69 +439,164 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
 
     test "the Forget action renders on local and remote nodes alike" do
+      alpha = workspace_entry()
+      bravo = workspace_entry()
+
       for remote <- [false, true] do
         html =
           render_component(&ProjectComponents.project_omnibox/1,
             palette_open: true,
             palette_mode: :menu,
             remote: remote,
-            projects: [alpha_mount(), bravo_mount()]
+            projects: [alpha, bravo]
           )
 
         buttons = Floki.find(parse(html), "button[phx-click=forget_project]")
         assert length(buttons) == 2
 
         assert Enum.map(buttons, &Floki.attribute(&1, "phx-value-point")) == [
-                 ["vct:///projects/alpha"],
-                 ["vct:///projects/bravo"]
+                 [alpha.point],
+                 [bravo.point]
                ]
       end
     end
 
-    test "trigger shows the active mount's name with the OS path beside it" do
-      with_point =
-        render_component(&ProjectComponents.project_omnibox/1, active_project: alpha_mount())
+    test "trigger shows the active workspace's name with its materialized path beside it" do
+      entry = workspace_entry(name: "Alpha Group")
+      html = render_component(&ProjectComponents.project_omnibox/1, active_project: entry)
 
-      assert trigger_label(with_point) == "alpha"
-      assert trigger_secondary(with_point) == "/home/user/alpha"
-      refute with_point =~ "vct://"
-
-      without_point =
-        render_component(&ProjectComponents.project_omnibox/1,
-          active_project: %{name: "plain", path: "/home/user/plain"}
-        )
-
-      refute without_point =~ "vct://"
-      assert trigger_label(without_point) == "plain"
-      assert trigger_secondary(without_point) == "/home/user/plain"
+      assert trigger_label(html) == "Alpha Group"
+      assert trigger_secondary(html) == entry.path
     end
 
-    test "a row's primary line falls back from the display name to the point, then the path" do
-      html =
+    test "trigger falls back to the workspace point when it has no materialized path" do
+      entry = workspace_entry(name: "Alpha Group", path: nil)
+      html = render_component(&ProjectComponents.project_omnibox/1, active_project: entry)
+
+      assert trigger_label(html) == "Alpha Group"
+      assert trigger_secondary(html) == entry.point
+    end
+  end
+
+  # The component's rendered order and `ProjectsLive.Palette`'s index
+  # arithmetic must agree: rows first, then Open by Path (+0) and, locally,
+  # Create New Project (+1). A mismatch would make Enter/arrow keys open the
+  # wrong item.
+  describe "palette index arithmetic matches the rendered rows" do
+    test "item_count/3 equals the rendered rows plus the rendered actions" do
+      projects = [workspace_entry(), workspace_entry()]
+
+      local =
         render_component(&ProjectComponents.project_omnibox/1,
           palette_open: true,
           palette_mode: :menu,
-          projects: [
-            %Link{point: "vct:///projects/legacy", path: "/home/user/legacy", name: nil},
-            %{path: "/home/user/plain", name: " "}
-          ]
+          projects: projects
         )
 
-      rows = Floki.find(parse(html), "button[phx-click=select_project]")
-      assert length(rows) == 2
+      remote =
+        render_component(&ProjectComponents.project_omnibox/1,
+          palette_open: true,
+          palette_mode: :menu,
+          remote: true,
+          projects: projects
+        )
 
-      assert Enum.map(rows, &row_lines/1) == [
-               %{
-                 primary: "vct:///projects/legacy",
-                 path: "/home/user/legacy",
-                 title: "/home/user/legacy"
-               },
-               %{
-                 primary: "/home/user/plain",
-                 path: "/home/user/plain",
-                 title: "/home/user/plain"
-               }
-             ]
+      assert length(Floki.find(parse(local), ".project-palette-item")) == 4
+      assert length(Floki.find(parse(remote), ".project-palette-item")) == 3
+
+      assert Palette.item_count(projects, "", false) == 4
+      assert Palette.item_count(projects, "", true) == 3
+      assert Palette.item_count(projects, "zzz-nothing", false) == 2
+    end
+
+    test "arrow indices stay inside the rendered items" do
+      count = Palette.item_count([workspace_entry()], "", false)
+
+      assert count == 3
+      assert Palette.next_index(0, count) == 1
+      assert Palette.next_index(2, count) == 2
+      assert Palette.next_index(99, count) == 2
+      assert Palette.prev_index(0) == 0
+      assert Palette.prev_index(2) == 1
+    end
+  end
+
+  # The palette's one search implementation matches the workspace display name,
+  # the immutable slug, the point, the description and every member's name/path
+  # — never only a repository path — and is total over odd input.
+  describe "filter_projects/2" do
+    test "matches the name, slug, point, description and member name/path case-insensitively" do
+      alpha =
+        entry_with(
+          slug: "alpha",
+          name: "Alpha Project",
+          description: "Shared tooling",
+          point: "vct:///workspaces/alpha",
+          members: [member("core", "primary", "/home/user/core")]
+        )
+
+      bravo =
+        entry_with(
+          slug: "bravo",
+          name: "Bravo Project",
+          description: nil,
+          point: "vct:///workspaces/bravo",
+          members: [member("docs", "primary", "/home/user/docs")]
+        )
+
+      projects = [alpha, bravo]
+
+      assert [%{slug: "alpha"}] = ProjectComponents.filter_projects(projects, "alpha project")
+      assert [%{slug: "alpha"}] = ProjectComponents.filter_projects(projects, "ALPHA")
+      assert [%{slug: "alpha"}] = ProjectComponents.filter_projects(projects, "shared tooling")
+
+      assert [%{slug: "alpha"}] =
+               ProjectComponents.filter_projects(projects, "VCT:///WORKSPACES/ALPHA")
+
+      assert [%{slug: "alpha"}] = ProjectComponents.filter_projects(projects, "CORE")
+      assert [%{slug: "alpha"}] = ProjectComponents.filter_projects(projects, "/HOME/USER/CORE")
+      assert [%{slug: "bravo"}] = ProjectComponents.filter_projects(projects, "docs")
+    end
+
+    test "blank, whitespace-only and nil queries return the full list unchanged" do
+      projects = [
+        entry_with(slug: "alpha", name: "Alpha"),
+        entry_with(slug: "bravo", name: "Bravo")
+      ]
+
+      assert ProjectComponents.filter_projects(projects, "") == projects
+      assert ProjectComponents.filter_projects(projects, "   ") == projects
+      assert ProjectComponents.filter_projects(projects, " \t\n ") == projects
+      assert ProjectComponents.filter_projects(projects, nil) == projects
+    end
+
+    test "a non-binary query is stringified before matching" do
+      projects = [entry_with(slug: "build-42", name: "build")]
+
+      assert ProjectComponents.filter_projects(projects, 42) == projects
+
+      assert ProjectComponents.filter_projects([entry_with(slug: "alpha", name: "alpha")], 42) ==
+               []
+    end
+
+    test "entries missing optional fields still match by name and never crash" do
+      projects = [
+        %{name: "plain"},
+        %{point: "vct:///workspaces/legacy"},
+        %{}
+      ]
+
+      assert [%{name: "plain"}] = ProjectComponents.filter_projects(projects, "plain")
+
+      assert [%{point: "vct:///workspaces/legacy"}] =
+               ProjectComponents.filter_projects(projects, "legacy")
+
+      assert ProjectComponents.filter_projects(projects, "missing") == []
+    end
+
+    test "non-list input degrades to an empty list" do
+      assert ProjectComponents.filter_projects(nil, "") == []
+      assert ProjectComponents.filter_projects(nil, "alpha") == []
     end
   end
 
@@ -825,7 +608,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     test "an open panel leads with the shared right-chevron, not a cog or an up-chevron" do
       html =
         render_component(&ProjectComponents.project_settings_panel/1,
-          active_project: "/home/user/project",
+          active_project: "vct:///workspaces/project",
           show: true
         )
 
@@ -851,7 +634,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     test "a closed panel renders nothing" do
       html =
         render_component(&ProjectComponents.project_settings_panel/1,
-          active_project: "/home/user/project",
+          active_project: "vct:///workspaces/project",
           show: false
         )
 
@@ -859,31 +642,35 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
   end
 
-  # The project-settings identity rows: the VCT LINK POINT (registry-owned) and
-  # the core-resolved PHYSICAL PATH. Link vocabulary only — the retired
-  # "mount" word never appears — and both rows degrade to rendering nothing.
+  # The project-settings identity rows: the VCT LINK POINT (registry-owned,
+  # `vct:///workspaces/<slug>` under the workspace model) and the
+  # core-resolved PHYSICAL PATH. Link vocabulary only — the retired "mount"
+  # word never appears — and both rows degrade to rendering nothing.
   describe "project_settings_tab/1 VCT link identity" do
     test "renders the link point and the physical path as compact read-only rows" do
       html =
         render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          point: "vct:///projects/project",
-          physical_path: "/home/user/.local/share/genesis/vct/projects/project"
+          active_project: "vct:///workspaces/project",
+          point: "vct:///workspaces/project",
+          physical_path: "/home/user/.local/share/genesis/vct/workspaces/project"
         )
 
       doc = parse(html)
       assert [_] = Floki.find(doc, "#project-link-identity")
 
       assert [point_row] = Floki.find(doc, "#project-link-identity [data-project-link-point]")
-      assert Floki.text(point_row) =~ "vct:///projects/project"
-      assert attribute(html, "[data-project-link-point]", "title") == ["vct:///projects/project"]
+      assert Floki.text(point_row) =~ "vct:///workspaces/project"
+
+      assert attribute(html, "[data-project-link-point]", "title") == [
+               "vct:///workspaces/project"
+             ]
 
       assert [path_row] = Floki.find(doc, "[data-project-physical-path]")
 
-      assert Floki.text(path_row) =~ "/home/user/.local/share/genesis/vct/projects/project"
+      assert Floki.text(path_row) =~ "/home/user/.local/share/genesis/vct/workspaces/project"
 
       assert attribute(html, "[data-project-physical-path]", "title") == [
-               "/home/user/.local/share/genesis/vct/projects/project"
+               "/home/user/.local/share/genesis/vct/workspaces/project"
              ]
 
       text = Floki.text(doc)
@@ -895,7 +682,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     test "renders nothing at all without a point (no placeholder, no stray label)" do
       html =
         render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project"
+          active_project: "vct:///workspaces/project"
         )
 
       doc = parse(html)
@@ -909,8 +696,8 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     test "a failed/unavailable physical-path read omits only the physical-path row" do
       html =
         render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          point: "vct:///projects/project",
+          active_project: "vct:///workspaces/project",
+          point: "vct:///workspaces/project",
           physical_path: nil
         )
 
@@ -921,119 +708,392 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
   end
 
-  # The foreign-repository feature keeps working exactly as before, but the
-  # panel now says out loud that it is the LEGACY mechanism (superseded by VCT
-  # links and workspace members). Event names, form ids and DOM ids stay put.
-  describe "project_settings_tab/1 foreign repositories (legacy wording)" do
-    test "names the feature, states that it is legacy, and keeps every control" do
-      repo = %ForeignRepo{
-        id: "original",
-        root: "/home/user/original",
-        description: "the original codebase",
-        writable: true,
-        base_sha: "abc1234"
-      }
+  # The editable half of the project surface: the workspace's display NAME and
+  # DESCRIPTION. Saving them changes only those — the point (and therefore the
+  # slug, the storage keys and the draft scope) is permanent.
+  describe "workspace details editor" do
+    test "renders the editable name and description seeded from the workspace" do
+      entry = workspace_entry(name: "Alpha Group", description: "Shared tooling")
+      html = render_settings(entry)
+
+      assert attribute(html, "#workspace-details-form", "phx-change") == [
+               "workspace_details_input"
+             ]
+
+      assert attribute(html, "#workspace-details-form", "phx-submit") == [
+               "save_workspace_details"
+             ]
+
+      assert attribute(html, "#workspace-name-input", "name") == ["name"]
+      assert attribute(html, "#workspace-name-input", "value") == ["Alpha Group"]
+      refute disabled?(single(parse(html), "#workspace-name-input"))
+
+      assert attribute(html, "#workspace-description-input", "name") == ["description"]
+      assert textarea_text(html, "#workspace-description-input") == "Shared tooling"
+    end
+
+    test "draft name/description override the seeded values without moving the point" do
+      entry = workspace_entry(name: "Original", description: "Old description")
 
       html =
-        render_component(&ProjectComponents.project_settings_tab/1,
-          active_project: "/home/user/project",
-          foreign_repos: [repo],
-          show_add_foreign_repo: true,
-          editing_foreign_repo_id: "original",
-          foreign_repo_edit_form: %{
-            repo_id: "original",
-            path: "/home/user/original",
-            description: "the original codebase",
-            writable: true,
-            base_sha: "abc1234"
-          }
+        render_settings(entry,
+          workspace_name_input: "Renamed Group",
+          workspace_description_input: "New description"
         )
 
+      assert attribute(html, "#workspace-name-input", "value") == ["Renamed Group"]
+      assert textarea_text(html, "#workspace-description-input") == "New description"
+
+      # The point is read from the loaded workspace entry, never from the
+      # editable fields.
+      assert attribute(html, "[data-workspace-point]", "data-workspace-point") == [entry.point]
+      assert Floki.text(parse(html)) =~ entry.point
+      refute html =~ "vct:///workspaces/Renamed"
+    end
+
+    test "the point row states that the point and its slug are permanent" do
+      entry = workspace_entry()
+      html = render_settings(entry)
+
+      assert attribute(html, "[data-workspace-point]", "data-workspace-point") == [entry.point]
+
+      text = Floki.text(parse(html))
+      assert text =~ "VCT point"
+      assert text =~ "This point (and its slug) is permanent"
+      assert text =~ "only the display name and description can change"
+    end
+
+    test "renaming a workspace never changes its immutable slug or point" do
+      entry = workspace_entry(name: "Original")
+
+      renamed = Map.put(entry, :name, "Renamed Group")
+
+      assert Workspace.slug(renamed) == entry.slug
+      assert Workspace.point(renamed) == entry.point
+      assert Workspace.name(renamed) == "Renamed Group"
+    end
+
+    test "a nil workspace renders the disabled loading state instead of crashing" do
+      html = render_component(&ProjectComponents.project_settings_tab/1, active_project: nil)
+
+      doc = parse(html)
+      assert Floki.text(doc) =~ "Loading project…"
+      assert disabled?(single(doc, "#workspace-name-input"))
+      assert disabled?(single(doc, "#workspace-description-input"))
+      assert Floki.find(doc, "#workspace-member-add") == []
+      assert Floki.find(doc, "[data-workspace-member-id]") == []
+    end
+
+    test "a workspace name never falls back to a repository path or a point" do
+      assert Workspace.name(%{path: "/home/user/alpha"}) == nil
+      assert Workspace.name(%{point: "vct:///workspaces/alpha"}) == "alpha"
+      assert Workspace.name(%{slug: "alpha", name: " "}) == "alpha"
+    end
+  end
+
+  # The member editor: the workspace's ORDERED repository list (first =
+  # primary) with move/remove/add controls. Every member is writable by
+  # construction — there is no per-member flag and no starting commit.
+  describe "workspace member editor" do
+    test "renders one row per member with its id, role, label and resolved path" do
+      core = member("core", "primary", "/home/user/core")
+      docs = member("docs", "member", "/home/user/docs", name: nil)
+
+      html = render_settings(workspace_entry(members: [core, docs]))
       doc = parse(html)
 
-      # A section heading that names the feature, in the panel's small heading scale.
-      assert [heading] =
-               doc
-               |> Floki.find("h3")
-               |> Enum.filter(&(Floki.text(&1) =~ "Foreign Repositories"))
+      rows = Floki.find(doc, "[data-workspace-member-id]")
 
-      heading_classes = classes(heading)
-      assert "text-sm" in heading_classes
-      assert "font-medium" in heading_classes
-
-      # ONE explanatory line carrying the legacy status AND the old substance.
-      text = Floki.text(doc)
-
-      assert text =~
-               "Legacy: foreign repos are additional codebases accessible to agents during task execution"
-
-      assert text =~ "Superseded by VCT links and workspace members, but still supported."
-      # The writable/get-their-own-worktree sentence is preserved.
-      assert html =~ "Writable foreign repos get their own worktree and evogit-agent-* branch"
-      # No arbitrary font-size tokens anywhere in the panel.
-      refute html =~ ~r/text-\[\d/
-
-      # Every existing event, form id and DOM id still renders.
-      assert [_] = Floki.find(doc, "button[phx-click=toggle_add_foreign_repo_form]")
-
-      assert [_] = Floki.find(doc, "form[phx-submit=add_foreign_repo]")
-      assert [_] = Floki.find(doc, "form[phx-submit=save_foreign_repo]")
-
-      assert [_] =
-               Floki.find(
-                 doc,
-                 "input#foreign-repo-path-input[phx-change=foreign_repo_path_input]"
-               )
-
-      assert attribute(html, "button[phx-click=edit_foreign_repo]", "phx-value-repo_id") == [
-               "original"
+      assert Enum.map(rows, &Floki.attribute(&1, "data-workspace-member-id")) == [
+               ["core"],
+               ["docs"]
              ]
 
-      assert attribute(html, "button[phx-click=remove_foreign_repo]", "phx-value-repo_id") == [
-               "original"
+      assert [core_row, docs_row] = rows
+      assert Floki.text(core_row) =~ "Primary"
+      assert Floki.text(core_row) =~ "core"
+      assert Floki.text(core_row) =~ "/home/user/core"
+
+      # A member without a resolved link name falls back to its stable id.
+      assert Floki.text(docs_row) =~ "Member"
+      assert Floki.text(docs_row) =~ "docs"
+      assert Floki.text(docs_row) =~ "/home/user/docs"
+    end
+
+    test "move controls carry the member id and direction and are disabled at the ends" do
+      entry =
+        workspace_entry(
+          members: [
+            member("core", "primary", "/home/user/core"),
+            member("docs", "member", "/home/user/docs")
+          ]
+        )
+
+      html = render_settings(entry)
+      moves = Floki.find(parse(html), "button[phx-click=move_workspace_member]")
+
+      assert Enum.map(moves, fn button ->
+               {Floki.attribute(button, "phx-value-member-id") |> List.first(),
+                Floki.attribute(button, "phx-value-direction") |> List.first()}
+             end) == [
+               {"core", "up"},
+               {"core", "down"},
+               {"docs", "up"},
+               {"docs", "down"}
              ]
 
-      assert attribute(html, "button[phx-click=cancel_edit_foreign_repo]", "phx-click") == [
-               "cancel_edit_foreign_repo"
+      # The first member cannot move up; the last cannot move down.
+      assert disabled?(Enum.at(moves, 0))
+      refute disabled?(Enum.at(moves, 1))
+      refute disabled?(Enum.at(moves, 2))
+      assert disabled?(Enum.at(moves, 3))
+    end
+
+    test "remove controls carry the member id and refuse the LAST member" do
+      single =
+        render_settings(workspace_entry(members: [member("core", "primary", "/home/user/core")]))
+
+      [only_remove] = Floki.find(parse(single), "button[phx-click=remove_workspace_member]")
+      assert Floki.attribute(only_remove, "phx-value-member-id") == ["core"]
+      assert disabled?(only_remove)
+
+      pair =
+        render_settings(
+          workspace_entry(
+            members: [
+              member("core", "primary", "/home/user/core"),
+              member("docs", "member", "/home/user/docs")
+            ]
+          )
+        )
+
+      removes = Floki.find(parse(pair), "button[phx-click=remove_workspace_member]")
+
+      assert Enum.map(removes, &Floki.attribute(&1, "phx-value-member-id")) == [
+               ["core"],
+               ["docs"]
              ]
+
+      refute Enum.any?(removes, &disabled?/1)
+    end
+
+    test "missing and nested refs render their unavailable state" do
+      entry =
+        workspace_entry(
+          missing: [%{"path" => "/home/user/gone"}],
+          nested: [%{"point" => "vct:///workspaces/other"}]
+        )
+
+      html = render_settings(entry)
+      doc = parse(html)
+
+      missing = Floki.find(doc, "[data-workspace-missing]")
+
+      assert Enum.map(missing, &Floki.attribute(&1, "data-workspace-missing")) == [
+               ["/home/user/gone"],
+               ["vct:///workspaces/other"]
+             ]
+
+      assert Enum.all?(missing, &(Floki.text(&1) =~ "Repository unavailable"))
+    end
+
+    test "a workspace without members renders the empty state and still offers the add form" do
+      html = render_settings(workspace_entry(members: []))
+      doc = parse(html)
+
+      assert [_] = Floki.find(doc, "#workspace-no-members")
+      assert Floki.text(doc) =~ "No repositories yet"
+      assert Floki.find(doc, "[data-workspace-member-id]") == []
+      assert [_] = Floki.find(doc, "#workspace-member-add")
+    end
+
+    test "the add-repository form takes an absolute path or a vct point" do
+      html = render_settings(workspace_entry(), workspace_member_input: "/home/user/new-repo")
+      doc = parse(html)
+
+      assert attribute(html, "#workspace-member-add", "phx-change") == [
+               "workspace_member_input"
+             ]
+
+      assert attribute(html, "#workspace-member-add", "phx-submit") == [
+               "add_workspace_member"
+             ]
+
+      assert attribute(html, "#workspace-member-input", "name") == ["member"]
+      assert attribute(html, "#workspace-member-input", "value") == ["/home/user/new-repo"]
+
+      placeholder = attribute(html, "#workspace-member-input", "placeholder") |> List.first()
+      assert placeholder =~ "Absolute path or vct:///projects/"
+
+      # The value classification behind the form: a path or a project point is
+      # accepted, a workspace point is refused (workspaces never nest).
+      assert LiveWorkspace.member_ref("/home/user/new-repo", node()) ==
+               {:ok, %{"path" => "/home/user/new-repo"}}
+
+      assert LiveWorkspace.member_ref("vct:///projects/new-repo", node()) ==
+               {:ok, %{"point" => "vct:///projects/new-repo"}}
+
+      assert LiveWorkspace.member_ref("vct:///workspaces/other", node()) ==
+               {:error, :member_is_workspace}
+
+      assert LiveWorkspace.member_ref("not-a-path", node()) == {:error, :invalid_member}
+      assert LiveWorkspace.member_ref("", node()) == {:error, :invalid_member}
+      assert Floki.find(doc, "form[phx-submit=add_workspace_member]") != []
+    end
+
+    test "an in-flight save disables every editor control" do
+      entry =
+        workspace_entry(
+          members: [
+            member("core", "primary", "/home/user/core"),
+            member("docs", "member", "/home/user/docs")
+          ]
+        )
+
+      html = render_settings(entry, workspace_saving: :details)
+      doc = parse(html)
+
+      # The submit button becomes the "Saving…" in-flight affordance.
+      assert disabled?(single(doc, "#workspace-details-form button[type=submit]"))
+
+      assert single(doc, "#workspace-details-form button[type=submit]") |> Floki.text() =~
+               "Saving"
+
+      assert disabled?(single(doc, "#workspace-member-input"))
+      assert disabled?(single(doc, "#workspace-member-add button[type=submit]"))
+
+      assert Enum.all?(Floki.find(doc, "button[phx-click=move_workspace_member]"), &disabled?/1)
+      assert Enum.all?(Floki.find(doc, "button[phx-click=remove_workspace_member]"), &disabled?/1)
+    end
+  end
+
+  # `foreign_repos` is RETIRED, not deprecated in parallel
+  # (`docs/workspace-model.md` §4): the workspace member list is its only
+  # replacement, so the project-settings surface carries NO foreign-repo
+  # editor, event, assign or writable/base-sha control.
+  describe "retired foreign-repo editor" do
+    test "renders no foreign-repo section, event or legacy copy" do
+      entry =
+        workspace_entry(
+          members: [
+            member("core", "primary", "/home/user/core"),
+            member("docs", "member", "/home/user/docs")
+          ]
+        )
+
+      html = render_settings(entry)
+
+      refute html =~ "foreign_repo"
+      refute html =~ "Foreign Repositor"
+      refute html =~ "build_foreign_repo"
+      refute html =~ "add_foreign_repo"
+      refute html =~ "Superseded by VCT links and workspace members"
+      refute html =~ "Legacy: foreign repos"
+    end
+
+    test "renders no writable checkbox, no base-sha input and no Writable badge" do
+      entry =
+        workspace_entry(
+          members: [
+            member("core", "primary", "/home/user/core"),
+            member("docs", "member", "/home/user/docs")
+          ]
+        )
+
+      html = render_settings(entry)
+      doc = parse(html)
+
+      assert Floki.find(doc, "input[name=writable]") == []
+      assert Floki.find(doc, "input[name=base_sha]") == []
+      assert Floki.find(doc, ".badge-warning") == []
+      refute html =~ "base_sha"
+      refute html =~ "Writable"
     end
   end
 
   # --- helpers ---
 
-  # A VCT mount as the palette receives it (one entry of the project registry).
-  defp alpha_mount do
-    %Link{point: "vct:///projects/alpha", path: "/home/user/alpha", name: "alpha"}
+  # A workspace entry shaped like the core's flat `t:EvoGit.VCT.workspace_entry/0`
+  # map (`EvoGit.VCT.workspace_entries/1,2`). Every entry gets its own unique
+  # point/name so tests never depend on a shared registry or on each other.
+  defp workspace_entry(overrides \\ []) do
+    slug = "ws-" <> Integer.to_string(System.unique_integer([:positive]))
+
+    defaults = %{
+      slug: slug,
+      name: "Project " <> slug,
+      description: nil,
+      point: "vct:///workspaces/" <> slug,
+      path: "/home/user/.local/share/genesis/vct/workspaces/" <> slug,
+      members: [member("alpha", "primary", "/home/user/" <> slug <> "/alpha")],
+      missing: [],
+      nested: []
+    }
+
+    Map.merge(defaults, Map.new(overrides))
   end
 
-  defp bravo_mount do
-    %Link{point: "vct:///projects/bravo", path: "/home/user/bravo", name: "bravo"}
+  # A fixed workspace entry for the pure `filter_projects/2` cases.
+  defp entry_with(overrides) do
+    Map.merge(
+      %{
+        slug: "alpha",
+        name: "Alpha",
+        description: nil,
+        point: "vct:///workspaces/alpha",
+        path: nil,
+        members: [],
+        missing: [],
+        nested: []
+      },
+      Map.new(overrides)
+    )
   end
 
-  # The two text lines of one palette row: the primary line (the mount's
-  # friendly display name, falling back to the VCT point and then the OS path)
-  # and the secondary OS path line, which also carries the full path as its
-  # `title`.
+  defp member(id, role, path, overrides \\ []) do
+    Map.merge(
+      %{
+        id: id,
+        role: role,
+        name: Path.basename(path),
+        path: path,
+        point: "vct:///projects/" <> id
+      },
+      Map.new(overrides)
+    )
+  end
+
+  defp render_settings(entry, opts \\ []) do
+    render_component(
+      &ProjectComponents.project_settings_tab/1,
+      Keyword.merge([active_project: entry.point, workspace: entry], opts)
+    )
+  end
+
+  # The two text lines of one palette row: the primary line (the workspace's
+  # editable display name) and the secondary line (its description, else the
+  # ordered member names), which also carries that text as its `title`.
   defp row_lines(row) do
-    [primary, path] = Floki.find(row, "div div")
+    [primary | rest] = Floki.find(row, "div.min-w-0 > div")
+    secondary = List.first(rest)
 
     %{
       primary: primary |> Floki.text() |> String.trim(),
-      path: path |> Floki.text() |> String.trim(),
-      title: path |> Floki.attribute("title") |> List.first()
+      secondary: secondary && secondary |> Floki.text() |> String.trim(),
+      title: secondary && secondary |> Floki.attribute("title") |> List.first()
     }
   end
 
   # The trigger's secondary line is the ONLY span inside the trigger carrying a
-  # `title` (the OS path).
+  # `title` (the workspace's materialized path, else its point).
   defp trigger_secondary(html) do
     [span] = Floki.find(parse(html), "button.project-palette-trigger span[title]")
     span |> Floki.text() |> String.trim()
   end
 
   # The trigger's primary line is its only non-empty span WITHOUT a `title`
-  # (the icon spans render empty and the path span carries the `title`), i.e.
-  # the project's display identity.
+  # (the icon spans render empty and the secondary span carries the `title`),
+  # i.e. the project's display identity.
   defp trigger_label(html) do
     [span] =
       parse(html)
@@ -1048,6 +1108,21 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     [btn] = Floki.find(parse(html), ".project-palette-trigger")
     btn |> Floki.attribute("class") |> List.first() |> to_string()
   end
+
+  defp textarea_text(html, selector) do
+    parse(html) |> single(selector) |> Floki.text() |> String.trim()
+  end
+
+  defp single(doc, selector) do
+    [el] = Floki.find(doc, selector)
+    el
+  end
+
+  defp disabled?(element), do: Floki.attribute(element, "disabled") != []
+
+  # Phoenix omits a `false` boolean attribute entirely, so its presence means
+  # "selected".
+  defp selected?(element), do: Floki.attribute(element, "data-selected") != []
 
   defp attribute(html, selector, attr) do
     [el] = Floki.find(parse(html), selector)
