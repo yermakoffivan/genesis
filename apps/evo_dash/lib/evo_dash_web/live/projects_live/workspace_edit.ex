@@ -24,8 +24,13 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
 
   A workspace point resolves the loaded entry; a project point or an absolute
   OS path resolves the workspace that owns it — linking the repository and
-  creating (or finding) its workspace when the registry has none. A path that
-  is not a directory on `node` answers `{:error, :not_found}`.
+  creating (or finding) its workspace when the registry has none.
+
+  Refusal vocabulary: a point that resolves to nothing answers
+  `{:error, :not_found}` (the workspace really is gone), while a blank or
+  otherwise unusable NON-point value answers `{:error, {:invalid_member, value}}`
+  — a typed path that does not exist here is an invalid selection, never a
+  vanished project.
   """
   @spec resolve_open(node(), term()) :: {:ok, map() | nil} | {:error, term()}
   def resolve_open(node, value) when is_binary(value) do
@@ -33,7 +38,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
 
     cond do
       trimmed == "" ->
-        {:error, :not_found}
+        {:error, {:invalid_member, value}}
 
       DraftScope.workspace_point?(trimmed) ->
         resolve_workspace_point(node, trimmed)
@@ -46,18 +51,19 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
              true <- NodeContext.dir?(node, path) do
           open_path(node, path)
         else
-          _ -> {:error, :not_found}
+          _ -> {:error, {:invalid_member, value}}
         end
     end
   end
 
-  def resolve_open(_node, _value), do: {:error, :not_found}
+  def resolve_open(_node, value), do: {:error, {:invalid_member, value}}
 
   @doc """
   Adds one repository to the workspace at `point`.
 
-  An OS path must exist on `node` and is linked before being added as a member
-  ref; a project point is added as-is. Core refusals pass through verbatim.
+  An OS path must exist on `node` (else `{:error, :repository_not_found}`) and
+  is linked before being added as a member ref; a project point is added as-is.
+  Core refusals pass through verbatim.
   """
   @spec add_member(node(), term(), term()) :: {:ok, map()} | {:error, term()}
   def add_member(node, point, value) do
@@ -129,6 +135,9 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
 
   ## Helpers
 
+  # The ONE remaining `:not_found` source: a POINT that no loaded entry covers
+  # — the workspace genuinely is gone. Every other refusal (`:repository_not_found`,
+  # `{:invalid_member, value}`) names the actual problem instead.
   defp resolve_workspace_point(node, point) do
     entries = NodeContext.workspace_entries(node)
 
@@ -165,7 +174,10 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
         NodeContext.add_workspace_member(node, point, member_ref_for(path, link), [])
       end
     else
-      {:error, :not_found}
+      # The path itself is what is wrong (the member ref was well-formed), so
+      # this is NOT a workspace/point lookup miss — never `:not_found`, which
+      # the page renders as "This project no longer exists."
+      {:error, :repository_not_found}
     end
   end
 
