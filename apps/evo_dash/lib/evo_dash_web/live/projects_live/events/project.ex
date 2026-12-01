@@ -21,7 +21,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
   alias EvoDashWeb.ProjectsLive.{
     AsyncLoad,
     Attachments,
-    Commands,
     Palette,
     Project,
     ProjectFlow,
@@ -153,8 +152,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
       {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
     end
   end
-
-  def handle("move_workspace_member", _params, socket), do: {:noreply, socket}
 
   # --- Project Management Events ---
 
@@ -584,54 +581,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
   # Missing/non-string "index" payload → no-op (never raise on odd shapes).
   def handle("remove_staged_attachment", _params, socket) do
     {:noreply, socket}
-  end
-
-  # Project-config-defined shell commands can run for up to 30 s (see
-  # Commands.run/2), so the System.cmd must NOT run in this process: it
-  # would freeze every other event, render and heartbeat on the tab for the
-  # whole command. The work moves into a supervised task under
-  # EvoDash.TaskSupervisor and the outcome arrives as
-  # `{{:command_result, seq, project_root, node, command}, result}` (doubly
-  # nested: `EvoDash.SafeCall.start/3` sends `{tag, result}`). The monotonic
-  # `:command_seq` is the stale-guard — only the newest run may touch the
-  # assigns/flash.
-  def handle("run_command", %{"command" => command}, socket) do
-    commands = socket.assigns.commands
-    project_root = socket.assigns.active_project_path
-    node = socket.assigns[:current_node] || node()
-
-    case Commands.lookup(commands, command) do
-      nil ->
-        {:noreply,
-         put_flash(socket, :error, gettext("Command not found: %{command}", command: command))}
-
-      cmd_string ->
-        seq = socket.assigns.command_seq + 1
-
-        case EvoDash.SafeCall.start(
-               self(),
-               {:command_result, seq, project_root, node, command},
-               fn -> Commands.run(cmd_string, project_root) end
-             ) do
-          {:ok, _pid} ->
-            {:noreply,
-             socket
-             |> assign(:command_seq, seq)
-             |> assign(:command_running, command)
-             |> put_flash(:info, gettext("Running '%{command}'…", command: command))}
-
-          {:error, _reason} ->
-            # The task never started, so no result will arrive: do NOT set the
-            # running assign, and flash a retry-able error (the button still
-            # works, nothing is left wedged).
-            {:noreply,
-             put_flash(
-               socket,
-               :error,
-               gettext("Could not run '%{command}'. Please try again.", command: command)
-             )}
-        end
-    end
   end
 
   # ---------------------------------------------------------------------------

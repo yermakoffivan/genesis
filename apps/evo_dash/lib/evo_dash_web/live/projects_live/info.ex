@@ -23,7 +23,6 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     Assigns,
     AsyncLoad,
     Attachments,
-    Commands,
     GitHub,
     ModelSelectionScope,
     Notifications,
@@ -373,71 +372,6 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   def handle(:load_config_status, socket) do
     # Read the cached local status after first paint; no TOML parsing on this path.
     {:noreply, assign(socket, :config_status, config_status())}
-  end
-
-  # Continuation of the ASYNC project command run (see the "run_command" event
-  # clause). Stale-guarded on the monotonic `:command_seq`, the project root the
-  # command was started for, and the node: a superseding run, a project switch
-  # or a node switch drops the result (the task's own output never lands on a
-  # different project/view).
-  def handle({{:command_result, seq, project_root, node, command}, result}, socket) do
-    if seq != socket.assigns.command_seq or
-         project_root != socket.assigns.active_project_path or
-         node != (socket.assigns[:current_node] || node()) do
-      {:noreply, socket}
-    else
-      socket = assign(socket, :command_running, nil)
-
-      case result do
-        {:ok, {:ok, output, 0}} ->
-          {:noreply,
-           put_flash(
-             socket,
-             :info,
-             gettext("Command '%{command}' completed:\n%{output}",
-               command: command,
-               output: Commands.truncate_output(output)
-             )
-           )}
-
-        {:ok, {:ok, output, exit_code}} ->
-          {:noreply,
-           put_flash(
-             socket,
-             :error,
-             gettext("Command '%{command}' failed (exit %{code}):\n%{output}",
-               command: command,
-               code: exit_code,
-               output: Commands.truncate_output(output)
-             )
-           )}
-
-        {:ok, {:error, error}} ->
-          {:noreply,
-           put_flash(
-             socket,
-             :error,
-             gettext("Error running '%{command}': %{error}",
-               command: command,
-               error: to_string(error)
-             )
-           )}
-
-        # The guarded call itself exited/raised inside the task (the OS work is
-        # already rescued in Commands.run/2, so this is the SafeCall
-        # boundary): report it as the same user-facing error.
-        {:error, reason} ->
-          {:noreply,
-           put_flash(
-             socket,
-             :error,
-             gettext("Error running '%{command}': %{error}",
-               command: command,
-               error: inspect(reason)
-             )
-           )}
-      end
-    end
   end
 
   # Continuation of the ASYNC task launch (see do_task_submit/4): the start

@@ -173,15 +173,12 @@ defmodule EvoDashWeb.ProjectsLive do
           # path for the remote-gate loading branch.
           workspace_open_seq: 0,
           workspace_open_requested: nil,
-          # Monotonic stale-guard for the async clear-history batch.
+          # Monotonic stale-guard + in-flight marker for the async clear-history
+          # batch.
           clear_history_seq: 0,
-          # Monotonic stale-guards + in-flight markers for the two async
-          # foreground operations the page no longer blocks on: a
-          # project-configured command (`run_command`, up to 30 s) and the
-          # task launch itself. Both results land as messages guarded by these
-          # seqs.
-          command_seq: 0,
-          command_running: nil,
+          # Monotonic stale-guard + in-flight marker for the async task launch:
+          # the page spawns the start call instead of blocking on it, and the
+          # result lands as a message guarded by this seq.
           task_launch_seq: 0,
           task_launching: false,
           # True when this handle_params run has no `?project=` and is on the
@@ -507,8 +504,8 @@ defmodule EvoDashWeb.ProjectsLive do
   #
   # The whole `handle_event/3` cluster lives in
   # `EvoDashWeb.ProjectsLive.Events`, which routes every event name to
-  # `Events.Project` (project/palette, workspace editor, remote node, project
-  # settings, path/directory pickers, `run_command`) or `Events.Task` (task
+  # `Events.Project` (project/palette, remote node, project settings,
+  # path/directory pickers) or `Events.Task` (task
   # form/mode/quality/agent/model selection, the task launch, task management
   # and the GitHub issue flows). This module keeps ONE delegating clause so the
   # page still answers every event through a single entry point.
