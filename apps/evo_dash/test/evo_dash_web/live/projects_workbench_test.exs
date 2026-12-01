@@ -414,15 +414,10 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
                ~s(#workbench-history-toggle[aria-controls=workbench-history][aria-expanded=false])
              )
 
-      # The Source Control pane is mounted for the shell project (the point),
-      # but a workspace is not a checkout: it binds NO project, and no toggle
-      # opens it.
-      assert has_element?(
-               view,
-               "aside.workbench-history#workbench-git[hidden][data-panel-state=closed]"
-             )
-
-      assert has_element?(view, "aside.workbench-history#workbench-git", "No project")
+      # A workspace is not a checkout: the shell mounts NO Source Control pane
+      # (it follows the real git project, never the workspace POINT), so there
+      # is nothing to bind and no toggle to open it.
+      refute has_element?(view, "aside#workbench-git")
       refute has_element?(view, "#workbench-git-toggle")
 
       # The panel's OWN heading/scope chrome does not repeat the workspace name.

@@ -43,6 +43,12 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
 
   attr(:inline, :boolean, default: false, doc: "Use the surrounding composer's section spacing.")
 
+  attr(:show_project_settings, :boolean,
+    default: false,
+    doc:
+      "Whether the Project Settings disclosure is open; the page owns it (`toggle_project_settings`)."
+  )
+
   @doc """
   Renders visible Task Options and a collapsed Project Settings disclosure.
   Both always render: the disclosure's body is the inline workspace editor.
@@ -62,11 +68,12 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
     <details
       id="workbench-task-settings"
       class={["group border-t border-base-300", !@inline && "mt-4"]}
-      phx-mounted={JS.ignore_attributes("open")}
+      open={@show_project_settings}
     >
       <summary
         id="workbench-task-settings-title"
         class="min-h-[var(--row-h)] pointer-coarse:min-h-[var(--touch-target)] cursor-pointer flex items-center gap-2 text-sm font-semibold"
+        phx-click="toggle_project_settings"
       >
         <.icon name="hero-chevron-right" class="size-4 shrink-0 group-open:rotate-90" />
         {gettext("Project Settings")}

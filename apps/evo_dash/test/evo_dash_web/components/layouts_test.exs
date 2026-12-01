@@ -583,6 +583,28 @@ defmodule EvoDashWeb.LayoutsTest do
                )
     end
 
+    test "a workspace point without a git project renders no Git pane" do
+      tree = render_app(workbench_project: "vct:///workspaces/example") |> parse()
+
+      # The pane needs a real OS repository to show; the workspace POINT is not
+      # one, so it stays OUT of the DOM entirely (no empty shell).
+      assert Floki.find(tree, "#workbench-git") == []
+    end
+
+    test "a real repository path renders the Git pane even when the project is a workspace point" do
+      tree =
+        render_app(
+          workbench_project: "vct:///workspaces/example",
+          workbench_git_project: "/repos/example"
+        )
+        |> parse()
+
+      assert [pane] = Floki.find(tree, "aside#workbench-git[hidden][data-panel-state=closed]")
+      assert [content] = Floki.find(pane, "#workbench-git-content")
+      assert Floki.attribute(content, "h2", "title") == ["/repos/example"]
+      assert [_] = Floki.find(tree, "#workbench-git-toggle")
+    end
+
     test "a fresh shell with no project offers neither a Git toggle nor a portal host" do
       tree = render_app([]) |> parse()
       assert [_] = Floki.find(tree, "header.workbench-top")

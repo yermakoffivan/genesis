@@ -86,6 +86,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
       saving: nil,
       loading: false,
       prepared?: false,
+      error: nil,
       load_error: nil,
       picker_error: nil,
       picker_unavailable: nil,
@@ -205,6 +206,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
         :platform,
         :remote,
         :point,
+        :error,
         :load_error,
         :picker_error
       ])
@@ -255,15 +257,34 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
     """
   end
 
-  # The settings body itself: an optional load-error alert, the picker hint,
-  # then the ONE shared markup source (`ProjectComponents.ProjectSettings.body/1`).
+  # The settings body itself: the dismissible mutation-error alert, an optional
+  # load-error alert, the picker hint, then the ONE shared markup source
+  # (`ProjectComponents.ProjectSettings.body/1`).
   # `target={@myself}` routes every event the body fires back to THIS
   # component instead of the host page.
   defp editor(assigns) do
     ~H"""
+    <div
+      :if={@error}
+      id="workspace-settings-error"
+      role="alert"
+      class="alert alert-error rounded-lg shadow-sm items-start text-sm mb-2"
+    >
+      <.icon name="hero-exclamation-circle" class="size-5 shrink-0" />
+      <p class="min-w-0 flex-1 break-words">{@error}</p>
+      <button
+        type="button"
+        class="rounded-md text-current/70 hover:text-current shrink-0"
+        phx-click="dismiss_workspace_error"
+        phx-target={@myself}
+        aria-label={gettext("Dismiss")}
+      >
+        <.icon name="hero-x-mark" class="size-5" />
+      </button>
+    </div>
     <p
       :if={@load_error}
-      id="workspace-settings-error"
+      id="workspace-settings-load-error"
       role="alert"
       class="text-sm text-error bg-error/10 border border-error/30 rounded-lg px-2.5 py-2 mb-2"
     >
@@ -302,6 +323,10 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
     {:noreply, prepare(socket, prepared_point(params))}
   end
 
+  def handle_event("dismiss_workspace_error", _params, socket) do
+    {:noreply, assign(socket, :error, nil)}
+  end
+
   def handle_event(
         "workspace_details_input",
         %{"name" => name} = params,
@@ -330,7 +355,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
          WorkspaceEdit.save_details(node, point, name, description, current)
        end)}
     else
-      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
+      {:noreply, put_error(socket, gettext("Select a project first."))}
     end
   end
 
@@ -349,7 +374,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
       {:noreply,
        spawn_save(socket, :add_member, fn node -> WorkspaceEdit.add_member(node, point, value) end)}
     else
-      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
+      {:noreply, put_error(socket, gettext("Select a project first."))}
     end
   end
 
@@ -363,7 +388,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
          WorkspaceEdit.remove_member(node, point, member_id)
        end)}
     else
-      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
+      {:noreply, put_error(socket, gettext("Select a project first."))}
     end
   end
 
@@ -386,7 +411,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
          WorkspaceEdit.move_member(node, point, member_id, direction, ids)
        end)}
     else
-      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
+      {:noreply, put_error(socket, gettext("Select a project first."))}
     end
   end
 
@@ -398,8 +423,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
   def handle_event("run_command", %{"command" => command}, socket) do
     case Commands.lookup(socket.assigns.commands, command) do
       nil ->
-        {:noreply,
-         put_flash(socket, :error, gettext("Command not found: %{command}", command: command))}
+        {:noreply, put_error(socket, gettext("Command not found: %{command}", command: command))}
 
       cmd_string ->
         seq = socket.assigns.command_seq + 1
@@ -410,7 +434,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
         socket =
           socket
           |> cancel_async(:command)
-          |> assign(:command_seq, seq)
+          |> assign(command_seq: seq, error: nil)
           |> put_flash(:info, gettext("Running '%{command}'…", command: command))
 
         # `start_async/3` spawns under the LiveView; it cannot fail, so there is
@@ -514,7 +538,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
         {:error, reason} ->
           # Keep the typed drafts (and the pending member text) so a refused
           # value can be corrected and resubmitted.
-          {:noreply, put_flash(socket, :error, Workspace.error_message(reason))}
+          {:noreply, put_error(socket, Workspace.error_message(reason))}
       end
     else
       {:noreply, socket}
@@ -527,7 +551,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
     {:noreply,
      socket
      |> assign(:saving, nil)
-     |> put_flash(:error, gettext("Could not save the project. Try again."))}
+     |> put_error(gettext("Could not save the project. Try again."))}
   end
 
   def handle_async(:command, {:ok, {command_seq, node, point, command, value}}, socket) do
@@ -546,9 +570,8 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
 
         {:ok, {:error, message}} ->
           {:noreply,
-           put_flash(
+           put_error(
              socket,
-             :error,
              gettext("Command '%{command}' failed: %{reason}",
                command: command,
                reason: message
@@ -557,9 +580,8 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
 
         {:error, _reason} ->
           {:noreply,
-           put_flash(
+           put_error(
              socket,
-             :error,
              gettext("Could not run '%{command}'. Please try again.", command: command)
            )}
       end
@@ -569,7 +591,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
   end
 
   def handle_async(:command, {:exit, _reason}, socket) do
-    {:noreply, put_flash(socket, :error, gettext("Could not run the command. Please try again."))}
+    {:noreply, put_error(socket, gettext("Could not run the command. Please try again."))}
   end
 
   # ---------------------------------------------------------------------------
@@ -599,6 +621,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
       worktree_script: nil,
       commands: %{},
       saving: nil,
+      error: nil,
       load_error: nil,
       picker_error: nil,
       picker_unavailable: nil,
@@ -673,7 +696,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
 
     socket
     |> cancel_async(:save)
-    |> assign(save_seq: save_seq, saving: action)
+    |> assign(save_seq: save_seq, saving: action, error: nil)
     |> start_async(:save, fn ->
       {save_seq, node, point, action, SafeCall.run(fn -> fun.(node) end)}
     end)
@@ -722,6 +745,16 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
   defp workspace_result({:ok, entry}), do: {:ok, entry}
 
   defp usable_point?(point), do: is_binary(point) and point != ""
+
+  # The component's OWN visible error: `editor/1` renders `@error` at the top of
+  # the settings body, so a refusal is readable no matter which host mounts it
+  # (the global dialog and the /projects composer render no flash group). The
+  # flash put alongside it stays harmless for hosts that DO render one.
+  defp put_error(socket, message) do
+    socket
+    |> assign(:error, message)
+    |> put_flash(:error, message)
+  end
 
   defp text_of(value) when is_binary(value), do: value
   defp text_of(_value), do: ""

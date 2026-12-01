@@ -55,6 +55,30 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest.Harness do
   end
 end
 
+defmodule EvoDashWeb.WorkspaceSettingsComponentTest.InlineHarness do
+  @moduledoc """
+  The same host in the INLINE shape (`dialog?={false}`, id
+  `"workspace-settings-inline"`) — exactly how the /projects composer mounts
+  the component inside its own disclosure body.
+  """
+  use Phoenix.LiveView
+
+  @impl true
+  def mount(_params, _session, socket), do: {:ok, socket}
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <.live_component
+      module={EvoDashWeb.WorkspaceSettingsComponent}
+      id="workspace-settings-inline"
+      dialog?={false}
+      node={node()}
+    />
+    """
+  end
+end
+
 defmodule EvoDashWeb.WorkspaceSettingsComponentTest.UnavailablePicker do
   @moduledoc """
   A picker seam that can never open a dialog: `pick/2` refuses immediately, the
@@ -92,6 +116,8 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
 
   @component_id "workspace-settings-dialog"
   @dialog_id "#workspace-settings-dialog"
+  @inline_component_id "workspace-settings-inline"
+  @inline_id "#workspace-settings-inline"
   @async_wait_budget_ms 30_000
   @assigns_timeout_ms 30_000
   @wait_poll_ms 2
@@ -163,11 +189,11 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       view = mount_component(conn)
       prepare(view, "vct:///workspaces/does-not-exist-#{System.unique_integer([:positive])}")
 
-      await(view, fn -> has_element?(view, "#workspace-settings-error") end)
+      await(view, fn -> has_element?(view, "#workspace-settings-load-error") end)
 
       assert has_element?(
                view,
-               "#workspace-settings-error[role=alert]",
+               "#workspace-settings-load-error[role=alert]",
                "This project no longer exists."
              )
 
@@ -179,7 +205,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       view = mount_component(conn)
       prepare(view, "")
 
-      await(view, fn -> has_element?(view, "#workspace-settings-error") end)
+      await(view, fn -> has_element?(view, "#workspace-settings-load-error") end)
     end
   end
 
@@ -279,6 +305,45 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
     end
   end
 
+  describe "the visible error alert" do
+    test "a refusal renders the real reason in BOTH mount shapes and dismissal clears it",
+         %{conn: conn} do
+      root = tmp_root!()
+      workspace = workspace!(root, ["alpha"])
+      missing = Path.join(root, "not-a-directory")
+      refusal = Workspace.error_message(:repository_not_found)
+
+      assert refusal == "That repository folder does not exist."
+
+      for {view, target, component_id} <- [
+            {mount_component(conn), @dialog_id, @component_id},
+            {mount_inline(conn), @inline_id, @inline_component_id}
+          ] do
+        prepare_at(view, target, workspace.point)
+        await_loaded(view, workspace)
+
+        form = element(view, "#workspace-member-add")
+        render_change(form, %{"member" => missing})
+        render_submit(form, %{"member" => missing})
+
+        # The refusal is visible from the component's OWN markup — neither host
+        # renders a flash group — with the store's real refusal text.
+        await(view, fn ->
+          has_element?(view, "#workspace-settings-error[role=alert]", refusal)
+        end)
+
+        # The flash put alongside it is preserved for hosts that render one.
+        assert flash_error(view, component_id) == refusal
+
+        view
+        |> element("button[phx-click=dismiss_workspace_error]")
+        |> render_click()
+
+        refute has_element?(view, "#workspace-settings-error")
+      end
+    end
+  end
+
   describe "the stale-result guard" do
     test "a prepare for B immediately after A never renders A's roster", %{conn: conn} do
       root = tmp_root!()
@@ -375,6 +440,13 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
     view
   end
 
+  defp mount_inline(conn) do
+    {:ok, view, _html} =
+      live_isolated(conn, EvoDashWeb.WorkspaceSettingsComponentTest.InlineHarness)
+
+    view
+  end
+
   defp tmp_root! do
     root =
       Path.join(
@@ -424,8 +496,10 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
 
   # What the Workbench JS hook does: push `prepare` AT the component (its
   # `pushEventTo("#workspace-settings-dialog", …)`).
-  defp prepare(view, point) do
-    view |> with_target(@dialog_id) |> render_click("prepare", %{"point" => point})
+  defp prepare(view, point), do: prepare_at(view, @dialog_id, point)
+
+  defp prepare_at(view, target, point) do
+    view |> with_target(target) |> render_click("prepare", %{"point" => point})
     view
   end
 
@@ -469,16 +543,16 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
 
   # The component's OWN assigns — `:sys.get_state/1` on the LiveView keeps them
   # in its component table, NOT at the top level of its socket assigns.
-  defp component_assigns(view) do
+  defp component_assigns(view, component_id \\ @component_id) do
     %{components: {cids, _ids, _uuids}} = :sys.get_state(view.pid, @assigns_timeout_ms)
 
     Enum.find_value(cids, fn {_cid, {_module, id, assigns, _private, _prints}} ->
-      if id == @component_id, do: assigns
+      if id == component_id, do: assigns
     end)
   end
 
-  defp flash_error(view) do
-    case component_assigns(view) do
+  defp flash_error(view, component_id \\ @component_id) do
+    case component_assigns(view, component_id) do
       %{flash: %{"error" => message}} -> message
       _none -> nil
     end

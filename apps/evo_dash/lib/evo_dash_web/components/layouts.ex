@@ -607,7 +607,7 @@ defmodule EvoDashWeb.Layouts do
             />
           </aside>
           <aside
-            :if={!@simple_nav && @workbench_project}
+            :if={!@simple_nav && @workbench_git_project}
             id="workbench-git"
             class="workbench-history workbench-git"
             aria-label={gettext("Project Git")}

@@ -1549,9 +1549,9 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # is the workspace POINT (the workbench is keyed by it end to end), while
       # the Source Control pane needs a REAL OS checkout and keeps NO project
       # scope for this selection — a workspace owns no checkout, so
-      # `workbench_git_project` is nil, the pane mounts `project: nil` and no
-      # `#workbench-git-toggle` can open it. Those panel contracts stay pinned
-      # by the workbench suites, which mount them against a real repository.
+      # `workbench_git_project` is nil and the pane itself is absent. Those
+      # panel contracts stay pinned by the workbench suites, which mount them
+      # against a real repository.
       assert has_element?(view, "#app-layout[data-workbench-project='#{entry.point}']")
       assert has_element?(view, "#dashboard-root[data-project='#{entry.point}']")
       assert has_element?(view, "#workbench-history-toggle")
@@ -5722,7 +5722,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute html =~ "acme/widgets"
     end
 
-    test "shows the GitHub entry point in the Git pane with owner/repo when the upstream resolves",
+    test "a workspace selection carries the resolved upstream but renders no Git pane to show it",
          %{
            conn: conn,
            tmp_dir: tmp_dir
@@ -5737,28 +5737,16 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       html = render(view)
 
-      # The page carries the resolved upstream as the Git pane's ONLY GitHub
-      # input — the `owner/repo` binaries `ProjectGit` renders its footer from.
+      # The page still carries the resolved upstream as data …
       assert assigns(view)[:github_status] == %{state: :ok, owner: "acme", repo: "widgets"}
-      # The retired task-form toolbar button is gone: the ONE GitHub entry point
-      # left on the page is `ProjectGit`'s OWN Issues row, rendered from the
-      # resolved `@github_status`. The shell mounts that component even for a
-      # workspace selection (its project scope is the POINT), but with
-      # `project: nil` — no checkout, no `data-workbench-git-scope`, and no
-      # `#workbench-git-toggle` that could open the pane.
-      pane = html |> Floki.parse_fragment!() |> Floki.find("#workbench-git-content")
-      assert [_pane] = pane
-      assert [issues] = Floki.find(pane, ~s([phx-click="open_github_issues"]))
-      assert Floki.text(issues) =~ "Issues"
 
-      assert [^issues] =
-               html
-               |> Floki.parse_fragment!()
-               |> Floki.find(~s([phx-click="open_github_issues"]))
-
-      # The `owner/repo` slug the footer renders from the resolved upstream.
-      assert [slug] = Floki.find(pane, ".workbench-git-github-slug")
-      assert Floki.text(slug) =~ "acme/widgets"
+      # … but a workspace owns NO single checkout: `workbench_git_project` is nil
+      # and the shell mounts no Source Control pane at all (the pane follows the
+      # real git project, never the workspace POINT). `ProjectGit`'s own GitHub
+      # entry point is pinned directly by project_git_test.exs.
+      refute html =~ "open_github_issues"
+      refute html =~ "acme/widgets"
+      assert Floki.find(html |> Floki.parse_fragment!(), "#workbench-git") == []
       refute has_element?(view, "#workbench-git-content[data-workbench-git-scope]")
       refute has_element?(view, "#workbench-git-toggle")
     end
@@ -6425,6 +6413,22 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       refute has_element?(view, "#task-form-workspace-members:not([hidden])")
       assert has_element?(view, "#task-launch-button[disabled]")
       refute has_element?(view, "#workbench-project-overview")
+
+      # The empty-state CTA flips the PAGE-owned disclosure state, and the
+      # disclosure now FOLLOWS that assign (it used to ignore `open` entirely).
+      assert has_element?(view, "button#task-form-add-repository", "Add a repository")
+      refute has_element?(view, "details#workbench-task-settings[open]")
+
+      view |> element("button#task-form-add-repository") |> render_click()
+
+      assert assigns(view)[:show_project_settings] == true
+      assert has_element?(view, "details#workbench-task-settings[open]")
+
+      # An unrelated re-render while the panel is open keeps it open: the page
+      # state (synced from the summary click/CTA) owns `open`, not a one-shot
+      # DOM flip.
+      view |> element("#task-options #persist-agent-state-toggle") |> render_click()
+      assert has_element?(view, "details#workbench-task-settings[open]")
       assert assigns(view)[:compose_task?] == true
       # The capsule renders every mode stop (the retired client-side
       # virtual-node disable + `#mode-capsule-virtual-node-hint` no longer
