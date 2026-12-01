@@ -5884,9 +5884,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # MEMBER's directory, never in the workspace point.
       test_pid = self()
       make_evolve_project(tmp_dir)
-      assert {:ok, mounted_entry} = EvoDash.NodeContext.workspace_for_path(node(), tmp_dir)
-      member_path = EvoDashWeb.ProjectsLive.Workspace.primary_path(mounted_entry)
-      assert member_path == tmp_dir
 
       put_github_seams(
         github_runner: ok_upstream_runner(),
@@ -5899,6 +5896,13 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project(view, tmp_dir)
       github_status(view, :ok)
+
+      # Opening the path registered its workspace; its primary member IS the
+      # repository directory the fetch must run in.
+      assert {:ok, mounted_entry} = EvoDash.NodeContext.workspace_for_path(node(), tmp_dir)
+      member_path = EvoDashWeb.ProjectsLive.Workspace.primary_path(mounted_entry)
+      assert member_path == tmp_dir
+
       render_click(view, "open_github_issues", %{})
 
       assert_receive {:issues_runner_path, ^member_path}, async_wait_budget()
