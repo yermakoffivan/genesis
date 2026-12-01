@@ -96,7 +96,7 @@ defmodule EvoDashWeb.HomeLive.ComposerRenderTest do
     assert LazyHTML.text(html) =~ "Add from Genesis server path"
   end
 
-  test "a workspace selection reads as a read-only virtual node, not a member repository" do
+  test "a workspace selection reads as a read-only project unit over its member repositories" do
     point = "vct:///workspaces/group"
 
     workspace = %{
@@ -110,7 +110,7 @@ defmodule EvoDashWeb.HomeLive.ComposerRenderTest do
 
     html = render_composer(%{workspace: workspace, workspace_open: true})
 
-    # The trigger's title is the workspace POINT — the executable identity.
+    # The trigger's title is the workspace POINT — the admission identity.
     assert Enum.count(LazyHTML.query(html, "#workspace-toggle[title='#{point}']")) == 1
     assert LazyHTML.text(LazyHTML.query(html, "#workspace-toggle")) =~ "group"
 
@@ -118,11 +118,13 @@ defmodule EvoDashWeb.HomeLive.ComposerRenderTest do
     assert LazyHTML.text(LazyHTML.query(html, "#workspace-current")) =~ "Workspace group"
     assert LazyHTML.text(LazyHTML.query(html, "#workspace-current-path")) =~ point
 
-    # …and explains the READ-ONLY contract in terms of CONTEXT.md, never as a
-    # chat running inside a member repository.
+    # …and explains the READ-ONLY contract over the workspace's member
+    # repositories (changes go through a task), never as a chat running inside
+    # a member repository.
     readonly = LazyHTML.text(LazyHTML.query(html, "#workspace-current-readonly"))
     assert readonly =~ "Read-only"
-    assert readonly =~ "CONTEXT.md"
+    assert readonly =~ "member repositories"
+    assert readonly =~ "Start a task"
     refute readonly =~ "/tmp/member"
 
     # A project selection carries no read-only explanation at all.
