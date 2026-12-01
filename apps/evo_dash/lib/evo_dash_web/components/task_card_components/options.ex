@@ -8,6 +8,7 @@ defmodule EvoDashWeb.TaskCardComponents.Options do
   use EvoDashWeb, :html
 
   alias EvoDashWeb.TaskCardComponents
+  alias EvoDashWeb.WorkspaceFacts
 
   # ---------------------------------------------------------------------------
   # Public helpers — render_options/2
@@ -36,11 +37,16 @@ defmodule EvoDashWeb.TaskCardComponents.Options do
     primary_text = objective_text(opts)
     mode = opts[:mode] || ""
     path = opts[:path] || ""
+    # A workspace run's own directory is NOT a repository path: identify the
+    # target by its VCT point instead, falling back to the raw path only when
+    # no point is known. An ordinary task keeps its path badge unchanged.
+    vct_point = if WorkspaceFacts.workspace?(opts), do: WorkspaceFacts.point(opts)
 
     assigns = %{
       primary_text: TaskCardComponents.text_preview(primary_text, truncate),
       mode: mode,
       path: path,
+      vct_point: vct_point,
       truncate: truncate
     }
 
@@ -62,7 +68,14 @@ defmodule EvoDashWeb.TaskCardComponents.Options do
             {@mode}
           </span>
         <% end %>
-        <%= if @path != "" do %>
+        <%= if @vct_point do %>
+          <span class="inline-flex min-w-0 max-w-full items-start gap-1.5 text-base-content/70">
+            <.icon name="hero-share" class="mt-0.5 size-3 shrink-0" />
+            <span class="text-base-content/60">{gettext("VCT point")}</span>
+            <code class="min-w-0 [overflow-wrap:anywhere]">{@vct_point}</code>
+          </span>
+        <% end %>
+        <%= if @path != "" and is_nil(@vct_point) do %>
           <span class="inline-flex min-w-0 max-w-full items-start gap-1.5 text-base-content/70">
             <.icon name="hero-folder" class="mt-0.5 size-3 shrink-0" />
             <code class="min-w-0 [overflow-wrap:anywhere]">{@path}</code>

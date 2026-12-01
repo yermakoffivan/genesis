@@ -57,10 +57,11 @@ defmodule EvoDashWeb.TaskCardComponents do
                           error: term() | nil, seq: pos_integer(),
                           agent_results: %{agent_id => %{state:, entry:, error:}}}}
 
-  Only the EXPANDED view reads `detail.task`; the collapsed card renders from
-  the summary alone (`task_repos/2` derives its per-repository badges from the
-  task's workspace roster, enriched by the detail result's `repos` map when it
-  has landed, and stays `nil` for a legacy single-repo task).
+  Only the EXPANDED view reads `detail.task`; the collapsed card builds its
+  per-repository badges through `task_repos/2`, which renders one entry per
+  WORKSPACE member from the summary's roster even before a detail result lands
+  (each entry carrying `known?` so an unknown outcome is never reported as
+  "no changes").
 
   ## Workspace runs
 
@@ -427,8 +428,8 @@ defmodule EvoDashWeb.TaskCardComponents do
              per-repo section). Derived by `task_repos/2`: one entry per
              WORKSPACE member in member order, taken from the summary's roster
              and enriched by the detail result's `repos` map once it has landed.
-             nil (a legacy single-repo task, or a workspace run whose result has
-             not landed) renders nothing. -->
+             A member whose outcome is not reported yet renders as a bare name
+             chip (no outcome is claimed); nil renders nothing. -->
         <% collapsed_repos = if @show_details, do: nil, else: task_repos(@task, @detail) %>
         <%= if collapsed_repos do %>
           <div class="-mt-3">
