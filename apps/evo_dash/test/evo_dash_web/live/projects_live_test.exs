@@ -122,7 +122,6 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   import ExUnit.Assertions
   import ExUnit.Callbacks
 
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.TaskInfo
 
   # Load-tolerant budgets for waits on ASYNC page work (the mount load batch,
@@ -818,126 +817,38 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
     end
   end
 
-  # These URL fixtures keep a genuinely distinct BEAM identity throughout the
-  # real supervised activation, resume read and batch delivery paths. No runner
-  # reads local config, task storage or the filesystem on the remote's behalf.
-  def install_remote_activation_fixture!(path, resume_task \\ nil) do
+  # Connects a fake remote target whose BEAM node does not exist, so every
+  # `EvoDash.NodeContext` round trip on that target fails fast. The workspace
+  # model resolves an open OFF-PROCESS through `WorkspaceEdit.resolve_open/2`,
+  # which reads the node's registry/filesystem (`workspace_for_path/2`,
+  # `dir?/2`) — a real `:erpc` call no test may reach, so a remote target can
+  # only be pinned down to its documented refusals here (never a fake success:
+  # the deleted `:remote_project_load_runner` / `:remote_resume_task_runner`
+  # seams are gone). Returns `{target_id, remote_node_atom}`.
+  def install_remote_target! do
     id = save_target!()
     remote_node = String.to_atom("projects_url_#{id}@127.0.0.1")
-    test_pid = self()
-
     start_supervised!(
       {EvoDashWeb.ProjectsLiveTest.ConnectionManager,
        {id, %{phase: :connected, node: to_string(remote_node), last_error: nil}}}
     )
-
-    bundle =
-      EvoDashWeb.ProjectsLive.Project.load_model_selection_from_config(
-        %{
-          llm: %{
-            default_provider_profile: "remote-account",
-            providers: [
-              %{
-                "id" => "remote-account",
-                "provider" => "anthropic",
-                "default_model" => "remote-model",
-                "models" => [%{"model" => "remote-model"}]
-              }
-            ]
-          }
-        },
-        false
-      )
-
-    point = "vct:///projects/#{Path.basename(path)}"
-
-    results = %{
-      projects: [%{point: point, path: path, name: Path.basename(path)}],
-      active_project: %{point: point, path: path, name: Path.basename(path)},
-      active_project_path: path,
-      task_mode: "genesis_new",
-      task_mode_info: EvoDashWeb.Helpers.mode_info_message("genesis_new"),
-      project_config: %{},
-      worktree_script: "",
-      commands: [],
-      foreign_repos: []
-    }
-
-    runners = %{
-      remote_project_load_runner: fn ^remote_node, ^path ->
-        send(
-          test_pid,
-          {:remote_project_loaded, self(), Process.get(:"$callers"), remote_node, path}
-        )
-
-        {:ok, results}
-      end,
-      remote_resume_task_runner: fn ^remote_node, task_id ->
-        assert resume_task != nil
-        assert task_id == resume_task.id
-
-        send(
-          test_pid,
-          {:remote_resume_read, self(), Process.get(:"$callers"), remote_node, task_id}
-        )
-
-        resume_task
-      end,
-      projects_async_load_runner: fn ->
-        # AsyncLoad supplies the target/node/generation envelope itself. Omit
-        # foreign_repos here so the resume test can drive its one-shot guard
-        # explicitly after the real activation and patch batches settle.
-        %{
-          model_selection: bundle,
-          custom_agents: [],
-          model_selection_enabled: false,
-          projects: results.projects,
-          terminal_ids: nil,
-          auto_activate?: false
-        }
-      end
-    }
-
-    EvoDash.Test.Seam.put_all(runners)
-
     {id, remote_node}
   end
-
-  def assert_remote_activation_loaded(view, id, remote_node, path) do
-    view_pid = view.pid
-
-    assert_receive {:remote_project_loaded, loader, [^view_pid | _], ^remote_node, ^path},
-                   @async_wait_budget_ms
-
-    assert loader != self()
-    assert loader != view.pid
-    wait_assigns(view, &(&1[:active_project_path] == path))
+  # Awaits the settled failure of an OFF-PROCESS project open on a remote
+  # target: the in-flight marker clears and the documented refusal lands as a
+  # flash. The workspace resolver answers `{:error, :not_found}` when the
+  # node's registry/filesystem cannot be read, whose user-facing line is
+  # `Workspace.error_message(:not_found)`.
+  def await_remote_open_refused(view) do
+    wait_assigns(view, &is_nil(&1[:remote_project_loading]))
     await_async_loads(view)
-    assert remote_node != node()
-    assert assigns(view)[:current_node] == remote_node
-    assert assigns(view)[:current_node_id] == id
-    assert assigns(view)[:remote?] == true
-    assert assigns(view)[:model_selection_ready?] == true
-    assert assigns(view)[:model_selection_scope] == {id, remote_node}
-
-    assert assigns(view)[:selected_model_spec] == %{
-             "provider_profile_id" => "remote-account",
-             "model" => "remote-model"
-           }
-
-    # The activation continuation `push_patch`es, and THAT `handle_params` run
-    # spawns the load batch whose `projects` list the overview's selection is
-    # confirmed against (`Overview.confirmed_scope?/2` requires a matching
-    # `{path, point}` entry there) — a spawn the drain above can predate on a
-    # loaded host. Drain once more: it is ordered after every message this view
-    # has queued and waits on whatever it owns, so callers assert on a settled
-    # page instead of the frame the activation result landed in.
-    await_async_loads(view)
+    html = render(view)
+    assert assigns(view)[:active_project] == nil
+    assert assigns(view)[:active_project_path] == nil
+    assert html =~ "This project no longer exists."
+    html
   end
 
-  # Safety net for tests that freeze the shared, serialized task registry: a
-  # failed assertion must never leave it suspended for the next suite.
-  # Teardown-only rescue (the registry can already be gone at teardown time).
   def restore_registry_on_exit do
     on_exit(fn ->
       if Process.whereis(EvoGit.TaskRegistry) do
@@ -1351,7 +1262,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
   import Phoenix.LiveViewTest
   import EvoDashWeb.ProjectsLiveTest.Helpers
 
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.TaskInfo
 
   setup [:setup_temp_dir, :set_onboarding_completed, :reset_active_tasks_hub]
@@ -1575,17 +1485,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
              )
     end
 
-    test "project settings shows no foreign repos by default", %{conn: conn, tmp_dir: tmp_dir} do
-      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: tmp_dir, wb_task: "1"}}")
-
-      assert assigns(view).active_project_path == tmp_dir
-
-      assert has_element?(
-               view,
-               "details#workbench-task-settings p",
-               "No foreign repositories registered"
-             )
-    end
 
     test "local project opening stays synchronous (no async loading flag)", %{
       conn: conn,
@@ -1799,59 +1698,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     end
   end
 
-  describe "restore_state restores foreign repositories from saved session" do
-    setup do
-      for project <- EvoGit.VCT.projects() do
-        EvoGit.VCT.forget(project.point)
-      end
-
-      :ok
-    end
-
-    test "foreign repos round-trip via restore_state event", %{conn: conn, tmp_dir: tmp_dir} do
-      # `wb_task=1`: the project-settings panel asserted below lives in the
-      # task composer, so this mount asks for the composer explicitly.
-      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: tmp_dir, wb_task: "1"}}")
-
-      # Simulate session restore with foreign repos (as they'd arrive from sessionStorage JSON).
-      # The project must be a real directory so activate_project runs.
-      render_hook(view, "restore_state", %{
-        "project" => tmp_dir,
-        "foreign_repos" => [
-          %{
-            "id" => "original",
-            "path" => "/Source/original-proj",
-            "description" => "The original"
-          },
-          %{"id" => "reference", "path" => "/Source/ref", "description" => nil}
-        ]
-      })
-
-      # Native <details> already renders its content. No LiveView toggle event
-      # is involved in opening the disclosure in the browser.
-      for {id, path} <- [{"original", "/Source/original-proj"}, {"reference", "/Source/ref"}] do
-        assert has_element?(view, "#workbench-task-settings span.badge", id)
-        assert has_element?(view, "#workbench-task-settings span[title='#{path}']", path)
-      end
-    end
-
-    test "restore_state with empty foreign repos does not error", %{conn: conn, tmp_dir: tmp_dir} do
-      # `wb_task=1`: the project-settings panel asserted below lives in the
-      # task composer, so this mount asks for the composer explicitly.
-      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: tmp_dir, wb_task: "1"}}")
-
-      render_hook(view, "restore_state", %{
-        "project" => tmp_dir,
-        "foreign_repos" => []
-      })
-
-      assert has_element?(
-               view,
-               "details#workbench-task-settings p",
-               "No foreign repositories registered"
-             )
-    end
-  end
 
   describe "prompt textarea with phx-update=ignore" do
     # One mount, both event paths: the three sibling tests this replaces each
@@ -3432,101 +3278,73 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == tmp_dir))
     end
 
-    test "remote open_project success path filters projects with the node first (regression)", %{
-      tmp_dir: tmp_dir
-    } do
-      id = save_target!()
+    test "open_project resolves a repository path to its WORKSPACE off-process and patches to the point",
+         %{tmp_dir: tmp_dir} do
+      repo_path = Path.join(tmp_dir, "open-by-path")
+      File.mkdir_p!(repo_path)
 
-      # The remote SUCCESS branch is unreachable through a full LiveView in
-      # tests: a connected fake node atom fails the dir? RPC fast (error
-      # branch — see the test above), and a disconnected target is
-      # gate-blocked (`gate_active?/1` gates `%{phase: :disconnected}`, so the
-      # submit never reaches the activation). Call `open_project/2` directly
-      # on a hand-built socket in the test-reachable remote-success state:
-      # `current_node_id` set (routes into the remote activation path),
-      # `remote_status` phase `:connected` (gate guard inactive), and
-      # `current_node` = the LOCAL BEAM node so the spawned activation task's
-      # NodeContext calls short-circuit to the real local
-      # TaskRegistry/filesystem (no :erpc).
+      # A hand-built LOCAL socket in the state `handle_params/3` leaves behind.
+      # The resolution itself runs OFF-PROCESS (inside `EvoDash.SafeCall`) and
+      # answers with the NESTED `{{:workspace_opened, seq, node, value},
+      # result}` tag, so the event turn only records the in-flight marker.
       socket =
         %Phoenix.LiveView.Socket{assigns: %{__changed__: nil}, redirected: nil}
-        |> Phoenix.Component.assign(:current_node_id, id)
+        |> Phoenix.Component.assign(:current_node_id, nil)
         |> Phoenix.Component.assign(:current_node, node())
         |> Phoenix.Component.assign(:remote_status, %{phase: :connected})
-        # The mount-seeded assigns the async continuation reads (a real mounted
-        # socket always carries them): the reconnect params the URL patch is
-        # rebuilt from and the resume target the foreign-repo guard checks.
+        |> Phoenix.Component.assign(:remote?, false)
         |> Phoenix.Component.assign(:workbench_reconnect_params, %{})
         |> Phoenix.Component.assign(:task_resume_from, "")
+        |> Phoenix.Component.assign(:current_path, ~p"/projects")
+        |> Phoenix.Component.assign(:active_project, nil)
+        |> Phoenix.Component.assign(:active_project_path, nil)
+        |> Phoenix.Component.assign(:workspace_open_seq, 0)
+        |> Phoenix.Component.assign(:projects_load_seq, 0)
+        |> Phoenix.Component.assign(:task_mode, "evolve_simple")
+        |> Phoenix.Component.assign(:task_mode_info, nil)
+        |> Phoenix.Component.assign(:compose_task?, false)
+        |> Phoenix.Component.assign(:show_project_settings, false)
 
-      # open_project/2 now returns IMMEDIATELY: the RPC-heavy sequence runs in
-      # a spawned task, so the socket only carries the loading flag + closed
-      # palette; the projects/active_project assigns arrive via the async
-      # continuation.
       assert {:noreply, socket} =
-               EvoDashWeb.ProjectsLive.ProjectFlow.open_project(socket, %{"path" => tmp_dir})
+               EvoDashWeb.ProjectsLive.ProjectFlow.open_project(socket, %{"path" => repo_path})
 
-      assert socket.assigns[:remote_project_loading] == tmp_dir
+      assert socket.assigns[:remote_project_loading] == repo_path
+      assert socket.assigns[:workspace_open_requested] == repo_path
       assert socket.assigns[:project_palette_open] == false
-      assert socket.assigns[:palette_mode] == :menu
-      assert socket.assigns[:active_project] == nil
-      assert socket.assigns[:projects] == nil
-      refute socket.redirected
+      assert socket.assigns[:active_project_path] == nil
+      seq = socket.assigns[:workspace_open_seq]
 
-      # The task captured `view_pid = self()` — THIS test process — so its
-      # result message lands in the test-process mailbox.
-      local_node = node()
-
-      assert_receive {:async_remote_project, ^local_node, ^tmp_dir, {:ok, results}},
+      # The off-process resolver LINKED the repository and created (or found)
+      # its workspace: the answer is the workspace POINT, never the raw path.
+      assert_receive {{:workspace_opened, ^seq, local_node, ^repo_path}, {:ok, entry}},
                      async_wait_budget()
 
-      # Apply the continuation directly (handle_info is a public callback).
+      assert local_node == node()
+      assert entry.point =~ ~r"^vct:///workspaces/"
+      assert [primary] = entry.members
+      assert primary.role == "primary"
+      assert primary.path == repo_path
+      point = entry.point
+
+      # Apply the continuation (`handle_info/2` is a public callback).
       socket =
         EvoDashWeb.ProjectsLive.handle_info(
-          {:async_remote_project, local_node, tmp_dir, {:ok, results}},
+          {{:workspace_opened, seq, local_node, repo_path}, {:ok, entry}},
           socket
         )
         |> elem(1)
 
-      # The node-filtered VCT projects (incl. the freshly registered tmp_dir)
-      # were assigned — the exact output of the fixed filter line.
-      assert Enum.any?(socket.assigns[:projects], &(&1.path == tmp_dir))
-
-      # The active project is the display-only `%{path, name, point}` map the
-      # activation continuation assigns (the VCT owns the point; never a
-      # hardcoded suffix).
-      active_project = socket.assigns[:active_project]
-      assert active_project.path == tmp_dir
-      assert active_project.name == Path.basename(tmp_dir)
-
-      entry = Enum.find(socket.assigns[:projects], &(&1.path == tmp_dir))
-
-      # The activation LINKED the project, so the assigned project list (the
-      # authoritative VCT row set this continuation assigns) carries its
-      # registry-owned point.
-      assert is_binary(Map.get(entry, :point))
-      assert String.starts_with?(entry.point, "vct:///projects/")
-
-      # `active_project.point` is a display-only lookup whose documented
-      # fallback is nil (`ProjectFlow.remote_project_load/2` renders the plain
-      # OS path then). Pin both halves of that contract: whatever it holds must
-      # be THIS project's point — never a stale or foreign one.
-      point = active_project.point
-      assert is_nil(point) or point == Map.get(entry, :point)
-
-      assert socket.assigns[:active_project_path] == tmp_dir
+      assert socket.assigns[:active_project_path] == point
+      assert socket.assigns[:active_project].point == point
+      # A workspace owns no OS path of its own; its members do.
+      assert socket.assigns[:active_project].path == nil
       assert socket.assigns[:remote_project_loading] == nil
-      assert socket.assigns[:show_add_foreign_repo_form] == false
-      assert socket.assigns[:task_mode] == "genesis_new"
 
-      # The project was registered in the LOCAL project store, proving
-      # the activation task's success branch ran end-to-end.
-      assert Enum.any?(EvoGit.VCT.projects(), &(&1.path == tmp_dir))
-
-      # The URL patch preserves the remote node context (`&node=` survives).
+      # The `push_patch` makes the POINT the `?project=` value, so the
+      # resulting `handle_params/3` re-activates it synchronously.
       assert socket.redirected ==
                {:live, :patch,
-                %{to: "/projects?node=#{id}&project=#{URI.encode_www_form(tmp_dir)}", kind: :push}}
+                %{to: "/projects?project=#{URI.encode_www_form(point)}", kind: :push}}
     end
 
     test "restore_state tagged with the local node restores persisted values", %{
@@ -3642,18 +3460,21 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # fast task's error message — not asserted here).
       assert html =~ "Loading project"
 
-      # Inject the deterministic error result (the real task's message is a
-      # harmless duplicate — the later one is dropped by the stale-guard once
-      # the loading flag clears).
+      # Inject the deterministic refusal for the SAME in-flight value (the real
+      # task's own answer is a harmless duplicate — the later one is dropped by
+      # the stale-guard once the loading flag clears). A remote resolution
+      # answers `{:error, :not_found}` when the node's registry/filesystem
+      # cannot be read, mapped by `Workspace.error_message/1`.
+      node_now = assigns(view)[:current_node]
+      seq = assigns(view)[:workspace_open_seq]
       send(
         view.pid,
-        {:async_remote_project, :"genesis_remote@127.0.0.1", "/home/user/proj",
-         {:error, :not_a_directory}}
+        {{:workspace_opened, seq, node_now, "/home/user/proj"}, {:error, :not_found}}
       )
 
       html = render_async(view, async_wait_budget())
 
-      assert html =~ "Directory does not exist on the remote node: /home/user/proj"
+      assert html =~ "This project no longer exists."
       assert assigns(view)[:remote_project_loading] == nil
 
       # The failed remote validation must NOT register the path locally
@@ -3730,21 +3551,12 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # remote_project_loading), so the /wrong/path project never activates.
       # The real task's {:error, :not_a_directory} is processed in any order
       # and never sets active_project either.
+      node_now = assigns(view)[:current_node]
+      seq = assigns(view)[:workspace_open_seq]
       send(
         view.pid,
-        {:async_remote_project, :"genesis_remote@127.0.0.1", "/wrong/path",
-         {:ok,
-          %{
-            projects: [],
-            active_project: %{path: "/wrong/path", name: "wrong"},
-            active_project_path: "/wrong/path",
-            task_mode: "genesis_new",
-            task_mode_info: nil,
-            project_config: nil,
-            worktree_script: nil,
-            commands: [],
-            foreign_repos: []
-          }}}
+        {{:workspace_opened, seq, node_now, "/wrong/path"},
+         {:ok, %{point: "vct:///workspaces/wrong", slug: "wrong", name: "wrong", members: []}}}
       )
 
       render_async(view, async_wait_budget())
@@ -3753,87 +3565,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert assigns(view)[:active_project_path] == nil
     end
 
-    test "add_foreign_repo on a remote node rejects unverifiable paths (POSIX/Windows absolute still pass the absolute check)",
-         %{conn: conn} do
-      id = save_target!()
-
-      start_supervised!(
-        {EvoDashWeb.ProjectsLiveTest.ConnectionManager,
-         {id, %{phase: :connected, node: "genesis_remote@127.0.0.1", last_error: nil}}}
-      )
-
-      {:ok, view, _html} = live(conn, "/projects?node=" <> id)
-      assert assigns(view)[:remote?] == true
-
-      # POSIX absolute — the node-aware validator passes the absolute check
-      # (a Windows dashboard's local `Platform.absolute_path?/1` would reject
-      # it), but the fake node's :erpc fails fast → NodeContext.dir?/2 returns
-      # false → the existence check rejects with the does-not-exist flash.
-      html =
-        render_click(view, "add_foreign_repo", %{
-          "repo_id" => "remote-posix",
-          "path" => "/home/user/repo",
-          "description" => ""
-        })
-
-      refute html =~ "Path must be absolute."
-      assert html =~ "Foreign repo path does not exist: /home/user/repo"
-      refute Enum.any?(assigns(view)[:foreign_repos], &(&1.id == "remote-posix"))
-
-      # Windows-style absolute — same story: passes the absolute check (a
-      # POSIX dashboard's local check would cwd-join it), rejected for
-      # existence on the unverifiable fake node.
-      html =
-        render_click(view, "add_foreign_repo", %{
-          "repo_id" => "remote-win",
-          "path" => "D:\\stuff\\repo",
-          "description" => ""
-        })
-
-      refute html =~ "Path must be absolute."
-      assert html =~ "Foreign repo path does not exist: D:\\stuff\\repo"
-      refute Enum.any?(assigns(view)[:foreign_repos], &(&1.id == "remote-win"))
-
-      # Relative input is still rejected on a remote node (absolute check)
-      html =
-        render_click(view, "add_foreign_repo", %{
-          "repo_id" => "remote-bad",
-          "path" => "foo/bar",
-          "description" => ""
-        })
-
-      assert html =~ "Path must be absolute."
-      refute Enum.any?(assigns(view)[:foreign_repos], &(&1.id == "remote-bad"))
-
-      # UNC / WSL absolute forms (folded in from the former standalone test):
-      # the double-slash and backslash-UNC prefixes are absolute in both POSIX
-      # and UNC semantics, so they pass the absolute check and fail only the
-      # existence probe against the unverifiable fake node.
-      html =
-        render_click(view, "add_foreign_repo", %{
-          "repo_id" => "remote-wsl",
-          "path" => "//wsl.localhost/Ubuntu-22.04/home/user/proj",
-          "description" => ""
-        })
-
-      refute html =~ "Path must be absolute."
-
-      assert html =~
-               "Foreign repo path does not exist: //wsl.localhost/Ubuntu-22.04/home/user/proj"
-
-      refute Enum.any?(assigns(view)[:foreign_repos], &(&1.id == "remote-wsl"))
-
-      html =
-        render_click(view, "add_foreign_repo", %{
-          "repo_id" => "remote-unc",
-          "path" => "\\\\server\\share\\proj",
-          "description" => ""
-        })
-
-      refute html =~ "Path must be absolute."
-      assert html =~ "Foreign repo path does not exist: \\\\server\\share\\proj"
-      refute Enum.any?(assigns(view)[:foreign_repos], &(&1.id == "remote-unc"))
-    end
 
     test "local render carries data-node-id=local on the dashboard root", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/projects")
@@ -3842,475 +3573,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     end
   end
 
-  describe "remote URL-driven project activation" do
-    # Exercise the real supervised URL activation with target-owned loader,
-    # resume-reader and batch fixtures, never a local BEAM posing as remote.
-    test "resume landing URL activates the remote project, restores the previous task's foreign repos, and keeps the resume form state (regression)",
-         %{conn: conn, tmp_dir: tmp_dir} do
-      remote_path = "/remote/projects/#{Path.basename(tmp_dir)}"
-      root = Path.join(remote_path, "orig-repo")
 
-      task =
-        %TaskInfo{
-          id: "remote-resume-#{System.unique_integer([:positive])}",
-          opts: [
-            foreign_repos: [
-              %{
-                "id" => "orig",
-                "root" => root,
-                "description" => "d",
-                "writable" => "true",
-                "base_sha" => "abc123"
-              }
-            ]
-          ]
-        }
-
-      {id, remote_node} = install_remote_activation_fixture!(remote_path, task)
-
-      {:ok, view, _html} =
-        live(
-          conn,
-          "/projects?project=" <>
-            URI.encode(remote_path) <>
-            "&resume_from=" <> task.id <> "&starting_commit=deadbeef&node=" <> id
-        )
-
-      assert_remote_activation_loaded(view, id, remote_node, remote_path)
-      view_pid = view.pid
-
-      assert_receive {:remote_resume_read, reader, [^view_pid | _], ^remote_node, task_id},
-                     async_wait_budget()
-
-      assert task_id == task.id
-      assert reader != self()
-      assert reader != view.pid
-
-      # Remote branch routed + activation continuation applied the loader data.
-      assert assigns(view)[:current_node_id] == id
-      assert assigns(view)[:task_mode] == "genesis_new"
-
-      # The active project is the display-only `%{path, name, point}` map the
-      # activation continuation assigned: the remote loader's point (the VCT
-      # owns the identity) is preserved alongside the OS path, never dropped.
-      assert assigns(view)[:active_project] == %{
-               path: remote_path,
-               name: Path.basename(remote_path),
-               point: "vct:///projects/#{Path.basename(remote_path)}"
-             }
-
-      # Resume params preserved — the continuation's push_patch re-runs
-      # handle_params WITHOUT resume_from/starting_commit, which must NOT
-      # clobber the state the initial landing assigned.
-      assert assigns(view)[:task_resume_from] == task.id
-      assert assigns(view)[:task_starting_commit] == "deadbeef"
-      assert assigns(view)[:show_advanced] == true
-
-      # Task foreign repos restored by the target-owned resume reader inside
-      # the activation task, then converted through repos_from_task_data/2.
-      repo = Enum.find(assigns(view)[:foreign_repos], &(&1.id == "orig"))
-
-      assert %ForeignRepo{root: ^root, writable: true, base_sha: "abc123", description: "d"} =
-               repo
-
-      # The continuation flagged the one-shot guard so the AsyncLoad
-      # remote_extras reload the push_patch triggers cannot clobber the
-      # task-restored repos with genesis.toml values.
-      assert assigns(view)[:resume_foreign_repos_guard] == true
-
-      # Drive a target-owned remote_extras reload after the actual activation
-      # and push_patch batches settle; the guard drops genesis.toml repos once.
-      cur = assigns(view)
-      toml_repo = %ForeignRepo{id: "toml", root: "/Source/toml-repo", description: "t"}
-
-      send(
-        view.pid,
-        {:async_project_load, remote_node, id, remote_path,
-         %{
-           foreign_repos: [toml_repo],
-           load_scope: %{
-             seq: cur[:projects_load_seq],
-             node_id: id,
-             selection: cur[:selected_model_spec]
-           }
-         }}
-      )
-
-      wait_assigns(view, &(&1[:resume_foreign_repos_guard] == false))
-      refute Enum.any?(assigns(view)[:foreign_repos], &(&1.id == "toml"))
-      assert Enum.any?(assigns(view)[:foreign_repos], &(&1.id == "orig"))
-
-      # A second such reload applies normally — the guard is one-shot.
-      send(
-        view.pid,
-        {:async_project_load, remote_node, id, remote_path,
-         %{
-           foreign_repos: [toml_repo],
-           load_scope: %{
-             seq: cur[:projects_load_seq],
-             node_id: id,
-             selection: cur[:selected_model_spec]
-           }
-         }}
-      )
-
-      wait_assigns(view, &Enum.any?(&1[:foreign_repos], fn r -> r.id == "toml" end))
-    end
-
-    test "plain remote ?project= URL activates the project through the remote normalize path", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      remote_path = "/remote/projects/#{Path.basename(tmp_dir)}"
-      {id, remote_node} = install_remote_activation_fixture!(remote_path)
-
-      {:ok, view, _html} =
-        live(conn, "/projects?project=" <> URI.encode(remote_path) <> "&node=" <> id)
-
-      assert_remote_activation_loaded(view, id, remote_node, remote_path)
-
-      assert assigns(view)[:current_node_id] == id
-      # Only the supervised activation continuation assigns this detected mode.
-      assert assigns(view)[:task_mode] == "genesis_new"
-      assert assigns(view)[:active_project_path] == remote_path
-      assert assigns(view)[:task_resume_from] == ""
-    end
-  end
-
-  describe "foreign repos — read-write validation and threading" do
-    setup do
-      clear_projects()
-      :ok
-    end
-
-    test "add_foreign_repo accepts a real git repo with writable + base_sha", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      {repo_path, head_sha} = git_repo_fixture!(tmp_dir, "repo1")
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      # The connected mount's async batch (`AsyncLoad`) assigns `:foreign_repos`
-      # a frame later; adding a repo before it lands lets the late batch clobber
-      # the form state below.
-      await_async_loads(view)
-
-      render_click(view, "add_foreign_repo", %{
-        "repo_id" => "repo1",
-        "path" => repo_path,
-        "description" => "the repo",
-        "writable" => "true",
-        "base_sha" => head_sha
-      })
-
-      assert assigns(view)[:flash]["info"] == "Foreign repo 'repo1' registered successfully."
-
-      repo = Enum.find(assigns(view)[:foreign_repos], &(&1.id == "repo1"))
-      assert %ForeignRepo{writable: true, base_sha: ^head_sha} = repo
-      assert repo.description == "the repo"
-    end
-
-    test "add_foreign_repo without writable/base_sha defaults to read-only HEAD", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      {repo_path, _head_sha} = git_repo_fixture!(tmp_dir, "repo1")
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      # Same shape as the writable/base_sha sibling above: mutate form state
-      # only once the mount's async batch has landed.
-      await_async_loads(view)
-
-      render_click(view, "add_foreign_repo", %{
-        "repo_id" => "repo1",
-        "path" => repo_path,
-        "description" => ""
-      })
-
-      assert assigns(view)[:flash]["info"] == "Foreign repo 'repo1' registered successfully."
-
-      repo = Enum.find(assigns(view)[:foreign_repos], &(&1.id == "repo1"))
-      assert %ForeignRepo{writable: false, base_sha: nil} = repo
-    end
-
-    test "add_foreign_repo rejects a missing directory", %{conn: conn, tmp_dir: tmp_dir} do
-      missing = Path.join(tmp_dir, "nonexistent")
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      await_async_loads(view)
-
-      html =
-        render_click(view, "add_foreign_repo", %{
-          "repo_id" => "missing",
-          "path" => missing,
-          "description" => ""
-        })
-
-      assert html =~ "Foreign repo path does not exist: #{missing}"
-      assert assigns(view)[:foreign_repos] == []
-    end
-
-    test "add_foreign_repo rejects a non-git directory", %{conn: conn, tmp_dir: tmp_dir} do
-      plain = Path.join(tmp_dir, "plain")
-      File.mkdir_p!(plain)
-
-      on_exit(fn ->
-        # Cleanup in on_exit: rescue so teardown failures don't mask real test failures.
-        try do
-          File.rm_rf!(plain)
-        rescue
-          _ -> :ok
-        end
-      end)
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      await_async_loads(view)
-
-      html =
-        render_click(view, "add_foreign_repo", %{
-          "repo_id" => "plain",
-          "path" => plain,
-          "description" => ""
-        })
-
-      assert html =~ "Path is not a git repository: #{plain}"
-      assert assigns(view)[:foreign_repos] == []
-    end
-
-    test "add_foreign_repo rejects a bogus base_sha on a real git repo", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      {repo_path, _head_sha} = git_repo_fixture!(tmp_dir, "repo1")
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      await_async_loads(view)
-
-      html =
-        render_click(view, "add_foreign_repo", %{
-          "repo_id" => "repo1",
-          "path" => repo_path,
-          "description" => "",
-          "base_sha" => "deadbeef"
-        })
-
-      assert html =~ "Base commit deadbeef not found in repository: #{repo_path}"
-      assert assigns(view)[:foreign_repos] == []
-    end
-
-    test "edit_foreign_repo populates the edit form for an existing repo", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      {repo_path, head_sha} = git_repo_fixture!(tmp_dir, "repo1")
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      await_async_loads(view)
-
-      render_click(view, "add_foreign_repo", %{
-        "repo_id" => "repo1",
-        "path" => repo_path,
-        "description" => "the repo",
-        "writable" => "true",
-        "base_sha" => head_sha
-      })
-
-      render_click(view, "edit_foreign_repo", %{"repo_id" => "repo1"})
-
-      assert assigns(view)[:editing_foreign_repo_id] == "repo1"
-
-      assert assigns(view)[:foreign_repo_edit_form] == %{
-               description: "the repo",
-               writable: true,
-               base_sha: head_sha
-             }
-    end
-
-    test "edit_foreign_repo with an unknown id flashes not found", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      await_async_loads(view)
-
-      render_click(view, "edit_foreign_repo", %{"repo_id" => "x"})
-
-      # Exact flash contract (asserted on the flash assign — the rendered HTML
-      # escapes the apostrophes to &#39;).
-      assert assigns(view)[:flash]["error"] == "Repo 'x' not found."
-    end
-
-    # Both Save tests mount with an EXPLICIT primary project (plus a stubbed
-    # upstream check), so the activation continuation has already made the
-    # primary scope stable before the foreign-repo form state is mutated.
-    test "save_foreign_repo updates writable/base_sha/description in place", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      {repo_path, _head_sha} = git_repo_fixture!(tmp_dir, "repo1")
-
-      # A second commit to use as the updated base_sha
-      {_, 0} =
-        System.cmd(
-          "git",
-          [
-            "-c",
-            "user.email=t@example.com",
-            "-c",
-            "user.name=t",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "second"
-          ],
-          cd: repo_path,
-          stderr_to_stdout: true
-        )
-
-      {new_sha, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: repo_path)
-      new_sha = String.trim(new_sha)
-
-      stub_github_upstream_check!()
-      {:ok, view, _html} = live(conn, ~p"/projects?#{[project: tmp_dir, wb_task: "1"]}")
-      assert assigns(view)[:active_project_path] == tmp_dir
-
-      # Add as read-only at HEAD, then save with writable + a new base_sha
-      render_click(view, "add_foreign_repo", %{
-        "repo_id" => "repo1",
-        "path" => repo_path,
-        "description" => "the repo"
-      })
-
-      render_click(view, "save_foreign_repo", %{
-        "repo_id" => "repo1",
-        "path" => repo_path,
-        "description" => "updated desc",
-        "writable" => "true",
-        "base_sha" => new_sha
-      })
-
-      assert assigns(view)[:flash]["info"] == "Foreign repo 'repo1' updated successfully."
-
-      repos = assigns(view)[:foreign_repos]
-      assert length(repos) == 1
-      repo = Enum.find(repos, &(&1.id == "repo1"))
-      assert %ForeignRepo{writable: true, base_sha: ^new_sha, description: "updated desc"} = repo
-      assert assigns(view)[:editing_foreign_repo_id] == nil
-      assert assigns(view)[:foreign_repo_edit_form] == nil
-    end
-
-    test "save_foreign_repo keeps edit assigns on validation failure", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      {repo_path, head_sha} = git_repo_fixture!(tmp_dir, "repo1")
-      plain = Path.join(tmp_dir, "plain")
-      File.mkdir_p!(plain)
-
-      on_exit(fn ->
-        # Cleanup in on_exit: rescue so teardown failures don't mask real test failures.
-        try do
-          File.rm_rf!(plain)
-        rescue
-          _ -> :ok
-        end
-      end)
-
-      stub_github_upstream_check!()
-      {:ok, view, _html} = live(conn, ~p"/projects?#{[project: tmp_dir, wb_task: "1"]}")
-      assert assigns(view)[:active_project_path] == tmp_dir
-
-      render_click(view, "add_foreign_repo", %{
-        "repo_id" => "repo1",
-        "path" => repo_path,
-        "description" => "the repo",
-        "base_sha" => head_sha
-      })
-
-      render_click(view, "edit_foreign_repo", %{"repo_id" => "repo1"})
-      assert assigns(view)[:editing_foreign_repo_id] == "repo1"
-
-      # Point the path at a non-git dir — validation fails, but the edit
-      # assigns stay set so the user can fix the value without re-opening.
-      html =
-        render_click(view, "save_foreign_repo", %{
-          "repo_id" => "repo1",
-          "path" => plain,
-          "description" => "the repo",
-          "writable" => "true",
-          "base_sha" => head_sha
-        })
-
-      assert html =~ "Path is not a git repository: #{plain}"
-      assert assigns(view)[:editing_foreign_repo_id] == "repo1"
-
-      assert assigns(view)[:foreign_repo_edit_form] == %{
-               description: "the repo",
-               writable: false,
-               base_sha: head_sha
-             }
-
-      # The repo itself is unchanged
-      repos = assigns(view)[:foreign_repos]
-      assert length(repos) == 1
-      assert Enum.any?(repos, &(&1.id == "repo1"))
-    end
-
-    test "cancel_edit_foreign_repo clears the edit assigns", %{conn: conn, tmp_dir: tmp_dir} do
-      {repo_path, _head_sha} = git_repo_fixture!(tmp_dir, "repo1")
-      stub_github_upstream_check!()
-
-      # An explicit primary path prevents deferred VCT auto-activation from
-      # replacing the foreign-repo list between Add and Edit.
-      {:ok, view, _html} = live(conn, ~p"/projects?#{[project: tmp_dir, wb_task: "1"]}")
-      assert assigns(view)[:active_project_path] == tmp_dir
-      assert has_element?(view, "#task-form")
-
-      render_click(view, "add_foreign_repo", %{
-        "repo_id" => "repo1",
-        "path" => repo_path,
-        "description" => ""
-      })
-
-      render_click(view, "edit_foreign_repo", %{"repo_id" => "repo1"})
-      assert assigns(view)[:editing_foreign_repo_id] == "repo1"
-
-      render_click(view, "cancel_edit_foreign_repo", %{})
-
-      assert assigns(view)[:editing_foreign_repo_id] == nil
-      assert assigns(view)[:foreign_repo_edit_form] == nil
-    end
-
-    # Covers all three restore dimensions in ONE mount (formerly three tests):
-    # writable/base_sha restoration, the STRING "true" writable form, and the
-    # fact that a previous task carrying an archive still restores its repos.
-    test "resume_from restores foreign repos from the previous task (writable + base_sha)", %{
-      conn: conn
-    } do
-      task =
-        insert_task_fixture!(
-          opts: [
-            foreign_repos: [
-              %{
-                "id" => "orig",
-                "root" => "/Source/original-proj",
-                "description" => "d",
-                "writable" => "true",
-                "base_sha" => "abc123"
-              }
-            ]
-          ],
-          result: {:ok, %{result: "done", archive_records: [%{"agent_id" => 1}]}}
-        )
-
-      {:ok, view, _html} = live(conn, "/projects?resume_from=" <> task.id)
-
-      # The resume override runs in a supervised Task
-      # (`start_foreign_repos_restore/2` -> `{:foreign_repos_restored, ...}`), so
-      # wait for that result to be applied before reading the assign.
-      wait_assigns(view, fn a -> Enum.any?(a[:foreign_repos] || [], &(&1.id == "orig")) end)
-
-      repo = Enum.find(assigns(view)[:foreign_repos], &(&1.id == "orig"))
-      assert %ForeignRepo{id: "orig", writable: true, base_sha: "abc123"} = repo
-    end
-  end
 
   describe "directory picker" do
     # wx-based directory picker flow (EvoDash.DirectoryPicker + the
@@ -6474,61 +5737,58 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
   end
 
   describe "remote URL-driven project activation — tilde expansion" do
-    test "remote ?project= tilde path expands via the remote seam, never the local HOME", %{
+    test "a remote ?project= tilde path expands on the REMOTE node, never via the local HOME", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
       remote_home = "/remote/home/#{Path.basename(tmp_dir)}/remote-proj"
-      {id, remote_node} = install_remote_activation_fixture!(remote_home)
+      {id, remote_node} = install_remote_target!()
       test_pid = self()
-
-      # Resolved at CALL time (dead-render normalization AND activation) through
-      # the chain-scoped `EvoDash.Seam.get/2`, so the fake reaches this test's
-      # own page and supervised task only. Match the target identity and input
-      # exactly: no local HOME fallback.
+      # Resolved at CALL time through the chain-scoped `EvoDash.Seam.get/2`, so
+      # the fake reaches this test's own page and its supervised resolution task
+      # only. Match the target identity and the RAW input exactly: a local
+      # `Path.expand/1` would have rewritten `~/remote-proj` against THIS host's
+      # HOME before the seam could see it.
       EvoDash.Test.Seam.put(:remote_path_expand_runner, fn ^remote_node, "~/remote-proj" ->
         send(test_pid, {:remote_path_expanded, remote_node, "~/remote-proj"})
         {:ok, remote_home}
       end)
-
       {:ok, view, _html} =
         live(conn, "/projects?project=" <> URI.encode("~/remote-proj") <> "&node=" <> id)
-
-      assert_remote_activation_loaded(view, id, remote_node, remote_home)
-
       assert_receive {:remote_path_expanded, ^remote_node, "~/remote-proj"},
                      async_wait_budget()
-
-      assert assigns(view)[:active_project_path] == remote_home
+      # The expander's REMOTE answer is what the resolution validated next, and
+      # that validation is a real `:erpc` on a fake node: the open is refused
+      # instead of activating a path this host invented.
+      html = await_remote_open_refused(view)
+      assert assigns(view)[:current_node] == remote_node
+      assert assigns(view)[:current_node_id] == id
+      assert assigns(view)[:remote?] == true
+      refute html =~ System.user_home()
     end
   end
-
   describe "remote (viewed) node" do
-    test "renders the overview in the remote context and never in the composer",
+    test "a remote ?project= the daemon cannot resolve never activates and never reaches the composer",
          %{conn: conn, tmp_dir: tmp_dir} do
       remote_path = "/remote/projects/#{Path.basename(tmp_dir)}"
-      {id, remote_node} = install_remote_activation_fixture!(remote_path)
-
+      {id, remote_node} = install_remote_target!()
       {:ok, view, _html} =
         live(conn, "/projects?project=" <> URI.encode(remote_path) <> "&node=" <> id)
-
-      assert_remote_activation_loaded(view, id, remote_node, remote_path)
-      # The remote chrome this test asserts on is BATCH-seeded: the live
-      # "Chat with Assistant" link renders only for a CONFIRMED selection (the
-      # project list the async batch assigns) on a gate-free (connected)
-      # target, so await the settled FRAME rather than the activation frame.
-      wait_for_overview_chrome(view)
-
-      assert has_element?(view, "#workbench-project-overview")
-      assert has_element?(view, ~s(#workbench-project-overview[data-overview-kind="project"]))
-      assert has_element?(view, "[data-overview-node]")
-      assert has_element?(view, "[data-overview-path]", remote_path)
-      # A connected node offers both entry points; the gate chrome is absent.
-      assert has_element?(view, "button#overview-new-task")
-      assert has_element?(view, "a#overview-chat-assistant")
+      # A remote workspace open resolves ON the remote node
+      # (`WorkspaceEdit.resolve_open/2` → `workspace_for_path/2` + `dir?/2`); an
+      # unreachable daemon cannot validate the path, so the page keeps no
+      # selection and offers neither the overview nor the composer.
+      html = await_remote_open_refused(view)
+      assert assigns(view)[:current_node] == remote_node
+      assert assigns(view)[:current_node_id] == id
+      refute has_element?(view, "#workbench-project-overview")
       refute has_element?(view, "#workbench-task-composer")
+      assert html =~ "This project no longer exists."
+      # The failed resolution never registered the path on THIS dashboard.
+      refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == remote_path))
     end
   end
+
 
   describe "recent activity" do
     test "shows a project task with an honest status", %{conn: conn, tmp_dir: tmp_dir} do
@@ -6879,7 +6139,6 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
   import Phoenix.LiveViewTest
   import EvoDashWeb.ProjectsLiveTest.Helpers
 
-  alias EvoGit.Core.ForeignRepo
   alias EvoGit.TaskInfo
 
   setup [:setup_temp_dir, :set_onboarding_completed, :reset_active_tasks_hub]
@@ -7411,71 +6670,6 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
     end
   end
 
-  describe "foreign repos — read-write validation and threading" do
-    setup do
-      clear_projects()
-      :ok
-    end
-
-    test "task_submit threads foreign_repos (writable + base_sha) into the task opts", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      write_provider_profile_config()
-      point_registry_at_test_config!()
-
-      {repo_path, head_sha} = git_repo_fixture!(tmp_dir, "repo1")
-
-      # The fixture makes tmp_dir non-empty, so activation auto-detects
-      # genesis_existing and spawns the real GitHub-upstream git port under
-      # tmp_dir — stub the runner (this test asserts no GitHub behavior).
-      stub_github_upstream_check!()
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-
-      open_project!(view, tmp_dir)
-      await_async_loads(view)
-
-      render_click(view, "add_foreign_repo", %{
-        "repo_id" => "repo1",
-        "path" => repo_path,
-        "description" => "the repo",
-        "writable" => "true",
-        "base_sha" => head_sha
-      })
-
-      # Seed a real git repo so the doomed wrapper's life is pure validation
-      # (make_git_repo!/1) — see "task_submit clears the prompt".
-      make_git_repo!(tmp_dir)
-
-      _html =
-        view
-        |> element("#task-form")
-        |> render_submit(%{
-          prompt: "build me a thing",
-          mode: "evolve_simple",
-          node_path: "./nonexistent-dir"
-        })
-
-      html = await_task_launch(view)
-      assert html =~ "task started with ID:"
-      task_id = cleanup_launched_task(html)
-
-      # Re-fetch AFTER the wait — the wrapper's final-status persistence may
-      # rewrite the row (the codec round-trip of :foreign_repos is unchanged).
-      task = EvoGit.TaskRegistry.get_task(task_id)
-
-      # :foreign_repos is in the codec's known-opt-key whitelist, so the key
-      # round-trips as an atom; the VALUE is Jason-decoded into string-keyed
-      # maps (id/root/description/writable/base_sha).
-      foreign_repos = opt(task, :foreign_repos)
-      assert is_list(foreign_repos)
-
-      repo = Enum.find(foreign_repos, &(Map.get(&1, "id") == "repo1"))
-      assert Map.get(repo, "writable") == true
-      assert Map.get(repo, "base_sha") == head_sha
-    end
-  end
 
   describe "directory picker" do
     test "directory_pick with the picker disabled pushes unavailable", %{conn: conn} do
