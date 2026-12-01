@@ -118,6 +118,15 @@ Chart assertions therefore scope to ONE card through `chart_card_html/2` (on `Ev
 Every `await_*` call in `system_live_test.exs` uses the helper's `@async_wait_budget_ms` (30 s) default — never a small literal budget.
 Per-suite detail for the suites at this node — the ReviewLive suite, the Agents commit-history view, the inspector stream and the Home chat suite — lives in this file's Local scope.
 
+## Known Issues
+`projects_live_test.exs` → "a plain repository project keeps the GitHub button on a resolved upstream" fails ~1 run in 5 with an EMPTY `#workbench-github-owner`; the cause is PRODUCTION, not the test.
+`EvoDashWeb.WorkbenchTopBar.read/2` (`apps/evo_dash/lib/evo_dash_web/components/workbench_topbar.ex:290-294`) seeds `result` from the transport-scoped `:project_registry` cache and then SKIPS `start_reads/1` whenever that entry exists, so an identity-change render can adopt a STALE EMPTY roster.
+Mounting `?project=<raw OS path>` makes `WorkspaceEdit.resolve_open` link the project and create the workspace (two `{:vct_updated}` broadcasts whose top-bar reads can return an empty roster), then `push_patch`es to the workspace POINT and changes the top-bar identity; if the post-create read has not landed, the seed takes the empty roster, no read starts, the in-flight read is then dropped by the seq guard, and `detection_path` stays nil forever.
+`WorkbenchGitHub.maybe_check/2` then takes its `not present?(path)` branch, so no check ever starts; a single later `{:vct_updated, node}` broadcast heals it (a fresh `read/2` read), proving the roster read — not the owner — is the stalled half.
+`wait_for_github_dom/3`'s timeout message prints the owner `github_status`/`detect_key`/`detection_path` plus the top-bar `result`/`seq`; that state is the fingerprint (`detection_path: nil`, `result: %{nil => []}`).
+Minimal fix (lib, out of this node's write scope): make a cache SEED provisional — have `seed/1` return `{socket, seeded?}` and `read/2` do `if seeded? or is_nil(result), do: start_reads(socket), else: socket`.
+Do NOT "fix" it in the test (re-opening the project, forcing a refresh, widening the budget): it is a user-visible permanent stall.
+
 <!-- genesis:local -->
 
 ## Notes for Agents — ReviewLive suite

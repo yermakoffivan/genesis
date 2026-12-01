@@ -1407,7 +1407,10 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
           html
 
         System.monotonic_time(:millisecond) >= deadline ->
-          flunk("Timed out waiting for the rendered GitHub surface — HTML:\n#{html}")
+          flunk(
+            "Timed out waiting for the rendered GitHub surface — " <>
+              github_dom_diagnostics(view) <> "HTML:\n" <> html
+          )
 
         true ->
           Process.sleep(2)
@@ -1416,6 +1419,34 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
     end
 
     poll.(poll)
+  end
+
+  # Timeout diagnostics for `wait_for_github_dom/3`, called ONLY after the DOM
+  # wait already failed. The owner renders NOTHING until the top bar's
+  # `detection_path` resolves, so a bare HTML dump cannot say which half of the
+  # chain stalled: an owner with `github_status: nil, detect_key: nil` never
+  # STARTED its check (the top bar handed it no path), while a `:checking`
+  # owner whose request never lands means the result was dropped.
+  defp github_dom_diagnostics(view) do
+    {components, _, _} = :sys.get_state(view.pid, @assigns_timeout_ms).components
+
+    owner =
+      Enum.find_value(components, fn {_cid, {module, _id, assigns, _p, _pr}} ->
+        module == EvoDashWeb.WorkbenchGitHub &&
+          Map.take(assigns, [:github_status, :detect_key, :detection_path, :identity])
+      end)
+
+    topbar =
+      Enum.find_value(components, fn {_cid, {module, _id, assigns, _p, _pr}} ->
+        module == EvoDashWeb.WorkbenchTopBar &&
+          Map.take(assigns, [:result, :seq, :selection, :identity, :pending])
+      end)
+
+    "github owner=#{inspect(owner)} topbar=#{inspect(topbar)}\n"
+  catch
+    # Diagnostics must never mask the real assertion: a dead/unresponsive page
+    # degrades to a note instead of raising over the timeout.
+    :exit, reason -> "github component state unavailable: #{inspect(reason)}\n"
   end
 
   # Waits for the owner's GitHub entry point and returns the fresh render: the
