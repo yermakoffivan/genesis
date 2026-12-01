@@ -225,6 +225,90 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     refute has_element?(view, "#task-form")
   end
 
+  test "a rename refreshes the tab title and the selection name, never the point",
+       %{conn: conn, workspace: workspace} do
+    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
+
+    # The RESOLVED roster (`projects`, the async node-aware batch) is the
+    # page's display-name source for both the overview rows and the tab rail,
+    # so the member rows are the deterministic "roster applied" witness.
+    wait_for(view, fn ->
+      has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]") and
+        length(Floki.find(parse!(render(view)), "li[data-overview-member]")) == 2
+    end)
+
+    before_path = assigns(view)[:active_project_path]
+    assert before_path == workspace.point
+    # The selection's IDENTITY is the point; its display label is derived from
+    # the roster (`Workspace.display_name/2`), so the pre-rename name is not
+    # pinned here — a deep-linked activation frame may legitimately still carry
+    # the slug until a roster reload refreshes it.
+    assert assigns(view)[:active_project].point == workspace.point
+
+    assert has_element?(
+             view,
+             ~s(.workbench-tab-rail > .workbench-context-title[title="#{workspace.name}"])
+           )
+
+    # A name that does not contain the old one, so the row assertions below
+    # cannot pass on a stale projection.
+    renamed = "Renamed workspace #{System.unique_integer([:positive])}"
+    refute assigns(view)[:active_project].name == renamed
+
+    # The REAL editor events (the Project Settings form's own `phx-change` /
+    # `phx-submit`). `save_workspace_details` runs the rename OFF-PROCESS; its
+    # `{:workspace_saved, …}` continuation refreshes `:active_project`'s
+    # display name from the saved entry and reloads the authoritative roster.
+    render_change(view, "workspace_details_input", %{
+      "name" => renamed,
+      "description" => "renamed from the workbench editor"
+    })
+
+    render_click(view, "save_workspace_details", %{})
+
+    # The selection NAME is refreshed the moment the save result lands (it is
+    # what the composer top bar renders), not on the next activation.
+    wait_for(view, fn -> assigns(view)[:active_project].name == renamed end)
+
+    # ... and the tab rail's server-owned context title follows the reloaded
+    # roster (the workspace point is the shelf's scope, never a member path).
+    wait_for(view, fn ->
+      has_element?(view, ~s(.workbench-tab-rail > .workbench-context-title[title="#{renamed}"]))
+    end)
+
+    refute has_element?(
+             view,
+             ~s(.workbench-tab-rail > .workbench-context-title[title="#{workspace.name}"])
+           )
+
+    # The slug-derived POINT (and so `active_project_path` and the draft
+    # scope) is the immutable identity: byte-identical before and after.
+    assert assigns(view)[:active_project_path] == before_path
+
+    assert has_element?(
+             view,
+             "#workbench-project-overview[data-overview-kind=workspace] [data-overview-point]",
+             workspace.point
+           )
+
+    # The persisted registry fact: renamed, same point.
+    entries = EvoDash.NodeContext.workspace_entries(node())
+
+    assert Enum.any?(entries, fn entry ->
+             Map.get(entry, :point) == workspace.point and Map.get(entry, :name) == renamed
+           end)
+
+    # The palette row is re-projected from the reloaded roster too: the new
+    # display name over the SAME `phx-value-point` selection value.
+    palette = render_click(view, "open_project_palette", %{})
+
+    [row] =
+      Floki.find(parse!(palette), ~s(.project-palette-item[phx-value-point="#{workspace.point}"]))
+
+    assert Floki.text(row) =~ renamed
+    refute Floki.text(row) =~ workspace.name
+  end
+
   # Floki 0.38 only searches PARSED trees (`Floki.find/2` on a binary answers
   # `[]`), so every rendered-markup read goes through `parse!/1` first.
   defp parse!(html), do: Floki.parse_document!(html)
