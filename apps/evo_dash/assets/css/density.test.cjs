@@ -439,7 +439,29 @@ test("the labelled Task Options section uses the real form controls and their fl
 test("Advanced Options and Project Settings share divider and keyboard/touch styling without replacing native disclosures", () => {
   assert.match(taskOptions, /<details\b(?=[^>]*\sid="task-advanced-options")(?=[^>]*\sphx-hook="DisclosureMotion")[^>]*>\s*<summary\b/);
   assert.match(taskConfiguration, /<details\b(?=[^>]*\sid="workbench-task-settings")[^>]*>\s*<summary\b[^>]*\sid="workbench-task-settings-title"/);
-  assert.match(taskConfiguration, /<EvoDashWeb\.ProjectComponents\.project_settings_tab\b/);
+  assert.doesNotMatch(taskConfiguration, /<EvoDashWeb\.ProjectComponents\.project_settings_tab\b/,
+    "the composer composes the shared editor itself, not the settings tab");
+  const disclosure = taskConfiguration.match(
+    /<details\b(?=[^>]*\sid="workbench-task-settings")[^>]*>([^]*?)<\/details>/
+  )?.[1];
+  assert.ok(disclosure, "the Project Settings disclosure has a body");
+  const inlineSettings = (disclosure.match(/<\.live_component\b[^>]*>/g) ?? [])
+    .filter(tag => /\smodule=\{EvoDashWeb\.WorkspaceSettingsComponent\}/.test(tag));
+  assert.equal(inlineSettings.length, 1, "the disclosure hosts ONE inline settings editor");
+  const [editor] = inlineSettings;
+  assert.match(editor, /\sid="workspace-settings-inline"/);
+  assert.match(editor, /\sdialog\?=\{false\}/, "the inline instance is not the dialog variant");
+  for (const binding of [
+    "node={@node}",
+    "node_id={@node_id}",
+    "point={@active_project_path}",
+    "notify={:workspace_settings_saved}",
+    "remote={@remote}",
+    "platform={@platform}",
+    "tauri_detected={@tauri_detected}"
+  ]) {
+    assert.ok(editor.includes(binding), `the inline editor keeps ${binding}`);
+  }
 
   const [advanced] = blocks("#task-advanced-options", composerStyles);
   assert.equal(values(advanced).border, "0");
