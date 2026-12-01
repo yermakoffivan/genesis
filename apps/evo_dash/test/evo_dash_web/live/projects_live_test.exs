@@ -148,10 +148,9 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # Each copy stays a REAL, INDEPENDENT repository: it is a plain recursive
   # BYTE copy — never `cp -l`/hard links and never `git clone --shared` into
   # the template's object store — so a test may freely commit into or mutate
-  # its copy (one does: a second commit feeding an updated base_sha). The
-  # template is quiescent when copied (no index.lock, no in-flight process)
-  # and its `.git/hooks` sample scripts are dropped: they are inert samples
-  # and the biggest part of the copy cost.
+  # its copy. The template is quiescent when copied (no index.lock, no in-flight
+  # process) and its `.git/hooks` sample scripts are dropped: they are inert
+  # samples and the biggest part of the copy cost.
   def install_git_template(_context) do
     {template, sha} = build_git_template!()
     key = {__MODULE__, :git_template}
@@ -6300,43 +6299,6 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
   end
 
   defp member_ref(%{point: point, path: path}), do: %{"point" => point, "path" => path}
-
-  # The core's `TaskRegistry.start_task/2` admission resolves a `vct:` point
-  # INSIDE the registry process (`EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1`),
-  # which inherits nothing from this test. Point that process at this test's
-  # PRIVATE VCT instance for the duration — the same `:evogit_vct_server` key
-  # the core resolves (`EvoGit.VCT.server/0`), the identical `:sys.replace_state`
-  # pattern `point_registry_at_test_config!/0` uses for the config dir — and
-  # restore it on exit (LIFO, so BEFORE this test's VCT stack is stopped).
-  # Only admission consults the VCT from that process, and only for a `vct:`
-  # path, so concurrent plain-path launches are unaffected.
-  defp point_registry_at_test_vct! do
-    registry = Process.whereis(EvoGit.TaskRegistry)
-    vct = Process.get(:evogit_vct_server)
-    assert is_atom(vct) and not is_nil(vct)
-    {:dictionary, dictionary} = Process.info(registry, :dictionary)
-    previous = Keyword.get(dictionary, :evogit_vct_server)
-
-    :sys.replace_state(registry, fn state ->
-      Process.put(:evogit_vct_server, vct)
-      state
-    end)
-
-    on_exit(fn ->
-      # Teardown-only: a failed test may have already stopped the registry.
-      try do
-        :sys.replace_state(registry, fn state ->
-          if is_nil(previous),
-            do: Process.delete(:evogit_vct_server),
-            else: Process.put(:evogit_vct_server, previous)
-
-          state
-        end)
-      catch
-        :exit, _ -> :ok
-      end
-    end)
-  end
 
   defp forget_quietly(key) do
     try do

@@ -166,7 +166,13 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     {:ok, view, _html} =
       live(conn, ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}")
 
-    wait_for(view, fn -> has_element?(view, "#workbench-task-composer") end)
+    # The composer renders from the selection itself, while the RESOLVED member
+    # roster (`projects`) lands in a later frame (the async node-aware batch), so
+    # wait for the roster's presence before reading the workspace-level form.
+    wait_for(view, fn ->
+      has_element?(view, "#workbench-task-composer") and
+        has_element?(view, "#task-form-workspace-members")
+    end)
 
     # The composer is the workspace-level composer: the member roster rides in
     # the task form (read-only), not in a virtual-node notice.
