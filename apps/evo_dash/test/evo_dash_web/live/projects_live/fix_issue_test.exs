@@ -30,6 +30,9 @@ defmodule EvoDashWeb.ProjectsLive.FixIssueTest do
   the core). The stub is per-test-process, so this module stays `async: true`.
   The model bundle is built with the production `Project.load_model_selection_from_config/2`
   (the same bundle the page holds), so `LaunchOptions.apply/2` runs for real.
+  Remote usability is the `:gate_active?` assign the GitHub component computes
+  from `RemoteGateComponents.gate_active?/1`, so a test drives the gate by that
+  assign instead of a connection status map.
 
   KNOWN LIMITATION (production, not this test): the remote branch calls
   `EvoDash.NodeContext.start_task/3` → `EvoGit.RemoteNode.start_task/3`, which
@@ -104,6 +107,8 @@ defmodule EvoDashWeb.ProjectsLive.FixIssueTest do
       false
     )
   end
+
+  defp assigns, do: assigns(%{})
 
   defp assigns(overrides) do
     Map.merge(
@@ -223,23 +228,25 @@ defmodule EvoDashWeb.ProjectsLive.FixIssueTest do
     test "an unusable remote node asks for the connection first" do
       install_registry()
 
-      # Every shape of "a remote target is viewed but not usable": the gate has
-      # no status yet, the target is still connecting, and the pending-remote
-      # case where the selected target resolves to the LOCAL node.
+      # Every shape of "a remote target is viewed but not usable": the gate is
+      # active (the `:gate_active?` assign the GitHub component computes from
+      # `RemoteGateComponents`), the target is also still connecting, and the
+      # pending-remote case where the selected target resolves to the LOCAL
+      # node (or to nothing yet).
       for assigns <- [
             assigns(%{
               current_node_id: @remote_id,
               current_node: @remote_node,
-              remote_status: nil,
-              model_selection_scope: {@remote_id, @remote_node}
+              gate_active?: true
             }),
             assigns(%{
               current_node_id: @remote_id,
               current_node: @remote_node,
-              remote_status: %{phase: :connecting},
-              model_selection_scope: {@remote_id, @remote_node}
+              gate_active?: true,
+              remote_status: %{phase: :connecting}
             }),
-            assigns(%{current_node_id: @remote_id, current_node: node()})
+            assigns(%{current_node_id: @remote_id, current_node: node()}),
+            assigns(%{current_node_id: @remote_id, current_node: nil})
           ] do
         assert FixIssue.start(assigns, "Broken login", "Body line") ==
                  {:error, "Connect to the remote node before starting a task."}
@@ -258,7 +265,7 @@ defmodule EvoDashWeb.ProjectsLive.FixIssueTest do
           current_node_id: @remote_id,
           current_node: @remote_node,
           remote?: true,
-          remote_status: %{phase: :connected},
+          gate_active?: false,
           model_selection_scope: {@remote_id, @remote_node}
         })
 
