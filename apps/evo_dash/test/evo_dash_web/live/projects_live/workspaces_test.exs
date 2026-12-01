@@ -28,12 +28,12 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
     test "renders exactly one row per workspace, carrying its open event and point" do
       alpha = workspace("Alpha", members: [member("alpha-repo", "primary", "Alpha Repo")])
       beta = workspace("Beta")
-      html = palette([alpha, beta])
+      doc = palette([alpha, beta])
 
-      assert length(Floki.find(html, "[data-workbench-project-point]")) == 2
+      assert length(Floki.find(doc, "[data-workbench-project-point]")) == 2
 
       for entry <- [alpha, beta] do
-        el = row(html, entry.point)
+        el = row(doc, entry.point)
         assert attr(el, "phx-click") == "open_workspace"
         assert attr(el, "phx-value-point") == entry.point
         assert primary_line(el) == entry.name
@@ -43,12 +43,12 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
     test "a repository PATH is never a row's identity" do
       path = "/home/user/work/alpha-repo"
       entry = workspace("Alpha", members: [member("alpha-repo", "primary", "Alpha Repo", path)])
-      html = palette([entry])
-      el = row(html, entry.point)
+      doc = palette([entry])
+      el = row(doc, entry.point)
 
       assert primary_line(el) == "Alpha"
       assert secondary_line(el) == "Alpha Repo"
-      refute html =~ path
+      refute Floki.raw_html(doc) =~ path
     end
 
     test "the secondary line is the description, else the member names joined" do
@@ -74,64 +74,68 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
     end
 
     test "the actions are exactly Open Project by Path and Create New Project" do
-      html = palette([workspace("Alpha")])
+      doc = palette([workspace("Alpha")])
 
-      assert Enum.map(action_buttons(html), &attr(&1, "phx-value-mode")) == [
+      assert Enum.map(action_buttons(doc), &attr(&1, "phx-value-mode")) == [
                "open_path",
                "new_project"
              ]
 
-      assert Enum.map(action_buttons(html), &attr(&1, "data-workbench-project-window")) == [
+      assert Enum.map(action_buttons(doc), &attr(&1, "data-workbench-project-window")) == [
                "open",
                "create"
              ]
 
-      assert html =~ "Open Project by Path"
-      assert html =~ "Create New Project"
+      assert text(doc) =~ "Open Project by Path"
+      assert text(doc) =~ "Create New Project"
     end
 
     test "a remote render hides Create New Project — creating a directory is local-only" do
-      html = palette([workspace("Alpha")], remote: true)
+      doc = palette([workspace("Alpha")], remote: true)
 
-      assert [open] = action_buttons(html)
+      assert [open] = action_buttons(doc)
       assert attr(open, "phx-value-mode") == "open_path"
-      refute html =~ "Create New Project"
+      refute text(doc) =~ "Create New Project"
     end
 
     test "no separate Workspaces section, member picker or New-Workspace flow" do
-      html =
-        palette([workspace("Alpha", members: [member("a", "primary", "Alpha Repo")])])
+      doc = palette([workspace("Alpha", members: [member("a", "primary", "Alpha Repo")])])
 
-      refute html =~ "New Workspace"
-      refute html =~ "new_workspace"
-      refute html =~ "toggle_workspace"
-      assert Floki.find(html, "[data-workspace-member]") == []
-      assert Floki.find(html, "[data-workspace-pick]") == []
+      markup = Floki.raw_html(doc)
+      refute markup =~ "New Workspace"
+      refute markup =~ "new_workspace"
+      refute markup =~ "toggle_workspace"
+      assert Floki.find(doc, "[data-workspace-member]") == []
+      assert Floki.find(doc, "[data-workspace-pick]") == []
     end
 
     test "the selection index marks its row and the footer carries the key hints" do
       entries = [workspace("Alpha"), workspace("Beta")]
-      html = palette(entries, selected: 1)
+      doc = palette(entries, selected: 1)
 
-      assert attr(row(html, Enum.at(entries, 0).point), "data-selected") == "false"
-      assert attr(row(html, Enum.at(entries, 1).point), "data-selected") == "true"
-      assert html =~ "project-palette-footer"
+      # A HEEx boolean attribute renders as bare PRESENCE and is omitted when
+      # false, so exactly ONE element in the whole palette carries the marker.
+      assert [_only] = Floki.find(doc, "[data-selected]")
+      assert Floki.attribute(row(doc, Enum.at(entries, 0).point), "data-selected") == []
+      assert Floki.attribute(row(doc, Enum.at(entries, 1).point), "data-selected") != []
+      assert [_footer] = Floki.find(doc, ".project-palette-footer")
     end
 
     test "a search with no match renders the empty line and no rows" do
-      html = palette([workspace("Alpha")], search: "zzz-no-such-project")
+      doc = palette([workspace("Alpha")], search: "zzz-no-such-project")
 
-      assert Floki.find(html, "[data-workbench-project-point]") == []
-      assert html =~ "No matching projects"
+      assert Floki.find(doc, "[data-workbench-project-point]") == []
+      assert text(doc) =~ "No matching projects"
     end
 
     test "no writable (or read-only) member notion is rendered" do
-      html = palette([workspace("Alpha", members: [member("a", "primary", "Alpha Repo")])])
+      doc = palette([workspace("Alpha", members: [member("a", "primary", "Alpha Repo")])])
 
-      refute html =~ "Writable"
-      refute html =~ "writable"
-      refute html =~ "Base SHA"
-      refute html =~ "base_sha"
+      markup = Floki.raw_html(doc)
+      refute markup =~ "Writable"
+      refute markup =~ "writable"
+      refute markup =~ "Base SHA"
+      refute markup =~ "base_sha"
     end
   end
 
@@ -448,14 +452,22 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
     |> String.trim("-")
   end
 
+  # Rendered ONCE and PARSED here: `render_component/2` answers an HTML binary
+  # and `Floki.find/2` needs a parsed document (a binary always finds nothing).
   defp palette(entries, opts \\ []) do
-    render_component(&Palette.menu/1,
+    render_component(
+      &Palette.menu/1,
       projects: entries,
       palette_search: Keyword.get(opts, :search, ""),
       palette_selected_index: Keyword.get(opts, :selected, 0),
       remote: Keyword.get(opts, :remote, false)
     )
+    |> Floki.parse_document!()
   end
+
+  # The document's visible text, for the copy assertions (a `=~` against the
+  # parsed document would never match — it is a list of nodes, not markup).
+  defp text(doc), do: doc |> Floki.text() |> String.trim()
 
   defp socket(entries, index) do
     %Phoenix.LiveView.Socket{
@@ -478,14 +490,14 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
     |> then(& &1.assigns.palette_mode)
   end
 
-  defp row(html, point) do
-    case Floki.find(html, ~s{[data-workbench-project-point="#{point}"]}) do
+  defp row(doc, point) do
+    case Floki.find(doc, ~s{[data-workbench-project-point="#{point}"]}) do
       [row] -> row
       other -> flunk("expected exactly one row for #{point}, got #{length(other)}")
     end
   end
 
-  defp action_buttons(html), do: Floki.find(html, "[data-workbench-project-window]")
+  defp action_buttons(doc), do: Floki.find(doc, "[data-workbench-project-window]")
 
   defp attr(el, name), do: el |> Floki.attribute(name) |> List.first()
 
