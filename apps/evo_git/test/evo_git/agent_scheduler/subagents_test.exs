@@ -66,14 +66,41 @@ defmodule EvoGit.AgentScheduler.SubagentsTest do
     }
   end
 
-  # A parent agent state running a WORKSPACE whose facts hold `member_ids`.
-  defp workspace_parent(member_ids, opts \\ []) do
-    parent_state(
-      path: Keyword.get(opts, :path, "./"),
-      repo: Keyword.get(opts, :repo, "/ws"),
-      repo_id: Keyword.get(opts, :repo_id, "primary")
+  # The parent's LIVE SPEC for a workspace run holding `member_ids` — the ONE
+  # authority `Subagents.parent_workspace/1` reads. `AgentSpec.new/5` fills BOTH
+  # channels a real workspace root spec carries: the promoted `workspace` field
+  # and the `:workspace` opt.
+  defp workspace_parent(member_ids) do
+    AgentSpec.new(
+      %ContextNode{path: "./", repo: "/ws", repo_id: "primary"},
+      %PhyloGraphNode{repo: "/ws", base_commit: "abc", current_commit: "abc"},
+      DummyReadWriteAgent,
+      "workspace parent",
+      workspace: workspace_facts(member_ids)
     )
-    |> Map.put(:workspace, workspace_facts(member_ids))
+  end
+
+  # The REAL summary row the scheduler stores for that parent: a
+  # `%EvoGit.AgentScheduler.AgentState{}`, which has NO `:workspace` field at all
+  # (`Agent.Session.Summary.apply_updates/2` drops keys it does not know). Reading
+  # the parent's authority from HERE is the defect this module pins.
+  defp workspace_parent_state(repo) do
+    %AgentState{
+      context_node: %ContextNode{path: "./", repo: repo, repo_id: "primary"},
+      llm_model: "test:model",
+      max_retries: 3,
+      max_depth: 8,
+      repo_id: "primary"
+    }
+  end
+
+  # The workspace facts a child spawned at `node_path` inherits: the SAME
+  # computation `SubagentProcessing` runs (`WorkspaceScope.reach/2` then
+  # `WorkspaceScope.restrict/2`), so the child's member list is the real one.
+  defp child_workspace(member_ids, node_path) do
+    workspace = workspace_facts(member_ids)
+    {reached, relative_path} = EvoGit.Agent.WorkspaceScope.reach(workspace, node_path)
+    {EvoGit.Agent.WorkspaceScope.restrict(workspace, reached), relative_path}
   end
 
   # The string-keyed workspace facts a live agent carries.
@@ -215,19 +242,75 @@ defmodule EvoGit.AgentScheduler.SubagentsTest do
 
   # --- Workspace member delegation ---
   describe "validate_workspace_member_scope/2 — workspace member delegation" do
+    # END-TO-END shape: the parent's authority is its LIVE SPEC (what the
+    # scheduler holds in `%SchedMeta{}.spec`), NEVER its `%AgentState{}` summary
+    # row — that struct has no `:workspace` field at all, which is exactly why
+    # every workspace child used to be refused.
+    test "a workspace spawn is admitted from the parent's live SPEC, never its summary row" do
+      parent_state = workspace_parent_state("/ws")
+      refute Map.has_key?(parent_state, :workspace)
+      parent = workspace_parent(["alpha", "beta"])
+      assert %EvoGit.Core.Workspace{} = parent.workspace
+      assert is_map(Keyword.fetch!(parent.opts, :workspace))
+      parent_meta = %SchedMeta{base_sched_meta(9001, %{}) | spec: parent}
+
+      for {node_path, expected_members, relative_path} <- [
+            {"./alpha/src", ["alpha"], "./src"},
+            {"./", ["alpha", "beta"], "./"}
+          ] do
+        {child_facts, child_relative_path} = child_workspace(["alpha", "beta"], node_path)
+        # The child's own workspace is NARROWED to the member(s) it reaches.
+        assert EvoGit.Agent.WorkspaceScope.member_ids(child_facts) == expected_members
+        assert child_relative_path == relative_path
+        spec = workspace_spec(child_facts, path: relative_path, repo: "/ws")
+
+        assert Subagents.validate_workspace_member_scope(
+                 Subagents.parent_workspace(parent_meta),
+                 spec
+               ) ==
+                 :ok
+
+        assert Subagents.validate_spatial_contract_for_spec(9001, parent_state, spec, parent_meta) ==
+                 :ok
+      end
+
+      # A member the parent does NOT hold is a cross-boundary write: refused.
+      out_of_scope =
+        workspace_spec(workspace_facts(["gamma"]), path: "./gamma/src", repo: "/ws/gamma")
+
+      assert {:error, {:workspace_member_out_of_scope, msg}} =
+               Subagents.validate_spatial_contract_for_spec(
+                 9001,
+                 parent_state,
+                 out_of_scope,
+                 parent_meta
+               )
+
+      assert msg =~ "it names member(s) 'gamma'"
+      assert msg =~ "Your workspace holds: 'alpha', 'beta'."
+    end
+
     test "accepts a child scoped to ONE member the parent holds" do
       parent = workspace_parent(["alpha", "beta"])
-      spec = workspace_spec(workspace_facts(["alpha"]), path: "./alpha/src", repo: "/ws/alpha")
-
+      {child_facts, relative_path} = child_workspace(["alpha", "beta"], "./alpha/src")
+      spec = workspace_spec(child_facts, path: relative_path, repo: "/ws/alpha")
+      assert EvoGit.Agent.WorkspaceScope.member_ids(child_facts) == ["alpha"]
       assert Subagents.validate_workspace_member_scope(parent, spec) == :ok
+
+      assert Subagents.validate_workspace_member_scope(Subagents.parent_workspace(parent), spec) ==
+               :ok
     end
 
     test "accepts a child scoped to EVERY member the parent holds" do
       parent = workspace_parent(["alpha", "beta"])
-      spec = workspace_spec(workspace_facts(["alpha", "beta"]))
+      {child_facts, relative_path} = child_workspace(["alpha", "beta"], "./")
+      spec = workspace_spec(child_facts, path: relative_path)
+      assert EvoGit.Agent.WorkspaceScope.member_ids(child_facts) == ["alpha", "beta"]
 
-      assert Subagents.validate_workspace_member_scope(parent, spec) == :ok
-      # A child narrowing to the primary member alone is equally in scope.
+      assert Subagents.validate_workspace_member_scope(Subagents.parent_workspace(parent), spec) ==
+               :ok
+
+      # A child narrowing to the non-primary member alone is equally in scope.
       narrower = workspace_spec(workspace_facts(["beta"]))
       assert Subagents.validate_workspace_member_scope(parent, narrower) == :ok
     end
@@ -257,13 +340,72 @@ defmodule EvoGit.AgentScheduler.SubagentsTest do
     end
 
     test "refuses any member when the parent is not running in a workspace" do
-      parent = parent_state(path: "./", repo: "/home/user/primary", repo_id: "primary")
+      # A genuine NON-workspace parent: its spec carries no workspace facts, so a
+      # workspace child is refused rather than silently admitted.
+      parent =
+        AgentSpec.new(
+          %ContextNode{path: "./", repo: "/home/user/primary", repo_id: "primary"},
+          %PhyloGraphNode{repo: "/home/user/primary", base_commit: "abc", current_commit: "abc"},
+          DummyReadWriteAgent,
+          "ordinary parent"
+        )
+
+      parent_meta = %SchedMeta{base_sched_meta(9002, %{}) | spec: parent}
       spec = workspace_spec(workspace_facts(["alpha"]))
 
       assert {:error, {:workspace_member_out_of_scope, msg}} =
                Subagents.validate_workspace_member_scope(parent, spec)
 
       assert msg =~ "You are not running in a workspace."
+
+      assert {:error, {:workspace_member_out_of_scope, ^msg}} =
+               Subagents.validate_spatial_contract_for_spec(
+                 9002,
+                 workspace_parent_state("/home/user/primary"),
+                 spec,
+                 parent_meta
+               )
+
+      # An ordinary non-workspace child is untouched by the workspace rule.
+      ordinary =
+        spec(
+          path: "./src",
+          repo: "/home/user/primary",
+          repo_id: "primary",
+          agent_module: DummyReadWriteAgent
+        )
+
+      assert Subagents.validate_spatial_contract_for_spec(
+               9002,
+               workspace_parent_state("/home/user/primary"),
+               ordinary,
+               parent_meta
+             ) == :ok
+    end
+
+    test "a workspace child is admitted without any cross-repo rule (member scope wins)" do
+      # The child's repo id differs from the parent's AND it is a `:read_write`
+      # module — the two conditions that would refuse an ordinary cross-repo
+      # spawn — yet an in-scope workspace child is accepted.
+      parent = workspace_parent(["alpha", "beta"])
+      parent_meta = %SchedMeta{base_sched_meta(9003, %{}) | spec: parent}
+      parent_state = workspace_parent_state("/ws")
+      {child_facts, relative_path} = child_workspace(["alpha", "beta"], "./beta/src")
+      spec = workspace_spec(child_facts, path: relative_path, repo: "/ws/beta")
+
+      assert Subagents.validate_spatial_contract_for_spec(9003, parent_state, spec, parent_meta) ==
+               :ok
+
+      out_of_scope =
+        workspace_spec(workspace_facts(["gamma"]), path: "./gamma/src", repo: "/ws/gamma")
+
+      assert {:error, {:workspace_member_out_of_scope, _msg}} =
+               Subagents.validate_spatial_contract_for_spec(
+                 9003,
+                 parent_state,
+                 out_of_scope,
+                 parent_meta
+               )
     end
 
     test "refuses an out-of-scope workspace child through spawn_validated_subagents/5", %{
@@ -272,16 +414,10 @@ defmodule EvoGit.AgentScheduler.SubagentsTest do
       member_repo = fixture_repo(Path.join(tmp_dir, "workspace_members"))
       ensure_ets_table(:evogit_sched_meta)
       ensure_ets_table(:evogit_agent_summary)
-      parent_meta = %{base_sched_meta(9000, %{}) | depth: 0}
+      parent = workspace_parent(["alpha"])
+      parent_meta = %SchedMeta{base_sched_meta(9000, %{}) | depth: 0, spec: parent}
       :ets.insert(:evogit_sched_meta, {9000, parent_meta})
-
-      :ets.insert(
-        :evogit_agent_summary,
-        {9000,
-         workspace_parent(["alpha"],
-           context_node: %ContextNode{path: "./", repo: member_repo}
-         )}
-      )
+      :ets.insert(:evogit_agent_summary, {9000, workspace_parent_state(member_repo)})
 
       on_exit(fn ->
         for id <- [9000, 9100] do
@@ -315,27 +451,6 @@ defmodule EvoGit.AgentScheduler.SubagentsTest do
       assert msg =~ "Your workspace holds: 'alpha'."
       # Nothing was registered for the refused child.
       assert :ets.lookup(:evogit_agent_summary, 9100) == []
-    end
-
-    test "a workspace child is admitted without any cross-repo rule (member scope wins)" do
-      # The child's repo id differs from the parent's AND it is a `:read_write`
-      # module — the two conditions that would refuse an ordinary cross-repo
-      # spawn — yet an in-scope workspace child is accepted.
-      parent =
-        workspace_parent(["alpha", "beta"],
-          context_node: %ContextNode{path: "./", repo: "/ws"},
-          repo_id: "primary"
-        )
-
-      spec = workspace_spec(workspace_facts(["beta"]), path: "./beta/src", repo: "/ws/beta")
-
-      assert Subagents.validate_spatial_contract_for_spec(1, parent, spec, 1) == :ok
-
-      out_of_scope =
-        workspace_spec(workspace_facts(["gamma"]), path: "./gamma/src", repo: "/ws/gamma")
-
-      assert {:error, {:workspace_member_out_of_scope, _msg}} =
-               Subagents.validate_spatial_contract_for_spec(1, parent, out_of_scope, 1)
     end
   end
 
