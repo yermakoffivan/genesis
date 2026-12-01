@@ -122,6 +122,10 @@ defmodule EvoDashWeb.ReviewLive do
         vct_point: nil,
         workspace_name: nil,
         vct_commit_sha: nil,
+        # True when the `:commit` route inspects the workspace-CONTEXT commit:
+        # it lives in the VCT root repository, so it carries no member diff BY
+        # DESIGN — the header says so instead of claiming it is unavailable.
+        workspace_context_commit: false,
         # DERIVED-ONCE assigns over @review_repos / @review_status
         # (`EvoDashWeb.ReviewLive.Aggregates`): recomputed by LoadData on a load
         # and by put_derived/1 on every later mutation, NEVER in the render.
@@ -366,7 +370,8 @@ defmodule EvoDashWeb.ReviewLive do
               # A failed load has no subject to describe as a workspace run.
               vct_point: nil,
               workspace_name: nil,
-              vct_commit_sha: nil
+              vct_commit_sha: nil,
+              workspace_context_commit: false
             )
             # Back to the mount defaults: nothing on screen is derived from a
             # repo list any more (the error panel is what renders).

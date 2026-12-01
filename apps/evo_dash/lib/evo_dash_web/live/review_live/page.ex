@@ -102,7 +102,8 @@ defmodule EvoDashWeb.ReviewLive.Page do
                     commit={@commit_header}
                     back_url={review_commits_path(@task_id, @current_node_id, @inspect_repo_id)}
                     task_title={EvoDashWeb.ReviewComponents.Header.short_title(@title)}
-                    unavailable={is_nil(@commit_data)}
+                    unavailable={is_nil(@commit_data) and not @workspace_context_commit}
+                    workspace_context={@workspace_context_commit}
                   />
                   <EvoDashWeb.ReviewComponents.commit_diff_layout
                     :if={@commit_data}

@@ -145,6 +145,40 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       assert_review_shell(view, task_id, primary, api_repo)
     end
 
+    test "the workspace-context commit renders its honest no-member-diff view", %{conn: conn} do
+      {primary, primary_sha, base} = navigation_repo!("Agent change commit")
+
+      members = [workspace_member("web", "web", primary, role: "primary")]
+
+      repos = %{
+        "web" => %{
+          "commit_sha" => primary_sha,
+          "branch_name" => "task-branch",
+          "base_sha" => base
+        }
+      }
+
+      task_id = seed_workspace_task!(members, repos, base_sha: base)
+
+      # The workspace-context commit lives in the VCT ROOT repository, never on a
+      # member branch: it is synthesized and deliberately diff-less.
+      commit = ~p"/review/#{task_id}/commit/#{workspace_root_sha()}?#{%{repo: "web"}}"
+      {:ok, view, _html} = live(conn, commit)
+      flush_review_load(view)
+
+      assert assigns(view).workspace_context_commit
+      assert assigns(view).commit_data == nil
+
+      assert has_element?(view, "#main-content h1", "Workspace context commit")
+      assert has_element?(view, "#review-workspace-context-commit")
+      refute has_element?(view, "#review-commit-error")
+      refute has_element?(view, "#main-content h1", "Commit unavailable")
+      refute render(view) =~ "Commit unavailable"
+      refute has_element?(view, "#review-tabs")
+      refute has_element?(view, "#diff-viewer")
+      refute has_element?(view, "#review-empty-diff")
+    end
+
     test "node switch and reconnect keep the exact commit URL without leaking local scope", %{
       conn: conn
     } do
