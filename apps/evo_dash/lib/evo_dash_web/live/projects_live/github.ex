@@ -98,15 +98,25 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
   Clears the GitHub issue state when the active project path CHANGED (a
   same-path re-activation keeps the resolved status/modal). The async detection
   re-runs through `maybe_check/1` after the reset.
+
+  Every request/scope key this module sets (`:github_status_request`,
+  `:github_issues_request`, `:github_fix_request`) is cleared with the state it
+  guards: they carry the spawn-time `{ref, target_id, selection}` scope that
+  `current_request?/5` matches against, so a key surviving a node/workspace
+  switch could make a later response look current. Without the request key the
+  stale result is dropped (its own guard compares against `nil`).
   """
   @spec maybe_reset(Phoenix.LiveView.Socket.t(), boolean()) :: Phoenix.LiveView.Socket.t()
   def maybe_reset(socket, project_changed?) do
     if project_changed? do
       socket
       |> assign(:github_status, nil)
+      |> assign(:github_status_request, nil)
       |> assign(:github_modal_open, false)
       |> assign(:github_issues, idle_issues())
+      |> assign(:github_issues_request, nil)
       |> assign(:github_fixing, nil)
+      |> assign(:github_fix_request, nil)
     else
       socket
     end

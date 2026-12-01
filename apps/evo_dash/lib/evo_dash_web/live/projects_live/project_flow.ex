@@ -279,7 +279,10 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   Creating a project is the ONLY activation that KEEPS the genesis task mode
   the page starts in: the user asked for a new codebase, so the intent is
   marked (`@create_intent`) before the open is requested and consumed by
-  `activate/2` once the workspace resolves.
+  `activate/2` once the workspace resolves. A create that does NOT reach an
+  in-flight open (a refused path here, or any gated/refused `request_open/3`
+  outcome) drops the intent again — it is one-shot per create attempt, never a
+  page-level flag a later plain open could inherit.
   """
   @spec create_project(Phoenix.LiveView.Socket.t(), %{optional(String.t()) => term()}) ::
           Phoenix.LiveView.Socket.t()
@@ -295,7 +298,9 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
         )
 
       {:error, message} ->
-        put_flash(socket, :error, message)
+        socket
+        |> clear_create_intent()
+        |> put_flash(:error, message)
     end
   end
 
@@ -386,6 +391,13 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   spawn, no `:workspace_open_requested` / `:remote_project_loading` and no seq
   bump — so a workspace can never be resolved or linked against the wrong node
   while a remote target is mid-connect.
+
+  Any outcome that does NOT start a resolution (a blank value, a refused value,
+  a gated/refused request or a `SafeCall.start/4` that could not spawn) also
+  drops the one-shot `@create_intent`: only an open that is actually in flight
+  can reach `activate/2` and consume it, so a gated create must not leave the
+  intent behind for a later plain open to inherit (that would keep genesis and
+  mis-settle the task mode).
   """
   @spec request_open(Phoenix.LiveView.Socket.t(), term(), String.t()) ::
           Phoenix.LiveView.Socket.t()
@@ -394,18 +406,20 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
     cond do
       trimmed == "" ->
-        put_flash(socket, :error, missing_message)
+        socket
+        |> clear_create_intent()
+        |> put_flash(:error, missing_message)
 
       # Connection gate (see the @doc above): a disconnected render or a
       # connecting/gated target must not spawn a resolution at all.
       not connected?(socket) ->
-        socket
+        clear_create_intent(socket)
 
       ModelSelectionScope.pending_remote?(socket.assigns) ->
-        socket
+        clear_create_intent(socket)
 
       RemoteGateComponents.gate_active?(socket.assigns) ->
-        socket
+        clear_create_intent(socket)
 
       Map.get(socket.assigns, :workspace_open_requested) == trimmed ->
         socket
@@ -429,14 +443,20 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
           # `SafeCall.start/4` sends nothing when the child cannot start, so the
           # loading marker must not be set — otherwise it would stick forever.
+          # Nothing is in flight, so the create intent cannot be consumed by a
+          # later activation and is dropped here.
           {:error, _reason} ->
-            put_flash(socket, :error, missing_message)
+            socket
+            |> clear_create_intent()
+            |> put_flash(:error, missing_message)
         end
     end
   end
 
   def request_open(socket, _value, missing_message) do
-    put_flash(socket, :error, missing_message)
+    socket
+    |> clear_create_intent()
+    |> put_flash(:error, missing_message)
   end
 
   @doc """
@@ -534,12 +554,12 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
         palette_mode: :menu,
         palette_search: "",
         palette_selected_index: 0,
-        show_project_settings: false,
-        github_status: nil,
-        github_modal_open: false,
-        github_issues: GitHub.idle_issues(),
-        github_fixing: nil
+        show_project_settings: false
       })
+      # Every per-checkout GitHub fact AND its request/scope keys reset through
+      # the module's ONE reset, so a request spawned for the PREVIOUS selection
+      # can never make a later async answer look current.
+      |> GitHub.maybe_reset(true)
       |> settle_task_mode()
 
     if socket.assigns[:current_node] == node() and is_binary(Workspace.primary_path(entry)) do
