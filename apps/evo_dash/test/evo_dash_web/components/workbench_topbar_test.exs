@@ -17,7 +17,10 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
       through a second read, while a plain component re-render keeps the rows it
       already has.
     * The page-driven refresh (`{:vct_updated, node}`) is exercised on
-      `/projects`, which subscribes to the shared `"vct"` topic.
+      `/projects`, which subscribes to the shared `"vct"` topic. A
+      `:project_registry` cache seed is PROVISIONAL: it may paint the first
+      frame, but an EMPTY or stale seed never answers for the registry, so the
+      one registry read still runs (the seed can only accelerate, never cancel).
 
   The remote `&node=<id>` href shape is a row-shaping unit: this VM stays
   undistributed, so a mounted page can never hold a connected remote host
@@ -283,6 +286,70 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
     end
   end
 
+  describe "a provisional cache seed never cancels the one registry read" do
+    # Both cases drive the seed through the REAL transport cache, keyed by the
+    # host list: on `/tasks` (no remote targets) that list is exactly
+    # `WorkbenchComponent.hosts([], %{})`, so the mount's own `finish_read/1`
+    # writes the entry the NEXT update on the same transport seeds from.
+    test "an EMPTY cache seed still starts the registry read", %{conn: conn} do
+      vct = trace_vct_reads()
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      _ = await_topbar_read(view)
+      assert topbar_rows(view) == []
+      # The mount's read has settled and cached this host list's EMPTY roster
+      # (`%{nil => []}`): the seed the next update is about to hit. The witness
+      # counts EVERY reader at the isolated VCT, so the sidebar's own mount read
+      # is in here too; only the count AFTER the update must be exactly one.
+      assert take_vct_reads(vct, 5_000) >= 1
+
+      {alpha_point, "Workspace Alpha", _repo} = seed_workspace!("Workspace Alpha", "alpha-api")
+
+      # `project` changes the component identity (`{project, node_id, hosts}`),
+      # so `update/2` resets and re-seeds. The HOST LIST is unchanged, so the
+      # cached (empty) entry matches and the seed LANDS.
+      Phoenix.LiveView.send_update(view.pid, WorkbenchTopBar,
+        id: @topbar_id,
+        project: alpha_point
+      )
+
+      rows = await_topbar_name(view, "Workspace Alpha", 1)
+      assert Enum.map(rows, & &1.name) == ["Workspace Alpha"]
+
+      # Exactly one read, and it is the one that filled the menu. Pre-fix the
+      # landed empty seed made `result` non-nil, so `start_reads/1` never ran
+      # and the menu kept rendering the "No recent projects" empty state.
+      assert take_vct_reads(vct, 5_000) == 1
+    end
+
+    test "a non-empty cache seed does not cancel the read either", %{conn: conn} do
+      {_alpha_point, "Workspace Alpha", _repo} = seed_workspace!("Workspace Alpha", "alpha-api")
+      vct = trace_vct_reads()
+
+      {:ok, view, _html} = live(conn, ~p"/tasks")
+      assert Enum.any?(await_topbar_rows(view, 1), &(&1.name == "Workspace Alpha"))
+      # The mount has settled and cached a NON-EMPTY roster for this host list
+      # (the sidebar shares this mount read, hence the lower bound).
+      assert take_vct_reads(vct, 5_000) >= 1
+
+      {beta_point, "Workspace Beta", _repo} = seed_workspace!("Workspace Beta", "beta-web")
+
+      Phoenix.LiveView.send_update(view.pid, WorkbenchTopBar,
+        id: @topbar_id,
+        project: beta_point
+      )
+
+      rows = await_topbar_name(view, "Workspace Beta", 2)
+      # `ensure_current_project/4` may add the selection row, so assert on the
+      # names being present, never on an exact row count.
+      assert Enum.any?(rows, &(&1.name == "Workspace Beta"))
+
+      # The read answered for the registry, not the seed. Pre-fix the
+      # non-empty seed cancelled the read, so Beta never reached the menu.
+      assert take_vct_reads(vct, 5_000) == 1
+    end
+  end
+
   # -- fixtures --------------------------------------------------------------
 
   # ONE workspace over ONE linked repository (the product's primary-member
@@ -351,6 +418,39 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
         end
 
         do_await_topbar_rows(view, count, deadline)
+    end
+  end
+
+  # Until the registry answers, `ensure_current_project/4` synthesizes the
+  # selection row from the point (its name is the point's slug), so a row-count
+  # wait can return that provisional row. Wait for the REAL row by name at the
+  # same bounded, sleep-free cadence.
+  defp await_topbar_name(view, name, count) do
+    do_await_topbar_name(
+      view,
+      name,
+      count,
+      System.monotonic_time(:millisecond) + @async_wait_budget_ms
+    )
+  end
+
+  defp do_await_topbar_name(view, name, count, deadline) do
+    rows = topbar_rows(view)
+
+    cond do
+      length(rows) >= count and Enum.any?(rows, &(&1.name == name)) ->
+        rows
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        rows
+
+      true ->
+        receive do
+        after
+          @poll_ms -> :ok
+        end
+
+        do_await_topbar_name(view, name, count, deadline)
     end
   end
 
