@@ -1,0 +1,649 @@
+# A tiny LiveView host so the owner LiveComponent can be mounted (and its
+# events/async results driven) without the whole `/projects` page. It is
+# defined ABOVE the test module because ExUnit registers a test module in its
+# `@after_compile` hook and may start running it while the rest of this file is
+# still compiling — a helper defined below would then be unavailable at runtime.
+defmodule EvoDashWeb.WorkbenchGitHubTest.Host do
+  @moduledoc false
+  use Phoenix.LiveView
+
+  @impl true
+  def mount(_params, session, socket) do
+    {:ok, assign(socket, :owner, Map.fetch!(session, "owner"))}
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <div id="workbench-github-test-host">
+      <.live_component module={EvoDashWeb.WorkbenchGitHub} id="workbench-github-owner" {@owner} />
+    </div>
+    """
+  end
+end
+
+defmodule EvoDashWeb.WorkbenchGitHubTest do
+  @moduledoc """
+  Component-level contracts of `EvoDashWeb.WorkbenchGitHub`, the ONE owner of
+  dashboard GitHub state.
+
+  The page-level suites already pin the happy paths driven through a real
+  `/projects` or `/agents` mount: `EvoDashWeb.ProjectsLiveTest`'s "GitHub issue
+  integration" block (button show/hide by seam, workspace primary-member
+  detection, the modal's open/filter/empty/error states, non-`/projects`
+  modal) and `EvoDashWeb.ProjectsLive.GitHubPageTest` (selection changes,
+  stale in-flight results, the modal outside `/projects`). This file covers
+  ONLY the gaps:
+    * the owner renders nothing at all for no selection, no detection path, a
+      failed check, and a gated/remote-inactive target;
+    * the staleness guards drop a status/issues/markdown result for another
+      scope or another node (unit-level, on a hand-built socket), with a
+      positive control proving the CURRENT scope IS applied;
+    * the Source-Control footer dispatches to the SAME owner (the owner's own
+      rendered button opens the modal and fetches through `:github_issues_runner`,
+      and the footer row carries the hook + `#workbench-github-owner` selector);
+    * a `FixIssue.start/3` refusal lands VERBATIM in `#github-fix-error`
+      (`role="alert"`), keeps the modal open, and is cleared on close/reopen
+      and on a filter change.
+
+  `async: true`: every seam goes through `EvoDash.Test.Seam.put/2` (the test
+  process dictionary), the host is a private `live_isolated/3` mount, and the
+  footer contract renders `ProjectGit.render/1` without a mount/RPC — no
+  run-wide singleton is read or written.
+  """
+
+  use EvoDashWeb.ConnCase, async: true
+
+  import Phoenix.LiveViewTest
+
+  alias EvoDash.Test.Seam
+  alias EvoDashWeb.GitHubComponents
+  alias EvoDashWeb.ProjectsLive.FixIssue
+  alias EvoDashWeb.ProjectsLive.GitHub
+  alias EvoDashWeb.WorkbenchGitHub
+
+  # Every wait is bounded and generous: the async runners execute off-process
+  # on a shared host and real breakage must fail loudly, never flake.
+  @await_ms 30_000
+  @poll_ms 2
+
+  # The detected repository OS path (never a `vct:` point).
+  @repo "/repos/workbench-github"
+
+  # `LaunchOptions.apply/2` -> `ModelSelectionScope.bundle/1` -> `FixIssue.start/3`
+  # renders a refusal for a parent bundle that carries no model selection. The
+  # expected line is produced by the real start path (never hand-typed) below.
+  defp no_model_selection_refusal do
+    assigns =
+      Map.merge(parent_launch_bundle(), %{
+        active_project_path: @repo,
+        current_node_id: nil,
+        current_node: node()
+      })
+
+    assert {:error, message} = FixIssue.start(assigns, "GitHub issue #7", "# issue body")
+    message
+  end
+
+  # The same parent-supplied picker bundle `/projects` forwards when it is not
+  # ready: `parent_launch_bundle?/1` sees the `:model_selection` key and the
+  # owner therefore never loads one on demand during these tests.
+  defp parent_launch_bundle do
+    %{
+      model_selection: nil,
+      model_selection_scope: {nil, node()},
+      model_selection_ready?: true,
+      pending_model_selection: nil
+    }
+  end
+
+  defp owner_attrs(overrides) do
+    Map.merge(
+      %{
+        project: @repo,
+        active_project_path: @repo,
+        detection_path: @repo,
+        current_node_id: nil,
+        current_node: node(),
+        gate_active?: false,
+        launch_assigns: parent_launch_bundle()
+      },
+      overrides
+    )
+  end
+
+  defp mount_owner(conn, attrs) do
+    live_isolated(conn, EvoDashWeb.WorkbenchGitHubTest.Host,
+      session: %{"owner" => owner_attrs(attrs)}
+    )
+  end
+
+  # The three runner seams the owner resolves at dispatch time. Each test
+  # overrides only what it exercises; the defaults would otherwise reach the
+  # real gh/git adapters.
+  defp put_github_seams(overrides \\ []) do
+    defaults = [
+      {:github_runner,
+       fn _node, _path ->
+         {:ok,
+          %{
+            owner: "acme",
+            repo: "widgets",
+            gh_available: true,
+            url: "https://github.com/acme/widgets"
+          }}
+       end},
+      {:github_issues_runner,
+       fn _node, _path, opts ->
+         {:ok, [issue_fixture(7, "Broken issue", Keyword.get(opts, :state))]}
+       end},
+      {:github_issue_markdown_runner, fn _node, _path, _number -> {:ok, "# issue body"} end}
+    ]
+
+    Seam.put_all(Keyword.merge(defaults, overrides))
+    :ok
+  end
+
+  defp issue_fixture(number, title, state) do
+    %{
+      number: number,
+      title: title,
+      state: state || "open",
+      labels: ["bug"],
+      url: "https://github.com/acme/widgets/issues/#{number}",
+      author: "octocat",
+      created_at: "2026-08-01T10:00:00Z"
+    }
+  end
+
+  defp upstream_result do
+    %{owner: "acme", repo: "widgets", gh_available: true, url: "https://github.com/acme/widgets"}
+  end
+
+  # --- item 5: the owner renders NOTHING ------------------------------------
+
+  describe "an owner with nothing to show" do
+    test "renders an empty div.contents when no selection exists at all", %{conn: conn} do
+      put_github_seams()
+
+      {:ok, view, _html} =
+        mount_owner(conn, %{
+          project: nil,
+          active_project_path: nil,
+          detection_path: nil,
+          current_node_id: nil,
+          current_node: nil
+        })
+
+      assert_owner_empty(view)
+    end
+
+    test "renders nothing for a selection with no detection path (an unresolvable workspace)",
+         %{conn: conn} do
+      test_pid = self()
+
+      put_github_seams(
+        github_runner: fn _node, path ->
+          send(test_pid, {:github_runner_called, path})
+          {:ok, upstream_result()}
+        end
+      )
+
+      {:ok, view, _html} =
+        mount_owner(conn, %{
+          project: "vct:///workspaces/empty",
+          active_project_path: "vct:///workspaces/empty",
+          detection_path: nil
+        })
+
+      assert_owner_empty(view)
+      # No repository behind the selection -> the check is never even dispatched.
+      refute_receive {:github_runner_called, _path}, 100
+    end
+
+    test "renders nothing when the upstream check fails", %{conn: conn} do
+      test_pid = self()
+
+      put_github_seams(
+        github_runner: fn _node, path ->
+          send(test_pid, {:github_runner_called, path, self()})
+          {:error, :no_github_upstream}
+        end
+      )
+
+      {:ok, view, _html} =
+        mount_owner(conn, %{project: @repo, active_project_path: @repo, detection_path: @repo})
+
+      # The runner proves the check DISPATCHED for the detected path; the
+      # task-exit DOWN proves its answer is already queued, so the next render
+      # applies the failed result before the absence assertions look at the DOM.
+      assert_receive {:github_runner_called, @repo, task_pid}, @await_ms
+      await_task_down(task_pid)
+      render(view)
+
+      assert_owner_empty(view)
+    end
+
+    test "renders nothing for a gated or remote-inactive target", %{conn: conn} do
+      test_pid = self()
+
+      put_github_seams(
+        github_runner: fn _node, path ->
+          send(test_pid, {:github_runner_called, path})
+          {:ok, upstream_result()}
+        end
+      )
+
+      # A selected remote whose resolved node is still the LOCAL node (the
+      # connection is pending/inactive) and the connection gate is closed: the
+      # target is NOT usable, so detection is skipped entirely.
+      {:ok, view, _html} =
+        mount_owner(conn, %{
+          project: @repo,
+          active_project_path: @repo,
+          detection_path: @repo,
+          current_node_id: "server-1",
+          current_node: node(),
+          gate_active?: false
+        })
+
+      assert_owner_empty(view)
+      refute_receive {:github_runner_called, _path}, 100
+    end
+  end
+
+  # --- item 6: stale results are dropped ------------------------------------
+
+  describe "stale async results" do
+    test "a status result for another request scope or node is dropped" do
+      current = {make_ref(), nil, @repo}
+      stale = {make_ref(), nil, @repo}
+      other_node = {make_ref(), nil, @repo}
+
+      socket =
+        unit_socket(
+          github_status: %{state: :checking, owner: nil, repo: nil},
+          github_status_request: current,
+          detection_path: @repo
+        )
+
+      result = %{gh_available: true, owner: "acme", repo: "widgets"}
+
+      # Another request ref: the socket is returned untouched.
+      assert {:noreply, unchanged} =
+               WorkbenchGitHub.handle_async(
+                 {:github_status_result, @repo, node(), stale},
+                 {:ok, {:github_request, stale, {:ok, result}}},
+                 socket
+               )
+
+      assert unchanged.assigns == socket.assigns
+
+      # The scope matches but the key's node element does not: still dropped.
+      assert {:noreply, wrong_node} =
+               WorkbenchGitHub.handle_async(
+                 {:github_status_result, @repo, :other@remote, other_node},
+                 {:ok, {:github_request, other_node, {:ok, result}}},
+                 socket
+               )
+
+      assert wrong_node.assigns == socket.assigns
+
+      # POSITIVE CONTROL: the CURRENT scope is applied.
+      assert {:noreply, applied} =
+               WorkbenchGitHub.handle_async(
+                 {:github_status_result, @repo, node(), current},
+                 {:ok, {:github_request, current, {:ok, result}}},
+                 socket
+               )
+
+      assert applied.assigns.github_status == %{state: :ok, owner: "acme", repo: "widgets"}
+      assert applied.assigns.github_status_request == nil
+    end
+
+    test "an issues result for another scope, node or filter is dropped" do
+      current = {make_ref(), nil, @repo}
+      stale = {make_ref(), nil, @repo}
+
+      socket =
+        unit_socket(
+          github_modal_open: true,
+          github_issues: %{
+            status: :loading,
+            error: nil,
+            state_filter: "open",
+            issues: []
+          },
+          github_issues_request: current,
+          detection_path: @repo
+        )
+
+      issues = [issue_fixture(1, "Issue for open", "open")]
+
+      assert {:noreply, unchanged} =
+               WorkbenchGitHub.handle_async(
+                 {:github_issues_result, @repo, node(), "open", stale},
+                 {:ok, {:github_request, stale, {:ok, issues}}},
+                 socket
+               )
+
+      assert unchanged.assigns == socket.assigns
+
+      # The scope is current but the result belongs to a DIFFERENT state filter.
+      assert {:noreply, wrong_filter} =
+               WorkbenchGitHub.handle_async(
+                 {:github_issues_result, @repo, node(), "closed", current},
+                 {:ok, {:github_request, current, {:ok, issues}}},
+                 socket
+               )
+
+      assert wrong_filter.assigns == socket.assigns
+
+      # The scope and filter are current but the key's node element is not.
+      assert {:noreply, wrong_node} =
+               WorkbenchGitHub.handle_async(
+                 {:github_issues_result, @repo, :other@remote, "open", current},
+                 {:ok, {:github_request, current, {:ok, issues}}},
+                 socket
+               )
+
+      assert wrong_node.assigns == socket.assigns
+
+      # POSITIVE CONTROL.
+      assert {:noreply, applied} =
+               WorkbenchGitHub.handle_async(
+                 {:github_issues_result, @repo, node(), "open", current},
+                 {:ok, {:github_request, current, {:ok, issues}}},
+                 socket
+               )
+
+      assert applied.assigns.github_issues.status == :ok
+      assert applied.assigns.github_issues.issues == issues
+      assert applied.assigns.github_issues_request == nil
+    end
+
+    test "a markdown result for another scope or node does not start a fix" do
+      current = {make_ref(), nil, @repo}
+      stale = {make_ref(), nil, @repo}
+
+      socket =
+        unit_socket(
+          github_modal_open: true,
+          github_fixing: 7,
+          github_fix_request: current,
+          github_issues: %{
+            status: :ok,
+            error: nil,
+            state_filter: "open",
+            issues: [issue_fixture(7, "Broken issue", "open")]
+          },
+          detection_path: @repo
+        )
+
+      # A stale result fetching markdown must never reach `FixIssue.start/3`.
+      assert {:noreply, unchanged} =
+               WorkbenchGitHub.handle_async(
+                 {:github_fix_result, @repo, node(), 7, stale},
+                 {:ok, {:github_request, stale, {:ok, "# issue body"}}},
+                 socket
+               )
+
+      assert unchanged.assigns == socket.assigns
+      assert unchanged.assigns.github_fixing == 7
+
+      # Correct scope, wrong issue number: also dropped.
+      assert {:noreply, wrong_number} =
+               WorkbenchGitHub.handle_async(
+                 {:github_fix_result, @repo, node(), 8, current},
+                 {:ok, {:github_request, current, {:ok, "# issue body"}}},
+                 socket
+               )
+
+      assert wrong_number.assigns == socket.assigns
+
+      # POSITIVE CONTROL: the current request's ERROR is surfaced (an error is
+      # used so the assertion never starts a real task).
+      assert {:noreply, applied} =
+               WorkbenchGitHub.handle_async(
+                 {:github_fix_result, @repo, node(), 7, current},
+                 {:ok, {:github_request, current, {:error, :gh_not_available}}},
+                 socket
+               )
+
+      assert applied.assigns.github_fixing == nil
+      assert applied.assigns.github_fix_request == nil
+      assert applied.assigns.github_fix_error == GitHubComponents.error_message(:gh_not_available)
+    end
+  end
+
+  # --- item 7: footer dispatch contract -------------------------------------
+
+  describe "Source-Control footer dispatch" do
+    test "the owner's own button opens the modal and fetches through :github_issues_runner",
+         %{conn: conn} do
+      test_pid = self()
+
+      put_github_seams(
+        github_runner: fn _node, path ->
+          send(test_pid, {:status_fetch, path})
+          {:ok, upstream_result()}
+        end,
+        github_issues_runner: fn _node, path, opts ->
+          send(test_pid, {:issues_fetch, path, opts})
+          {:ok, [issue_fixture(42, "Fix the thing", Keyword.get(opts, :state))]}
+        end
+      )
+
+      {:ok, view, _html} = mount_owner(conn, %{})
+      await_present(view, "#workbench-github-button")
+      assert_receive {:status_fetch, @repo}, @await_ms
+
+      # Click the OWNER's rendered button (not the page-level event).
+      view |> element("#workbench-github-button") |> render_click()
+
+      assert has_element?(view, "#github-issues-modal")
+      assert_receive {:issues_fetch, @repo, [state: "open"]}, @await_ms
+      await_rendered(view, "#github-issues-modal", "#42")
+      assert has_element?(view, "#github-issues-modal", "Fix the thing")
+    end
+
+    test "the footer row carries the hook and points at the ONE mounted owner", %{conn: conn} do
+      put_github_seams()
+      {:ok, view, _html} = mount_owner(conn, %{})
+
+      doc = render_project_git()
+
+      assert [footer] = Floki.find(doc, "#workbench-git-github-issues")
+      assert Floki.attribute(footer, "phx-hook") == ["WorkbenchGitHub"]
+      assert Floki.attribute(footer, "data-github-push-target") == ["#workbench-github-owner"]
+
+      # A broken selector is caught here: the value the hook pushes to must be
+      # the owner's ACTUAL root id in the DOM.
+      assert has_element?(view, "#workbench-github-owner")
+    end
+  end
+
+  # --- item 8: fix refusal surface ------------------------------------------
+
+  describe "a refused fix" do
+    test "lands verbatim in #github-fix-error, keeps the modal open, and clears on close/reopen and filter",
+         %{conn: conn} do
+      test_pid = self()
+
+      put_github_seams(
+        github_issues_runner: fn _node, path, opts ->
+          state = Keyword.get(opts, :state)
+          send(test_pid, {:issues_fetch, path, state})
+          {:ok, [issue_fixture(7, "Issue for #{state}", state)]}
+        end
+      )
+
+      {:ok, view, _html} = mount_owner(conn, %{})
+      await_present(view, "#workbench-github-button")
+
+      refusal = no_model_selection_refusal()
+
+      view |> element("#workbench-github-button") |> render_click()
+      await_rendered(view, "#github-issues-modal", "Issue for open")
+
+      # The markdown runner succeeds; the launch then refuses for lack of a
+      # model selection, so the REAL `FixIssue.start/3` message is surfaced.
+      view |> element(~s(#github-issues-modal button[phx-value-number="7"])) |> render_click()
+
+      await_rendered(view, "#github-fix-error", refusal)
+      assert has_element?(view, ~s(#github-fix-error[role="alert"]))
+      assert has_element?(view, "#github-fix-error", refusal)
+      # Nothing was started, so the modal stays open for a retry.
+      assert has_element?(view, "#github-issues-modal")
+
+      # Close clears it; reopening starts from a clean slate.
+      view |> element(~s(#github-issues-modal button[title="Close"])) |> render_click()
+      refute has_element?(view, "#github-issues-modal")
+      refute has_element?(view, "#github-fix-error")
+
+      view |> element("#workbench-github-button") |> render_click()
+      assert_receive {:issues_fetch, @repo, "open"}, @await_ms
+      await_rendered(view, "#github-issues-modal", "Issue for open")
+      refute has_element?(view, "#github-fix-error")
+
+      # Refuse again, then change the filter: a new fetch clears the error.
+      view |> element(~s(#github-issues-modal button[phx-value-number="7"])) |> render_click()
+      await_rendered(view, "#github-fix-error", refusal)
+
+      view |> element(~s(#github-issues-modal button[phx-value-state="closed"])) |> render_click()
+      assert_receive {:issues_fetch, @repo, "closed"}, @await_ms
+      refute has_element?(view, "#github-fix-error")
+      await_rendered(view, "#github-issues-modal", "Issue for closed")
+      assert has_element?(view, "#github-issues-modal")
+    end
+  end
+
+  # --- unit socket ----------------------------------------------------------
+
+  # The component's own assign shape, without a LiveView: `handle_async/3`
+  # only reads assigns. `transport_pid: self()` makes `connected?/1` true (so
+  # the status publish path is exercised) and lets `send_update/2` reach this
+  # process harmlessly.
+  defp unit_socket(overrides) do
+    overrides = Map.new(overrides)
+
+    base = %{
+      __changed__: %{},
+      identity: {Map.get(overrides, :current_node_id), Map.get(overrides, :active_project_path)},
+      project: nil,
+      active_project_path: @repo,
+      detection_path: @repo,
+      current_node_id: nil,
+      current_node: node(),
+      targets: [],
+      statuses: %{},
+      gate_active?: false,
+      launch_assigns: parent_launch_bundle(),
+      launch_bundle: nil,
+      launch_bundle_identity: {nil, node()},
+      launch_bundle_request: nil,
+      github_status: nil,
+      github_status_request: nil,
+      github_modal_open: false,
+      github_issues: GitHub.idle_issues(),
+      github_issues_request: nil,
+      github_fixing: nil,
+      github_fix_request: nil,
+      github_fix_error: nil,
+      detect_key: nil,
+      flash: %{}
+    }
+
+    %Phoenix.LiveView.Socket{
+      transport_pid: self(),
+      assigns: Map.merge(base, overrides)
+    }
+  end
+
+  # --- footer render --------------------------------------------------------
+
+  # Render the REAL `ProjectGit.render/1` with its mounted defaults, exactly
+  # like `EvoDashWeb.ProjectGitTest`'s `render_git/1`: no mount, node RPC or
+  # async git operation is simulated, because only the footer markup matters.
+  defp render_project_git do
+    {:ok, socket} = EvoDashWeb.ProjectGit.mount(%Phoenix.LiveView.Socket{})
+
+    assigns =
+      Map.merge(socket.assigns, %{
+        id: "workbench-git-content",
+        myself: %Phoenix.LiveComponent.CID{cid: 1},
+        node_id: nil,
+        target: node(),
+        project: @repo,
+        github_status: %{state: :ok, owner: "acme", repo: "widgets"}
+      })
+
+    (&EvoDashWeb.ProjectGit.render/1)
+    |> render_component(assigns)
+    |> Floki.parse_document!()
+  end
+
+  # --- assertions and bounded waits -----------------------------------------
+
+  # "Renders nothing" is stricter than "no button": the owner is still mounted
+  # as an EMPTY `div.contents`, and no affordance, alert, flash or modal leaks.
+  defp assert_owner_empty(view) do
+    html = render(view)
+    doc = Floki.parse_document!(html)
+
+    assert [owner] = Floki.find(doc, "#workbench-github-owner")
+    assert Floki.attribute(owner, "class") == ["contents"]
+    assert Floki.children(owner, include_text: false) == []
+
+    refute has_element?(view, "#workbench-github-button")
+    refute has_element?(view, "#github-issues-modal")
+    refute has_element?(view, "#github-fix-error")
+    refute has_element?(view, "#flash-error")
+    refute html =~ "acme/widgets"
+    refute html =~ "Could not load GitHub issues"
+  end
+
+  defp await_present(view, selector) do
+    await(view, fn -> has_element?(view, selector) end, "element #{inspect(selector)}")
+  end
+
+  defp await_rendered(view, selector, text) do
+    await(
+      view,
+      fn -> has_element?(view, selector, text) end,
+      "#{inspect(selector)} to contain #{inspect(text)}"
+    )
+  end
+
+  defp await(view, predicate, label) do
+    deadline = System.monotonic_time(:millisecond) + @await_ms
+    do_await(view, predicate, label, deadline)
+  end
+
+  defp do_await(view, predicate, label, deadline) do
+    cond do
+      predicate.() ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("timed out waiting for #{label} — page: #{render(view)}")
+
+      true ->
+        # Poll cadence only (never a fixed sleep): LiveViewTest processes the
+        # view's queued async results on every `has_element?` round-trip.
+        receive do
+        after
+          @poll_ms -> :ok
+        end
+
+        do_await(view, predicate, label, deadline)
+    end
+  end
+
+  # The runner's task sends its result to the view and then exits, so its DOWN
+  # proves the result is already queued for the next render.
+  defp await_task_down(task_pid) do
+    ref = Process.monitor(task_pid)
+    assert_receive {:DOWN, ^ref, :process, ^task_pid, _reason}, @await_ms
+  end
+end
