@@ -55,6 +55,14 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest.Harness do
   end
 end
 
+defmodule EvoDashWeb.WorkspaceSettingsComponentTest.UnavailablePicker do
+  @moduledoc """
+  A picker seam that can never open a dialog: `pick/2` refuses immediately, the
+  shape `EvoDash.DirectoryPicker` answers when wx is missing.
+  """
+  def pick(_reply_to, _picker_id), do: {:error, :unavailable}
+end
+
 defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
   @moduledoc """
   The self-contained workspace/project-settings editor LiveComponent: the
@@ -114,7 +122,9 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       assert has_element?(view, "#project-workspace-details")
       assert has_element?(view, "#project-workspace-members")
       assert has_element?(view, "#workspace-details-form")
-      assert has_element?(view, "#workspace-member-add")
+      # The member editor is withheld until an entry lands: the roster block
+      # renders only for a loaded workspace.
+      refute has_element?(view, "#workspace-member-add")
 
       # Mount performs NO read: the roster starts unloaded (the disabled
       # "Loading project…" state) and no error/alert is rendered yet.
@@ -143,6 +153,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
 
       assert has_element?(view, "#workspace-description-input", "Two repos")
       assert has_element?(view, "[data-workspace-point='#{workspace.point}']")
+      assert has_element?(view, "#workspace-member-add")
       assert rendered_member_ids(view) == workspace.member_ids
     end
 
@@ -186,6 +197,11 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       render_change(form, params)
       render_submit(form, params)
 
+      # The rendered input already carries the DRAFT the moment `render_change`
+      # ran, so the draft value alone is not a settle signal: wait for the
+      # component's own in-flight marker to clear and its drafts to be dropped
+      # (both happen only after the save answered and the entry was reloaded).
+      await_idle(view)
       await(view, fn -> has_element?(view, "#workspace-name-input[value='Renamed project']") end)
 
       entry = persisted_entry(workspace.point)
@@ -310,16 +326,45 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       assert rendered_member_ids(view) == workspace.member_ids
     end
 
-    test "a remote mount never pops the picker and reports it unavailable", %{conn: conn} do
+    test "a remote mount renders the member editor without the Browse button", %{conn: conn} do
+      root = tmp_root!()
+      workspace = workspace!(root, ["alpha"])
+
       {:ok, view, _html} =
         live_isolated(conn, EvoDashWeb.WorkspaceSettingsComponentTest.RemoteHarness)
+
+      prepare(view, workspace.point)
+      await_loaded(view, workspace)
+
+      # The roster is there, but the picker button is deliberately ABSENT: a
+      # `?node=` mount must never pop a wx dialog on the remote node.
+      assert has_element?(view, "#workspace-member-add")
+      refute has_element?(view, "#workspace-member-browse")
+    end
+
+    test "an unavailable picker reports it instead of opening a dialog", %{conn: conn} do
+      install_picker!(EvoDashWeb.WorkspaceSettingsComponentTest.UnavailablePicker)
+      root = tmp_root!()
+      workspace = workspace!(root, ["alpha"])
+      view = mount_component(conn)
+      prepare(view, workspace.point)
+      await_loaded(view, workspace)
+
+      assert has_element?(view, "#workspace-member-browse[phx-click=pick_member_directory]")
 
       view
       |> element("#workspace-member-browse")
       |> render_click()
 
+      # The worker's refusal comes back through `send_update/3` and the
+      # component both announces it to the hook and shows the fallback hint.
       await(view, fn -> has_element?(view, "#workspace-settings-picker-hint") end)
+
+      assert_push_event(view, "picker_result:workspace_member", %{unavailable: true})
       assert has_element?(view, "#workspace-settings-picker-hint", "file picker is unavailable")
+
+      # Nothing is auto-submitted: the roster is unchanged.
+      assert rendered_member_ids(view) == workspace.member_ids
     end
   end
 
@@ -389,8 +434,13 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
   end
 
   defp install_fake_picker! do
+    install_picker!(EvoDash.DirectoryPicker.Fake)
+  end
+
+  # Swaps the picker seam for one test and restores the previous value.
+  defp install_picker!(module) do
     original = Application.get_env(:evo_dash, :directory_picker_module)
-    Application.put_env(:evo_dash, :directory_picker_module, EvoDash.DirectoryPicker.Fake)
+    Application.put_env(:evo_dash, :directory_picker_module, module)
 
     on_exit(fn ->
       if original do
@@ -437,6 +487,17 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
   end
 
   defp await(view, fun), do: wait_until("the workspace settings component settled", fun)
+
+  # The component's OWN in-flight predicate: nothing is saving and both drafts
+  # are nil (a successful save reloads the entry and drops them).
+  defp await_idle(view) do
+    await(view, fn ->
+      assigns = component_assigns(view)
+
+      assigns[:saving] == nil and assigns[:name_input] == nil and
+        assigns[:description_input] == nil
+    end)
+  end
 
   defp wait_until(description, fun, budget_ms \\ @async_wait_budget_ms) do
     deadline = System.monotonic_time(:millisecond) + budget_ms

@@ -3,7 +3,7 @@
 ## Intent
 
 The Projects page's picker and settings surfaces: ONE command palette over the workspace roster, the project-settings tab that edits one workspace, and the pure readers that make a flat workspace entry safe to render.
-Every module here is presentational — `EvoDashWeb.ProjectsLive` owns the state, the mode assign and every `handle_event/3` these components fire.
+Every module here is presentational — the hosting LiveView (or `EvoDashWeb.WorkspaceSettingsComponent`, which reuses the same body markup) owns the state, the mode assign and every `handle_event/3` these components fire.
 
 ## Routing Table
 
@@ -30,6 +30,9 @@ Public re-exports: `filter_projects/2`, `project_link_identity/1` (`ProjectSetti
 
 - `#project-workspace-details`: `phx-change="workspace_details_input"` + `phx-submit="save_workspace_details"` over the editable display name and description beside the permanent `vct:///workspaces/<slug>` point.
 - `#project-workspace-members`: the ORDERED member list (first = primary) with `move_workspace_member` (up/down) and `remove_workspace_member` (`phx-value-member_id`) controls, plus an add form (`workspace_member_input` + `phx-submit="add_workspace_member"`) whose value is a repository path or member point.
+- `body/1`'s optional `target` attr is the event-routing seam: nil renders NO `phx-target` at all, so every event stays page-owned (`ProjectsLive`), while a `%Phoenix.LiveComponent.CID{}` (`@myself`) stamps `phx-target` on `#workspace-details-form`, `#workspace-member-add`, `#workspace-member-browse`, both `move_workspace_member` buttons, the `remove_workspace_member` button and the dev-command `run_command` buttons, routing them to that LiveComponent.
+- `#workspace-member-browse` (the "Browse…" button inside `#workspace-member-add`) renders ONLY when `remote` is false — a remote node must never pop a wx dialog — and carries `phx-hook="DirectoryPicker"`, `data-picker-id="workspace_member"`, `phx-value-picker-id="workspace_member"` and `phx-click="pick_member_directory"`; the hand-typed member input stays the fallback and nothing is auto-submitted.
+  Unlike the hook-only palette buttons, this one also carries `phx-click`, so the `DirectoryPicker` hook still pushes its own `directory_pick` on the same click: only `pick_member_directory` is handled (by `WorkspaceSettingsComponent`), and that clause does not exist on the /projects page.
 - An unloaded roster renders the disabled "Loading project…" state instead of raising; every attribute carries a safe default.
 - `#project-link-identity` (`[data-project-link-point]`, `[data-project-physical-path]`) renders the point with its resolved physical path; `toggle_project_settings` opens the tab.
 - The legacy `genesis.toml` status, project-root and dev-command sections (`run_command` + `phx-value-command`) stay scoped to the PRIMARY member's repository.
@@ -42,8 +45,8 @@ The entry shape is the flat map from `EvoGit.VCT.workspace_entries/1,2`; the pro
 
 ## Constraints
 
-- Presentational only: no fetches, no RPC, no state — `ProjectsLive`/`ProjectFlow` own opening, creating, renaming and member mutation (off-process bodies in `live/projects_live/workspace_edit.ex`).
+- Presentational only: no fetches, no RPC, no state — `ProjectsLive` (or `EvoDashWeb.WorkspaceSettingsComponent`) owns opening, creating, renaming and member mutation (off-process bodies in `live/projects_live/workspace_edit.ex`).
 - Keyboard handling must sit on the event TARGET (LiveView does not walk ancestors): `palette_keydown` is bound on the overlay and the search input, and `phx-window-keydown` must not be added because Enter would then activate a project page-wide.
 - Palette paint: `.project-palette-backdrop` and `.project-palette-overlay` are `position: fixed` children of `#project-omnibox`, so neither the wrapper nor any of its ancestors may carry `transform`, `filter`, `backdrop-filter`, `perspective`, `will-change` or `contain: paint`, and the wrapper's `phx-remove` exit stays opacity-only for that reason.
 - Wording is `gettext`-wrapped with a zh_CN anchor comment where a meaning needs pinning (workspace, member, primary, VCT point); the point itself is rendered verbatim, never translated.
-- Tests: `test/evo_dash_web/components/project_components_test.exs` pins the palette identity, the hook-only Browse buttons and the workspace member editor.
+- Tests: `test/evo_dash_web/components/project_components_test.exs` pins the palette identity, the hook-only Browse buttons, the workspace member editor and the `target`/`phx-target` contract of `body/1` (absent for nil, `"42"` for a `%Phoenix.LiveComponent.CID{cid: 42}`; a bare pid has no `Phoenix.HTML.Safe` impl and raises).
