@@ -8,6 +8,7 @@ There are no child directories in this leaf.
 `Navigation.category_from_param/2` whitelists a client value (string or atom) against the displayable category map and returns `nil` for an unknown or gated category, so no client input is ever interned as an atom.
 `Navigation.resolve/3` resolves requested → fallback → `:llm` → first available category, and `seed/3` resolves `params["category"]` against the LAST-KNOWN filtered map, else keeps the current category while it stays displayable, else takes the default.
 `Navigation.path/2` builds `/settings?category=<cat>` and appends `&node=` when the caller passes it, because `Helpers.with_node_param/2` always appends `?` and would corrupt an existing query string.
+The Nix category is gated by `PlatformInfo.show_nix_category?/1` (testability seam `:nix_available_override`) and reached through that same `push_patch` of `?category=`.
 `default_category/1`, `visible?/2` and `available_categories/1` complete the pure, I/O-free API (no `try/rescue`).
 The nav never advertises a category the viewed node will not serve: the displayable map comes from the platform/nix FILTERED `schemas_by_category` plus the dashboard-only pseudo-categories `:remote_connections` and `:agents`.
 `handle_params/3` assigns only the last-known filtered map (never the unfiltered one) and seeds through `Navigation.seed/3`, so a gated category cannot become active.
