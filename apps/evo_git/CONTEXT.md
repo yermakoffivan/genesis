@@ -161,6 +161,7 @@ Media (images/audio) rides LLM content parts at THREE sites; wire contract `EvoG
 ## Multi-Repo Review (per member)
 
 A WORKSPACE task's reviewable facts live per member, projected from `result["repos"]` + the stored members by `EvoGit.TaskCommitGraph.member_entries/1` (stored member ORDER) and `member_entry/2` (ONE member, no git/HEAD work for the others); every key is present on every entry — `:member_id, :role, :name, :point, :repo_path, :branch_name, :commit_sha, :base_sha, :changed?, :repo_present?` — so a member with no recorded change answers `changed?: false` and a vanished repository `repo_present?: false` while keeping its recorded facts. `task_repo_path/1` names the ONE repository a task-level action (PR, resume, skills, export) uses: the PRIMARY member, else `project_path`. `Review` stays path-parameterized, so merge/reject/check run once per member; `TaskCommitGraph.for_task/4` graphs one member repo (an unmatched `repo_path` answers the empty graph with no git call).
+`member_entries/1`, `member_entry/2` and the module's `task_repo_path/1` have NO production or RPC caller yet — they are pinned by tests and wait for the dashboard review wave (`TaskRegistry` keeps its own private `task_repo_path/1` for tmpdir reclaim), and `EvoDashWeb.ReviewLive` still builds its primary entry from `task.project_path` (see `lib/evo_git/CONTEXT.md` § Review).
 
 ## Self-Reflective Agent (repo-less)
 

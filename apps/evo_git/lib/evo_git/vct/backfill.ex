@@ -5,8 +5,9 @@ defmodule EvoGit.VCT.Backfill do
   Under the workspace model a project IS a workspace, while `vct:///projects/<n>`
   links stay the canonical registration of one repository. This module bridges
   the two: every PROJECT link that no workspace references yet becomes a
-  SINGLE-MEMBER workspace whose `slug` is the project link's name and whose
-  `name` is its repository directory basename.
+  SINGLE-MEMBER workspace whose `slug` is the project point's last SEGMENT (the
+  same `Table.point_segment/1`-sanitized spelling a workspace point uses) and
+  whose `name` is its repository directory basename.
 
   Everything here is PURE and process-free (`plan/1` reads no clock and touches
   no filesystem beyond `Path.basename/1` string work), so `EvoGit.VCT.init/1`

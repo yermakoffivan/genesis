@@ -339,7 +339,7 @@ defmodule EvoGit.SelfReflectiveToolsTest do
              "Both omit reserved links such as `vct:///genesis-source` and retain links whose OS paths are missing"
 
     assert recipes =~
-             "use the absolute `path`, not the virtual `point`, for task execution"
+             "accepts the link's canonical `point` as a task path and resolves it to the OS path the task runs in"
 
     assert recipes =~ "Do not cancel or delete your own task"
   end
@@ -355,7 +355,7 @@ defmodule EvoGit.SelfReflectiveToolsTest do
              "When the user names a project, look it up BEFORE you use any path"
 
     assert prompt =~
-             "Only an absolute path the user gave you, or a `path` a link actually returned"
+             "Only a location the user actually gave you — an absolute OS path or a `vct:///` point"
 
     assert prompt =~ "Several matches or no match mean you ask"
 
