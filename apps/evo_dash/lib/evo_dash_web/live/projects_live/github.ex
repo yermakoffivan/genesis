@@ -12,7 +12,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
   the dashboard never touches gh/git directly). Nothing here blocks the page
   load: every call runs in a supervised `EvoDash.TaskSupervisor` task (the
   runner is resolved from application env AT SPAWN TIME so tests can stub
-  it) and reports back via a message stale-guarded on project path, target,
+  it) and reports back via a message stale-guarded on selection, target,
   node and request identity before being applied.
   """
 
@@ -294,9 +294,13 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
   end
 
   # Keep parent message tuples unchanged; only their opaque result carries
-  # request identity. Target ids matter even when two targets share a BEAM node.
+  # request identity. Target ids matter even when two targets share a BEAM node,
+  # and the SELECTION is part of the identity too: the `path` argument is the
+  # detected repository (a workspace's primary member path), which is NOT the
+  # selection (`active_project_path` is the workspace point), so it can never
+  # be the staleness key.
   defp dispatch(socket, key, tag, fun) do
-    scope = {make_ref(), socket.assigns[:current_node_id]}
+    scope = {make_ref(), socket.assigns[:current_node_id], socket.assigns[:active_project_path]}
     parent = self()
 
     deliver = fn result ->
@@ -323,11 +327,15 @@ defmodule EvoDashWeb.ProjectsLive.GitHub do
     end
   end
 
-  defp current_request?(socket, key, {ref, target_id} = scope, path, result_node)
+  # The stored scope carries the SELECTION at spawn time, so a selection change
+  # drops an in-flight result even though the `path` argument (the detected
+  # repository, e.g. a workspace's primary member) differs from it by design.
+  defp current_request?(socket, key, {ref, target_id, selection} = scope, _path, result_node)
        when is_reference(ref) do
     usable_node?(socket) and socket.assigns[key] == scope and
       target_id == socket.assigns[:current_node_id] and
-      path == socket.assigns.active_project_path and result_node == socket.assigns.current_node
+      selection == socket.assigns[:active_project_path] and
+      result_node == socket.assigns.current_node
   end
 
   defp current_request?(_socket, _key, _scope, _path, _result_node), do: false
