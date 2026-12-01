@@ -763,14 +763,34 @@ defmodule EvoDashWeb.ProjectComponentsTest do
       assert text =~ "only the display name and description can change"
     end
 
-    test "renaming a workspace never changes its immutable slug or point" do
+    test "a pending rename draft leaves the stored label, slug and point untouched" do
       entry = workspace_entry(name: "Original")
 
-      renamed = Map.put(entry, :name, "Renamed Group")
+      settings = render_settings(entry, workspace_name_input: "Renamed Group")
 
-      assert Workspace.slug(renamed) == entry.slug
-      assert Workspace.point(renamed) == entry.point
-      assert Workspace.name(renamed) == "Renamed Group"
+      # The editor shows the UNSAVED draft...
+      assert attribute(settings, "#workspace-name-input", "value") == ["Renamed Group"]
+
+      # ...while the point row keeps the permanent slug and point.
+      point_row = single(parse(settings), "[data-workspace-point]")
+      assert Floki.attribute(point_row, "data-workspace-point") == [entry.point]
+      assert Floki.text(point_row) =~ entry.point
+      assert Floki.text(point_row) =~ "VCT point"
+      assert Floki.text(point_row) =~ "This point (and its slug) is permanent"
+
+      # The stored identity is what the palette lists until the save returns:
+      # the rename draft never leaks into a row or its point.
+      palette =
+        render_component(&ProjectComponents.project_omnibox/1,
+          palette_open: true,
+          palette_mode: :menu,
+          projects: [entry]
+        )
+
+      [row] = Floki.find(parse(palette), "button[phx-click=open_workspace]")
+      assert row_lines(row).primary == "Original"
+      assert Floki.attribute(row, "phx-value-point") == [entry.point]
+      assert Floki.attribute(row, "data-workbench-project-point") == [entry.point]
     end
 
     test "a nil workspace renders the disabled loading state instead of crashing" do
@@ -984,6 +1004,17 @@ defmodule EvoDashWeb.ProjectComponentsTest do
         )
 
       html = render_settings(entry)
+      doc = parse(html)
+
+      # The REPLACEMENT surface is rendered — the workspace details form and
+      # the ordered member editor — so the refutations below cannot pass on an
+      # empty component.
+      assert [_] = Floki.find(doc, "#workspace-details-form")
+      assert [_] = Floki.find(doc, "#workspace-member-add")
+
+      assert Enum.map(Floki.find(doc, "[data-workspace-member-id]"), fn row ->
+               Floki.attribute(row, "data-workspace-member-id") |> List.first()
+             end) == ["core", "docs"]
 
       refute html =~ "foreign_repo"
       refute html =~ "Foreign Repositor"
@@ -999,17 +1030,36 @@ defmodule EvoDashWeb.ProjectComponentsTest do
           members: [
             member("core", "primary", "/home/user/core"),
             member("docs", "member", "/home/user/docs")
-          ]
+          ],
+          missing: [%{"path" => "/home/user/gone"}]
         )
 
       html = render_settings(entry)
       doc = parse(html)
 
+      # The retired per-member CONTROLS were real form fields.
       assert Floki.find(doc, "input[name=writable]") == []
       assert Floki.find(doc, "input[name=base_sha]") == []
-      assert Floki.find(doc, ".badge-warning") == []
+      assert Floki.find(doc, "input[type=checkbox]") == []
+      assert Floki.find(doc, "code") == []
+
+      # The retired events/ids and the retired row badge copy are gone.
+      assert Floki.find(doc, "form[phx-submit=add_foreign_repo]") == []
+      assert Floki.find(doc, "[phx-click=edit_foreign_repo]") == []
+      assert Floki.find(doc, "#foreign-repo-path-browse-button") == []
       refute html =~ "base_sha"
       refute html =~ "Writable"
+      refute html =~ "Starting commit"
+
+      # The warning-badge slot is NOT reserved for the retired "Writable"
+      # badge: the SAME class still marks the unresolved member ref, so a bare
+      # `.badge-warning == []` assertion would have been a false proxy.
+      [missing] = Floki.find(doc, "[data-workspace-missing]")
+      assert [badge] = Floki.find(missing, ".badge-warning")
+      assert Floki.text(badge) =~ "Repository unavailable"
+
+      # The positive replacement rows are rendered too.
+      assert length(Floki.find(doc, "[data-workspace-member-id]")) == 2
     end
   end
 

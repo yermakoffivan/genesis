@@ -839,7 +839,12 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       assert panel |> Floki.attribute("hidden") == []
       assert Floki.find(doc, "#task-form-no-members") == []
 
-      # The retired foreign-repo surface is gone from the form entirely.
+      # The retired foreign-repo surface is gone from the form entirely: the
+      # two per-repo form controls, the foreign-repo events and the copy. The
+      # positive roster above proves the form rendered something, so these
+      # refutations are not satisfied by an empty component.
+      assert Floki.find(panel, "input[name=writable], input[name=base_sha]") == []
+      assert Floki.find(doc, "[phx-click=add_foreign_repo]") == []
       refute html =~ "foreign"
       refute html =~ "writable"
       refute html =~ "base_sha"
@@ -885,19 +890,32 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
     end
 
     test "a workspace with one resolved member is launchable and shows no refusal" do
+      entry =
+        workspace_entry(
+          members: [
+            member("alpha", "primary", "alpha-repo", "/tmp/ws/alpha", "vct:///projects/alpha")
+          ]
+        )
+
+      # The launch gate reads the resolved members: one resolved member is
+      # enough, so the page feeds `launch_disabled: false` to the form.
+      refute Workspace.launch_blocked?(entry)
+
       html =
         render_component(&EvoDashWeb.TaskFormComponents.task_form/1,
           prompt: "",
           mode: "evolve_simple",
-          workspace_entry:
-            workspace_entry(
-              members: [
-                member("alpha", "primary", "alpha-repo", "/tmp/ws/alpha", "vct:///projects/alpha")
-              ]
-            )
+          workspace_entry: entry,
+          launch_disabled: Workspace.launch_blocked?(entry)
         )
 
       doc = parse(html)
+
+      # The roster IS rendered, expanded and non-empty.
+      [panel] = Floki.find(doc, "#task-form-workspace-members")
+      assert panel |> Floki.attribute("hidden") == []
+      assert text(panel) =~ "alpha-repo"
+      assert text(panel) =~ "/tmp/ws/alpha"
 
       assert Floki.find(doc, "#task-form-no-members") == []
       assert Floki.find(doc, "#task-form-add-repository") == []
