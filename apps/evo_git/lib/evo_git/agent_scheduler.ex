@@ -138,6 +138,7 @@ defmodule EvoGit.AgentScheduler do
   alias EvoGit.AgentScheduler.SubagentRebuild
   alias EvoGit.AgentScheduler.Subagents
   alias EvoGit.AgentScheduler.TaskFreeze
+  alias EvoGit.AgentScheduler.WorkspaceLifecycle
   alias EvoGit.AgentSpec
 
   @agent_table :evogit_agent_summary
@@ -1126,7 +1127,7 @@ defmodule EvoGit.AgentScheduler do
       maybe_reset_task_archives(task_id, spec)
 
       repo_root = Dispatch.resolve_agent_repo_root(spec, state)
-      task_number = Dispatch.next_task_number(repo_root)
+      task_number = WorkspaceLifecycle.next_task_number(spec, repo_root)
 
       case register_root_agent(state, spec, from, task_id, task_number) do
         {:error, reason} ->
@@ -1838,7 +1839,7 @@ defmodule EvoGit.AgentScheduler do
       reset_task_archives(task_id)
 
       repo_root = Dispatch.resolve_agent_repo_root(spec, state)
-      task_number = Dispatch.next_task_number(repo_root)
+      task_number = WorkspaceLifecycle.next_task_number(spec, repo_root)
 
       # `from = nil`: nothing blocks on this session's terminal outcome — it is
       # collected through `await_close/2`'s registered close waiter instead.
