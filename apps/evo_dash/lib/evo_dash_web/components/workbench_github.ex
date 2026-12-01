@@ -21,9 +21,11 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   never given to gh: the selection (`active_project_path`) is only the
   staleness/execution identity.
 
-  The mounting parent forwards its model-picker bundle through `launch_assigns`,
-  because the shared launch policy needs it and without it a fix honestly
-  refuses with `:model_selection_not_loaded`.
+  The mounting parent forwards its model-picker bundle through `launch_assigns`
+  when it has one (the `/projects` task form); that payload is used verbatim.
+  Every other page supplies none, so this component loads the bundle ON DEMAND
+  — once per identity, only when the button is visible — instead of letting a
+  fix refuse with `:model_selection_not_loaded`.
   """
 
   use EvoDashWeb, :live_component
@@ -35,6 +37,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   alias EvoDashWeb.GitHubComponents
   alias EvoDashWeb.ProjectsLive.FixIssue
   alias EvoDashWeb.ProjectsLive.GitHub
+  alias EvoDashWeb.ProjectsLive.Project
 
   @issue_states ~w(open closed all)
 
@@ -78,7 +81,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
     default: %{},
     doc:
       "extra assigns for the shared launch policy (`LaunchOptions.apply/2`) — the parent " <>
-        "page forwards its model-picker bundle here; this component's own attrs always win"
+        "page forwards its model-picker bundle here; a bundle supplied this way always wins " <>
+        "over the one loaded on demand"
   )
 
   @impl true
@@ -92,6 +96,9 @@ defmodule EvoDashWeb.WorkbenchGitHub do
        github_issues_request: nil,
        github_fixing: nil,
        github_fix_request: nil,
+       launch_bundle: nil,
+       launch_bundle_identity: nil,
+       launch_bundle_request: nil,
        identity: nil,
        detect_key: nil
      )}
@@ -135,7 +142,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
           socket
       end
 
-    {:ok, assign(socket, :refresh, false)}
+    {:ok, socket |> maybe_load_launch_bundle() |> assign(:refresh, false)}
   end
 
   @impl true
@@ -184,6 +191,10 @@ defmodule EvoDashWeb.WorkbenchGitHub do
 
   def handle_async({:github_fix_result, path, node, number, scope}, async_result, socket) do
     {:noreply, handle_fix_result(socket, path, node, number, payload(scope, async_result))}
+  end
+
+  def handle_async({:launch_bundle_result, identity, ref}, async_result, socket) do
+    {:noreply, handle_launch_bundle_result(socket, identity, ref, async_result)}
   end
 
   @impl true
@@ -288,12 +299,123 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       |> assign(:github_status_request, nil)
       |> assign(:detect_key, nil)
       |> put_github_status(status)
+      |> maybe_load_launch_bundle()
     else
       socket
     end
   end
 
   defp handle_status_result(socket, _path, _result_node, _result), do: socket
+
+  # --- launch bundle (on demand) -------------------------------------------
+
+  # A page without a task form supplies no picker bundle, so the shared launch
+  # policy would refuse with `:model_selection_not_loaded`. Load it HERE — once
+  # per identity, only when the GitHub button is actually visible (a settled
+  # `:ok` status on a usable node), never in a polling loop and never on a page
+  # where no fix can ever be offered. A parent-supplied bundle always wins.
+  defp maybe_load_launch_bundle(socket) do
+    identity = {Map.get(socket.assigns, :current_node_id), Map.get(socket.assigns, :current_node)}
+
+    cond do
+      parent_launch_bundle?(socket) ->
+        socket
+
+      Map.get(socket.assigns, :launch_bundle_identity) == identity ->
+        # Already loaded, loading, or failed for THIS identity: a load is a
+        # one-shot, not a retry loop.
+        socket
+
+      not connected?(socket) ->
+        socket
+
+      not github_button?(Map.get(socket.assigns, :github_status), socket.assigns) ->
+        socket
+
+      true ->
+        start_launch_bundle(socket, identity)
+    end
+  end
+
+  # The load is a cross-node config read on a remote target: it runs in a
+  # component-owned `start_async` task wrapped in `EvoDash.SafeCall.run/1`, so
+  # the render process never blocks and an exit becomes a value.
+  defp start_launch_bundle(socket, {_node_id, current_node} = identity) do
+    ref = make_ref()
+
+    socket
+    |> assign(launch_bundle_identity: identity, launch_bundle_request: ref)
+    |> start_async({:launch_bundle_result, identity, ref}, fn ->
+      SafeCall.run(fn -> Project.load_model_selection(current_node || node(), nil) end)
+    end)
+  end
+
+  # Applies ONLY the current load: an identity switch (or a newer load for the
+  # same identity) drops the result instead of reviving a stale bundle.
+  defp handle_launch_bundle_result(socket, identity, ref, async_result) do
+    if Map.get(socket.assigns, :launch_bundle_request) == ref and
+         Map.get(socket.assigns, :launch_bundle_identity) == identity do
+      bundle =
+        case async_result do
+          # The loader's own value (`load_model_selection/2` answers an error
+          # tuple) arrives inside `SafeCall.run/1`'s `{:ok, value}`.
+          {:ok, {:ok, {:error, reason}}} -> launch_bundle(nil, identity, reason)
+          {:ok, {:ok, %{} = data}} -> launch_bundle(data, identity, nil)
+          {:ok, {:ok, _other}} -> launch_bundle(nil, identity, :invalid_model_selection_bundle)
+          {:ok, {:error, reason}} -> launch_bundle(nil, identity, reason)
+          {:exit, reason} -> launch_bundle(nil, identity, reason)
+          _other -> launch_bundle(nil, identity, :model_selection_load_failed)
+        end
+
+      socket
+      |> assign(:launch_bundle_request, nil)
+      |> assign(:launch_bundle, bundle)
+    else
+      socket
+    end
+  end
+
+  # Exactly the `LaunchOptions` bundle shape `/projects` supplies. On failure the
+  # REAL reason is recorded with `ready?: false`, so `LaunchOptions.apply/2`
+  # surfaces it instead of starting an implicit Auto launch.
+  defp launch_bundle(data, {node_id, current_node}, error) do
+    %{
+      model_selection: if(is_nil(error), do: data, else: nil),
+      model_selection_scope: {node_id, current_node || node()},
+      model_selection_ready?: is_nil(error),
+      model_selection_error: error,
+      pending_model_selection: nil,
+      selected_model_spec: nil,
+      selected_agent_id: nil,
+      quality_level: nil,
+      persist_agent_state?: nil
+    }
+  end
+
+  # `/projects` already forwards its picker bundle: that payload is used
+  # verbatim (today's behaviour) and this component never loads its own.
+  defp parent_launch_bundle?(socket) do
+    case Map.get(socket.assigns, :launch_assigns) do
+      map when is_map(map) -> Map.has_key?(map, :model_selection)
+      _ -> false
+    end
+  end
+
+  # The launch payload for one fix: the parent's bundle when it carries one,
+  # otherwise the parent's assigns plus this component's on-demand bundle.
+  defp launch_assigns(socket) do
+    extra =
+      case Map.get(socket.assigns, :launch_assigns) do
+        map when is_map(map) -> map
+        _ -> %{}
+      end
+
+    if parent_launch_bundle?(socket) do
+      extra
+    else
+      Map.merge(extra, Map.get(socket.assigns, :launch_bundle) || %{})
+    end
+  end
 
   # --- issue list -----------------------------------------------------------
 
@@ -408,11 +530,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
         issue -> GitHub.issue_title(issue, number)
       end
 
-    extra =
-      case Map.get(socket.assigns, :launch_assigns) do
-        map when is_map(map) -> map
-        _ -> %{}
-      end
+    extra = launch_assigns(socket)
 
     case FixIssue.start(Map.merge(extra, socket.assigns), title, markdown) do
       {:ok, task, destination_url} ->
@@ -452,6 +570,9 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       github_issues_request: nil,
       github_fixing: nil,
       github_fix_request: nil,
+      launch_bundle: nil,
+      launch_bundle_identity: nil,
+      launch_bundle_request: nil,
       detect_key: nil
     )
   end
