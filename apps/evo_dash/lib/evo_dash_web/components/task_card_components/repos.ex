@@ -12,18 +12,21 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
 
     * `workspace_repos/2` — the roster-aware one: ONE entry per workspace
       member in MEMBER ORDER (primary first, never alphabetical), each
-      `%{id, name, role, commit_sha, branch_name, changed?}`;
+      `%{id, name, role, commit_sha, branch_name, changed?, known?}`;
     * `task_repos/2` — the COLLAPSED card's indicator: the roster from the task
       SUMMARY enriched by the lazily-fetched `detail` result for a workspace
-      run, and the RESULT's `repos` map (primary from the summary) for a
-      legacy task — `nil` until that lazily-fetched detail reports a
-      repository beyond the primary;
+      run (one entry per member even before that result lands, each carrying
+      `known?: false` until the result reports it), and the RESULT's `repos` map
+      (primary from the summary) for a legacy task — `nil` until that
+      lazily-fetched detail reports a repository beyond the primary;
     * `result_repos/1` — the legacy result normalization (`repos` map with no
       roster around it): the `"primary"` entry first, then the rest sorted by
       id, so a task created before the workspace model renders unchanged.
 
   `result_repos_badges/1` renders either entry shape as one compact row per
-  repository, and a muted "no changes" for EVERY entry whose branch is nil.
+  repository: a known entry shows its commit/branch and a muted "no changes"
+  when its branch is nil, while an entry whose facts are not known yet renders
+  the member name alone — unknown is never reported as "no changes".
   """
 
   use EvoDashWeb, :html
@@ -37,11 +40,16 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
 
   @doc """
   The workspace run's per-member repository entries, in MEMBER ORDER (primary
-  first): `%{id, name, role, commit_sha, branch_name, changed?}`.
+  first): `%{id, name, role, commit_sha, branch_name, changed?, known?}`.
 
   `subject` provides the roster (a task summary, an opts keyword list, a
   result — anything `EvoDashWeb.WorkspaceFacts` reads) and `result` the
   `repos` facts; when `result` is nil the subject's own result is used.
+
+  `known?` states whether those facts exist yet: `false` while the resolved
+  result reports no `repos` entry for the member (the member is on the roster,
+  its outcome is simply not known yet), `true` once it does — and only then
+  does `changed?` mean anything.
 
   Returns `nil` for a task that is not a workspace run, so the caller renders
   nothing and a legacy card is byte-identical.
@@ -49,12 +57,12 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
   @spec workspace_repos(term(), term()) :: [map()] | nil
   def workspace_repos(subject, result \\ nil) do
     if WorkspaceFacts.workspace?(subject) do
+      resolved = if is_nil(result), do: WorkspaceFacts.result_of(subject), else: result
+      reported = resolved |> WorkspaceFacts.result_repos() |> Map.keys() |> MapSet.new()
+
       entries =
-        if is_nil(result) do
-          WorkspaceFacts.repo_entries(subject)
-        else
-          WorkspaceFacts.repo_entries(subject, result)
-        end
+        subject
+        |> WorkspaceFacts.repo_entries(resolved)
         |> Enum.map(fn entry ->
           %{
             id: entry.id,
@@ -62,7 +70,8 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
             role: entry.role,
             commit_sha: entry.commit_sha,
             branch_name: entry.branch_name,
-            changed?: entry.changed?
+            changed?: entry.changed?,
+            known?: MapSet.member?(reported, entry.id)
           }
         end)
 
@@ -82,9 +91,10 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
 
   For a WORKSPACE run: one entry per member in MEMBER ORDER, derived from the
   summary's workspace roster and enriched by the lazily-fetched `detail`
-  result. While no result has landed there is no per-repo outcome to report, so
-  the indicator is `nil` (the workspace badges and the VCT point identify the
-  task instead).
+  result. Every member is listed as soon as the roster is known — an entry
+  whose member the result does not report yet carries `known?: false`, so the
+  card shows the member without claiming an outcome (`nil` only when the
+  roster itself is empty).
 
   For a LEGACY task (created before the workspace model): the primary entry
   comes from the summary's `commit_sha`/`branch_name` (filled in from the
@@ -100,10 +110,7 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
     detail_result = detail_result(detail)
 
     if WorkspaceFacts.workspace?(task) do
-      case WorkspaceFacts.result_repos(detail_result) do
-        empty when map_size(empty) == 0 -> nil
-        _reported -> workspace_repos(task, detail_result)
-      end
+      workspace_repos(task, detail_result)
     else
       legacy_task_repos(task, detail_result)
     end
@@ -246,34 +253,41 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
   `name: <short sha> (<branch>)` — in the order the entries arrive (member
   order for a workspace run, primary first for a legacy result).
 
-  A nil branch renders a muted "no changes" — for EVERY entry, not just the
-  primary one: a workspace member without changes keeps its entry with a nil
-  branch (`docs/workspace-model.md` §3). A sha always renders with its short
-  form; the full value stays in the badge's `title`.
+  An entry whose facts are not known yet (`known?: false` — a workspace member
+  the run's result does not report) renders as JUST its name chip: no sha, no
+  branch and no "no changes" claim, because an unknown outcome is not "no
+  changes". A known entry with a nil branch renders a muted "no changes" — for
+  EVERY such entry, not just the primary one: a workspace member without
+  changes keeps its entry with a nil branch (`docs/workspace-model.md` §3).
+  A sha always renders with its short form; the full value stays in the
+  badge's `title`.
   """
   def result_repos_badges(assigns) do
     ~H"""
     <div class={["flex flex-wrap items-center gap-x-3 gap-y-1.5", @size_class]}>
       <%= for repo <- @repos do %>
+        <% known? = facts_known?(repo) %>
         <span class="inline-flex items-center gap-1.5 min-w-0">
           <span class="badge badge-ghost font-mono font-medium">
-            {repo_label(repo)}:
+            {repo_label(repo)}{if known?, do: ":"}
           </span>
-          <%= if repo.commit_sha do %>
-            <span class="badge badge-ghost font-mono" title={repo.commit_sha}>
-              <.icon name="hero-code-bracket" class="size-3 mr-1 opacity-60" />
-              {Workspace.short_sha(repo.commit_sha)}
-            </span>
-          <% end %>
-          <%= if repo.branch_name do %>
-            <span class={ResultRender.branch_badge_class()}>
-              <.icon name="hero-code-bracket-square" class="size-3 mr-1 shrink-0" />
-              <span class="truncate min-w-0">{repo.branch_name}</span>
-            </span>
-          <% else %>
-            <span :if={no_changes?(repo)} class="badge badge-ghost font-mono opacity-60">
-              <%!-- zh_CN: 该仓库本次无改动 --%>{gettext("no changes")}
-            </span>
+          <%= if known? do %>
+            <%= if sha = entry_binary(repo, :commit_sha) do %>
+              <span class="badge badge-ghost font-mono" title={sha}>
+                <.icon name="hero-code-bracket" class="size-3 mr-1 opacity-60" />
+                {Workspace.short_sha(sha)}
+              </span>
+            <% end %>
+            <%= if branch = entry_binary(repo, :branch_name) do %>
+              <span class={ResultRender.branch_badge_class()}>
+                <.icon name="hero-code-bracket-square" class="size-3 mr-1 shrink-0" />
+                <span class="truncate min-w-0">{branch}</span>
+              </span>
+            <% else %>
+              <span :if={no_changes?(repo)} class="badge badge-ghost font-mono opacity-60">
+                <%!-- zh_CN: 该仓库本次无改动 --%>{gettext("no changes")}
+              </span>
+            <% end %>
           <% end %>
         </span>
       <% end %>
@@ -281,20 +295,48 @@ defmodule EvoDashWeb.TaskCardComponents.Repos do
     """
   end
 
+  # An entry is "known" unless it explicitly says otherwise: a legacy entry
+  # carries no `known?` key at all and always renders today's full row.
+  defp facts_known?(repo), do: entry_field(repo, :known?, true) != false
+
   # A workspace entry carries a display name; a legacy entry is id-only.
   defp repo_label(repo) do
-    case Map.get(repo, :name) do
+    case entry_field(repo, :name) do
       name when is_binary(name) and name != "" -> name
-      _absent -> to_string(repo.id)
+      _absent -> to_string(entry_field(repo, :id))
     end
   end
 
   # Workspace entries answer through `changed?`; a legacy entry has no such key,
   # so its historical rule (only the primary repo got the hint) still applies.
   defp no_changes?(repo) do
-    case Map.fetch(repo, :changed?) do
-      {:ok, changed?} -> changed? == false
-      :error -> repo.id == "primary"
+    case entry_field(repo, :changed?, :missing) do
+      false -> true
+      :missing -> entry_field(repo, :id) == "primary"
+      _changed -> false
+    end
+  end
+
+  # Reads one entry field without ever raising: `@repos` is a caller-supplied
+  # list, so an odd (non-map) entry degrades to the default.
+  defp entry_field(repo, key, default \\ nil) do
+    case repo do
+      %{} = map -> Map.get(map, key, default)
+      _other -> default
+    end
+  end
+
+  # A non-blank binary field (a sha / a branch name), or nil for anything else.
+  defp entry_binary(repo, key) do
+    case entry_field(repo, key) do
+      value when is_binary(value) ->
+        case String.trim(value) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+
+      _other ->
+        nil
     end
   end
 end
