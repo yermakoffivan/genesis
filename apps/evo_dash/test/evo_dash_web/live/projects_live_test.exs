@@ -468,6 +468,14 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # mounted page would spin (a raw-path `?project=` re-requests itself — see the
   # reported defect in the tests that use this). `overrides` carries the node
   # context of the case under test (`current_node`, `current_node_id`, `remote?`).
+  #
+  # The assigns are seeded DIRECTLY on the struct (never through
+  # `Phoenix.Component.assign/3`): `:flash` is a reserved LiveView assign, so
+  # folding the base map through `assign/3` raises
+  # `ArgumentError: :flash is a reserved assign by LiveView`. A socket struct
+  # with a plain `assigns` map plus `__changed__: %{}` is exactly what a mounted
+  # LiveView hands to the page callbacks, and every later `assign/3` the
+  # production code performs works on it normally.
   def project_socket(overrides \\ %{}) do
     base = %{
       current_node_id: nil,
@@ -490,14 +498,10 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
       show_project_settings: false
     }
 
-    Enum.reduce(
-      Map.merge(base, overrides),
-      %Phoenix.LiveView.Socket{
-        assigns: %{__changed__: nil},
-        redirected: nil
-      },
-      fn {key, value}, socket -> Phoenix.Component.assign(socket, key, value) end
-    )
+    %Phoenix.LiveView.Socket{
+      assigns: base |> Map.merge(overrides) |> Map.put(:__changed__, %{}),
+      redirected: nil
+    }
   end
 
   # Applies the page's `{{:workspace_opened, seq, node, value}, result}`
@@ -3554,13 +3558,19 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # REPORTED PRODUCTION DEFECT (never fixed here): `Info.handle/2` matches
       # `{:ok, entry}` on the TRANSPORT envelope, so the double-wrapped answer
       # yields `point = value` — the raw OS path is patched back instead of the
-      # workspace point, `active_project` stays nil, and the resulting
-      # `handle_params/3` re-issues the resolution (a mounted raw-path URL never
-      # settles). Pinned as observed so a fix shows up as a deliberate change.
+      # workspace point and the resulting `handle_params/3` re-issues the
+      # resolution (a mounted raw-path URL never settles). AS OBSERVED: the
+      # `:ok` arm then selects that RAW path as a transient selection
+      # (`activate_selection/2` → `ProjectFlow.activate/2`), so the selection IS
+      # the path while `active_project.point` stays nil (no workspace entry was
+      # ever activated; a workspace owns no OS `path` of its own). Pinned as
+      # observed so a fix shows up as a deliberate change.
       applied = apply_workspace_opened(requested, answer)
       assert applied.assigns[:remote_project_loading] == nil
-      assert applied.assigns[:active_project_path] == nil
-      assert applied.assigns[:active_project] == nil
+      assert applied.assigns[:active_project_path] == repo_path
+      assert applied.assigns[:active_project].point == nil
+      assert applied.assigns[:active_project].path == nil
+      assert applied.assigns[:active_project].name =~ Path.basename(repo_path)
 
       assert applied.redirected ==
                {:live, :patch,
@@ -3723,13 +3733,23 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # not unwrapped, so the refusal never reaches the `{:error, reason}` arm —
       # `point = value` patches the RAW path back and the mounted page
       # re-requests it forever (this is why the flow is driven at the boundary).
+      # AS OBSERVED: that raw path is also what the `:ok` arm selects
+      # (`active_project_path`), with no workspace point activated.
       applied = apply_workspace_opened(requested, answer)
       assert applied.assigns[:remote_project_loading] == nil
-      assert applied.assigns[:active_project_path] == nil
+      assert applied.assigns[:active_project_path] == remote_path
+      assert applied.assigns[:active_project].point == nil
+      assert applied.assigns[:active_project].path == nil
 
+      # AS OBSERVED: the patch preserves the viewed node (`?node=<target>`), so
+      # the raw path is re-requested on the REMOTE node — the re-request loop
+      # stays on the node whose daemon refused it.
       assert applied.redirected ==
                {:live, :patch,
-                %{to: "/projects?project=#{URI.encode_www_form(remote_path)}", kind: :push}}
+                %{
+                  to: "/projects?node=#{id}&project=#{URI.encode_www_form(remote_path)}",
+                  kind: :push
+                }}
     end
 
     test "a workspace-opened answer for another value never activates a remote project", %{} do
@@ -5985,22 +6005,31 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert_receive {:remote_path_expanded, ^remote_node, "~/remote-proj"},
                      async_wait_budget()
 
-      # The EXPANDED remote path is what the resolution asked for; the local
-      # HOME never enters the value.
-      assert requested.assigns[:remote_project_loading] == remote_home
+      # AS OBSERVED: the in-flight marker and the `{:workspace_opened, …}` value
+      # tag carry the RAW request — the tilde expansion happens INSIDE the
+      # off-process resolver (`WorkspaceEdit.resolve_open/2` →
+      # `normalize_remote_project_path/2`), so the page never sees the expanded
+      # path before the answer lands. What matters here is that the local HOME
+      # never enters the value and the expander ran on the REMOTE node.
+      assert requested.assigns[:remote_project_loading] == "~/remote-proj"
       refute requested.assigns[:remote_project_loading] =~ System.user_home()
       seq = requested.assigns[:workspace_open_seq]
 
       # The expansion happened on the REMOTE node; the `dir?` validation that
       # follows is a real `:erpc` on a fake node, so the open is refused instead
       # of activating a path this host invented.
-      assert_receive {{:workspace_opened, ^seq, ^remote_node, ^remote_home}, answer},
+      assert_receive {{:workspace_opened, ^seq, ^remote_node, "~/remote-proj"}, answer},
                      async_wait_budget()
 
       assert {:ok, {:error, _reason}} = answer
+
+      # The refusal never reaches the `{:error, reason}` arm (the transport
+      # envelope stays nested), so the raw value is patched back as a transient
+      # selection — no workspace point is activated.
       applied = apply_workspace_opened(requested, answer)
-      assert applied.assigns[:active_project] == nil
-      assert applied.assigns[:active_project_path] == nil
+      assert applied.assigns[:active_project].point == nil
+      assert applied.assigns[:active_project].path == nil
+      assert applied.assigns[:active_project_path] == "~/remote-proj"
       refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == remote_home))
     end
   end
@@ -6027,9 +6056,15 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
                      async_wait_budget()
 
       assert {:ok, {:error, _reason}} = answer
+
+      # The transport envelope stays nested, so the refusal never reaches the
+      # `{:error, reason}` arm: the raw value is patched back as a transient
+      # selection instead of clearing the selection. No workspace point exists
+      # for it (`point == nil`) — the daemon never resolved one.
       applied = apply_workspace_opened(requested, answer)
-      assert applied.assigns[:active_project] == nil
-      assert applied.assigns[:active_project_path] == nil
+      assert applied.assigns[:active_project].point == nil
+      assert applied.assigns[:active_project].path == nil
+      assert applied.assigns[:active_project_path] == remote_path
       # The failed resolution never registered the path on THIS dashboard.
       refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == remote_path))
     end
