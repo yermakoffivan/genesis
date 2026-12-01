@@ -156,7 +156,8 @@ If the file-watch backend is unavailable the watcher logs one warning and keeps 
 
 ### Per-project config
 - `EvoGit.ProjectConfig` reads `genesis.toml` from the repo root (not from `~/.config/genesis/`)
-- Supports `worktree.script` and `foreign_repos` sections
+- Supports the `worktree.script` (and `[commands]`) sections.
+- The retired `[foreign_repos]` section is READ AND IGNORED: `read/1` drops the key before any caller sees it (never forwarded, never merged, never a raise), emitting exactly ONE `Logger.warning/1` per config path — a workspace's ordered member list replaced foreign repositories (`docs/workspace-model.md` §4).
 
 ## Key Configuration Categories
 
