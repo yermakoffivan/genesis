@@ -1,0 +1,252 @@
+defmodule EvoDashWeb.WorkbenchTopBar do
+  @moduledoc """
+  The workbench top bar's recent-projects quick switcher: ONE `<details>` in
+  `#workbench-top-actions` listing at most eight workspace shortcuts, so a
+  switch never has to go through the sidebar first.
+
+  The rows are the SIDEBAR's rows (`EvoDashWeb.WorkbenchProjects`), read from
+  the same `:project_registry` transport cache and shaped by the same helper —
+  this component only asks for the top bar's own href (`wb_open: true`, i.e. a
+  click opens the workspace instead of landing on the overview) and renders an
+  empty state instead of a spinner, because "no recent workspaces" is a real,
+  actionable answer rather than a load in progress.
+
+  The registry read is a cross-node `:erpc`/GenServer call, so it never runs in
+  this process: ONE component-owned `start_async` task per host that has a node
+  (each call still inside `EvoDash.SafeCall.run/1`), keyed with the monotonic
+  request sequence AND the host's node, so a result that arrives after a reset
+  (a refresh, a project/node switch) is dropped instead of rendered.
+  """
+
+  use EvoDashWeb, :live_component
+
+  alias EvoDash.{NodeContext, SafeCall, WorkbenchSidebarCache}
+  alias EvoDashWeb.{WorkbenchComponent, WorkbenchProjects}
+
+  # The sidebar keeps its own cap (5, in `EvoDashWeb.WorkbenchComponent`): the
+  # top bar is the wider "jump somewhere else" surface and STILL stays a short
+  # menu, never a second projects page.
+  @recent_project_limit 8
+
+  # The assigns the layout feeds the switcher (`refresh` is handled and then
+  # dropped: it is a one-shot instruction, never a stored state).
+  @attrs [:project, :node_id, :current_node, :targets, :statuses, :git_project]
+
+  attr :project, :string, default: nil
+  attr :node_id, :string, default: nil
+  attr :current_node, :atom, default: nil
+  attr :targets, :list, default: []
+  attr :statuses, :map, default: %{}
+  attr :git_project, :string, default: nil
+  attr :refresh, :boolean, default: false
+
+  @impl true
+  def mount(socket) do
+    {:ok,
+     assign(socket,
+       project: nil,
+       node_id: nil,
+       current_node: nil,
+       targets: [],
+       statuses: %{},
+       git_project: nil,
+       hosts: [],
+       identity: nil,
+       result: nil,
+       pending: [],
+       seq: 0
+     )}
+  end
+
+  @impl true
+  def update(%{refresh: true} = assigns, socket) do
+    socket = assign(socket, Map.take(assigns, @attrs))
+    hosts = WorkbenchComponent.hosts(socket.assigns.targets || [], socket.assigns.statuses || %{})
+
+    socket =
+      socket
+      |> assign(hosts: hosts, identity: {socket.assigns.project, socket.assigns.node_id, hosts})
+      |> assign(:refresh, false)
+      |> reset()
+
+    {:ok, read(socket, false)}
+  end
+
+  def update(assigns, socket) do
+    socket = assign(socket, Map.take(assigns, @attrs))
+    hosts = WorkbenchComponent.hosts(socket.assigns.targets || [], socket.assigns.statuses || %{})
+    identity = {socket.assigns.project, socket.assigns.node_id, hosts}
+
+    socket =
+      if socket.assigns.identity == identity do
+        assign(socket, :hosts, hosts)
+      else
+        socket
+        |> assign(hosts: hosts, identity: identity)
+        |> reset()
+      end
+
+    {:ok, read(socket, true)}
+  end
+
+  # A component cannot own a `handle_info/2` (the message would land in the
+  # parent LiveView), so the read is a component-owned `start_async` task whose
+  # result LiveView routes back HERE. The key carries the request sequence and
+  # the host's node, so a result of a previous scope is dropped, not rendered.
+  @impl true
+  def handle_async({:workbench_recent, seq, host_id, node}, result, socket) do
+    if seq == socket.assigns.seq and live_host?(socket.assigns.hosts, host_id, node) do
+      socket =
+        socket
+        |> assign(:pending, List.delete(socket.assigns.pending, {host_id, node}))
+        |> record(host_id, async_entries(result))
+        |> finish_read()
+
+      {:noreply, socket}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  @impl true
+  def render(assigns) do
+    rows =
+      assigns.hosts
+      |> WorkbenchProjects.recent_projects(
+        assigns.result || %{},
+        assigns.project,
+        assigns.node_id,
+        wb_open: true
+      )
+      |> Enum.take(@recent_project_limit)
+
+    assigns = assign(assigns, :rows, rows)
+
+    ~H"""
+    <div id="workbench-top-actions" class="workbench-top-actions">
+      <%!-- zh_CN: 最近项目 — 顶栏的快速切换入口，不列出没有工作区的仓库 --%>
+      <details id="workbench-recent" class="workbench-recent">
+        <summary
+          class="workbench-icon-button"
+          aria-label={gettext("Recent projects")}
+          title={gettext("Recent projects")}
+        >
+          <.icon name="hero-clock" class="size-5" />
+        </summary>
+        <div class="workbench-create-menu workbench-top-menu">
+          <.link
+            :for={{_host, row} <- @rows}
+            navigate={row.href}
+            class="workbench-row workbench-top-menu-item"
+            aria-current={row.active && "page"}
+          >
+            <span class="workbench-top-menu-name">{row.name}</span>
+            <span :if={row.repo not in [nil, ""]} class="workbench-top-menu-repo">{row.repo}</span>
+          </.link>
+          <%!-- An empty list is an answer, not a pending load: ONE entry point to
+          the projects page, never a spinner. --%>
+          <.link
+            :if={@rows == []}
+            navigate={WorkbenchComponent.navigation_path("/projects", @node_id)}
+            class="workbench-row workbench-top-menu-item"
+          >
+            {gettext("No recent projects")}
+          </.link>
+        </div>
+      </details>
+    </div>
+    """
+  end
+
+  # -- read path ------------------------------------------------------------
+
+  # `seed?` is false on a refresh: a refresh must re-read the servers, so the
+  # transport cache is not consulted (it would hand back the value being
+  # discarded).
+  defp read(socket, seed?) do
+    socket = if seed?, do: seed(socket), else: socket
+
+    if is_nil(socket.assigns.result), do: start_reads(socket), else: socket
+  end
+
+  # The SAME cache rule as the sidebar: only the entry written for THESE hosts
+  # is a hit (a stale host list would list another node's workspaces).
+  defp seed(%{assigns: %{result: nil, hosts: hosts}} = socket) do
+    case WorkbenchSidebarCache.get(socket, :project_registry) do
+      {^hosts, projects} -> assign(socket, :result, projects)
+      _ -> socket
+    end
+  end
+
+  defp seed(socket), do: socket
+
+  defp start_reads(%{assigns: %{pending: []}} = socket) do
+    if connected?(socket) do
+      socket.assigns.hosts
+      |> Enum.filter(& &1.node)
+      |> Enum.reduce(socket, &start_host/2)
+      |> finish_read()
+    else
+      socket
+    end
+  end
+
+  defp start_reads(socket), do: socket
+
+  defp start_host(host, socket) do
+    key = {:workbench_recent, socket.assigns.seq, host.id, host.node}
+
+    # `EvoDash.SafeCall.run/1` keeps the exit-safe boundary; `start_async`
+    # delivers `{:ok, value}` or `{:exit, reason}` exactly once, so no bookkeeping
+    # can wait forever on a spawn that never happened.
+    socket =
+      start_async(socket, key, fn ->
+        SafeCall.run(fn ->
+          if host.node, do: NodeContext.workspace_entries(host.node), else: []
+        end)
+      end)
+
+    assign(socket, :pending, [{host.id, host.node} | socket.assigns.pending])
+  end
+
+  defp finish_read(%{assigns: %{pending: []}} = socket) do
+    hosts = socket.assigns.hosts
+    result = complete_result(hosts, socket.assigns.result || %{})
+
+    WorkbenchSidebarCache.put(socket, :project_registry, {hosts, result})
+    assign(socket, :result, result)
+  end
+
+  defp finish_read(socket), do: socket
+
+  defp record(socket, host_id, entries) do
+    assign(socket, :result, Map.put(socket.assigns.result || %{}, host_id, entries))
+  end
+
+  # `start_async` wraps the function's own value in `{:ok, value}` and a crash in
+  # `{:exit, reason}`. A failed read (error tuple, non-list, exit) is a VALUE:
+  # that host has no rows, recorded as `nil` exactly as a failed sidebar read is.
+  defp async_entries({:ok, {:ok, entries}}) when is_list(entries), do: entries
+  defp async_entries(_result), do: nil
+
+  # Every CURRENT host gets a key, so the cache entry has the same shape the
+  # sidebar writes (`%{host_id => [workspace_entry] | nil}`): a host without a
+  # node reads as `[]` (nothing to ask), a failed read as `nil`.
+  defp complete_result(hosts, result) do
+    Map.new(hosts, fn host ->
+      {host.id, Map.get(result, host.id) || if(host.node, do: nil, else: [])}
+    end)
+  end
+
+  # The sequence is bumped on EVERY reset, so an in-flight task of the previous
+  # scope can never land on the new one (its tag carries the old sequence).
+  defp reset(socket) do
+    assign(socket, result: nil, pending: [], seq: socket.assigns.seq + 1)
+  end
+
+  # A result is live only for the host/node it was started for: the node of a
+  # reconnected target is a different process tree, so its rows are re-read.
+  defp live_host?(hosts, host_id, node) do
+    Enum.any?(hosts, &(&1.id == host_id and &1.node == node))
+  end
+end
