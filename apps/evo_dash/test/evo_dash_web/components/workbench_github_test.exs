@@ -9,13 +9,32 @@ defmodule EvoDashWeb.WorkbenchGitHubTest.Host do
 
   @impl true
   def mount(_params, session, socket) do
-    {:ok, assign(socket, :owner, Map.fetch!(session, "owner"))}
+    {:ok,
+     socket
+     |> assign(:owner, Map.fetch!(session, "owner"))
+     |> assign(:owner_phases, Map.get(session, "owner_phases", %{}))}
+  end
+
+  # The PARENT owns the owner's attrs: a `send_update/2` would be clobbered by
+  # the next parent render, so the phase switch is a parent event instead.
+  @impl true
+  def handle_event("set_owner", %{"phase" => phase}, socket) do
+    {:noreply, assign(socket, :owner, Map.fetch!(socket.assigns.owner_phases, phase))}
   end
 
   @impl true
   def render(assigns) do
     ~H"""
     <div id="workbench-github-test-host">
+      <button
+        :for={{phase, _owner} <- @owner_phases}
+        id={"github-owner-phase-" <> phase}
+        type="button"
+        phx-click="set_owner"
+        phx-value-phase={phase}
+      >
+        {phase}
+      </button>
       <.live_component module={EvoDashWeb.WorkbenchGitHub} id="workbench-github-owner" {@owner} />
     </div>
     """
@@ -44,7 +63,11 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
       and the footer row carries the hook + `#workbench-github-owner` selector);
     * a `FixIssue.start/3` refusal lands VERBATIM in `#github-fix-error`
       (`role="alert"`), keeps the modal open, and is cleared on close/reopen
-      and on a filter change.
+      and on a filter change;
+    * the detection latch across a `detection_path` bounce: a nil status
+      publish clears `detect_key`, so P -> nil -> P under an unchanged identity
+      re-runs the upstream check, while a status result spawned before the
+      bounce keeps its old request scope and is still dropped.
 
   `async: true`: every seam goes through `EvoDash.Test.Seam.put/2` (the test
   process dictionary), the host is a private `live_isolated/3` mount, and the
@@ -112,9 +135,19 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
     )
   end
 
-  defp mount_owner(conn, attrs) do
+  # Every phase carries a COMPLETE attr set (merged over the defaults), so the
+  # component identity stays constant across a phase switch — load-bearing for
+  # the bounce test: an identity change would take the `reset_state` branch and
+  # mask the detection-latch bug.
+  defp mount_owner(conn, attrs, phases \\ %{}) do
     live_isolated(conn, EvoDashWeb.WorkbenchGitHubTest.Host,
-      session: %{"owner" => owner_attrs(attrs)}
+      session: %{
+        "owner" => owner_attrs(attrs),
+        "owner_phases" =>
+          Map.new(phases, fn {phase, phase_attrs} ->
+            {to_string(phase), owner_attrs(phase_attrs)}
+          end)
+      }
     )
   end
 
@@ -252,6 +285,72 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
     end
   end
 
+  # --- the detection latch across a path bounce -----------------------------
+
+  describe "the detection latch across a path bounce" do
+    test "a detection_path bounce P -> nil -> P re-runs the upstream check", %{conn: conn} do
+      test_pid = self()
+
+      # The check is GATED: it reports its dispatch, then waits for this test to
+      # release it. That is the production window — the bounce happens while the
+      # check is still in flight (`github_status: :checking` and the `detect_key`
+      # latch it set are both live), and the bounce's `put_github_status(nil)`
+      # must clear the latch so the pre-bounce result is dropped instead of
+      # being applied (or masking the wedge).
+      put_github_seams(
+        github_runner: fn _node, path ->
+          send(test_pid, {:github_runner_called, path, self()})
+
+          receive do
+            :release_github_runner -> :ok
+          after
+            @await_ms -> :ok
+          end
+
+          {:ok, upstream_result()}
+        end
+      )
+
+      # `detect` and `no_path` carry COMPLETE attr sets that differ ONLY in
+      # `detection_path`, so the phase switch keeps the identity constant (an
+      # identity change would take the `reset_state` branch and mask the latch).
+      {:ok, view, _html} =
+        mount_owner(conn, %{}, %{
+          detect: %{detection_path: @repo},
+          no_path: %{detection_path: nil}
+        })
+
+      # Check #1: the detected path reaches the upstream runner and is still in
+      # flight, so the owner is not yet showing a button.
+      assert_receive {:github_runner_called, @repo, first}, @await_ms
+      assert_owner_empty(view)
+
+      # P -> nil: the owner stays mounted, but the status is withdrawn.
+      view |> element("#github-owner-phase-no_path") |> render_click()
+      assert_owner_empty(view)
+
+      # Release the pre-bounce check: its result must NOT be applied (the
+      # status is no longer `:checking`), so it cannot hide the wedge.
+      send(first, :release_github_runner)
+      await_task_down(first)
+
+      # nil -> P: the same identity and the same path must be checked AGAIN.
+      view |> element("#github-owner-phase-detect") |> render_click()
+
+      # Pre-fix this second check never ran: `put_github_status(nil)` took its
+      # unchanged-status fast path without clearing `detect_key`, so the latch
+      # `{identity, @repo}` survived the nil publish and `maybe_check/2` refused
+      # to dispatch — this `assert_receive` timed out and the owner stayed an
+      # EMPTY `div.contents` forever.
+      assert_receive {:github_runner_called, @repo, second}, @await_ms
+      send(second, :release_github_runner)
+      await_task_down(second)
+
+      # The re-dispatched check settles into the button the wedge hid.
+      await_rendered(view, "#workbench-github-button", "acme/widgets")
+    end
+  end
+
   # --- item 6: stale results are dropped ------------------------------------
 
   describe "stale async results" do
@@ -299,6 +398,53 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
 
       assert applied.assigns.github_status == %{state: :ok, owner: "acme", repo: "widgets"}
       assert applied.assigns.github_status_request == nil
+    end
+
+    test "a status result spawned before a detection_path bounce is still dropped after it" do
+      # The POST-bounce socket: the nil publish cleared the status, the request
+      # key and the latch, so nothing about the pre-bounce scope is current.
+      bounced =
+        unit_socket(
+          github_status: nil,
+          github_status_request: nil,
+          detect_key: nil,
+          detection_path: @repo
+        )
+
+      # The scope a check spawned BEFORE the bounce carried. Its PATH is the
+      # same re-detected repository, so only the ref (and the cleared request
+      # key) tell it apart from a current check: the clear must not make the
+      # stale scope look current again.
+      stale = {make_ref(), nil, @repo}
+      result = {:ok, %{gh_available: true, owner: "acme", repo: "widgets"}}
+
+      assert {:noreply, unchanged} =
+               WorkbenchGitHub.handle_async(
+                 {:github_status_result, @repo, node(), stale},
+                 {:ok, {:github_request, stale, result}},
+                 bounced
+               )
+
+      assert unchanged.assigns == bounced.assigns
+
+      # POSITIVE CONTROL: the same result under a CURRENT scope IS applied.
+      current = {make_ref(), nil, @repo}
+
+      checking =
+        unit_socket(
+          github_status: %{state: :checking, owner: nil, repo: nil},
+          github_status_request: current,
+          detection_path: @repo
+        )
+
+      assert {:noreply, applied} =
+               WorkbenchGitHub.handle_async(
+                 {:github_status_result, @repo, node(), current},
+                 {:ok, {:github_request, current, result}},
+                 checking
+               )
+
+      assert applied.assigns.github_status == %{state: :ok, owner: "acme", repo: "widgets"}
     end
 
     test "an issues result for another scope, node or filter is dropped" do
