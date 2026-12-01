@@ -537,32 +537,21 @@ defmodule EvoDashWeb.ReviewComponents.DiffViewer do
   reuse the same option-label rendering as this module's own selectors.
   """
   def repo_option_label(repo) do
-    label = repo_label(repo)
+    label = member_label(repo)
     path = repo_path_label(repo)
-
-    if path == "" do
-      label
-    else
-      "#{label} — #{path}"
-    end
+    if path == "", do: label, else: "#{label} — #{path}"
   end
 
   # A workspace member's display name when the entry carries one, else its repo
   # id. Total: anything unusable renders as the empty label.
-  defp repo_label(repo) do
-    case repo_field(repo, :member_name) do
-      name when is_binary(name) ->
-        if String.trim(name) == "", do: repo_id_label(repo), else: name
+  defp member_label(repo) do
+    name = repo_field(repo, :member_name)
+    id = repo_field(repo, :repo_id)
 
-      _absent ->
-        repo_id_label(repo)
-    end
-  end
-
-  defp repo_id_label(repo) do
-    case repo_field(repo, :repo_id) do
-      id when is_binary(id) -> id
-      _absent -> ""
+    cond do
+      is_binary(name) and String.trim(name) != "" -> name
+      is_binary(id) -> id
+      true -> ""
     end
   end
 
@@ -573,17 +562,12 @@ defmodule EvoDashWeb.ReviewComponents.DiffViewer do
     end
   end
 
-  # Atom key first, then the string-keyed variant, then the default.
-  defp repo_field(map, key, default \\ nil)
-
-  defp repo_field(map, key, default) when is_map(map) do
-    case Map.fetch(map, key) do
-      {:ok, value} -> value
-      :error -> Map.get(map, Atom.to_string(key), default)
-    end
+  # Atom key first, then the string-keyed variant, then nil.
+  defp repo_field(map, key) when is_map(map) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
   end
 
-  defp repo_field(_map, _key, default), do: default
+  defp repo_field(_map, _key), do: nil
 
   defp render_diff_content(file, file_path, context_level, loading?) do
     {lines, omitted_line_count} = if file.diff, do: parse_diff_lines_bounded(file), else: {[], 0}

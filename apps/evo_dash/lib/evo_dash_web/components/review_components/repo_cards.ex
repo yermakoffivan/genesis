@@ -282,16 +282,23 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
             </div>
           <% state in [:error, :conflict] -> %>
             <.resolution_detail resolution={@resolution} state={state} />
-            <%= if @actions_allowed do %>
-              <.repo_action_row
-                :if={@resolved?}
-                repo_id={@repo_id}
-                merge_targets={@merge_targets}
-                target={target}
-                busy={@busy}
-              />
-            <% else %>
-              <.actions_unavailable_notice />
+            <%= cond do %>
+              <% @actions_allowed and @resolved? -> %>
+                <.repo_action_row
+                  repo_id={@repo_id}
+                  merge_targets={@merge_targets}
+                  target={target}
+                  busy={@busy}
+                />
+              <% @actions_allowed -> %>
+                <%!-- An unresolved member keeps the failure report but offers no
+                     retry: there is no repository to read from. --%>
+                <.muted_notice
+                  icon="hero-exclamation-triangle"
+                  text={gettext("Repository path unavailable")}
+                />
+              <% true -> %>
+                <.actions_unavailable_notice />
             <% end %>
           <% !@resolved? -> %>
             <%!-- A member whose repository link no longer resolves has no git
@@ -306,7 +313,7 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
                  keeps the richer, outcome-aware wording. -->
             <%= if is_binary(@member_id) do %>
               <.muted_notice
-                icon="hero-exclamation-triangle"
+                icon="hero-information-circle"
                 text={gettext("No changes in this repository")}
               />
             <% else %>
