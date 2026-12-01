@@ -23,7 +23,6 @@ defmodule EvoGit.AgentScheduler.SubagentsTest do
   @moduletag :tmp_dir
 
   alias EvoGit.Adapters.Git
-  alias EvoGit.Agent.Session
   alias EvoGit.AgentScheduler.AgentState
   alias EvoGit.AgentScheduler.SchedMeta
   alias EvoGit.AgentScheduler.State
@@ -149,20 +148,6 @@ defmodule EvoGit.AgentScheduler.SubagentsTest do
   # running real worktree I/O.
   defp refusing_create(_agent_id, _repo_root, _worktree_path, _spec, _meta) do
     {:error, {:worktree_create_failed, "no create expected in this test"}}
-  end
-
-  defp do_wait_until(fun, deadline, original_timeout) do
-    cond do
-      fun.() ->
-        :ok
-
-      System.monotonic_time(:millisecond) >= deadline ->
-        flunk("condition not met within #{original_timeout}ms")
-
-      true ->
-        Process.sleep(10)
-        do_wait_until(fun, deadline, original_timeout)
-    end
   end
 
   defp ensure_ets_table(name) do
