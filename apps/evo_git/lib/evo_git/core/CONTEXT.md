@@ -137,7 +137,7 @@ Nested `%EvoGit.Core.Workspace.Member{}` (`@enforce_keys [:id, :role, :name]`): 
 | `describe/1` | short human label `workspace '<name>' (vct:///workspaces/<slug>)` for prompts/logs |
 
 The module is PURE: no filesystem, no process, no VCT server call — the values come from `EvoGit.VCT.workspace_entries/1,2`, from a persisted task opt (`to_map/1` → `from_opts/1`) or from a caller building one by hand.
-Admission owns the wiring: `EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1` resolves a workspace point into `:path` (the workspace directory), `:vct_point`, `:workspace` (`to_map/1`) and `:workspace_point`, and forces `:persistent_state: false`.
+Admission owns the wiring: `EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1,2` resolves a workspace point into `:path` (the workspace directory), `:vct_point`, `:workspace` (`to_map/1`) and `:workspace_point`, and forces `:persistent_state: false` — EXCEPT a `"genesis"` task, which is admitted on the PRIMARY member's OS path with every workspace key dropped (an ordinary repo run).
 
 ## Constraints
 
