@@ -23,6 +23,7 @@ evo_git-*.tar
 # Temporary files, for example, from tests.
 /tmp/
 /apps/evo_git/tmp
+/apps/evo_dash/tmp
 
 # Genesis runtime artifacts.
 # Genesis creates isolated Git worktrees (one per agent) under this directory to
