@@ -75,6 +75,9 @@ defmodule EvoGit.Core.ContextNode do
   the MEMBER's own worktree for a member-relative path, and a workspace-level
   path (the view directory, which is not a git repository) is never ignored.
   An ordinary node keeps the original in-repo probe byte-for-byte.
+  A workspace whose facts carry no `"members"` list still resolves a member the
+  node's own `:member_worktrees` map names; only a first segment with NO usable
+  worktree is treated as a workspace-level path.
   """
   @spec is_ignored?(t()) :: boolean()
   def is_ignored?(%__MODULE__{} = node), do: is_ignored?(node, [])
@@ -88,6 +91,9 @@ defmodule EvoGit.Core.ContextNode do
   worktree with the member-relative path; `"./"` (the workspace view directory)
   and an unresolvable member are never ignored, so a workspace member node is
   never refused as `:path_ignored`.
+  A first segment the workspace facts do not declare is still a member scope
+  when `:member_worktrees` (opts first, then the struct) holds a usable worktree
+  for it.
   """
   @spec is_ignored?(t(), keyword()) :: boolean()
   def is_ignored?(%__MODULE__{} = node, opts) when is_list(opts) do
@@ -100,6 +106,8 @@ defmodule EvoGit.Core.ContextNode do
 
   def is_ignored?(_node, _opts), do: false
 
+  # (The node argument is always a struct here — `is_ignored?/2`'s head guard
+  # already rejects anything else — so no extra fallback clause is needed.)
   defp workspace_ignore_target(%__MODULE__{} = node, opts) do
     workspace = Keyword.get(opts, :workspace, node.workspace)
     worktrees = Keyword.get(opts, :member_worktrees, node.member_worktrees)
@@ -110,23 +118,50 @@ defmodule EvoGit.Core.ContextNode do
           :workspace_root
 
         {:member, member_id, relative} ->
-          case fetch_member_worktree(worktrees, member_id) do
-            nil -> :workspace_root
-            worktree -> {:member, worktree, member_relative_path(relative)}
-          end
+          member_ignore_target(worktrees, member_id, relative)
 
-        # A workspace-level path that names no member is not a member scope: it
-        # is never ignored (the view directory is not a git repository).
+        # A first segment the workspace facts do not declare is not a member
+        # scope, UNLESS the node's own member worktrees prove otherwise: an
+        # `%{member_id => worktree}` entry is the remaining evidence that
+        # `"./<member-id>/…"` names a member. Anything else is a
+        # workspace-level path, which is never ignored (the view directory is
+        # not a git repository).
         :unknown_member ->
-          :workspace_root
+          case split_first_segment(node.path) do
+            {member_id, relative} -> member_ignore_target(worktrees, member_id, relative)
+            nil -> :workspace_root
+          end
       end
     else
       :non_workspace
     end
   end
 
-  # (The node argument is always a struct here — `is_ignored?/2`'s head guard
-  # already rejects anything else — so no extra fallback clause is needed.)
+  # ONE member verdict: a usable worktree probes it, an unresolvable member
+  # (no entry, or a blank/non-binary path) is treated as the workspace root and
+  # is never ignored.
+  defp member_ignore_target(worktrees, member_id, relative) do
+    case fetch_member_worktree(worktrees, member_id) do
+      nil -> :workspace_root
+      worktree -> {:member, worktree, member_relative_path(relative)}
+    end
+  end
+
+  # The first segment of a workspace-relative node path plus the remainder
+  # without it, split exactly like `EvoGit.Core.Workspace.scope_for_node_path/2`
+  # (`"\\"` separators, `"."`/empty segments dropped), so both rules agree on
+  # where a member scope starts.
+  defp split_first_segment(node_path) when is_binary(node_path) do
+    case node_path
+         |> String.replace("\\", "/")
+         |> String.split("/", trim: true)
+         |> Enum.reject(&(&1 in [".", ""])) do
+      [first | rest] -> {first, Enum.join(rest, "/")}
+      [] -> nil
+    end
+  end
+
+  defp split_first_segment(_node_path), do: nil
 
   # Check if a path (and all its parent components) is ignored by git
   defp check_path_ignored(path, repo_path) when is_binary(path) and path not in [".", "./"] do

@@ -24,7 +24,7 @@ A VCT point is a namespace address, never a prompt path: its physical path (`<da
 
 | Function | Description |
 |---|---|
-| `is_ignored?/1,2` | Checks if the node's path (or any parent) is gitignored; `/2` accepts `:workspace` + `:member_worktrees` and probes a member's OWN worktree for a member-relative path, while a workspace-level path is never ignored |
+| `is_ignored?/1,2` | Checks if the node's path (or any parent) is gitignored; `/2` accepts `:workspace` + `:member_worktrees` and probes a member's OWN worktree for a member-relative path, while a workspace-level path is never ignored (a first segment the workspace facts do not declare still counts as a member scope when `:member_worktrees` holds a usable worktree for it) |
 | `normalize_relpath/1` | Normalizes a relative path to canonical `"./foo/bar"`; raises on absolute paths; `""`/`"."` → `"./"`; only trims/normalizes separators + prepends `"./"` (it does NOT collapse interior `..`/`.` segments; UNCHANGED by the VCT). ⚠️ `EvoGit.Agent.Tools.Shared.normalize_relpath/1` is a DIFFERENT function with the same name and returns `{:error, msg}` for absolute paths instead of raising |
 | `load/2,3` | Creates ONE ContextNode from a filesystem path (`repo_id` for multi-repo); sets `vct_path` via the single-node read `EvoGit.VCT.vct_path_for(repo_path, normalized_path)` — `nil` when the repo has no VCT link or the server is down |
 | `hierarchy_nodes/2,3` | Full chain of ContextNodes from repo root to given path (`{:ok, nodes} \| {:error, :invalid_path}`); the chain is built syntactically and its `vct_path`s come from ONE batched `EvoGit.VCT.vct_paths_for/2` read for the WHOLE chain (never one VCT call per level), one node per path with `vct_path` alone degrading to `nil` |
