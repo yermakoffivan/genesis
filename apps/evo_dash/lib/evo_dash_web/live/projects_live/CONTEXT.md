@@ -206,3 +206,7 @@ Tests live in `test/evo_dash_web/live/projects_live/` plus the page-level suites
 `async_load_selection_test.exs` pins batch application and the dropped-result guards; `model_selection_persistence_test.exs` the canonical selection persistence; `state_persistence_test.exs` the draft-scope identity and restore rules; `config_reload_scope_test.exs` the config-dir ownership and generation guard.
 `project_flow_test.exs` pins path normalization, `link_point_for/2` and the activation/open flows; `remote_view_test.exs` the shared `task_configuration/1` body and the remote states; `inline_settings_test.exs` the Task Options / Project Settings inline disclosures; `shared_composer_test.exs` the shared composer surface.
 `seam_scope_test.exs` pins `EvoDash.Seam.get/2` / `EvoDash.Test.Seam.put/2` chain scoping; `project_test.exs` the pure project/path helpers.
+
+### Projects parent resume and target-identity gotchas
+`ProjectsLive.handle_params/3` derives `remote?` only from BEAM-node inequality, while project activation selects the remote path by non-nil target id, so a connected target aliasing the local BEAM follows inconsistent branches.
+A resume request (`?resume_from=<id>`) captures its starting commit and its model selection from the source task through node-aware reads guarded by task id and BEAM node; a same-BEAM target switch can therefore leave the restored prompt/starting-commit in place, so a switch clears the form state as a whole.

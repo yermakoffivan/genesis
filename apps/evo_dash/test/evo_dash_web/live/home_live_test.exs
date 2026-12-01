@@ -4819,7 +4819,7 @@ defmodule EvoDashWeb.HomeLiveTest do
              )
     end
 
-    test "a workspace with no resolvable member stays a plain repo-less conversation",
+    test "a workspace with no resolvable member is refused instead of starting a chat",
          %{
            conn: conn
          } do
@@ -4848,17 +4848,19 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert Enum.map(selection.missing, &EvoDashWeb.HomeLive.Workspace.member_label/1) == [gone]
       assert assigns(view).workspace_error == nil
 
+      # The picker states the refusal inline, and the FIRST send stops at the
+      # send-path gate: a zero-member workspace has nothing to read, so it never
+      # starts a session and never degrades into a plain repo-less chat.
+      assert has_element?(view, "#workspace-current-empty")
       render_submit(view, "send_message", %{"message" => "hello empty workspace"})
-      assert_receive {:workspace_session_start, target, opts}
-      assert target == node()
-      assert opts[:objective] == "hello empty workspace"
-      assert opts[:repo_less] == true
-      assert opts[:assistant_workspace].kind == :workspace
-      assert opts[:assistant_workspace].path == workspace.point
-      assert opts[:assistant_workspace].members == []
-      # …and it stays a PLAIN repo-less conversation: no `:path`, so the core is
-      # never handed an admission value it would refuse as unresolvable.
-      refute Keyword.has_key?(opts, :path)
+      refute_receive {:workspace_session_start, _, _}
+      html = render(view)
+      assert html =~ "This workspace has no resolvable member repository"
+      assert assigns(view).session_id == nil
+      assert assigns(view).chat_status == :idle
+      # Selecting it never substituted another project and never reported an
+      # error: the refusal belongs to the send, not the selection.
+      assert assigns(view).workspace_error == nil
     end
 
     test "clicking a workspace member selects that project with its own point", %{conn: conn} do

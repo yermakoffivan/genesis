@@ -25,7 +25,10 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   `members` keep the core's `id`/`role`/`name`/`path`/`point`, ordered primary
   first; `missing` reports the refs this node could not resolve, never
   substituting a member path for the point. A workspace with ZERO resolvable
-  members stays selectable and still starts a repo-less conversation.
+  members stays selectable (its member list is repaired on the node, not here)
+  but cannot start a conversation: it has nothing to read, so the send path
+  refuses its first message with an inline error instead of silently starting a
+  general repo-less chat (see `empty_workspace?/1`).
 
   Everything that reaches `link_project`, `start_task` or an agent-session
   start takes `DraftScope.exec_path/1` (the workspace point for a workspace,
@@ -236,6 +239,26 @@ defmodule EvoDashWeb.HomeLive.Workspace do
 
   def missing_draft_project?(assigns),
     do: is_nil(assigns[:workspace]) and not is_nil(assigns[:workbench_draft_key])
+
+  @doc """
+  Whether a selection is a WORKSPACE with no resolvable member repository.
+
+  Such a workspace has nothing to read, so it cannot start a workspace-scoped
+  conversation and must never degrade into a general repo-less chat: the send
+  path refuses its first message with an inline error until the node resolves a
+  member. Only an EXPLICIT empty member list counts — a selection shape that
+  carries no member list at all is never claimed empty — and a project selection
+  or no selection at all is not an empty workspace either, so the general
+  `/assistant` chat stays repo-less for them.
+  """
+  def empty_workspace?(%{kind: :workspace} = selection) do
+    case Map.get(selection, :members) do
+      members when is_list(members) -> members == []
+      _unknown -> false
+    end
+  end
+
+  def empty_workspace?(_selection), do: false
 
   @doc """
   Normalizes a persisted selection (total; nil for anything unusable).

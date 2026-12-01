@@ -144,9 +144,12 @@ defmodule EvoDashWeb.HomeLive.SessionActions do
   the core. A WORKSPACE selection WITH at least one resolved member also
   contributes `:path` = its workspace point, which (together with
   `repo_less: true`) makes the core build the workspace-scoped READ-ONLY
-  session over the member repositories. A project selection, a zero-member
-  workspace and no selection all omit `:path`, so the conversation stays
-  repo-less and the selection rides along as advisory metadata only.
+  session over the member repositories. A project selection and no selection
+  omit `:path`, so the conversation stays repo-less and the selection rides
+  along as advisory metadata only. A ZERO-member workspace is never started
+  from here: the page refuses that first message
+  (`EvoDashWeb.HomeLive.Workspace.empty_workspace?/1`), so it can neither become
+  a workspace-scoped session nor silently degrade into a repo-less chat.
   """
   @spec session_opts(term(), term()) :: keyword()
   def session_opts(text, opts \\ []) do
@@ -293,8 +296,8 @@ defmodule EvoDashWeb.HomeLive.SessionActions do
 
   # A member-bearing WORKSPACE selection is admitted at its point, which — with
   # `repo_less: true` — builds the workspace-scoped read-only session. Every
-  # other selection omits `:path` (a zero-member workspace is still selectable,
-  # but a repo-less conversation is all it can start).
+  # other selection omits `:path`; a zero-member workspace is not a fallback
+  # shape here because the page refuses that first message before a start.
   defp workspace_path_opt(base, %{kind: :workspace, point: point, members: [_ | _]})
        when is_binary(point),
        do: Keyword.put(base, :path, point)

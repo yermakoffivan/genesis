@@ -305,7 +305,7 @@ defmodule EvoDashWeb.HomeLive.SessionActionsTest do
       refute legacy_opts[:assistant_workspace].path == "/tmp/member"
     end
 
-    test "a ZERO-member workspace, a project and no selection stay repo-less with no :path" do
+    test "a ZERO-member workspace, a project and no selection emit no admission :path" do
       zero_member =
         Workspace.normalize(%{
           kind: :workspace,
@@ -318,6 +318,9 @@ defmodule EvoDashWeb.HomeLive.SessionActionsTest do
           missing: []
         })
 
+      # A zero-member workspace builds no workspace scope here because the page
+      # refuses its first message before a session start; nothing below can turn
+      # it into a workspace run.
       zero_opts = SessionActions.session_opts("hi", assistant_workspace: zero_member)
 
       assert zero_opts[:repo_less] == true

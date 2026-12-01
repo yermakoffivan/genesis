@@ -1,0 +1,49 @@
+# Project Components (palette, project settings, workspace readers)
+
+## Intent
+
+The Projects page's picker and settings surfaces: ONE command palette over the workspace roster, the project-settings tab that edits one workspace, and the pure readers that make a flat workspace entry safe to render.
+Every module here is presentational — `EvoDashWeb.ProjectsLive` owns the state, the mode assign and every `handle_event/3` these components fire.
+
+## Routing Table
+
+This directory has no child subdirectories: `palette.ex` (`EvoDashWeb.ProjectComponents.Palette`), `project_settings.ex` (`…ProjectSettings`) and `workspace.ex` (`…Workspace`).
+
+## API Surface
+
+### `project_components.ex` — the façade
+
+`project_omnibox/1` renders the trigger, the `#project-omnibox` wrapper and, while `@palette_open`, the `.project-palette-backdrop` (`phx-click="close_project_palette"`) plus `#project-palette` (`.project-palette-overlay`, `phx-keydown="palette_keydown"`, `phx-click-away="close_project_palette"`) around a re-keyed `#palette-body-<mode>` column that replays the entrance animation on a mode switch.
+Public re-exports: `filter_projects/2`, `project_link_identity/1` (`ProjectSettings.link_identity/1`), `project_settings_tab/1`, `project_settings_body/1`, `project_settings_panel/1`.
+
+### `Palette` — search, rows, actions
+
+- `filter_projects(entries, search)`: trims and downcases the query, a blank query returns the roster unchanged, and every other query keeps the entries whose haystack contains it — display name, slug, point, description and every member's name/path; a non-list roster reads as `[]` and a non-map entry never matches.
+- Rows are keyed by the workspace point: `phx-click="open_workspace"` + `phx-value-point` + `data-workbench-project-point` (the tooltip), showing the display name with the primary member's OS path secondary.
+- "Forget project" is a SIBLING button of the row (never nested, `phx-stop-propagation`, `phx-value-point`, `aria-label={gettext("Forget %{name}", …)}`, hover-revealed) so it cannot trigger the row's `open_workspace`; it renders on local AND remote rows.
+- Order after the rows: "Open by Path" (`project-path-input`, `PathAutocomplete`) then "Create New Project", which is hidden when `@remote`; an empty result renders the "No matching projects" line.
+- The search input (`#palette-search-input`) carries `phx-keydown="palette_keydown"` + `phx-change="palette_search"`; the `:open_path` input carries its own keydown and `phx-key="Escape"`.
+- The two native Browse buttons (`project-path-browse-button`, `new-project-location-browse-button`) render only when `@tauri_detected and !@remote` and carry ONLY `phx-hook="DirectoryPicker"` — the hook pushes `"directory_pick"` and `ProjectsLive` runs `EvoDash.DirectoryPicker`; adding `phx-click` there has no matching clause and crashes the LiveView; under `?node=` the manual path inputs are the fallback.
+- `create_project` (the create form) is local-only.
+
+### `ProjectSettings` — the workspace editor
+
+- `#project-workspace-details`: `phx-change="workspace_details_input"` + `phx-submit="save_workspace_details"` over the editable display name and description beside the permanent `vct:///workspaces/<slug>` point.
+- `#project-workspace-members`: the ORDERED member list (first = primary) with `move_workspace_member` (up/down) and `remove_workspace_member` (`phx-value-member_id`) controls, plus an add form (`workspace_member_input` + `phx-submit="add_workspace_member"`) whose value is a repository path or member point.
+- An unloaded roster renders the disabled "Loading project…" state instead of raising; every attribute carries a safe default.
+- `#project-link-identity` (`[data-project-link-point]`, `[data-project-physical-path]`) renders the point with its resolved physical path; `toggle_project_settings` opens the tab.
+- The legacy `genesis.toml` status, project-root and dev-command sections (`run_command` + `phx-value-command`) stay scoped to the PRIMARY member's repository.
+- There is no foreign-repository editor, no `writable` flag and no per-repo `base_sha` input.
+
+### `Workspace` — pure readers over one flat entry
+
+`point/1`, `slug/1`, `name/1`, `description/1`, `members/1`, `missing/1`, `nested/1`, `secondary/1`, `member_id/1`, `member_role/1`, `member_label/1`, `member_path/1`, `member_point/1`, `member_detail/1`, `primary_path/1`, `ref_string/1` — every reader is TOTAL (nil entry, blank field, string- or atom-keyed member maps) so a half-populated or unloaded workspace renders instead of raising.
+The entry shape is the flat map from `EvoGit.VCT.workspace_entries/1,2`; the project identity and the admission value are always the POINT, never an OS path.
+
+## Constraints
+
+- Presentational only: no fetches, no RPC, no state — `ProjectsLive`/`ProjectFlow` own opening, creating, renaming and member mutation (off-process bodies in `live/projects_live/workspace_edit.ex`).
+- Keyboard handling must sit on the event TARGET (LiveView does not walk ancestors): `palette_keydown` is bound on the overlay and the search input, and `phx-window-keydown` must not be added because Enter would then activate a project page-wide.
+- Palette paint: `.project-palette-backdrop` and `.project-palette-overlay` are `position: fixed` children of `#project-omnibox`, so neither the wrapper nor any of its ancestors may carry `transform`, `filter`, `backdrop-filter`, `perspective`, `will-change` or `contain: paint`, and the wrapper's `phx-remove` exit stays opacity-only for that reason.
+- Wording is `gettext`-wrapped with a zh_CN anchor comment where a meaning needs pinning (workspace, member, primary, VCT point); the point itself is rendered verbatim, never translated.
+- Tests: `test/evo_dash_web/components/project_components_test.exs` pins the palette identity, the hook-only Browse buttons and the workspace member editor.

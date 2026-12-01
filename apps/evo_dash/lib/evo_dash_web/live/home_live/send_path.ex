@@ -79,6 +79,21 @@ defmodule EvoDashWeb.HomeLive.SendPath do
            gettext("This project is no longer open on the selected node.")
          )}
 
+      # A zero-member workspace has nothing to read, so its FIRST message is
+      # refused here with an inline error instead of silently starting a general
+      # repo-less conversation in its place. A live session keeps its own
+      # workspace facts, so only the session-start decision is gated.
+      is_nil(socket.assigns[:session_id]) and
+          EvoDashWeb.HomeLive.Workspace.empty_workspace?(socket.assigns[:workspace]) ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           gettext(
+             "This workspace has no resolvable member repository. Add a member before starting a conversation."
+           )
+         )}
+
       true ->
         do_send_chat(socket, text, policy)
     end
