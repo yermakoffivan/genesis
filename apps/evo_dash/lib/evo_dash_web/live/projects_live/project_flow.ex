@@ -547,9 +547,6 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
           point: point,
           path: nil
         },
-        workspace_name_input: nil,
-        workspace_description_input: nil,
-        workspace_member_input: "",
         project_palette_open: false,
         palette_mode: :menu,
         palette_search: "",

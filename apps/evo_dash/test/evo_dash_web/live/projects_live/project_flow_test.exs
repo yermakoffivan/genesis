@@ -451,10 +451,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
                path: nil
              }
 
-      # Every per-checkout fact and workspace edit draft is reset.
-      assert activated.assigns.workspace_name_input == nil
-      assert activated.assigns.workspace_description_input == nil
-      assert activated.assigns.workspace_member_input == ""
+      # Every per-checkout fact is reset.
       assert activated.assigns.project_palette_open == false
       assert activated.assigns.palette_mode == :menu
       assert activated.assigns.palette_search == ""
