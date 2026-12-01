@@ -30,9 +30,16 @@ defmodule EvoDashWeb.ReviewComponents.Header do
   # the project slot (project + node + task id + status is the whole identity
   # line).
   attr(:node_name, :string, default: nil)
-  # The VCT point a virtual-node task ran on — rendered as a meta chip; nil for
-  # every ordinary task, so the legacy meta line stays byte-identical.
+  # The workspace point a workspace run executed on — rendered as a meta chip;
+  # nil for every ordinary (repository-scoped) task, so the legacy meta line
+  # stays byte-identical.
   attr(:vct_point, :string, default: nil)
+  # The workspace's editable display name — the label of the workspace meta
+  # block ("Workspace" when absent).
+  attr(:workspace_name, :string, default: nil)
+  # The workspace-context commit recorded in the VCT root repository for a
+  # workspace run (short sha rendered, full value in the title).
+  attr(:context_commit, :string, default: nil)
   # Whether the REVIEW-status badge (open / merged / rejected …) is meaningful:
   # a failed task is a diagnostics record, not a review state, so its owner
   # passes false.
@@ -109,20 +116,38 @@ defmodule EvoDashWeb.ReviewComponents.Header do
             </span>
           </span>
         <% end %>
-        <%!-- A VCT virtual node has no branch/worktree: its identity is the
-             point it ran on. Ordinary tasks (nil point) render nothing here. --%>
-        <%= if @vct_point do %>
-          <span class="flex items-center gap-1.5 min-w-0" title={@vct_point}>
-            <.icon name="hero-cube-transparent" class="size-4 shrink-0" />
-            <%!-- zh_CN: VCT 虚拟节点（任务在 VCT 工作区点上执行，没有独立分支） --%>
+        <%!-- A workspace run's identity is the workspace it executed on: its
+             display name plus (when known) the workspace point. An ordinary
+             repository-scoped task renders nothing here. --%>
+        <%= if @workspace_name || @vct_point do %>
+          <span class="flex items-center gap-1.5 min-w-0">
+            <%!-- heroicons has no folder-stack glyph; rectangle-stack is the closest stacked-repositories icon --%>
+            <.icon name="hero-rectangle-stack" class="size-4 shrink-0" />
+            <%!-- zh_CN: 工作区（项目即工作区，可编辑的显示名称） --%>
             <span class="text-xs leading-none whitespace-nowrap">
-              {gettext("VCT virtual node")}
+              {@workspace_name || gettext("Workspace")}
             </span>
             <span
+              :if={@vct_point}
               id="review-vct-point-header"
               class="font-mono text-xs bg-base-200 rounded-md px-1.5 py-0.5 leading-none truncate max-w-[16rem]"
+              title={@vct_point}
             >
               {@vct_point}
+            </span>
+          </span>
+        <% end %>
+        <%!-- The workspace-context commit lives in the VCT root repository; it is
+             not the task's code commit, so it gets its own labelled chip. --%>
+        <%= if @context_commit do %>
+          <span class="flex items-center gap-1.5 min-w-0" title={@context_commit}>
+            <.icon name="hero-cube" class="size-4 shrink-0" />
+            <%!-- zh_CN: 工作区上下文提交（VCT 根仓库中的上下文提交，非任务代码提交） --%>
+            <span class="text-xs leading-none whitespace-nowrap">
+              {gettext("Workspace context commit")}
+            </span>
+            <span class="font-mono text-xs bg-base-200 rounded-md px-1.5 py-0.5 leading-none">
+              {String.slice(@context_commit, 0, 7)}
             </span>
           </span>
         <% end %>

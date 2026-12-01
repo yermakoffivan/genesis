@@ -1,17 +1,29 @@
 defmodule EvoDashWeb.ReviewComponents.RepoCards do
   @moduledoc false
 
+  # Review cards for the WORKSPACE model (`docs/workspace-model.md` §1/§3): a
+  # task result carries `repos: %{member_id => %{commit_sha, branch_name,
+  # base_sha}}`, one entry per workspace member — the PRIMARY member first, and
+  # an UNCHANGED member keeps an entry with a nil `branch_name` ("no changes").
+  # This module therefore renders ONE CARD PER MEMBER, each with its own
+  # merge/reject controls, while a member whose repository path no longer
+  # resolves is stated ("Repository path unavailable") instead of offering git
+  # affordances. A LEGACY single-repo task (an entry with no `member_id`) renders
+  # exactly as before.
+  #
   # zh_CN glossary used in this module:
-  #   Merge → "合并", Reject → "拒绝", Repo → "仓库"
+  #   Merge → "合并", Reject → "拒绝", Repo → "仓库", Member → "成员",
+  #   Primary → "主仓库"
 
   use EvoDashWeb, :html
 
   alias EvoDashWeb.ReviewComponents.Actions
 
   # ---------------------------------------------------------------------------
-  # repo_cards/1 — one CARD per repository. Each card owns its own merge/reject
-  # controls and its own resolution state (merged / rejected / handled /
-  # error / conflict). An optional completion banner sits above the cards.
+  # repo_cards/1 — one CARD per workspace member (plus one per repository of a
+  # legacy single-repo task). Each card owns its own merge/reject controls and
+  # its own resolution state (merged / rejected / handled / error / conflict).
+  # An optional completion banner sits above the cards.
   # ---------------------------------------------------------------------------
 
   attr(:repos, :list, required: true)
@@ -136,9 +148,10 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
   defp completion_banner_text(_), do: gettext("Review complete.")
 
   # ---------------------------------------------------------------------------
-  # repo_card/1 — one repository card: header (id / path / branch / diff stat /
-  # resolution badge / jump-to-diff) + a body driven by the resolution state
-  # machine and branch_exists.
+  # repo_card/1 — one member card: header (member label / role badge / member VCT
+  # point / path / branch / diff stat / resolution badge / jump-to-diff) + a body
+  # driven by the resolution state machine, the member's resolvability, its
+  # change set and branch_exists.
   # ---------------------------------------------------------------------------
 
   attr(:repo, :map, required: true)
@@ -152,6 +165,10 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
     assigns =
       assigns
       |> assign(:repo_id, field(repo, :repo_id, "primary"))
+      |> assign(:member_id, field(repo, :member_id))
+      |> assign(:member_name, field(repo, :member_name))
+      |> assign(:member_role, field(repo, :member_role))
+      |> assign(:member_point, field(repo, :member_point))
       |> assign(:repo_path, field(repo, :repo_path))
       |> assign(:branch_name, field(repo, :branch_name))
       |> assign(:branch_exists, field(repo, :branch_exists, true))
@@ -160,6 +177,8 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
       |> assign(:default_merge_target, field(repo, :default_merge_target))
       |> assign(:merge_status, field(repo, :merge_status))
       |> assign(:resolution, field(repo, :resolution))
+      |> assign(:resolved?, resolved?(repo))
+      |> assign(:has_changes?, has_changes?(repo))
 
     ~H"""
     <% state = resolution_state(@resolution) %>
@@ -170,14 +189,38 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
           <%!-- heroicons has no folder-stack glyph; rectangle-stack is the closest stacked-repositories icon --%>
           <.icon name="hero-rectangle-stack" class="size-4 shrink-0 text-base-content/50" />
           <span class="text-base font-semibold text-base-content/80 whitespace-nowrap">
-            <%= if @repo_id == "primary" do %>
-              <%!-- zh_CN: 主仓库（任务的主项目仓库） --%>
-              {gettext("Primary repository")}
-            <% else %>
-              <span class="font-mono">{@repo_id}</span>
+            <%= cond do %>
+              <% is_binary(@member_name) and String.trim(@member_name) != "" -> %>
+                <%!-- zh_CN: 工作区成员的显示名称（可编辑，不是点标识） --%>
+                {@member_name}
+              <% is_binary(@member_id) -> %>
+                <span class="font-mono">{@member_id}</span>
+              <% @repo_id == "primary" -> %>
+                <%!-- zh_CN: 主仓库（旧版单仓库任务的主项目仓库） --%>
+                {gettext("Primary repository")}
+              <% true -> %>
+                <span class="font-mono">{@repo_id}</span>
             <% end %>
           </span>
-          <span class="text-xs font-mono text-base-content/60 truncate" title={@repo_path}>
+          <span
+            :if={@member_role == "primary"}
+            class="badge badge-sm border-0 bg-base-content/10 text-base-content/70 whitespace-nowrap"
+          >
+            <%!-- zh_CN: 工作区的第一个成员（主成员） --%>
+            {gettext("Primary")}
+          </span>
+          <span
+            :if={@member_point}
+            class="min-w-0 max-w-[16rem] truncate font-mono text-xs bg-base-200 rounded-md px-1.5 py-0.5 leading-none"
+            title={@member_point}
+          >
+            {@member_point}
+          </span>
+          <span
+            :if={@repo_path}
+            class="text-xs font-mono text-base-content/60 truncate"
+            title={@repo_path}
+          >
             {truncate_repo_path(@repo_path)}
           </span>
         </div>
@@ -204,6 +247,7 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
             </span>
           <% end %>
           <button
+            :if={@resolved?}
             class="btn btn-ghost btn-sm rounded-lg gap-1"
             phx-click="open_repo_diff"
             phx-value-repo_id={@repo_id}
@@ -240,6 +284,7 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
             <.resolution_detail resolution={@resolution} state={state} />
             <%= if @actions_allowed do %>
               <.repo_action_row
+                :if={@resolved?}
                 repo_id={@repo_id}
                 merge_targets={@merge_targets}
                 target={target}
@@ -247,6 +292,29 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
               />
             <% else %>
               <.actions_unavailable_notice />
+            <% end %>
+          <% !@resolved? -> %>
+            <%!-- A member whose repository link no longer resolves has no git
+                 affordance at all (no diff, no merge/reject). --%>
+            <.muted_notice
+              icon="hero-exclamation-triangle"
+              text={gettext("Repository path unavailable")}
+            />
+          <% !@has_changes? -> %>
+            <!-- A workspace member that produced no commits still gets a card,
+                 stated as "no changes" — never a merge form. A legacy entry
+                 keeps the richer, outcome-aware wording. -->
+            <%= if is_binary(@member_id) do %>
+              <.muted_notice
+                icon="hero-exclamation-triangle"
+                text={gettext("No changes in this repository")}
+              />
+            <% else %>
+              <.branch_inactive_notice
+                branch_name={@branch_name}
+                review_data={@review_data}
+                task_outcome={@task_outcome}
+              />
             <% end %>
           <% !@branch_exists -> %>
             <.branch_inactive_notice
@@ -416,6 +484,24 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
         <%!-- zh_CN: 任务失败后不再提供合并/拒绝操作 --%>
         {gettext("Merge and reject are unavailable because the task failed.")}
       </span>
+    </div>
+    """
+  end
+
+  # ---------------------------------------------------------------------------
+  # muted_notice/1 — the neutral, action-less state of a member card: its
+  # repository no longer resolves, or it produced no commits. Muted styling with
+  # the warning glyph but no merge/reject affordance and no diff stat.
+  # ---------------------------------------------------------------------------
+
+  attr(:text, :string, required: true)
+  attr(:icon, :string, default: "hero-exclamation-triangle")
+
+  defp muted_notice(assigns) do
+    ~H"""
+    <div class="rounded-lg border border-base-300 bg-base-200/30 p-4 text-sm text-base-content/70 flex items-center gap-2">
+      <.icon name={@icon} class="size-4 shrink-0" />
+      <span>{@text}</span>
     </div>
     """
   end
@@ -618,6 +704,26 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
   end
 
   def repo_has_changes?(_repo), do: false
+
+  # A workspace member is RESOLVED when its repository path still resolves; a
+  # LEGACY single-repo entry (no `member_id`) always is. An unresolved member
+  # has no git affordance at all — no diff button, no merge/reject row.
+  defp resolved?(repo) do
+    case field(repo, :member_id) do
+      nil -> true
+      _member_id -> is_binary(field(repo, :repo_path))
+    end
+  end
+
+  # The entry's own change verdict when the caller supplies one (`changed?` comes
+  # from the result's `repos` map — an unchanged member keeps an entry with a nil
+  # branch), falling back to the branch-name predicate for a legacy entry.
+  defp has_changes?(repo) do
+    case field(repo, :changed?) do
+      changed? when is_boolean(changed?) -> changed?
+      _absent -> repo_has_changes?(repo)
+    end
+  end
 
   # Accept-all shortcut gate: only meaningful when the task has at least two
   # repositories AND at least two of them still HAVE changes AND are unresolved

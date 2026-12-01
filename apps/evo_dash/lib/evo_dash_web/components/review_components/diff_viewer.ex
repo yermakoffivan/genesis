@@ -527,21 +527,63 @@ defmodule EvoDashWeb.ReviewComponents.DiffViewer do
   end
 
   @doc """
-  Repo select option label: "<repo_id> — <truncated path>"; the path part is
-  dropped entirely when the repo map carries no usable path.
+  Repo select option label: "<member name> — <truncated path>" (the member name
+  falls back to the entry's `repo_id`, so a LEGACY single-repo entry renders
+  exactly as before); the path part is dropped entirely when the repo map
+  carries no usable path. Fields are read atom-key FIRST, then string-keyed, so
+  either map spelling works.
 
   Public so sibling review components (e.g. Stats.commits_list' repo selector)
   reuse the same option-label rendering as this module's own selectors.
   """
   def repo_option_label(repo) do
-    path = repo |> Map.get(:repo_path) |> truncate_string(30)
+    label = repo_label(repo)
+    path = repo_path_label(repo)
 
     if path == "" do
-      "#{repo[:repo_id]}"
+      label
     else
-      "#{repo[:repo_id]} — #{path}"
+      "#{label} — #{path}"
     end
   end
+
+  # A workspace member's display name when the entry carries one, else its repo
+  # id. Total: anything unusable renders as the empty label.
+  defp repo_label(repo) do
+    case repo_field(repo, :member_name) do
+      name when is_binary(name) ->
+        if String.trim(name) == "", do: repo_id_label(repo), else: name
+
+      _absent ->
+        repo_id_label(repo)
+    end
+  end
+
+  defp repo_id_label(repo) do
+    case repo_field(repo, :repo_id) do
+      id when is_binary(id) -> id
+      _absent -> ""
+    end
+  end
+
+  defp repo_path_label(repo) do
+    case repo_field(repo, :repo_path) do
+      path when is_binary(path) -> truncate_string(path, 30)
+      _absent -> ""
+    end
+  end
+
+  # Atom key first, then the string-keyed variant, then the default.
+  defp repo_field(map, key, default \\ nil)
+
+  defp repo_field(map, key, default) when is_map(map) do
+    case Map.fetch(map, key) do
+      {:ok, value} -> value
+      :error -> Map.get(map, Atom.to_string(key), default)
+    end
+  end
+
+  defp repo_field(_map, _key, default), do: default
 
   defp render_diff_content(file, file_path, context_level, loading?) do
     {lines, omitted_line_count} = if file.diff, do: parse_diff_lines_bounded(file), else: {[], 0}
