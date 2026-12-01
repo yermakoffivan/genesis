@@ -39,7 +39,8 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
     platform: nil,
     remote: false,
     point: nil,
-    physical_path: nil
+    physical_path: nil,
+    target: nil
   ]
 
   # ---------------------------------------------------------------------------
@@ -108,6 +109,7 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
   attr(:remote, :boolean, default: false)
   attr(:point, :string, default: nil)
   attr(:physical_path, :string, default: nil)
+  attr(:target, :any, default: nil)
 
   def tab(assigns) do
     assigns = with_defaults(assigns)
@@ -188,6 +190,7 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
   attr(:tauri_detected, :boolean, default: false)
   attr(:platform, :string, default: nil)
   attr(:remote, :boolean, default: false)
+  attr(:target, :any, default: nil)
 
   def body(assigns) do
     assigns = with_defaults(assigns)
@@ -222,6 +225,7 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
         id="workspace-details-form"
         phx-change="workspace_details_input"
         phx-submit="save_workspace_details"
+        phx-target={@target}
         class="space-y-2"
       >
         <div>
@@ -330,6 +334,7 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
                     <button
                       type="button"
                       phx-click="move_workspace_member"
+                      phx-target={@target}
                       phx-value-member-id={Workspace.member_id(member)}
                       phx-value-direction="up"
                       disabled={index == 0 or @workspace_saving != nil}
@@ -342,6 +347,7 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
                     <button
                       type="button"
                       phx-click="move_workspace_member"
+                      phx-target={@target}
                       phx-value-member-id={Workspace.member_id(member)}
                       phx-value-direction="down"
                       disabled={index == last_index or @workspace_saving != nil}
@@ -354,6 +360,7 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
                     <button
                       type="button"
                       phx-click="remove_workspace_member"
+                      phx-target={@target}
                       phx-value-member-id={Workspace.member_id(member)}
                       disabled={length(@workspace_members) <= 1 or @workspace_saving != nil}
                       aria-label={gettext("Remove repository")}
@@ -398,6 +405,7 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
           id="workspace-member-add"
           phx-change="workspace_member_input"
           phx-submit="add_workspace_member"
+          phx-target={@target}
           class="flex items-start gap-2"
         >
           <div class="flex-1 min-w-0">
@@ -421,6 +429,22 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
               {gettext("A new absolute path is registered automatically.")}
             </p>
           </div>
+          <%!-- zh_CN: 浏览… = open the native directory picker; the hand-typed
+               input above keeps working and nothing is auto-submitted. --%>
+          <button
+            :if={!@remote}
+            type="button"
+            id="workspace-member-browse"
+            class="btn btn-sm btn-ghost gap-1 shrink-0 self-start mt-6"
+            phx-hook="DirectoryPicker"
+            phx-target={@target}
+            data-picker-id="workspace_member"
+            phx-click="pick_member_directory"
+            phx-value-picker-id="workspace_member"
+            disabled={@workspace_saving != nil}
+          >
+            <.icon name="hero-folder-open" class="size-4" /> {gettext("Browse…")}
+          </button>
           <button
             type="submit"
             class="btn btn-outline btn-sm gap-1 shrink-0 self-start mt-6"
@@ -484,7 +508,12 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
             <div class="flex items-center gap-2 bg-base-200/40 rounded-lg p-2 border border-base-300 border-l-2 border-l-accent/40">
               <span class="badge badge-accent badge-sm font-mono">{name}</span>
               <span class="text-xs font-mono flex-1 truncate">{cmd}</span>
-              <button class="btn btn-ghost btn-sm" phx-click="run_command" phx-value-command={name}>
+              <button
+                class="btn btn-ghost btn-sm"
+                phx-click="run_command"
+                phx-target={@target}
+                phx-value-command={name}
+              >
                 <.icon name="hero-play" class="size-3" /> {gettext("Run")}
               </button>
             </div>
