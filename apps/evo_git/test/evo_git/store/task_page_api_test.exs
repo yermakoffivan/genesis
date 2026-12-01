@@ -318,6 +318,9 @@ defmodule EvoGit.Store.TaskPageApiTest do
 
     assert with_settings["llm_settings"] == %{"model_id" => "deepseek-chat"}
     assert with_settings["usage"] == %{"input_tokens" => 2}
+    # The RETIRED `foreign_repos` column is unmapped: not even the widest
+    # projection carries the key (nothing selects, writes or reads it).
+    refute Map.has_key?(with_settings, "foreign_repos")
 
     # …and the default roster carries neither settings key.
     assert %{entries: [lean]} = Store.list_task_archives(store, "t-roster", limit: 1)

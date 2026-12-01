@@ -49,8 +49,9 @@ defmodule EvoGit.StoreTest do
   end
 
   # One archived agent's entry in the PRODUCER's shape (atom keys), covering
-  # every column of `task_agent_archives`. `depth` also picks the agent type so
-  # a roster read has something distinct to order by.
+  # every MAPPED column of `task_agent_archives` (the retired `foreign_repos`
+  # column has no schema field and no entry key). `depth` also picks the agent
+  # type so a roster read has something distinct to order by.
   defp archive_entry(task_id, agent_id, depth) do
     %{
       task_id: task_id,
@@ -72,7 +73,6 @@ defmodule EvoGit.StoreTest do
       usage: %{"input_tokens" => 10 * agent_id, "total_cost" => 0.5},
       llm_settings: %{"model_id" => "test-model"},
       agent_settings: %{"turns" => 3},
-      foreign_repos: [],
       compression_count: 1,
       started_at: "2026-01-01T00:00:00.000Z",
       completed_at: "2026-01-01T00:10:00.000Z"

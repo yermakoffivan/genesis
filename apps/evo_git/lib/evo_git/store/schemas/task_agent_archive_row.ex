@@ -38,10 +38,18 @@ defmodule EvoGit.Store.Schemas.TaskAgentArchiveRow do
   | `usage`              | `ArchiveUsageJson`       | plain JSON object (no `%Usage{}` struct) |
   | `llm_settings`       | `ArchiveLlmSettingsJson` | plain JSON object |
   | `agent_settings`     | `ArchiveAgentSettingsJson` | plain JSON object |
-  | `foreign_repos`      | `ArchiveForeignReposJson` | plain JSON array of objects |
   | `compression_count`  | `:integer`               | NOT NULL DEFAULT 0 |
   | `started_at`         | `:string`                | ISO-8601 TEXT, stored/read as-is |
   | `completed_at`       | `:string`                | ISO-8601 TEXT, stored/read as-is |
+
+  ## The RETIRED `foreign_repos` column
+
+  The immutable migration still declares a nullable `foreign_repos` TEXT column
+  (it is the physical table's column 19 and is never rewritten — the migration
+  is frozen), but `foreign_repos` is RETIRED (`docs/workspace-model.md` §4) and
+  has NO schema field here: nothing maps it, selects it, writes it or reads it.
+  `columns/0` returns the PHYSICAL 23-column inventory, so the one dead column
+  is visible there while `__schema__(:fields)` stays the 22 MAPPED columns.
 
   There is NO `timestamps()`: `started_at`/`completed_at` are the archive's
   own ISO-8601 strings, kept as TEXT so a read returns exactly the bytes that
@@ -75,15 +83,26 @@ defmodule EvoGit.Store.Schemas.TaskAgentArchiveRow do
     field(:usage, Types.ArchiveUsageJson)
     field(:llm_settings, Types.ArchiveLlmSettingsJson)
     field(:agent_settings, Types.ArchiveAgentSettingsJson)
-    field(:foreign_repos, Types.ArchiveForeignReposJson)
     field(:compression_count, :integer)
     field(:started_at, :string)
     field(:completed_at, :string)
   end
 
+  # The table's PHYSICAL columns in the order the immutable migration declares
+  # them — ALL 23, including the retired `foreign_repos` column that has no
+  # schema field (see the moduledoc). Kept as a literal list rather than derived
+  # from `__schema__(:fields)` precisely so an on-disk inventory stays
+  # distinguishable from the mapped field set.
+  @columns ~w(task_id agent_id parent_id depth agent_type context_node_path objective
+              result base_commit final_commit branch_name archive_ref_start
+              archive_ref_final repo_id repo_root repo_path usage llm_settings
+              agent_settings foreign_repos compression_count started_at completed_at)
+
   @doc """
-  The 23 archive-table column names (strings) in schema-declaration order —
-  the physical table column order declared by the migration.
+  The 23 PHYSICAL archive-table column names (strings) in the order the
+  migration declares them — the on-disk inventory, which still carries the
+  retired, UNMAPPED `foreign_repos` column. The mapped columns are
+  `__schema__(:fields)` (22); the two differ by exactly that dead column.
   """
-  def columns, do: Enum.map(__schema__(:fields), &Atom.to_string/1)
+  def columns, do: @columns
 end

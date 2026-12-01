@@ -337,9 +337,9 @@ defmodule EvoGit.Store do
       to include each agent's full result text. Fetch ONE agent's result
       instead with `get_agent_archive/3`.
     * `:include_settings` — default `false`: the export-only JSON columns
-      (`"llm_settings"`, `"agent_settings"`, `"foreign_repos"`) are NOT
-      selected and their keys are ABSENT from every entry (absent, never
-      `nil`); the CSV/JSON export passes `true`.
+      (`"llm_settings"`, `"agent_settings"`) are NOT selected and their keys
+      are ABSENT from every entry (absent, never `nil`); the CSV/JSON export
+      passes `true`.
     * `:include_total` — default `true`: pass `false` to skip the `count(*)`
       aggregate when the caller already knows the total — `total` is then
       `nil`.
