@@ -272,6 +272,7 @@ Dismissal is one shared handler on `document` `pointerdown` AND `click` (outside
 Keyboard: `projectMenuKey` runs first in `onKey` — while open, ArrowUp/ArrowDown wrap, Home/End jump, Escape closes and returns focus to the row link, Tab closes and falls through, and Enter/Space are never intercepted; while closed, `ContextMenu` and Shift+F10 on a focused row open the menu at the row link's rect.
 Geometry and index maths are pure in `./workbench_menu.js`: `placeMenu({x, y, width, height, viewport, margin})` flips on strict overflow then clamps per axis, `nextIndex(index, count, delta)` wraps, and `itemIndexFor(key, count)` answers Home/End.
 The menu writes only `hidden`, `dataset`, `style.left`/`style.top` and the `open` href, and every path (`no section`, `no row link`, `already hidden`) is a silent no-op; pinned by `./workbench_menu.test.cjs`.
+Because those coordinates are VIEWPORT pixels from the cursor, `#workbench-project-menu` must be styled `position: fixed` (an absolute/transformed ancestor would shift a clamped menu).
 
 ### WorkbenchProjectPreview — bounded handoff cache + release()
 
