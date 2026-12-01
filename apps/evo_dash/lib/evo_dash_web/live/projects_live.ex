@@ -493,7 +493,7 @@ defmodule EvoDashWeb.ProjectsLive do
     # supervised Task). Runs AFTER project restoration above so
     # `active_project_path`/`task_mode` are settled; no-ops when no project
     # is active, the mode is genesis_new, or a status is already present.
-    # A VIRTUAL NODE (a workspace point) owns no checkout, so the GitHub seam
+    # A workspace point has no single checkout of its own, so the GitHub seam
     # skips it inside `maybe_check/1`.
     socket = GitHub.maybe_check(socket)
 

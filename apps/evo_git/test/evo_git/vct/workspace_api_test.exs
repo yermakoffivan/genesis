@@ -113,18 +113,18 @@ defmodule EvoGit.VCTWorkspaceApiTest do
       assert {:ok, _entry} = VCT.set_workspace_description(workspace.point, "docs")
       assert [%Link{members: ^created_members}] = VCT.workspaces()
 
-      # A reorder moves the refs around and keeps every one of them intact —
-      # ids AND roles travel with their member.
+      # A reorder moves the refs around and keeps every id/point/path intact;
+      # roles are POSITIONAL, so the first member of the new order is primary.
       assert {:ok, entry} = VCT.reorder_workspace_members(workspace.point, ["app-b", "app-a"])
 
       assert entry.members == [
-               %{id: "app-b", role: "member", name: "app-b", path: b, point: app_b.point},
-               %{id: "app-a", role: "primary", name: "app-a", path: a, point: app_a.point}
+               %{id: "app-b", role: "primary", name: "app-b", path: b, point: app_b.point},
+               %{id: "app-a", role: "member", name: "app-a", path: a, point: app_a.point}
              ]
 
       assert Enum.map(VCT.workspaces(), fn %Link{members: members} ->
                Enum.map(members, &{&1["id"], &1["role"]})
-             end) == [[{"app-b", "member"}, {"app-a", "primary"}]]
+             end) == [[{"app-b", "primary"}, {"app-a", "member"}]]
     end
 
     test "reads a legacy two-key ref leniently and keeps its derived id stable", %{tmp_dir: tmp} do
@@ -433,7 +433,7 @@ defmodule EvoGit.VCTWorkspaceApiTest do
       assert List.last(entry.members).role == "member"
     end
 
-    test "honours opts[:position] and still marks the inserted member as member at position 0",
+    test "honours opts[:position] and promotes a member inserted at position 0",
          %{tmp_dir: tmp} do
       start_stack(tmp)
       {a, _app_a} = member_repo!(tmp, "app-a")
@@ -453,14 +453,14 @@ defmodule EvoGit.VCTWorkspaceApiTest do
                {"app-b", "member"}
              ]
 
-      # Position 0: the new member is FIRST but still a "member" — existing
-      # roles never change.
+      # Position 0: the new member is FIRST, so it becomes the primary and the
+      # previous primary is demoted to "member".
       {d, _app_d} = member_repo!(tmp, "app-d")
       assert {:ok, entry} = VCT.add_workspace_member(workspace.point, %{"path" => d}, position: 0)
 
       assert Enum.map(entry.members, &{&1.id, &1.role}) == [
-               {"app-d", "member"},
-               {"app-a", "primary"},
+               {"app-d", "primary"},
+               {"app-a", "member"},
                {"app-c", "member"},
                {"app-b", "member"}
              ]
@@ -501,6 +501,31 @@ defmodule EvoGit.VCTWorkspaceApiTest do
 
       assert {:ok, entry} = VCT.workspace_entries(workspace.point, [])
       assert Enum.map(entry.members, & &1.id) == ["app-a", "app-b"]
+    end
+
+    test "treats a point and its own OS path as the SAME repository", %{tmp_dir: tmp} do
+      start_stack(tmp)
+      {a, app_a} = member_repo!(tmp, "app-a")
+      {b, app_b} = member_repo!(tmp, "app-b")
+
+      # Added by PATH, then the SAME repository by its project point.
+      assert {:ok, by_path} = VCT.create_workspace("ByPath", nil, [%{"path" => a}], [])
+
+      assert {:error, :member_exists} =
+               VCT.add_workspace_member(by_path.point, %{"point" => app_a.point})
+
+      # Added by POINT, then the SAME repository by its absolute path.
+      assert {:ok, by_point} =
+               VCT.create_workspace("ByPoint", nil, [%{"point" => app_b.point}], [])
+
+      assert {:error, :member_exists} = VCT.add_workspace_member(by_point.point, %{"path" => b})
+
+      # Two genuinely DIFFERENT repositories still add, in either spelling.
+      assert {:ok, entry} = VCT.add_workspace_member(by_path.point, %{"path" => b})
+      assert Enum.map(entry.members, & &1.id) == ["app-a", "app-b"]
+
+      assert {:ok, entry} = VCT.add_workspace_member(by_point.point, %{"point" => app_a.point})
+      assert Enum.map(entry.members, & &1.id) == ["app-b", "app-a"]
     end
   end
 
@@ -627,17 +652,52 @@ defmodule EvoGit.VCTWorkspaceApiTest do
                VCT.reorder_workspace_members(workspace.point, ["app-c", "app-a", "app-b"])
 
       assert entry.members == [
-               %{id: "app-c", role: "member", name: "app-c", path: c, point: app_c.point},
-               %{id: "app-a", role: "primary", name: "app-a", path: a, point: app_a.point},
+               %{id: "app-c", role: "primary", name: "app-c", path: c, point: app_c.point},
+               %{id: "app-a", role: "member", name: "app-a", path: a, point: app_a.point},
                %{id: "app-b", role: "member", name: "app-b", path: b, point: app_b.point}
              ]
 
-      # Same refs, new order: nothing is re-minted or re-roled.
-      assert Enum.sort_by(entry.members, & &1.id) == Enum.sort_by(before.members, & &1.id)
+      # Same refs, new order: nothing is re-minted, re-pointed or re-pathed.
+      assert Enum.sort_by(entry.members, & &1.id) |> Enum.map(&{&1.id, &1.path, &1.point}) ==
+               Enum.sort_by(before.members, & &1.id) |> Enum.map(&{&1.id, &1.path, &1.point})
 
       # The order is persisted.
       assert {:ok, loaded} = VCT.workspace_entries(workspace.point, [])
       assert Enum.map(loaded.members, & &1.id) == ["app-c", "app-a", "app-b"]
+    end
+
+    test "reassigns roles positionally, promoting the new first member", %{tmp_dir: tmp} do
+      start_stack(tmp)
+      {a, _app_a} = member_repo!(tmp, "app-a")
+      {b, _app_b} = member_repo!(tmp, "app-b")
+      {c, _app_c} = member_repo!(tmp, "app-c")
+
+      assert {:ok, workspace} =
+               VCT.create_workspace(
+                 "Group",
+                 nil,
+                 [%{"path" => a}, %{"path" => b}, %{"path" => c}],
+                 []
+               )
+
+      assert {:ok, entry} =
+               VCT.reorder_workspace_members(workspace.point, ["app-b", "app-c", "app-a"])
+
+      assert Enum.map(entry.members, &{&1.id, &1.role}) == [
+               {"app-b", "primary"},
+               {"app-c", "member"},
+               {"app-a", "member"}
+             ]
+
+      # A reorder that leaves the primary FIRST keeps it primary.
+      assert {:ok, entry} =
+               VCT.reorder_workspace_members(workspace.point, ["app-b", "app-a", "app-c"])
+
+      assert Enum.map(entry.members, &{&1.id, &1.role}) == [
+               {"app-b", "primary"},
+               {"app-a", "member"},
+               {"app-c", "member"}
+             ]
     end
 
     test "refuses a non-permutation", %{tmp_dir: tmp} do

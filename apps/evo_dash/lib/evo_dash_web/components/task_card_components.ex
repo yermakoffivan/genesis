@@ -1313,7 +1313,7 @@ defmodule EvoDashWeb.TaskCardComponents do
 
   # Review candidacy is deliberately RESULT-AGNOSTIC: EVERY finished task
   # (`:completed`, `:cancelled` or `:failed`) is reviewable. A task may have made
-  # no changes in its PRIMARY repo but did change writable FOREIGN repos
+  # no changes in its PRIMARY repo but did change its other member repositories
   # (multi-repo), so detecting a non-empty branch_name / `no_changes` here would
   # hide legitimate review candidates. A failure is reviewable for the same
   # reason the workbench history panel routes every finished task to

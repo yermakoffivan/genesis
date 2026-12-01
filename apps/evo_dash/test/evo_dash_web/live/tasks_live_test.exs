@@ -2724,7 +2724,7 @@ defmodule EvoDashWeb.TasksLiveTest do
       assert html =~ "nothing to do"
 
       # …and the Repositories section shows the primary short sha with a muted
-      # "no changes" hint plus the foreign repo's branch.
+      # "no changes" hint plus the secondary repo's branch.
       assert html =~ "Repositories"
       assert html =~ "aaaaaaa"
       assert html =~ "no changes"

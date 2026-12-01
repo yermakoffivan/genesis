@@ -38,7 +38,7 @@ defmodule EvoDashWeb.ProjectsLive.PhysicalPathTest do
 
     test "a workspace selection carries its own point as the execution path" do
       assert PhysicalPath.active_point(%{
-               active_project: %{path: @workspace, point: @workspace, virtual_node?: true},
+               active_project: %{path: @workspace, point: @workspace},
                active_project_path: @workspace
              }) == @workspace
     end

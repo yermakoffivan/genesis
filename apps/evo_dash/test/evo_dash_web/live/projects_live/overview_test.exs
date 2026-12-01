@@ -111,7 +111,7 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
   end
 
   describe "point model companions" do
-    test "scope/1 describes a workspace as a path-less virtual node" do
+    test "scope/1 describes a workspace as path-less" do
       point = "vct:///workspaces/my-slug"
 
       # The core's flat `t:EvoGit.VCT.workspace_entry/0` map — the ONE project

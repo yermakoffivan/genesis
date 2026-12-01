@@ -100,8 +100,8 @@ The VCT workspace describes in `node_context_test.exs` (the `EvoDash.NodeContext
 
 ## Known Issues / Test Gaps
 
-No `NodeContext.start_task/3` test exists here; `:path`, `:foreign_repos`, `:mode`, `:agent` and `:model_id` threading has only LiveView-level coverage (`projects_live_test`, `home_live_test`).
-`foreign_repos` appears nowhere in this directory (zero matches), so multi-repo opt threading has no domain-layer regression test.
+No `NodeContext.start_task/3` test exists here; `:path`, `:mode`, `:agent` and `:model_id` threading has only LiveView-level coverage (`projects_live_test`, `home_live_test`).
+The retired `foreign_repos` opt appears nowhere in this directory (zero matches), so multi-repo opt threading has no domain-layer regression test.
 `NodeContext.workspace_entries/1` has NO domain-layer test here: only `workspaces/1`, `workspaces_for/2`, `workspace_members/2` and `create_workspace/4` are covered, and every workspace fixture is flat, so a non-empty `nested` list is never exercised.
 VCT project-identity properties are NOT pinned in this directory: `link_project/3` cases assert only point/path/name and per-OS-path idempotency, so `last_opened_at` ordering and the `max_projects/0` cap/eviction have no coverage here, and no test asserts a `{:vct_updated, node}` broadcast (the `EvoGit.VCT` semantics are tested in `:evo_git`).
 `EvoDash.ProjectGit` is gated by the `projects/1` row set: `verify_repository/2` answers `:project_unavailable` for a path that is not a project-kind VCT link, so a workspace's member repo root is uninspectable through Source Control until it too carries a `projects/1` row (pinned behaviourally by "Git inspection requires an explicitly linked worktree root").

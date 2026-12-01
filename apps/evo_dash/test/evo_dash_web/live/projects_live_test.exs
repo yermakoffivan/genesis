@@ -6682,7 +6682,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
           current_node_name: "Local"
         })
 
-      # A workspace is a POINT-only virtual node: `exec_path` is the point (the
+      # A workspace is a POINT-only project: `exec_path` is the point (the
       # core rewrites it), never a member path.
       assert scope.kind == :workspace
       assert scope.name == "W"

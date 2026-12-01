@@ -253,8 +253,8 @@ defmodule EvoDashWeb.NodeAwarePureTest do
 
     test "a COMPLETED task with NO primary branch lands in the pending partition" do
       # Review candidacy no longer inspects the result/branch — a task that made
-      # no changes in its PRIMARY repo but changed writable FOREIGN repos is
-      # still reviewable. Column/summary-based: only status/review_status/type.
+      # no changes in its PRIMARY repo but changed its other member repositories
+      # is still reviewable. Column/summary-based: only status/review_status/type.
       summaries = [
         %{
           id: "done-no-branch",

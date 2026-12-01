@@ -100,7 +100,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     {:ok, conn: Plug.Test.init_test_session(conn, %{}), workspace: workspace}
   end
 
-  test "the mounted workspace overview presents the workspace, never a virtual node",
+  test "the mounted workspace overview presents the workspace itself",
        %{conn: conn, workspace: workspace} do
     {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
 

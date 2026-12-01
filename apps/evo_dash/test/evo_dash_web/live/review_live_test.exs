@@ -2281,7 +2281,7 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       # either, which would make them vacuous).
       html = await_review_action_settled(view)
 
-      # The primary resolved, the foreign repo is still `resolution: nil` — NOT
+      # The primary resolved, the secondary repo is still `resolution: nil` — NOT
       # all terminal, so no aggregate status is written and no banner renders.
       refute_redirected(view)
       refute html =~ ~s(id="review-completion-banner")
@@ -2622,7 +2622,7 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       render_click(view, "merge_all")
       html = await_review_action_settled(view)
 
-      # ONE runner call per repo — the foreign repo's conflict did NOT abort the
+      # ONE runner call per repo — the secondary repo's conflict did NOT abort the
       # primary's merge (best-effort per repo).
       assert_receive {:merged_call, _, "/nonexistent/repo/path", "evogit/test-branch", nil},
                      async_wait_budget()
@@ -3124,7 +3124,7 @@ defmodule EvoDashWeb.ReviewLiveMergeCheckTest do
       assert Enum.all?(repos, &(&1.merge_status.state == :checking))
       assert Enum.all?(repos, &(&1.merge_status.target == "main"))
 
-      # Clean result for the primary, conflict for the foreign repo.
+      # Clean result for the primary, conflict for the secondary repo.
       reply_to_merge_check(primary_check, {:ok, :clean})
       reply_to_merge_check(foreign_check, {:ok, {:conflict, ["foreign.txt"]}})
 
@@ -4010,7 +4010,7 @@ defmodule EvoDashWeb.ReviewLiveMultiRepoTest do
       refute html =~ "Foreign only commit"
       assert Enum.map(assigns(view)[:commits], & &1.message) == ["Primary only commit"]
 
-      # Form-wrapped %{"repo_id"} shape → the foreign repo's commit replaces it.
+      # Form-wrapped %{"repo_id"} shape → the secondary repo's commit replaces it.
       html = render_change(view, "switch_repo", %{"repo_id" => "original"})
       assert html =~ "Foreign only commit"
       refute html =~ "Primary only commit"
@@ -4078,7 +4078,7 @@ defmodule EvoDashWeb.ReviewLiveMultiRepoTest do
 
       html = render_click(view, "open_repo_diff", %{"repo_id" => "original"})
 
-      # The FOREIGN repo's file list is now the rendered one, the diff viewer is
+      # The SECONDARY repo's file list is now the rendered one, the diff viewer is
       # mounted, and the files-changed toolbar's repo selector marks it active.
       assert html =~ "src/two.rs"
       refute html =~ "lib/one.ex"
@@ -4351,7 +4351,7 @@ defmodule EvoDashWeb.ReviewLiveChromeTest do
 
     test "switch_repo resets the file filter", %{conn: conn, task_id: task_id} do
       # Multi-repo fixture so the repo selector renders in the Files-changed
-      # toolbar; the foreign repo needs its own files so the reset is
+      # toolbar; the secondary repo needs its own files so the reset is
       # observable on the rendered file list.
       view =
         mount_with_repos(conn, task_id, [
@@ -4431,7 +4431,7 @@ defmodule EvoDashWeb.ReviewLiveChromeTest do
       assert badge_text(html, "files_changed") == "5"
       assert badge_text(html, "commits") == "3"
 
-      # The sums are ACTIVE-REPO-INDEPENDENT: switching to the foreign repo
+      # The sums are ACTIVE-REPO-INDEPENDENT: switching to the secondary repo
       # must not change the badges.
       render_change(view, "switch_repo", %{"repo_id" => "original"})
       assert assigns(view)[:active_repo_id] == "original"

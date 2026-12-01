@@ -47,7 +47,7 @@ defmodule EvoDashWeb.ProjectsLive.InlineSettingsTest do
     assert has_element?(view, "#workbench-task-composer form#task-form[phx-submit=task_submit]")
     assert has_element?(view, "#{@options} h2#task-options-title", "Task Options")
 
-    # A WORKSPACE is an executable but read-only virtual node: the task starts in
+    # A workspace runs over its ordered member repositories: the task starts in
     # the evolve mode (a genesis mode is settled onto `evolve_simple`), so the
     # genesis-only Build System control is not part of this form.
     assert has_element?(view, "#task-form input[type=hidden][name=mode][value=evolve_simple]")

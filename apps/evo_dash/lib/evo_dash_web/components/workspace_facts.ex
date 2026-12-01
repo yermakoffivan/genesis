@@ -163,13 +163,6 @@ defmodule EvoDashWeb.WorkspaceFacts do
   @spec pausable?(term()) :: boolean()
   def pausable?(subject), do: not (workspace?(subject) or legacy_virtual_node?(subject))
 
-  @doc """
-  The canonical VCT point of the task (alias of `point/1`) — kept for the
-  older call sites that read a "virtual node point".
-  """
-  @spec vct_point(term()) :: String.t() | nil
-  def vct_point(subject), do: point(subject)
-
   # ---------------------------------------------------------------------------
   # member roster
   # ---------------------------------------------------------------------------

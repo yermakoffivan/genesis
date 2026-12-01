@@ -172,8 +172,8 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   Detects the task mode for a given project path.
   Returns one of: `"genesis_new"`, `"genesis_existing"`, `"evolve_simple"`.
 
-  A VCT point is a virtual node: it has no OS path to expand or inspect, so it
-  always answers `"evolve_simple"`.
+  A VCT point is a workspace with no OS path of its own to expand or inspect,
+  so it always answers `"evolve_simple"`.
   """
   def detect_mode(path) do
     if DraftScope.point?(path) do
@@ -337,8 +337,8 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   stat'ed (no file, an unreadable path, or a REMOTE project whose config lives
   on the other host).
 
-  A VCT point is a virtual node: no local config/mtime read exists, so it
-  answers nil.
+  A VCT point is a workspace with no `genesis.toml` of its own: no local
+  config/mtime read exists, so it answers nil.
 
   The page keeps this beside the parsed config so the task-broadcast debounce
   can decide CHEAPLY whether re-parsing is necessary — `File.stat/1` is cheap,
@@ -418,8 +418,8 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   Loads the project configuration from a `genesis.toml` file in the project root.
   Returns `{config, worktree_script, commands}`.
 
-  A VCT point is a virtual node: no local config read exists, so it answers
-  `{nil, nil, %{}}`.
+  A VCT point is a workspace with no `genesis.toml` of its own: no local
+  config read exists, so it answers `{nil, nil, %{}}`.
   """
   def load_project_config(project_root) do
     if DraftScope.point?(project_root) do
@@ -434,8 +434,9 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   Same as `load_project_config/1` but accepts an already-parsed config map
   (from `ProjectConfig.read/1`) to avoid re-reading the file from disk.
 
-  A VCT point is a virtual node: no local config/mtime read exists, so it
-  answers `{nil, nil, %{}}` and no other project's config can leak through.
+  A VCT point is a workspace with no `genesis.toml` of its own: no local
+  config/mtime read exists, so it answers `{nil, nil, %{}}` and no other
+  project's config can leak through.
   """
   def load_project_config(project_root, config) do
     if DraftScope.point?(project_root) do
@@ -464,8 +465,9 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   Node-aware variant of `load_project_config/2`. When `node == node()`, delegates to
   the local variant. When remote, uses the config map fetched from the remote node.
 
-  A VCT point is a virtual node: no local config read exists, so it answers
-  `{nil, nil, %{}}` instead of taking the remote branch.
+  A VCT point is a workspace with no `genesis.toml` of its own: no local
+  config read exists, so it answers `{nil, nil, %{}}` instead of taking the
+  remote branch.
   """
   def load_project_config(node, path, config) do
     if DraftScope.point?(path) do

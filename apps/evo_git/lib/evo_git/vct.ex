@@ -496,9 +496,12 @@ defmodule EvoGit.VCT do
   @doc """
   Adds ONE member ref to a workspace (appended, or at `opts[:position]`).
 
-  The new member is always `"member"` (even at position 0) and gets a freshly
-  minted, collision-checked id; existing ids and roles never change. A ref that
-  matches an existing member's point AND path is `{:error, :member_exists}`.
+  The primary is POSITIONAL: a member inserted at position 0 becomes
+  `"primary"` and demotes the previous primary to `"member"`; any other
+  position appends a `"member"`. Either way the new member gets a freshly
+  minted, collision-checked id and existing ids never change. A ref naming an
+  already-present repository — the same non-nil point, the same normalized
+  path, or a point resolving to that path — is `{:error, :member_exists}`.
   Returns `{:ok, entry}` or an error.
   """
   @spec add_workspace_member(term(), term(), keyword()) ::
@@ -529,9 +532,11 @@ defmodule EvoGit.VCT do
   Reorders a workspace's members.
 
   `member_ids` must be an exact PERMUTATION of the current member ids
-  (`{:error, :invalid_member_order}` otherwise). Each ref map (id, role, point,
-  path) is kept unchanged; an unchanged order is a NO-OP. Returns `{:ok, entry}`
-  or an error.
+  (`{:error, :invalid_member_order}` otherwise). Roles are POSITIONAL: the
+  member at index 0 is `"primary"` and every other member is `"member"`, so a
+  reorder that moves the primary away promotes the new first member. Ids,
+  points and paths travel unchanged; an unchanged order is a NO-OP. Returns
+  `{:ok, entry}` or an error.
   """
   @spec reorder_workspace_members(term(), term()) ::
           {:ok, workspace_entry()} | {:error, error_reason()}

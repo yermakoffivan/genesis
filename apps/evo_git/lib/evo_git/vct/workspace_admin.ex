@@ -198,7 +198,7 @@ defmodule EvoGit.VCT.WorkspaceAdmin do
          {:ok, new_ref} <- Link.member(ref) do
       current = WorkspaceEntry.normalize_members(state.links, workspace.members)
 
-      if duplicate_member?(current, new_ref) do
+      if duplicate_member?(state.links, current, new_ref) do
         {:reply, {:error, :member_exists}, state}
       else
         candidates =
@@ -214,11 +214,13 @@ defmodule EvoGit.VCT.WorkspaceAdmin do
     end
   end
 
-  # A newly added member is always a `"member"`, even at position 0: existing
-  # roles never change on add.
+  # The primary is POSITIONAL (`docs/workspace-model.md` §1: the FIRST member is
+  # `"primary"`), so inserting at position 0 promotes the new member and demotes
+  # the previous primary. Any other position appends a `"member"`.
   defp insert_new_member(current, ref, position) do
-    new_ref = Map.put(ref, "role", "member")
     pos = normalize_position(position, length(current))
+    new_ref = Map.put(ref, "role", if(pos == 0, do: "primary", else: "member"))
+    current = if pos == 0, do: Enum.map(current, &Map.put(&1, "role", "member")), else: current
     List.insert_at(current, pos, new_ref)
   end
 
@@ -227,11 +229,37 @@ defmodule EvoGit.VCT.WorkspaceAdmin do
 
   defp normalize_position(_position, length), do: length
 
-  defp duplicate_member?(members, ref) do
-    Enum.any?(members, fn member ->
-      member_point(member) == member_point(ref) and member_path(member) == member_path(ref)
-    end)
+  # Two refs name the SAME repository when they RESOLVE to it: the same non-nil
+  # point, the same normalized absolute path, or one ref's point resolving to
+  # the other ref's path. Resolution goes through `Table.member_link/2` — the
+  # same helper the read pass uses — so a repository added by its
+  # `vct:///projects/<n>` point after it was added by absolute path collides
+  # (`{:error, :member_exists}`) instead of minting a second member.
+  defp duplicate_member?(links, members, ref) do
+    target = member_target(links, ref)
+    Enum.any?(members, fn member -> same_target?(member_target(links, member), target) end)
   end
+
+  defp member_target(links, ref) do
+    point = member_point(ref) || resolved_point(links, ref)
+    path = path_form(member_path(ref) || resolved_path(links, ref))
+    {point, path}
+  end
+
+  defp same_target?({point, path}, {other_point, other_path}) do
+    same_point?(point, other_point) or same_path?(path, other_path)
+  end
+
+  defp same_point?(point, point) when is_binary(point), do: true
+  defp same_point?(_point, _other), do: false
+
+  defp same_path?(path, path) when is_binary(path), do: true
+  defp same_path?(_path, _other), do: false
+
+  defp path_form(path) when is_binary(path),
+    do: path |> Table.normalize_os_path() |> Table.comparison_form()
+
+  defp path_form(_path), do: nil
 
   @doc false
   @spec handle_remove_member(map(), term(), term()) :: {:reply, term(), map()}
@@ -284,13 +312,28 @@ defmodule EvoGit.VCT.WorkspaceAdmin do
           {:reply, {:ok, WorkspaceEntry.entry(state.links, workspace, state.vct_dir)}, state}
 
         true ->
-          reordered = Enum.map(member_ids, &Enum.find(refs, fn ref -> ref["id"] == &1 end))
+          reordered =
+            member_ids
+            |> Enum.map(&Enum.find(refs, fn ref -> ref["id"] == &1 end))
+            |> assign_roles()
+
           updated = %{workspace | members: reordered}
           commit_entry(state, updated, [{:materialize, updated}])
       end
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
+  end
+
+  # The primary is POSITIONAL: after a reorder the member at index 0 is
+  # `"primary"` and every other member is `"member"` — a reorder that moves the
+  # primary away demotes it and promotes the new first member.
+  defp assign_roles(members) do
+    members
+    |> Enum.with_index()
+    |> Enum.map(fn {ref, index} ->
+      Map.put(ref, "role", if(index == 0, do: "primary", else: "member"))
+    end)
   end
 
   defp valid_order?(current_ids, member_ids) when is_list(member_ids) do

@@ -14,7 +14,7 @@ All suites use real git operations on temp dirs; none use mocks.
 - `:persistent_state` task-option plumbing (always-boolean runtime opt, non-raising registry admission, root-agent + repo-less spec threading) → `./task_registry/runtime_opts_test.exs` + `./runtime/root_agent_helpers_test.exs` + `./runtime/self_reflective_test.exs`
 - `./agents/` → agent implementation tests (`EvoGit.Agents.Custom`) — no own CONTEXT.md
 - `./config/` → config schema / LLM catalog / version-state / ecto validation / config health validation and snapshot regressions → `./config/CONTEXT.md`
-- `./core/` → `ContextNode`, `ContextScope`, `PhyloGraphNode`, `LinkedRoot`, `Workspace` → `./core/CONTEXT.md`
+- `./core/` → `ContextNode`, `ContextScope`, `PhyloGraphNode`, `Workspace` → `./core/CONTEXT.md`
 - `./custom_agents/` → custom-agents store + model-selection script → `./custom_agents/CONTEXT.md`
 - `./runtime/` → Genesis / Evolution / Workspace / Helpers / SelfReflective runtimes → `./runtime/CONTEXT.md`
 - `./sandbox/` → sandbox backends (systemd-run, bwrap, sandbox-exec, none) → `./sandbox/CONTEXT.md`
