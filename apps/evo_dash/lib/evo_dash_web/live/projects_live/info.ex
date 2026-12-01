@@ -652,45 +652,6 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     end
   end
 
-  def handle({{:workspace_saved, seq, node, point, action}, result}, socket) do
-    if seq != socket.assigns[:workspace_save_seq] or
-         node != socket.assigns[:current_node] or
-         point != socket.assigns[:active_project_path] do
-      {:noreply, socket}
-    else
-      socket = assign(socket, :workspace_saving, nil)
-
-      case workspace_result(result) do
-        {:ok, entry} ->
-          socket =
-            socket
-            |> reload_vct()
-            |> refresh_active_project_name(entry, point)
-
-          case action do
-            :add_member ->
-              {:noreply, assign(socket, :workspace_member_input, "")}
-
-            :details ->
-              # A rename is already visible in `:active_project` (above), so the
-              # typed editor inputs can safely reset to the persisted values.
-              {:noreply,
-               socket
-               |> assign(:workspace_name_input, nil)
-               |> assign(:workspace_description_input, nil)}
-
-            _ ->
-              {:noreply, socket}
-          end
-
-        {:error, reason} ->
-          # Keep the typed editor inputs (and the pending member text) on
-          # screen so the refused value can be corrected and resubmitted.
-          {:noreply, put_flash(socket, :error, Workspace.error_message(reason))}
-      end
-    end
-  end
-
   # The remote activation guard lives in the `{{:workspace_opened, …}, result}`
   # continuation above: `ProjectFlow.request_open/3` records the in-flight value
   # in `@remote_project_loading` (plus its `@workspace_open_seq`), and a result

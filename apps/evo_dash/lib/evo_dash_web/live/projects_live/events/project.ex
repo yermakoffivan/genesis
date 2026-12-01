@@ -27,11 +27,8 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
     ProjectFlow,
     StatePersistence,
     TaskSubmit,
-    Workspace,
-    WorkspaceEdit
+    Workspace
   }
-
-  alias EvoDashWeb.DraftScope
 
   # The page module, for the helpers that stay page-side: `activate_selection/2`
   # and `maybe_request_open/2` are ALSO used by the page's `handle_params/3`,
@@ -47,112 +44,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
   # under parallel compilation). The image/audio picker ids live in
   # EvoDashWeb.ProjectsLive.Info, which handles their picker results.
   @attach_picker_id "objective_file"
-
-  # --- Workspace (= project) editor events -------------------------------
-  #
-  # ONE editor per project, rendered by
-  # `EvoDashWeb.ProjectComponents.project_settings*` inside the composer's
-  # Project Settings disclosure. Every MUTATION is OFF-PROCESS
-  # (`WorkspaceEdit.*` → `NodeContext` → the core VCT, a registry write that
-  # can hang or exit) and reports back as
-  # `{{:workspace_saved, seq, node, point, action}, result}` — the `SafeCall`
-  # tag travels NESTED. `workspace_saving` is the ONE in-flight marker: it
-  # disables the controls and is cleared by every outcome (a spawn that cannot
-  # start clears it here, since `SafeCall.start/4` sends nothing then).
-  def handle(
-        "workspace_details_input",
-        %{"name" => name, "description" => description},
-        socket
-      ) do
-    {:noreply,
-     socket
-     |> assign(:workspace_name_input, name)
-     |> assign(:workspace_description_input, description)}
-  end
-
-  def handle("save_workspace_details", _params, socket) do
-    point = workspace_point(socket)
-    entry = Workspace.selected(socket.assigns)
-
-    if is_binary(point) and not is_nil(entry) do
-      node = socket.assigns[:current_node] || node()
-      current = Workspace.display_name(entry, point)
-      name = socket.assigns[:workspace_name_input] || current
-
-      description =
-        socket.assigns[:workspace_description_input] || text_of(Map.get(entry, :description))
-
-      {:noreply,
-       spawn_workspace_edit(socket, :details, fn ->
-         WorkspaceEdit.save_details(node, point, name, description, current)
-       end)}
-    else
-      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
-    end
-  end
-
-  def handle("workspace_member_input", %{"member" => value}, socket),
-    do: {:noreply, assign(socket, :workspace_member_input, value)}
-
-  def handle("workspace_member_input", _params, socket), do: {:noreply, socket}
-
-  def handle("add_workspace_member", _params, socket) do
-    point = workspace_point(socket)
-
-    if is_binary(point) do
-      node = socket.assigns[:current_node] || node()
-      value = socket.assigns[:workspace_member_input] || ""
-
-      {:noreply,
-       spawn_workspace_edit(socket, :add_member, fn ->
-         WorkspaceEdit.add_member(node, point, value)
-       end)}
-    else
-      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
-    end
-  end
-
-  def handle("remove_workspace_member", %{"member-id" => member_id}, socket)
-      when is_binary(member_id) and member_id != "" do
-    point = workspace_point(socket)
-
-    if is_binary(point) do
-      node = socket.assigns[:current_node] || node()
-
-      {:noreply,
-       spawn_workspace_edit(socket, :remove_member, fn ->
-         WorkspaceEdit.remove_member(node, point, member_id)
-       end)}
-    else
-      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
-    end
-  end
-
-  def handle("remove_workspace_member", _params, socket), do: {:noreply, socket}
-
-  def handle(
-        "move_workspace_member",
-        %{"member-id" => member_id, "direction" => direction},
-        socket
-      )
-      when is_binary(member_id) and member_id != "" and direction in ["up", "down"] do
-    point = workspace_point(socket)
-    entry = Workspace.selected(socket.assigns)
-
-    if is_binary(point) and not is_nil(entry) do
-      node = socket.assigns[:current_node] || node()
-      ids = Workspace.ordered_member_ids(entry)
-
-      # A pure reorder (`{:ok, nil}` = nothing moved) still goes through the
-      # one async path so the editor's in-flight marker behaves identically.
-      {:noreply,
-       spawn_workspace_edit(socket, :reorder, fn ->
-         WorkspaceEdit.move_member(node, point, member_id, direction, ids)
-       end)}
-    else
-      {:noreply, put_flash(socket, :error, gettext("Select a project first."))}
-    end
-  end
 
   def handle("move_workspace_member", _params, socket), do: {:noreply, socket}
 
@@ -635,7 +526,7 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
   end
 
   # ---------------------------------------------------------------------------
-  # Workspace editor / restore continuations (only the clauses above use them)
+  # Restore continuation (only the clauses above use it)
   # ---------------------------------------------------------------------------
   # A returning user with a saved draft (or a resume that was restored from the
   # browser instead of the URL) lands in the COMPOSER, not on the overview:
@@ -653,55 +544,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
       else
         socket
       end
-    end
-  end
-
-  # The selected workspace's POINT (nil when the selection is a bare project).
-  defp workspace_point(socket) do
-    case socket.assigns[:active_project_path] do
-      path when is_binary(path) ->
-        case socket.assigns[:active_project] do
-          %{point: point} when is_binary(point) and point != "" ->
-            point
-
-          _ ->
-            if DraftScope.workspace_point?(path), do: path, else: nil
-        end
-
-      _ ->
-        nil
-    end
-  end
-
-  defp text_of(value) when is_binary(value), do: value
-  defp text_of(_value), do: ""
-
-  # ONE off-process member/details mutation: bump the generation, mark the
-  # editor busy, and ALWAYS clear both again (a failed spawn sends nothing, so
-  # the spawning arm clears its own marker).
-  defp spawn_workspace_edit(socket, action, fun) do
-    seq = (socket.assigns[:workspace_save_seq] || 0) + 1
-    point = workspace_point(socket)
-    node = socket.assigns[:current_node] || node()
-
-    socket =
-      socket
-      |> assign(:workspace_save_seq, seq)
-      |> assign(:workspace_saving, action)
-
-    case EvoDash.SafeCall.start(
-           self(),
-           {:workspace_saved, seq, node, point, action},
-           fun,
-           supervisor: EvoDash.TaskSupervisor
-         ) do
-      {:ok, _pid} ->
-        socket
-
-      {:error, _reason} ->
-        socket
-        |> assign(:workspace_saving, nil)
-        |> put_flash(:error, gettext("Could not save the project. Try again."))
     end
   end
 end

@@ -297,9 +297,9 @@
               </EvoDashWeb.TaskFormComponents.task_form>
               <RemoteView.task_configuration
                 inline={true}
-                point={PhysicalPath.active_point(assigns)}
-                physical_path={@physical_path}
                 active_project_path={@active_project_path}
+                node={@current_node}
+                node_id={@current_node_id}
                 tauri_detected={@tauri_detected}
                 platform={@platform}
                 task_mode={@task_mode}
@@ -310,15 +310,6 @@
                 persist_agent_state?={@persist_agent_state?}
                 build_systems={@build_systems}
                 task_build_system={@task_build_system}
-                project_config={@project_config}
-                worktree_script={@worktree_script}
-                commands={@commands}
-                workspace={Workspace.selected(assigns)}
-                workspace_name_input={@workspace_name_input}
-                workspace_description_input={@workspace_description_input}
-                workspace_member_input={@workspace_member_input}
-                workspace_saving={@workspace_saving}
-                project_root={Workspace.primary_path(Workspace.selected(assigns))}
                 remote={@remote?}
               />
             </div>
