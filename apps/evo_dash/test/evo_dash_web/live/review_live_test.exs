@@ -476,36 +476,40 @@ defmodule EvoDashWeb.ReviewLiveTest.CaseHelpers do
     end)
   end
 
-  # Multi-repo variant of create_review_task_with_repo!: hands out a PRIMARY
-  # temp repo (a fresh copy of the template) AND a writable FOREIGN temp repo
-  # ("original", its own independent copy), each with its own task-branch +
-  # change commit, and seeds a completed review task whose opts carry the
-  # foreign_repos and whose result carries the per-repo `repos` map. A test may
-  # mutate either copy (real merges, branch deletes, …) without affecting the
-  # shared template or any other test.
-  # Returns {primary_dir, foreign_dir, task_id, primary_sha, foreign_sha}.
+  # Workspace variant of create_review_task_with_repo!: hands out a PRIMARY
+  # MEMBER temp repo (a fresh copy of the template) AND a second MEMBER temp
+  # repo ("api", its own independent copy), each with its own task-branch +
+  # change commit, and seeds a completed WORKSPACE RUN whose ordered member
+  # roster is [web (primary), api] and whose result carries the per-member
+  # `repos` map. A test may mutate either copy (real merges, branch deletes, …)
+  # without affecting the shared template or any other test.
+  # Returns {primary_dir, member_dir, task_id, primary_sha, member_sha} (the
+  # second position is the API member's repo path).
   def create_multi_repo_review_task!(primary, secondary) do
     {primary_dir, primary_sha, primary_base_sha} =
       copy_review_template!("evogit_review_multi_primary_", primary, secondary)
 
-    {foreign_dir, foreign_sha, _foreign_base_sha} =
-      copy_review_template!("evogit_review_multi_foreign_", primary, secondary)
+    {member_dir, member_sha, _member_base_sha} =
+      copy_review_template!("evogit_review_multi_member_", primary, secondary)
 
     task_id =
-      seed_multi_repo_task!(
-        primary_dir,
-        primary_sha,
+      seed_workspace_task!(
         [
-          %{"id" => "original", "root" => foreign_dir, "writable" => true}
+          workspace_member("web", "web", primary_dir, role: "primary"),
+          workspace_member("api", "api", member_dir)
         ],
         %{
-          "primary" => %{"commit_sha" => primary_sha, "branch_name" => "task-branch"},
-          "original" => %{"commit_sha" => foreign_sha, "branch_name" => "task-branch"}
+          "web" => %{
+            "commit_sha" => primary_sha,
+            "branch_name" => "task-branch",
+            "base_sha" => primary_base_sha
+          },
+          "api" => %{"commit_sha" => member_sha, "branch_name" => "task-branch"}
         },
-        primary_base_sha
+        base_sha: primary_base_sha
       )
 
-    {primary_dir, foreign_dir, task_id, primary_sha, foreign_sha}
+    {primary_dir, member_dir, task_id, primary_sha, member_sha}
   end
 
   # Seeds a completed task whose result references a branch that does NOT exist
@@ -637,16 +641,14 @@ defmodule EvoDashWeb.ReviewLiveTest.CaseHelpers do
     %Phoenix.LiveView.Socket{assigns: assigns}
   end
 
-  # Seeds a completed review task in which NO repo produced changes: the top
-  # result carries a STRING-keyed `repos` map whose primary entry has both a nil
-  # commit_sha and a nil branch_name (no `foreign_repos` → no normalize work).
-  # Drives the fully-no-change review state (`is_no_changes` → "Mark as read").
+  # Seeds a completed WORKSPACE RUN in which NO member produced changes: the
+  # one-member roster ("web", primary) keeps a `repos` entry with both a nil
+  # commit_sha and a nil branch_name. Drives the fully-no-change review state
+  # (`is_no_changes` → "Mark as read").
   def seed_no_change_review_task! do
-    seed_multi_repo_task!(
-      "/nonexistent/repo/path",
-      nil,
-      [],
-      %{"primary" => %{"commit_sha" => nil, "branch_name" => nil}}
+    seed_workspace_task!(
+      [workspace_member("web", "web", "/nonexistent/repo/path", role: "primary")],
+      %{"web" => %{"commit_sha" => nil, "branch_name" => nil}}
     )
   end
 
@@ -1740,7 +1742,7 @@ defmodule EvoDashWeb.ReviewLiveArchiveTest do
         %{"agent_id" => "agent-1", "parent_id" => nil, "objective" => "Root agent", "depth" => 0}
       ]
 
-      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
+      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
 
       # The Archive tab reads the archive through the PAGED seam; serve the
       # fixture records as one complete page.
@@ -1842,7 +1844,7 @@ defmodule EvoDashWeb.ReviewLiveArchiveTest do
       # also pins the :idle case of the lazy archive: the Archive tab is never
       # visited, so no fetch runs and `export_available?/1` stays false even
       # though the Archive tab itself renders.
-      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
+      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
 
       {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
       html = flush_review_load(view)
@@ -2215,7 +2217,7 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
     # completion banner renders, the sidebar hub snapshot is invalidated — and
     # the page NEVER navigates on a settle (only Ignore / resume navigate).
     test "a persisted review status wins over a later computed value", %{conn: conn} do
-      {_primary_dir, _foreign_dir, task_id, _primary_sha, _foreign_sha} =
+      {_primary_dir, _member_dir, task_id, _primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
       # Pre-seed the persisted aggregate as :merged (as a prior visit would
@@ -2240,9 +2242,9 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       # Settle between the two clicks — a second action while one is in flight
       # is gated to a no-op, and the completion write is a separate background
       # action, so both are awaited here rather than raced.
-      render_click(view, "reject", %{"repo_id" => "primary"})
+      render_click(view, "reject", %{"repo_id" => "web"})
       await_review_action_settled(view)
-      render_click(view, "reject", %{"repo_id" => "original"})
+      render_click(view, "reject", %{"repo_id" => "api"})
       await_review_action_settled(view)
 
       refute_redirected(view)
@@ -2320,10 +2322,10 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
 
   describe "multi-repo review — per-repo action whitelist and terminal guards" do
     setup do
-      {primary_dir, foreign_dir, task_id, _primary_sha, _foreign_sha} =
+      {primary_dir, member_dir, task_id, _primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
-      {:ok, primary_dir: primary_dir, foreign_dir: foreign_dir, task_id: task_id}
+      {:ok, primary_dir: primary_dir, member_dir: member_dir, task_id: task_id}
     end
 
     # One mount per guard FAMILY: the whitelist misses (merge + reject) and the
@@ -2385,20 +2387,20 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       # action starts; the repo only becomes TERMINAL once its result is
       # applied, so settle it first (otherwise the clicks below are gated by
       # the in-flight marker rather than by the terminal guard this pins).
-      render_click(view, "merge", %{"repo_id" => "primary", "target_branch" => "dev"})
+      render_click(view, "merge", %{"repo_id" => "web", "target_branch" => "dev"})
       # The seam runs INSIDE the spawned action task, so the signal may not be
       # in the mailbox when render_click returns: settle the action first (it
       # can only be settled after the runner returned), then probe the mailbox.
       await_review_action_settled(view)
       assert_received {:merged_call, _, _, "task-branch", "dev"}
 
-      render_click(view, "merge", %{"repo_id" => "primary", "target_branch" => "dev"})
-      render_click(view, "reject", %{"repo_id" => "primary"})
+      render_click(view, "merge", %{"repo_id" => "web", "target_branch" => "dev"})
+      render_click(view, "reject", %{"repo_id" => "web"})
 
       refute_received {:merged_call, _, _, _, _}
       refute_received {:reject_call, _, _, _}
 
-      primary = Enum.find(assigns(view)[:review_repos], &(&1.repo_id == "primary"))
+      primary = Enum.find(assigns(view)[:review_repos], &(&1.repo_id == "web"))
       assert primary.resolution == %{state: :merged, target: "dev"}
       assert primary.branch_exists == false
     end
@@ -2443,7 +2445,7 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       conn: conn,
       task_id: task_id,
       primary_dir: primary_dir,
-      foreign_dir: foreign_dir
+      member_dir: member_dir
     } do
       test_pid = self()
 
@@ -2462,7 +2464,7 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       settle_debounced_task_reload(view)
 
       # Blank target → the repo's default ("main" here).
-      render_click(view, "merge", %{"repo_id" => "primary", "target_branch" => ""})
+      render_click(view, "merge", %{"repo_id" => "web", "target_branch" => ""})
       # Settle first: the runner seam runs inside the action task, and the next
       # click is gated while this action is in flight.
       await_review_action_settled(view)
@@ -2471,24 +2473,24 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       assert call_path == primary_dir
 
       # Unknown target (not a member of this repo's merge_targets) → the default.
-      render_click(view, "merge", %{"repo_id" => "original", "target_branch" => "no-such-branch"})
+      render_click(view, "merge", %{"repo_id" => "api", "target_branch" => "no-such-branch"})
       await_review_action_settled(view)
 
       assert_received {:merged_call, _, call_path, "task-branch", "main"}
-      assert call_path == foreign_dir
+      assert call_path == member_dir
     end
   end
 
   describe "multi-repo review — per-repo target selection" do
     setup do
-      {primary_dir, foreign_dir, task_id, _primary_sha, _foreign_sha} =
+      {primary_dir, member_dir, task_id, _primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
-      {:ok, primary_dir: primary_dir, foreign_dir: foreign_dir, task_id: task_id}
+      {:ok, primary_dir: primary_dir, member_dir: member_dir, task_id: task_id}
     end
 
     # One mount: the select-move assertions and the "merge reads each repo's own
-    # select" run both move the FOREIGN repo's select to "dev" on the same
+    # select" run both move the SECOND MEMBER's select to "dev" on the same
     # real-repo fixture, so they share it.
     test "each card owns its target select and merges into it", %{
       conn: conn,
@@ -2516,34 +2518,34 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
 
       # Each card owns its own <select> inside #merge-form-<repo_id>, both
       # preselecting their own default ("main").
-      assert repo_target_selection(html, "primary") == "main"
-      assert repo_target_selection(html, "original") == "main"
+      assert repo_target_selection(html, "web") == "main"
+      assert repo_target_selection(html, "api") == "main"
 
       html =
         render_change(view, "merge_target_change", %{
-          "repo_id" => "original",
+          "repo_id" => "api",
           "target_branch" => "dev"
         })
 
-      # Only the foreign repo's select moved to "dev" — the primary's own
+      # Only the second member's select moved to "dev" — the primary's own
       # default target is untouched (never a shared, page-level target).
-      assert repo_target_selection(html, "original") == "dev"
-      assert repo_target_selection(html, "primary") == "main"
+      assert repo_target_selection(html, "api") == "dev"
+      assert repo_target_selection(html, "web") == "main"
 
-      # Merge each repo into ITS OWN select value: the primary stays on "main",
-      # the foreign repo on "dev". The seam runs INSIDE the spawned action task,
+      # Merge each member into ITS OWN select value: the primary stays on "main",
+      # the second member on "dev". The seam runs INSIDE the spawned action task,
       # so the message may not be in the mailbox when render_click returns:
       # settle the action (which also clears the in-flight gate for the second
       # click), then probe the mailbox.
-      render_click(view, "merge", %{"repo_id" => "primary", "target_branch" => "main"})
+      render_click(view, "merge", %{"repo_id" => "web", "target_branch" => "main"})
       await_review_action_settled(view)
       assert_received {:merged_call, _, primary_path, "task-branch", "main"}
 
-      render_click(view, "merge", %{"repo_id" => "original", "target_branch" => "dev"})
+      render_click(view, "merge", %{"repo_id" => "api", "target_branch" => "dev"})
       await_review_action_settled(view)
-      assert_received {:merged_call, _, foreign_path, "task-branch", "dev"}
+      assert_received {:merged_call, _, member_path, "task-branch", "dev"}
 
-      refute primary_path == foreign_path
+      refute primary_path == member_path
     end
   end
 
@@ -2790,7 +2792,7 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
 
   describe "async review actions — in-progress state" do
     setup do
-      {primary_dir, _foreign_dir, task_id, primary_sha, _foreign_sha} =
+      {primary_dir, _member_dir, task_id, primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
       {:ok, primary_dir: primary_dir, task_id: task_id, primary_sha: primary_sha}
@@ -2811,25 +2813,25 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
 
       html =
         view
-        |> element("#merge-form-primary")
-        |> render_submit(%{"repo_id" => "primary", "target_branch" => "dev"})
+        |> element("#merge-form-web")
+        |> render_submit(%{"repo_id" => "web", "target_branch" => "dev"})
 
-      # In flight: the clicked repo's Merge button is disabled and swaps its
+      # In flight: the clicked member's Merge button is disabled and swaps its
       # icon for a spinner + the busy label.
-      primary = merge_submit_state(html, "primary")
+      primary = merge_submit_state(html, "web")
       assert primary.disabled?
       assert primary.spinner?
       assert primary.text == "Merging…"
 
-      # ONE action at a time: the sibling repo's controls are disabled too — but
-      # they keep their IDLE label (the busy label is per-repo).
-      sibling = merge_submit_state(html, "original")
+      # ONE action at a time: the sibling member's controls are disabled too —
+      # but they keep their IDLE label (the busy label is per-member).
+      sibling = merge_submit_state(html, "api")
       assert sibling.disabled?
       # `repo_busy?/3` treats ANY in-flight review action as busy for every
-      # repo, so the sibling shares the busy label while staying untouched.
+      # member, so the sibling shares the busy label while staying untouched.
       assert sibling.spinner?
       assert sibling.text == "Merging…"
-      assert reject_button_state(html, "original").disabled?
+      assert reject_button_state(html, "api").disabled?
 
       assert_receive {:merge_started, task_pid, ^primary_dir}, async_wait_budget()
 
@@ -2837,10 +2839,10 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       # `review_action` gate — the runner is never invoked twice.
       html =
         view
-        |> element("#merge-form-primary")
-        |> render_submit(%{"repo_id" => "primary", "target_branch" => "dev"})
+        |> element("#merge-form-web")
+        |> render_submit(%{"repo_id" => "web", "target_branch" => "dev"})
 
-      assert merge_submit_state(html, "primary").disabled?
+      assert merge_submit_state(html, "web").disabled?
       refute_received {:merge_started, _, _}
 
       send(task_pid, :release)
@@ -2848,13 +2850,13 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
 
       # The result is applied and the in-flight state CLEARED. The failure is
       # non-terminal, so the action row survives and both buttons are usable.
-      assert merge_submit_state(html, "primary") ==
+      assert merge_submit_state(html, "web") ==
                %{disabled?: false, spinner?: false, text: "Merge"}
 
-      assert repo_resolution(view, "primary").state == :error
-      assert repo_card_html(html, "primary") =~ "Merge failed"
+      assert repo_resolution(view, "web").state == :error
+      assert repo_card_html(html, "web") =~ "Merge failed"
       assert assigns(view)[:flash]["error"] =~ "Merge failed"
-      assert merge_submit_state(html, "original").text == "Merge"
+      assert merge_submit_state(html, "api").text == "Merge"
 
       # The CLEARED state lets the next click run the runner again — exactly
       # once (a non-blocking seam reports each invocation).
@@ -2863,7 +2865,7 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
         {:error, :boom}
       end)
 
-      render_click(view, "merge", %{"repo_id" => "primary", "target_branch" => "dev"})
+      render_click(view, "merge", %{"repo_id" => "web", "target_branch" => "dev"})
       assert_receive {:merge_call, _path, "dev"}, async_wait_budget()
       await_review_action_settled(view)
       refute_received {:merge_call, _, _}
@@ -2879,26 +2881,26 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       flush_review_load(view)
       settle_debounced_task_reload(view)
 
-      html = render_click(view, "reject", %{"repo_id" => "original"})
-      reject = reject_button_state(html, "original")
+      html = render_click(view, "reject", %{"repo_id" => "api"})
+      reject = reject_button_state(html, "api")
       assert reject.disabled?
       assert reject.spinner?
       assert reject.text == "Rejecting…"
 
-      # The sibling repo's controls are disabled too (one action at a time).
-      assert merge_submit_state(html, "primary").disabled?
+      # The sibling member's controls are disabled too (one action at a time).
+      assert merge_submit_state(html, "web").disabled?
 
-      assert_receive {:reject_started, task_pid, _foreign_path}, async_wait_budget()
-      refute task_pid == primary_dir
+      assert_receive {:reject_started, runner_pid, member_path}, async_wait_budget()
+      refute member_path == primary_dir
 
       # No second invocation while the action is set.
-      render_click(view, "reject", %{"repo_id" => "original"})
+      render_click(view, "reject", %{"repo_id" => "api"})
       refute_received {:reject_started, _, _}
 
-      send(task_pid, :release)
+      send(runner_pid, :release)
       await_review_action_settled(view)
 
-      assert repo_resolution(view, "original") == %{state: :rejected}
+      assert repo_resolution(view, "api") == %{state: :rejected}
       assert assigns(view)[:flash]["success"] =~ "Changes rejected"
     end
 
@@ -2938,12 +2940,13 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       assert assigns(view)[:flash]["error"] =~ "Could not merge"
     end
 
-    test "resume disables the task actions while the status write is in flight", %{
-      conn: conn,
-      task_id: task_id,
-      primary_dir: primary_dir,
-      primary_sha: primary_sha
-    } do
+    # A WORKSPACE run is never resumable (`can_resume == false`), so Resume is
+    # rendered only for a resumable LEGACY task — that variant is what this
+    # in-flight test drives. The workspace rule itself is pinned by
+    # `ReviewLiveAutoResolveTest`'s "a workspace run is not resumable".
+    test "resume disables the task actions while the status write is in flight", %{conn: conn} do
+      {repo_path, task_id, change_sha} = create_review_task_with_repo!("dev", nil)
+
       {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
       flush_review_load(view)
       settle_debounced_task_reload(view)
@@ -2956,8 +2959,8 @@ defmodule EvoDashWeb.ReviewLiveMergeTest do
       expected =
         "/projects?" <>
           Plug.Conn.Query.encode(
-            project: primary_dir,
-            starting_commit: primary_sha,
+            project: repo_path,
+            starting_commit: change_sha,
             resume_from: task_id
           )
 
@@ -3738,35 +3741,34 @@ defmodule EvoDashWeb.ReviewLiveMultiRepoTest do
   end
 
   describe "multi-repo review — repo list construction" do
-    # The review page turns a task's writable-foreign-repo results (the
-    # top-level `repos` map, STRING keys after the Store/Codec round trip)
-    # into one review entry per repo, primary FIRST. Only writable foreign
-    # repos that actually produced commits (a non-nil branch_name in `repos`)
-    # get an entry — read-only repos are absent from `repos`, and
-    # writable-with-no-commits repos carry a nil branch_name. NONEXISTENT
-    # paths keep the fixtures deterministic (branch_exists degrades to false,
-    # no async merge check starts).
-    test "builds primary-first review repos; drops read-only and no-commits foreign repos", %{
-      conn: conn
-    } do
-      primary_dir = "/nonexistent/primary/path"
-      foreign_dir = "/nonexistent/foreign/path"
+    # The review page turns a WORKSPACE RUN's ordered member roster (the
+    # `:workspace` opt's `"members"`, plus the result's STRING-keyed `repos`
+    # map) into ONE review entry per MEMBER, in ROSTER ORDER. Every member keeps
+    # its card: an unchanged member (nil branch_name) and a member whose path no
+    # longer resolves (nil path) must still be visible, so the member ids are
+    # deliberately NOT alphabetical — a page that sorted by id would fail.
+    # NONEXISTENT paths keep the fixtures deterministic (branch_exists degrades
+    # to false, no async merge check starts).
+    test "builds one entry per member in ROSTER ORDER, including unchanged and unresolved members",
+         %{conn: conn} do
+      primary_path = "/nonexistent/web/path"
+      member_path = "/nonexistent/api/path"
+      docs_path = "/nonexistent/docs/path"
       primary_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-      foreign_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      member_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
       task_id =
-        seed_multi_repo_task!(
-          primary_dir,
-          primary_sha,
+        seed_workspace_task!(
           [
-            %{"id" => "original", "root" => foreign_dir, "writable" => true},
-            %{"id" => "readonly", "root" => "/nonexistent/readonly/path", "writable" => false},
-            %{"id" => "no_commits", "root" => "/nonexistent/no_commits/path", "writable" => true}
+            workspace_member("web", "web", primary_path, role: "primary"),
+            workspace_member("api", "api", member_path),
+            workspace_member("docs", "docs", docs_path),
+            workspace_member("legacy", "legacy", nil)
           ],
           %{
-            "primary" => %{"commit_sha" => primary_sha, "branch_name" => "task-branch"},
-            "original" => %{"commit_sha" => foreign_sha, "branch_name" => "task-branch"},
-            "no_commits" => %{"commit_sha" => nil, "branch_name" => nil}
+            "web" => %{"commit_sha" => primary_sha, "branch_name" => "task-branch"},
+            "api" => %{"commit_sha" => member_sha, "branch_name" => "task-branch"},
+            "docs" => %{"commit_sha" => nil, "branch_name" => nil}
           }
         )
 
@@ -3775,31 +3777,50 @@ defmodule EvoDashWeb.ReviewLiveMultiRepoTest do
 
       repos = assigns(view)[:review_repos]
 
-      # Exactly the primary + the writable foreign repo with commits.
-      assert length(repos) == 2
+      # ONE entry per ROSTER member, in roster order (never alphabetical, never
+      # only the members that produced changes).
+      assert length(repos) == 4
+      assert Enum.map(repos, & &1.repo_id) == ["web", "api", "docs", "legacy"]
 
-      [primary, foreign] = repos
+      [primary, member, unchanged, unresolved] = repos
 
-      assert primary.repo_id == "primary"
-      assert primary.repo_path == primary_dir
+      assert primary.member_id == "web"
+      assert primary.member_name == "web"
+      assert primary.member_role == "primary"
+      assert primary.repo_path == primary_path
       assert primary.branch_name == "task-branch"
       assert primary.commit_sha == primary_sha
+      assert primary.changed? == true
 
-      assert foreign.repo_id == "original"
-      assert foreign.repo_path == foreign_dir
-      assert foreign.branch_name == "task-branch"
-      assert foreign.commit_sha == foreign_sha
+      assert member.member_id == "api"
+      assert member.member_role == "member"
+      assert member.repo_path == member_path
+      assert member.commit_sha == member_sha
+      assert member.changed? == true
 
-      # Read-only repos (absent from `repos`) and writable-with-no-commits
-      # repos (nil branch_name) get NO review entry.
-      refute Enum.any?(repos, &(&1.repo_id == "readonly"))
-      refute Enum.any?(repos, &(&1.repo_id == "no_commits"))
+      assert unchanged.member_id == "docs"
+      assert unchanged.repo_path == docs_path
+      assert unchanged.branch_name == nil
+      assert unchanged.changed? == false
 
-      # The repository selector remains available when the current repository
-      # has no diff data so that other repositories remain reachable.
+      # An UNRESOLVED member keeps its card with no repo path and no git
+      # affordance at all.
+      assert unresolved.member_id == "legacy"
+      assert unresolved.member_role == "member"
+      assert unresolved.repo_path == nil
+      assert unresolved.merge_targets == []
+      assert unresolved.default_merge_target == nil
+      assert unresolved.branch_exists == false
+
+      # The repository selector lists every member, in roster order, primary
+      # selected.
       html = render_click(view, "switch_tab", %{"tab" => "files_changed"})
       assert html =~ "No diff data available for this review."
-      assert repo_select_state(html) == %{values: ["primary", "original"], selected: ["primary"]}
+
+      assert repo_select_state(html) == %{
+               values: ["web", "api", "docs", "legacy"],
+               selected: ["web"]
+             }
     end
 
     test "legacy tasks without a repos key yield exactly one primary entry", %{conn: conn} do
@@ -3812,6 +3833,7 @@ defmodule EvoDashWeb.ReviewLiveMultiRepoTest do
 
       assert length(repos) == 1
       assert hd(repos).repo_id == "primary"
+      assert hd(repos).member_id == nil
 
       # Single-repo pages render NO repo selector (pixel-identical to before).
       refute render(view) =~ ~s(phx-change="switch_repo")
@@ -4592,7 +4614,7 @@ defmodule EvoDashWeb.ReviewLiveChromeTest do
       # The informational no-changes notice is still shown — PER REPO: the
       # primary produced no branch, so its card states exactly that (the claim
       # is never generalised to the task).
-      assert html =~ "No code changes in this repository."
+      assert html =~ "No changes in this repository"
     end
   end
 
@@ -4829,10 +4851,13 @@ defmodule EvoDashWeb.ReviewLiveAutoResolveTest do
   alias EvoGit.TaskRegistry
 
   @primary_sha "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
-  @foreign_sha "cafebabecafebabecafebabecafebabecafebabe"
+  @member_sha "cafebabecafebabecafebabecafebabecafebabe"
 
   setup do
     EvoDash.Test.IsolatedTaskStore.assert_production!()
+    # Canonical merge-check stub so a mount whose primary member HAS a live
+    # branch (see the "not resumable" describe) never does real merge work.
+    install_canonical_merge_check_runner()
     EvoDash.ActiveTasks.reset()
     on_exit(fn -> EvoDash.ActiveTasks.reset() end)
 
@@ -4840,27 +4865,29 @@ defmodule EvoDashWeb.ReviewLiveAutoResolveTest do
     on_exit(fn -> File.rm_rf!(tmp_dir) end)
     File.mkdir!(tmp_dir)
 
-    # Persist real rows with no available repositories, so the loader can
-    # project both entries without Git calls or review-metadata writes.
-    primary_path = Path.join(tmp_dir, "primary")
-    foreign_path = Path.join(tmp_dir, "foreign")
+    # Persist ONE real WORKSPACE RUN whose two members have no available
+    # repositories, so the loader can project both roster entries without Git
+    # calls or review-metadata writes.
+    primary_path = Path.join(tmp_dir, "web")
+    member_path = Path.join(tmp_dir, "api")
 
     task_id =
-      seed_multi_repo_task!(
-        primary_path,
-        @primary_sha,
-        [%{"id" => "original", "root" => foreign_path, "writable" => true}],
+      seed_workspace_task!(
+        [
+          workspace_member("web", "web", primary_path, role: "primary"),
+          workspace_member("api", "api", member_path)
+        ],
         %{
-          "primary" => %{"commit_sha" => @primary_sha, "branch_name" => "task-branch"},
-          "original" => %{"commit_sha" => @foreign_sha, "branch_name" => "foreign-task-branch"}
+          "web" => %{"commit_sha" => @primary_sha, "branch_name" => "task-branch"},
+          "api" => %{"commit_sha" => @member_sha, "branch_name" => "member-task-branch"}
         }
       )
 
-    {:ok, task_id: task_id, primary_path: primary_path, foreign_path: foreign_path}
+    {:ok, task_id: task_id, primary_path: primary_path, member_path: member_path}
   end
 
-  describe "auto merge conflict resolution — foreign repos carried from the previous task" do
-    test "auto-resolve carries merge opts but NOT foreign_repos (runtime-only carry)", %{
+  describe "auto merge conflict resolution is PRIMARY-member scoped" do
+    test "auto-resolve targets the primary member and carries no retired foreign_repos key", %{
       conn: conn,
       task_id: task_id,
       primary_path: primary_path
@@ -4872,9 +4899,10 @@ defmodule EvoDashWeb.ReviewLiveAutoResolveTest do
       {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
       flush_review_load(view)
 
-      # Keep the loader's entries and make only the primary look mergeable.
-      # No targets means the injected conflict cannot race a real check.
-      assert [%{repo_id: "primary"} = primary, %{repo_id: "original"} = foreign] =
+      # Keep the loader's entries and make only the PRIMARY member look
+      # mergeable. No targets means the injected conflict cannot race a real
+      # check.
+      assert [%{repo_id: "web", member_role: "primary"} = primary, %{repo_id: "api"} = member] =
                assigns(view)[:review_repos]
 
       primary = %{primary | branch_exists: true, resolution: nil}
@@ -4882,13 +4910,12 @@ defmodule EvoDashWeb.ReviewLiveAutoResolveTest do
       send(
         view.pid,
         {:review_data_loaded, task_id, node(), assigns(view)[:load_generation],
-         {:ok, %{review_repos: [primary, foreign], active_repo_id: "primary", error: nil}}}
+         {:ok, %{review_repos: [primary, member], active_repo_id: "web", error: nil}}}
       )
 
       send(
         view.pid,
-        {:merge_check_result, task_id, node(), "primary", "main",
-         {:ok, {:conflict, ["file_a.txt"]}}}
+        {:merge_check_result, task_id, node(), "web", "main", {:ok, {:conflict, ["file_a.txt"]}}}
       )
 
       html = render(view)
@@ -4898,7 +4925,7 @@ defmodule EvoDashWeb.ReviewLiveAutoResolveTest do
       # Keep capture open until the real wrapper's failure is persisted.
       log =
         ExUnit.CaptureLog.capture_log(fn ->
-          view |> element("#repo-card-primary button[phx-click='auto_resolve']") |> render_click()
+          view |> element("#repo-card-web button[phx-click='auto_resolve']") |> render_click()
           await_review_action_settled(view)
           await_merge_task_terminal(task_id)
         end)
@@ -4930,71 +4957,51 @@ defmodule EvoDashWeb.ReviewLiveAutoResolveTest do
       assert merge_opt(opts, :merge_from) == task_id
       assert merge_opt(opts, :merge_target) == "main"
       assert opts[:mode] == "simple"
+      # The merge task is scoped to the PRIMARY MEMBER's repository, never to
+      # the workspace point or another member.
       assert opts[:path] == primary_path
       assert opts[:starting_commit] == @primary_sha
 
-      # The core's MergeContext carries foreign repos into runtime opts (pinned
-      # in merge_context_test.exs), never into the persisted submission opts.
+      # The retired `foreign_repos` opt no longer exists in production, so no
+      # spelling of it can ride the submission.
       refute Enum.any?(opts, fn {key, _} -> key in [:foreign_repos, "foreign_repos"] end)
     end
   end
 
-  describe "multi-repo review — resume is primary-scoped" do
-    test "resume redirects with the primary repo's params", %{
+  describe "a workspace run is not resumable" do
+    test "a reachable primary member with a commit still yields no Resume control", %{
       conn: conn,
       task_id: task_id,
       primary_path: primary_path
     } do
+      # Give the primary member a REAL repository holding the recorded
+      # task-branch — the exact shape a legacy task is resumed from.
+      build_repo_with_task_branch!(primary_path, "main", nil)
+
       {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
-      flush_review_load(view)
+      html = flush_review_load(view)
 
-      assert %{active_repo_id: "primary", repo_path: ^primary_path, commit_sha: @primary_sha} =
-               assigns(view)
+      # A workspace run owns no single repo/branch to resume from: `can_resume`
+      # is false REGARDLESS of member availability (docs/workspace-model.md §3).
+      assert assigns(view)[:vct_point] == workspace_point()
+      assert assigns(view)[:can_resume] == false
 
-      assert_primary_resume(view, task_id, primary_path)
+      [primary | _] = assigns(view)[:review_repos]
+      # …and the member really IS reachable, so the refusal is the workspace
+      # rule and not a missing directory.
+      assert primary.repo_path == primary_path
+      assert primary.member_role == "primary"
+      assert primary.branch_exists == true
+
+      # No Resume control anywhere — not in the page actions, not in the
+      # overflow menu.
+      refute html =~ ~s(phx-click="resume")
+      refute overflow_menu(html) =~ "Prepare follow-up task"
+
+      # The workspace roster is still reviewable: the primary card offers
+      # merge/reject (its branch exists in the built repo).
+      assert repo_card_html(html, "web") =~ ~s(id="merge-form-web")
     end
-
-    test "resume stays primary-scoped even with the foreign tab active", %{
-      conn: conn,
-      task_id: task_id,
-      primary_path: primary_path,
-      foreign_path: foreign_path
-    } do
-      {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
-      flush_review_load(view)
-      open_commits_tab(view)
-
-      view
-      |> element("#commits-repo-switch-form")
-      |> render_change(%{"repo_id" => "original"})
-
-      assert %{active_repo_id: "original", repo_path: ^foreign_path, commit_sha: @foreign_sha} =
-               assigns(view)
-
-      assert_primary_resume(view, task_id, primary_path)
-    end
-  end
-
-  defp assert_primary_resume(view, task_id, primary_path) do
-    # No directory means the loader hides the follow-up button. Exercise the
-    # event directly to pin its scope without a real repo or a fake load result.
-    render_click(view, "resume")
-    await_review_action_settled(view)
-
-    expected =
-      "/projects?" <>
-        Plug.Conn.Query.encode(
-          project: primary_path,
-          starting_commit: @primary_sha,
-          resume_from: task_id
-        )
-
-    assert_redirect(view, expected, 2000)
-
-    # The advisory TaskRegistry cast can persist after navigation.
-    wait_until(fn ->
-      match?(%EvoGit.TaskInfo{review_status: :continued}, Store.get_task(task_id))
-    end)
   end
 end
 
@@ -5059,7 +5066,7 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
     test "keeps today's rendering, offers the follow-up action, renders no outcome banner", %{
       conn: conn
     } do
-      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
+      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
       {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
       html = flush_review_load(view)
       settle_debounced_task_reload(view)
@@ -5085,28 +5092,30 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
     end
   end
 
-  describe "completed with a nil primary branch and a CHANGED foreign repo" do
-    test "the no-changes claim stays per repo and never generalises to the task", %{conn: conn} do
-      {_primary_dir, _foreign_dir, task_id} = seed_nil_primary_changed_foreign_task!()
+  describe "completed with an UNCHANGED primary member and a CHANGED member" do
+    test "the no-changes claim stays per member and never generalises to the task", %{conn: conn} do
+      {_primary_dir, _member_dir, task_id} = seed_nil_primary_changed_member_task!()
 
       {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
       html = flush_review_load(view)
       settle_debounced_task_reload(view)
 
       assert assigns(view)[:outcome] == :completed
-      # `is_no_changes` is the RAW fact: one repo DID produce commits.
+
+      # `is_no_changes` is the RAW fact: one member DID produce commits, so the
+      # review stays NORMAL/OPEN.
       assert assigns(view)[:is_no_changes] == false
 
-      primary = repo_card_html(html, "primary")
-      assert primary =~ "No code changes in this repository."
-      refute primary =~ ~s(id="merge-form-primary")
+      primary = repo_card_html(html, "web")
+      assert primary =~ "No changes in this repository"
+      refute primary =~ ~s(id="merge-form-web")
       refute primary =~ ~s(phx-click="reject")
 
-      # The changed writable foreign repo keeps its OWN merge/reject row.
-      foreign = repo_card_html(html, "original")
-      refute foreign =~ "No code changes in this repository."
-      assert foreign =~ ~s(id="merge-form-original")
-      assert foreign =~ ~s(phx-click="reject")
+      # The changed member keeps its OWN merge/reject row.
+      member = repo_card_html(html, "api")
+      refute member =~ "No changes in this repository"
+      assert member =~ ~s(id="merge-form-api")
+      assert member =~ ~s(phx-click="reject")
 
       # "no changes" was never promoted to a task-level dismissal.
       refute html =~ "Mark as read"
@@ -5177,7 +5186,7 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
     test "a failed task whose branch still exists still withholds merge and reject", %{
       conn: conn
     } do
-      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
+      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
 
       task = EvoGit.Store.get_task(EvoGit.Store, task_id)
       assert :ok = EvoGit.Store.put_task(EvoGit.Store, %{task | status: :failed})
@@ -5209,7 +5218,7 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
          %{
            conn: conn
          } do
-      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
+      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
 
       task = EvoGit.Store.get_task(EvoGit.Store, task_id)
       assert :ok = EvoGit.Store.put_task(EvoGit.Store, %{task | status: :cancelled})
@@ -5251,7 +5260,7 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
 
       card = repo_card_html(html, "primary")
       assert card =~ "This repository produced no changes — the task was cancelled."
-      refute card =~ "No code changes in this repository."
+      refute card =~ "No changes in this repository"
       refute card =~ ~s(phx-click="reject")
 
       refute html =~ "Mark as read"
@@ -5312,7 +5321,7 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
     end
 
     test "with persisted SHAs the diff stays viewable read-only", %{conn: conn} do
-      {repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
+      {repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
       # The branch was deleted on a previous visit (merge/reject) while the task
       # kept its base/commit SHAs, so the diff is still reachable from them.
       git!(repo_path, ["branch", "-D", "task-branch"])
@@ -5402,30 +5411,31 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
     )
   end
 
-  # A completed task whose PRIMARY went unchanged (nil branch/commit in the
-  # result's `repos` map) while a WRITABLE FOREIGN repo produced commits on its
-  # own live `task-branch`. Both repo paths are real copies, so the foreign card
-  # resolves its merge targets and offers Merge/Reject.
-  defp seed_nil_primary_changed_foreign_task! do
+  # A completed WORKSPACE run whose PRIMARY member went unchanged (nil
+  # branch/commit in the result's `repos` map) while a second member produced
+  # commits on its own live `task-branch`. Both member paths are real copies, so
+  # the changed member's card resolves its merge targets and offers Merge/Reject.
+  defp seed_nil_primary_changed_member_task! do
     {primary_dir, _primary_sha, primary_base_sha} =
       copy_review_template!("evogit_outcome_primary_", "main", nil)
 
-    {foreign_dir, foreign_sha, _foreign_base_sha} =
-      copy_review_template!("evogit_outcome_foreign_", "main", nil)
+    {member_dir, member_sha, _member_base_sha} =
+      copy_review_template!("evogit_outcome_member_", "main", nil)
 
     task_id =
-      seed_multi_repo_task!(
-        primary_dir,
-        nil,
-        [%{"id" => "original", "root" => foreign_dir, "writable" => true}],
+      seed_workspace_task!(
+        [
+          workspace_member("web", "web", primary_dir, role: "primary"),
+          workspace_member("api", "api", member_dir)
+        ],
         %{
-          "primary" => %{"commit_sha" => nil, "branch_name" => nil},
-          "original" => %{"commit_sha" => foreign_sha, "branch_name" => "task-branch"}
+          "web" => %{"commit_sha" => nil, "branch_name" => nil},
+          "api" => %{"commit_sha" => member_sha, "branch_name" => "task-branch"}
         },
-        primary_base_sha
+        base_sha: primary_base_sha
       )
 
-    {primary_dir, foreign_dir, task_id}
+    {primary_dir, member_dir, task_id}
   end
 
   # --- Page scrapers --------------------------------------------------------
@@ -5893,19 +5903,19 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
 
   describe "multi-repo review — per-repo merge scoping" do
     setup do
-      {primary_dir, foreign_dir, task_id, primary_sha, foreign_sha} =
+      {primary_dir, member_dir, task_id, primary_sha, member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
       {:ok,
        primary_dir: primary_dir,
-       foreign_dir: foreign_dir,
+       member_dir: member_dir,
        task_id: task_id,
        primary_sha: primary_sha,
-       foreign_sha: foreign_sha}
+       member_sha: member_sha}
     end
 
     # One mount / one fixture drives BOTH directions of the per-repo contract:
-    # the foreign card first (its own target validated against its own
+    # the member card first (its own target validated against its own
     # merge_targets, the primary untouched), then the primary — and the second
     # merge completes the review. The two halves used to be two tests each
     # mounting the same fixture.
@@ -5913,7 +5923,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
       conn: conn,
       task_id: task_id,
       primary_dir: primary_dir,
-      foreign_dir: foreign_dir
+      member_dir: member_dir
     } do
       test_pid = self()
 
@@ -5942,13 +5952,13 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
 
       # --- the FOREIGN card first: it submits with the form target "dev"
       # (validated against ITS merge_targets); the primary stays untouched.
-      render_click(view, "merge", %{"repo_id" => "original", "target_branch" => "dev"})
+      render_click(view, "merge", %{"repo_id" => "api", "target_branch" => "dev"})
 
       assert_receive {:merged_call, call_node, call_path, "task-branch", "dev"},
                      async_wait_budget()
 
       assert call_node == node()
-      assert call_path == foreign_dir
+      assert call_path == member_dir
       # The runner call is issued from the action task; an immediate
       # zero-window refute already proves there was no fan-out call.
       refute_received {:merged_call, _, _, _, _}
@@ -5958,11 +5968,11 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
       refute_redirected(view)
 
       repos = assigns(view)[:review_repos]
-      primary = Enum.find(repos, &(&1.repo_id == "primary"))
-      foreign = Enum.find(repos, &(&1.repo_id == "original"))
+      primary = Enum.find(repos, &(&1.repo_id == "web"))
+      member = Enum.find(repos, &(&1.repo_id == "api"))
 
-      assert foreign.resolution == %{state: :merged, target: "dev"}
-      assert foreign.branch_exists == false
+      assert member.resolution == %{state: :merged, target: "dev"}
+      assert member.branch_exists == false
       assert primary.resolution == nil
       assert primary.branch_exists == true
 
@@ -5978,7 +5988,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
       # never a fan-out. Resolving the LAST repo completes the review: the
       # aggregate status is persisted, the completion banner renders, the hub
       # snapshot is invalidated — and the page STILL does not navigate.
-      render_click(view, "merge", %{"repo_id" => "primary", "target_branch" => "dev"})
+      render_click(view, "merge", %{"repo_id" => "web", "target_branch" => "dev"})
 
       assert_receive {:merged_call, call_node, call_path, "task-branch", "dev"},
                      async_wait_budget()
@@ -5994,7 +6004,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
 
       refute_redirected(view)
 
-      primary = Enum.find(assigns(view)[:review_repos], &(&1.repo_id == "primary"))
+      primary = Enum.find(assigns(view)[:review_repos], &(&1.repo_id == "web"))
       assert primary.resolution == %{state: :merged, target: "dev"}
       assert primary.branch_exists == false
 
@@ -6023,26 +6033,26 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
 
   describe "multi-repo review — merge partial failure" do
     setup do
-      {primary_dir, foreign_dir, task_id, _primary_sha, _foreign_sha} =
+      {primary_dir, member_dir, task_id, _primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
-      {:ok, primary_dir: primary_dir, foreign_dir: foreign_dir, task_id: task_id}
+      {:ok, primary_dir: primary_dir, member_dir: member_dir, task_id: task_id}
     end
 
     test "reports the conflict on the conflicting repo's card and stays", %{
       conn: conn,
       task_id: task_id,
-      foreign_dir: foreign_dir
+      member_dir: member_dir
     } do
       test_pid = self()
 
       Application.put_env(:evo_dash, :review_merge_runner, fn node, repo_path, branch, target ->
         send(test_pid, {:merged_call, node, repo_path, branch, target})
 
-        if repo_path == foreign_dir do
+        if repo_path == member_dir do
           # A real merge returns raw git output (a STRING) as the conflict
           # detail — truncate_string/2 requires a binary.
-          {:conflict, "CONFLICT (content): merge conflict in foreign_conflict.txt"}
+          {:conflict, "CONFLICT (content): merge conflict in member_conflict.txt"}
         else
           {:ok, "deadbeef"}
         end
@@ -6064,22 +6074,22 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
       settle_debounced_task_reload(view)
       assert {:ok, {_running, _pending}} = pre_hub = EvoDash.ActiveTasks.get(nil, node())
 
-      # Resolve the primary (ok), then the foreign repo (conflict) — one repo
+      # Resolve the primary (ok), then the member repo (conflict) — one repo
       # per click, no fan-out.
-      render_click(view, "merge", %{"repo_id" => "primary", "target_branch" => "dev"})
+      render_click(view, "merge", %{"repo_id" => "web", "target_branch" => "dev"})
       await_review_action_settled(view)
 
-      render_click(view, "merge", %{"repo_id" => "original", "target_branch" => "dev"})
+      render_click(view, "merge", %{"repo_id" => "api", "target_branch" => "dev"})
       html = await_review_action_settled(view)
 
-      # Each repo card carries its OWN outcome: the primary merged, the foreign
+      # Each repo card carries its OWN outcome: the primary merged, the member
       # repo conflicted with the detail rendered on its card.
-      primary_card = repo_card_html(html, "primary")
-      foreign_card = repo_card_html(html, "original")
+      primary_card = repo_card_html(html, "web")
+      member_card = repo_card_html(html, "api")
 
       assert primary_card =~ "Merged into dev"
-      assert foreign_card =~ "Merge conflict"
-      assert foreign_card =~ "foreign_conflict.txt"
+      assert member_card =~ "Merge conflict"
+      assert member_card =~ "member_conflict.txt"
 
       assert assigns(view)[:flash]["error"] =~ "Merge conflict in task-branch"
 
@@ -6087,7 +6097,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
       refute html =~ "Merge results"
       refute_redirected(view)
 
-      # The primary resolved but the foreign repo did not → the review is NOT
+      # The primary resolved but the member repo did not → the review is NOT
       # complete: no status persisted, hub snapshot unchanged (the task is
       # still pending review in the sidebar's pending partition).
       assert TaskRegistry.get_task(task_id).review_status == nil
@@ -6097,10 +6107,10 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
 
   describe "multi-repo review — per-repo reject scoping" do
     setup do
-      {primary_dir, foreign_dir, task_id, _primary_sha, _foreign_sha} =
+      {primary_dir, member_dir, task_id, _primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
-      {:ok, primary_dir: primary_dir, foreign_dir: foreign_dir, task_id: task_id}
+      {:ok, primary_dir: primary_dir, member_dir: member_dir, task_id: task_id}
     end
 
     # One mount walks the whole reject contract: each click rejects exactly one
@@ -6113,14 +6123,14 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
            conn: conn,
            task_id: task_id,
            primary_dir: primary_dir,
-           foreign_dir: foreign_dir
+           member_dir: member_dir
          } do
       test_pid = self()
 
       Application.put_env(:evo_dash, :review_reject_runner, fn node, repo_path, branch ->
         send(test_pid, {:reject_call, node, repo_path, branch})
 
-        if repo_path == foreign_dir do
+        if repo_path == member_dir do
           {:error, "reject failed"}
         else
           :ok
@@ -6146,7 +6156,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
 
       # One repo per click — the runner runs exactly once for that repo, never
       # a fan-out.
-      render_click(view, "reject", %{"repo_id" => "primary"})
+      render_click(view, "reject", %{"repo_id" => "web"})
 
       assert_receive {:reject_call, call_node, call_path, "task-branch"}, async_wait_budget()
       assert call_node == node()
@@ -6161,25 +6171,25 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
       # state as the first one.
       settle_debounced_task_reload(view)
 
-      # The foreign repo's reject FAILS: the outcome lands on its own card and
+      # The member repo's reject FAILS: the outcome lands on its own card and
       # the review stays open with the hub snapshot untouched.
-      render_click(view, "reject", %{"repo_id" => "original"})
+      render_click(view, "reject", %{"repo_id" => "api"})
 
       assert_receive {:reject_call, call_node, call_path, "task-branch"}, async_wait_budget()
       assert call_node == node()
-      assert call_path == foreign_dir
+      assert call_path == member_dir
       refute_received {:reject_call, _, _, _}
 
       html = await_review_action_settled(view)
 
       # Each repo card carries its OWN outcome: the primary rejected, the
-      # foreign repo's failure rendered on its card.
-      primary_card = repo_card_html(html, "primary")
-      foreign_card = repo_card_html(html, "original")
+      # member repo's failure rendered on its card.
+      primary_card = repo_card_html(html, "web")
+      member_card = repo_card_html(html, "api")
 
       assert primary_card =~ "Rejected"
-      assert foreign_card =~ "Merge failed"
-      assert foreign_card =~ "reject failed"
+      assert member_card =~ "Merge failed"
+      assert member_card =~ "reject failed"
 
       assert assigns(view)[:flash]["error"] =~ "Failed to reject changes"
 
@@ -6187,7 +6197,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
       refute html =~ "Reject results"
       refute_redirected(view)
 
-      # The primary rejected but the foreign repo did not → the review is NOT
+      # The primary rejected but the member repo did not → the review is NOT
       # complete and the hub snapshot is unchanged.
       assert TaskRegistry.get_task(task_id).review_status == nil
       assert EvoDash.ActiveTasks.get(nil, node()) == pre_hub
@@ -6203,11 +6213,11 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
 
       settle_debounced_task_reload(view)
 
-      render_click(view, "reject", %{"repo_id" => "original"})
+      render_click(view, "reject", %{"repo_id" => "api"})
 
       assert_receive {:reject_call, call_node, call_path, "task-branch"}, async_wait_budget()
       assert call_node == node()
-      assert call_path == foreign_dir
+      assert call_path == member_dir
       refute_received {:reject_call, _, _, _}
 
       await_review_action_settled(view)
@@ -6394,7 +6404,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
     end
 
     test "a mixed merge + reject completes as :merged (≥1 merged wins)", %{conn: conn} do
-      {_primary_dir, _foreign_dir, task_id, _primary_sha, _foreign_sha} =
+      {_primary_dir, _member_dir, task_id, _primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
       Application.put_env(:evo_dash, :review_merge_runner, fn _n, _p, _b, _t ->
@@ -6416,14 +6426,14 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
       # 10 ms debounce window, so it would otherwise land between them.
       settle_debounced_task_reload(view)
 
-      # Merge the primary (one merged entry), then reject the foreign repo:
+      # Merge the primary (one merged entry), then reject the member repo:
       # every repo is terminal, and the ≥1-merged rule beats all-rejected.
       # Each action is settled first: the handlers REJECT a second action while
       # one is in flight (`review_action` gate), so an un-settled second click
       # would be silently dropped and the review would never complete.
-      render_click(view, "merge", %{"repo_id" => "primary", "target_branch" => "dev"})
+      render_click(view, "merge", %{"repo_id" => "web", "target_branch" => "dev"})
       await_review_action_settled(view)
-      render_click(view, "reject", %{"repo_id" => "original"})
+      render_click(view, "reject", %{"repo_id" => "api"})
       await_review_action_settled(view)
 
       refute_redirected(view)
@@ -6449,7 +6459,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
     # (settle_repo_action/4). A partial resolution stays on the page and must
     # leave the warmed sidebar snapshot byte-for-byte unchanged.
     setup do
-      {primary_dir, _foreign_dir, task_id, _primary_sha, _foreign_sha} =
+      {primary_dir, _member_dir, task_id, _primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
       Application.put_env(:evo_dash, :review_merge_runner, fn _n, _p, _b, _t ->
@@ -6487,7 +6497,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
       # Partial resolution (merge) → the snapshot survives untouched (settling
       # the action keeps the comparison a REAL assertion: an unsettled click
       # leaves the hub untouched by construction).
-      render_click(view, "merge", %{"repo_id" => "primary", "target_branch" => "dev"})
+      render_click(view, "merge", %{"repo_id" => "web", "target_branch" => "dev"})
       await_review_action_settled(view)
       assert EvoDash.ActiveTasks.get(nil, node()) == pre_hub
 
@@ -6497,7 +6507,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
       # re-warm the key with a filtered snapshot). The invalidation runs in the
       # action-result handler, so awaiting the action is what makes the probe
       # meaningful (and keeps it from passing/failing on timing).
-      render_click(view, "reject", %{"repo_id" => "original"})
+      render_click(view, "reject", %{"repo_id" => "api"})
       await_review_action_settled(view)
       assert_hub_excludes_task(task_id)
     end
@@ -6514,7 +6524,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
     test "merges every unresolved repo (one runner call each, respecting per-repo targets)", %{
       conn: conn
     } do
-      {primary_dir, foreign_dir, task_id, _primary_sha, _foreign_sha} =
+      {primary_dir, member_dir, task_id, _primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
       test_pid = self()
@@ -6537,18 +6547,18 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
 
       assert render(view) =~ ~s(id="merge-all-repositories")
 
-      # Both cards default to "main"; move the FOREIGN repo's own select to
+      # Both cards default to "main"; move the MEMBER repo's own select to
       # "dev" through its per-repo form, so the batch must read each repo's
       # target independently (never one shared, page-level target).
       render_change(view, "merge_target_change", %{
-        "repo_id" => "original",
+        "repo_id" => "api",
         "target_branch" => "dev"
       })
 
       render_click(view, "merge_all")
 
       # ONE runner call per unresolved repo, each with ITS OWN target: the
-      # primary on its default "main", the foreign repo on its selected "dev".
+      # primary on its default "main", the member repo on its selected "dev".
       assert_receive {:merged_call, call_node, call_path, "task-branch", "main"},
                      async_wait_budget()
 
@@ -6559,7 +6569,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
                      async_wait_budget()
 
       assert call_node == node()
-      assert call_path == foreign_dir
+      assert call_path == member_dir
 
       # The runner calls are issued from the action task; a zero-window
       # refute already proves ONE call per repo (never a fan-out).
@@ -6688,7 +6698,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
     # run in the sync module. The describe setup it needs is carried along
     # verbatim (it is the async describe's setup).
     setup do
-      {primary_dir, _foreign_dir, task_id, primary_sha, _foreign_sha} =
+      {primary_dir, _member_dir, task_id, primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
       {:ok, primary_dir: primary_dir, task_id: task_id, primary_sha: primary_sha}
