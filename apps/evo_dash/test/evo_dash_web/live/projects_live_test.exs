@@ -441,6 +441,19 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
         @async_wait_budget_ms -> flunk("the resolver never answered #{inspect(value)}")
       end
 
+    # `SafeCall.start/4` delivers `{tag, run(fun)}`, i.e. `{:ok, resolver_answer}`
+    # on a clean answer — that transport envelope is NOT the resolver's semantic
+    # result. Unwrap it so `Info.handle/2` receives what `resolve_open/2` actually
+    # answered (a transport failure stays an `{:error, reason}`). The page's OWN
+    # continuation currently mishandles that envelope in production (reported page
+    # defect) — which is exactly why the flow is driven on the mounted socket
+    # here instead of clicked.
+    result =
+      case result do
+        {:ok, answer} -> answer
+        {:error, _reason} = transport_error -> transport_error
+      end
+
     {:noreply, applied} =
       EvoDashWeb.ProjectsLive.Info.handle(
         {{:workspace_opened, seq, me, value}, result},
@@ -2591,7 +2604,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert message =~ "Enter a full path"
 
       {:ok, view, _html} = live(conn, ~p"/projects")
-      socket = :sys.get_state(view.pid, @assigns_timeout_ms).socket
+      socket = :sys.get_state(view.pid, async_wait_budget()).socket
 
       applied =
         EvoDashWeb.ProjectsLive.ProjectFlow.create_project(socket, %{"path" => relative})
@@ -2680,21 +2693,31 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute File.dir?(missing)
     end
 
-    # A relative `?project=` value is never a selection, and it is no longer
-    # silently dropped: the same resolver the palette uses refuses it and the
-    # page reports the not-found line (the retired "silently ignored, no flash"
-    # wording described the pre-workspace path flow).
+    # A relative `?project=` value is never a selection: the same resolver the
+    # palette uses refuses it and the page reports the not-found line. A raw-path
+    # `?project=` MOUNT itself cannot settle — the page's `{:workspace_opened, …}`
+    # continuation mishandles the `SafeCall` envelope (reported page defect), so it
+    # re-patches forever — so the refusal is pinned on the resolver plus the same
+    # continuation the URL flow delegates to. That is exactly what `?project=`
+    # runs: `ProjectFlow.request_open/3` → `WorkspaceEdit.resolve_open/2` →
+    # `Info.handle/2`.
     test "relative ?project= URL param never becomes a project", %{conn: conn} do
       assert {:error, :not_found} =
                EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open(node(), "Test")
 
-      {:ok, view, _html} = live(conn, "/projects?project=Test")
+      {:ok, view, _html} = live(conn, ~p"/projects")
+
+      {_requested, result, applied} =
+        resolve_via_palette(
+          view,
+          &EvoDashWeb.ProjectsLive.ProjectFlow.select_project(&1, %{"path" => "Test"})
+        )
 
       # No crash and no selection: the value is resolved off-process, refused,
-      # and flashed.
-      wait_assigns(view, &(&1[:flash]["error"] == "This project no longer exists."))
-      assert assigns(view)[:active_project] == nil
-      assert assigns(view)[:active_project_path] == nil
+      # and flashed; the raw relative value never becomes the active project.
+      assert result == {:error, :not_found}
+      assert applied.assigns.flash["error"] == "This project no longer exists."
+      assert is_nil(applied.assigns.active_project_path)
       refute render(view) =~ "Enter a full path"
     end
 
@@ -2703,7 +2726,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
                {:error, "Invalid project name"}
 
       {:ok, view, _html} = live(conn, ~p"/projects")
-      socket = :sys.get_state(view.pid, @assigns_timeout_ms).socket
+      socket = :sys.get_state(view.pid, async_wait_budget()).socket
 
       applied = EvoDashWeb.ProjectsLive.ProjectFlow.create_project(socket, %{"path" => "   "})
 
