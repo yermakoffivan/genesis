@@ -40,6 +40,16 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   alias EvoDashWeb.RemoteGateComponents
   alias EvoDashWeb.WorkbenchComponent
 
+  # The ONE-SHOT marker telling the next `activate/2` that the selection came
+  # from `create_project/2` (the palette's "Create New Project" action) rather
+  # than from OPENING an existing project. It has to survive the round trip
+  # `create_project/2` → `request_open/3` (off-process resolution) →
+  # `{{:workspace_opened, …}, result}` → `activate_selection/2`: all of those
+  # run in this same LiveView process, so a plain assign carries it across the
+  # `push_patch`. `activate/2` consumes and clears it, and every plain open
+  # clears it too, so a later activation can never inherit it.
+  @create_intent :project_create_intent
+
   # ───────────────────────────────────────────────────────────────────────────
   # Path normalization
   # ───────────────────────────────────────────────────────────────────────────
@@ -265,6 +275,11 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
   The parent directory need not exist — `File.mkdir_p/1` creates the whole
   chain. LOCAL-only: the palette hides "Create New Project" in remote contexts.
+
+  Creating a project is the ONLY activation that KEEPS the genesis task mode
+  the page starts in: the user asked for a new codebase, so the intent is
+  marked (`@create_intent`) before the open is requested and consumed by
+  `activate/2` once the workspace resolves.
   """
   @spec create_project(Phoenix.LiveView.Socket.t(), %{optional(String.t()) => term()}) ::
           Phoenix.LiveView.Socket.t()
@@ -272,6 +287,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
     case create_local_directory(path) do
       {:ok, expanded} ->
         socket
+        |> assign(@create_intent, true)
         |> put_flash(:info, gettext("Project created: %{path}", path: expanded))
         |> request_open(
           expanded,
@@ -320,9 +336,15 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   a crafted payload can never navigate anywhere; the palette closes and the
   `push_patch` makes the point the `?project=` value, which `activate/2` turns
   into the active selection on the resulting `handle_params/3`.
+
+  This is a plain OPEN of an existing project, so any create intent left over
+  from an earlier palette action is dropped here — `activate/2` must settle a
+  leftover genesis mode on this selection, never keep it.
   """
   @spec open_workspace(Phoenix.LiveView.Socket.t(), term()) :: Phoenix.LiveView.Socket.t()
   def open_workspace(socket, point) when is_binary(point) do
+    socket = clear_create_intent(socket)
+
     if Enum.any?(socket.assigns[:projects] || [], fn
          %{} = entry -> Map.get(entry, :point) == point
          _ -> false
@@ -420,10 +442,15 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   @doc """
   The palette "Open by path" action: a workspace point opens directly, every
   other value resolves to the workspace that owns it.
+
+  A plain open of an EXISTING project, so a leftover create intent is dropped
+  (`activate/2` then settles a leftover genesis mode).
   """
   @spec open_project(Phoenix.LiveView.Socket.t(), %{optional(String.t()) => term()}) ::
           Phoenix.LiveView.Socket.t()
   def open_project(socket, %{"path" => value}) do
+    socket = clear_create_intent(socket)
+
     if DraftScope.workspace_point?(value) do
       open_workspace(socket, value)
     else
@@ -442,6 +469,8 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   @spec select_project(Phoenix.LiveView.Socket.t(), %{optional(String.t()) => term()}) ::
           Phoenix.LiveView.Socket.t()
   def select_project(socket, %{"path" => value}) do
+    socket = clear_create_intent(socket)
+
     if DraftScope.workspace_point?(value) do
       open_workspace(socket, value)
     else
@@ -462,14 +491,27 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   of its own), the workspace edit drafts reset and every per-checkout fact
   (project settings, GitHub state) is cleared.
 
-  A current genesis task mode is settled through the shared entry-aware rule:
-  it survives when the selected workspace entry resolves a primary member path
-  (the core routes genesis to that primary member), and settles to
-  `"evolve_simple"` on a workspace without one — a workspace can never scaffold
-  a new repository through a point with no resolvable primary member. Only when
-  the viewed node is LOCAL and the selected workspace has a primary member path
-  does it re-read that member's `genesis.toml`; nothing else reads the
-  filesystem or blocks.
+  The task mode is settled by the ACTIVATION INTENT:
+
+    * `create_project/2` (`@create_intent` set) KEEPS the genesis mode — the
+      user asked for a new codebase — through the shared entry-aware rule
+      (`TaskSubmit.settle_ui_mode/3`): genesis survives when the created
+      workspace's entry resolves a primary member path (the core routes genesis
+      to that primary member) and settles to `"evolve_simple"` when it does not.
+
+    * Every other activation is a plain OPEN of an EXISTING project, where
+      genesis is not a default (it is a create-project choice, and the page's
+      pre-project default mode is `"genesis_new"`): a leftover genesis mode
+      settles to `"evolve_simple"` through the conservative settle
+      (`TaskSubmit.settle_ui_mode/2`, no entry), which is what lets the async
+      GitHub-upstream detection run at all (`GitHub.maybe_check/1` skips a
+      `"genesis_new"` mode).
+
+  An explicitly CHOSEN genesis mode in the task form is not touched here — that
+  path settles through `TaskSubmit.settle_ui_mode/3` in its own event handler.
+  Only when the viewed node is LOCAL and the selected workspace has a primary
+  member path does it re-read that member's `genesis.toml`; nothing else reads
+  the filesystem or blocks.
   """
   @spec activate(Phoenix.LiveView.Socket.t(), term()) :: Phoenix.LiveView.Socket.t()
   def activate(socket, value) when is_binary(value) and value != "" do
@@ -509,13 +551,31 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
   def activate(socket, _value), do: socket
 
+  # Settles the page's task mode for the activation that just happened (the
+  # selection assigns are already applied, so `Workspace.selected/1` reads the
+  # NEW entry). The create intent is CONSUMED here — one-shot, cleared whether
+  # or not it was set — so a later plain activation can never inherit it.
   defp settle_task_mode(socket) do
+    create_intent? = socket.assigns[@create_intent] == true
+    socket = clear_create_intent(socket)
+
     mode =
-      TaskSubmit.settle_ui_mode(
-        socket.assigns[:task_mode],
-        socket.assigns[:active_project_path],
-        Workspace.selected(socket.assigns)
-      )
+      if create_intent? do
+        # A project CREATED from the palette keeps genesis: the entry-aware
+        # settle still applies (the created workspace's primary member runs it).
+        TaskSubmit.settle_ui_mode(
+          socket.assigns[:task_mode],
+          socket.assigns[:active_project_path],
+          Workspace.selected(socket.assigns)
+        )
+      else
+        # A plain OPEN of an existing project: conservative settle, so a
+        # leftover genesis mode always becomes `"evolve_simple"`.
+        TaskSubmit.settle_ui_mode(
+          socket.assigns[:task_mode],
+          socket.assigns[:active_project_path]
+        )
+      end
 
     # An unchanged mode (a legitimate non-workspace genesis mode included) and
     # its info line survive activation untouched.
@@ -525,6 +585,14 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
       socket
       |> assign(:task_mode, mode)
       |> assign(:task_mode_info, mode_info_message(mode))
+    end
+  end
+
+  defp clear_create_intent(socket) do
+    if socket.assigns[@create_intent] do
+      assign(socket, @create_intent, nil)
+    else
+      socket
     end
   end
 

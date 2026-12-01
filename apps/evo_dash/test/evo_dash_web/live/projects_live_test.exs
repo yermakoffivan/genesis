@@ -2047,14 +2047,37 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       settings = "details#workbench-task-settings"
 
-      # The Build System select is the genesis-only field
-      # (`task_options_components.ex:36`), and a workspace IS a virtual node, so
-      # `TaskSubmit.settle_ui_mode/2` settles every genesis mode back to the
-      # evolve default on one: the composer can never enter genesis mode here.
-      # Drive it anyway and pin the settle (a rendered build_system select would
-      # only ever appear for a genesis composer, which a workspace cannot be).
+      # The mode settle consults the SELECTED WORKSPACE ENTRY
+      # (`TaskSubmit.settle_ui_mode/3`), so the roster must have landed before
+      # the click — otherwise the entry is nil and the click would settle for
+      # the wrong reason.
+      await_async_loads(view)
+      point = workspace_point_for(tmp_dir)
+      assert Enum.any?(assigns(view)[:projects], &(Map.get(&1, :point) == point))
+
+      # A workspace whose selected entry resolves a primary member OS path CAN
+      # run genesis (the core routes it to that primary member), so an explicit
+      # genesis pick in the composer is KEPT.
       render_change(view, "task_change", %{"mode" => "genesis_new"})
-      assert assigns(view)[:task_mode] == "evolve_simple"
+      assert assigns(view)[:task_mode] == "genesis_new"
+
+      assert has_element?(
+               view,
+               "#mode-speed-capsule #mode-option-genesis_new.capsule-item-active"
+             )
+
+      # The very same event keeps the conservative settle for a workspace whose
+      # entry resolves NO primary member path — page-level proof lives in the
+      # empty-workspace test in the "workspace overview" describe, which drives
+      # this same `task_change` on a zero-resolvable-member workspace.
+      assert EvoDashWeb.ProjectsLive.TaskSubmit.settle_ui_mode(
+               "genesis_new",
+               "vct:///workspaces/ghost",
+               %{
+                 point: "vct:///workspaces/ghost",
+                 members: [%{"point" => "vct:///projects/ghost", "path" => nil}]
+               }
+             ) == "evolve_simple"
 
       html = render(view)
       doc = Floki.parse_document!(html)
@@ -2062,13 +2085,14 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert [_] = Floki.find(doc, "#task-form")
       assert [_] = Floki.find(doc, "#task-options")
       assert [_] = Floki.find(doc, "#persist-agent-state-toggle")
-      # The genesis-only Build System field never renders on a virtual node.
-      assert [] = Floki.find(doc, "select[name=build_system]")
+      # A KEPT genesis mode renders its genesis-only Build System field
+      # (`task_options_components.ex:36`).
+      assert [_] = Floki.find(doc, "select[name=build_system]")
       refute has_element?(view, ".project-palette-trigger")
 
       assert has_element?(view, "#{options} h2#task-options-title", "Task Options")
 
-      refute has_element?(view, "#{options} select[name=build_system][form=task-form]")
+      assert has_element?(view, "#{options} select[name=build_system][form=task-form]")
 
       assert has_element?(
                view,
@@ -2081,6 +2105,84 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute has_element?(view, "dialog#workbench-task-settings")
       refute has_element?(view, "#task-form dialog")
     end
+  end
+
+  describe "activation task mode (open existing vs create)" do
+    # The page's PRE-PROJECT default mode is `"genesis_new"` (`Assigns`), and
+    # `GitHub.maybe_check/1` never detects upstream for it, so the DISTINCTION
+    # between the two activation intents is what keeps upstream detection (and
+    # the evolve default) working when an existing project is opened.
+    test "opening an EXISTING project settles a leftover genesis mode, create keeps it" do
+      entry = activation_entry("vct:///workspaces/existing", "/nonexistent/existing")
+
+      base =
+        project_socket(%{task_mode: "genesis_new", task_mode_info: "", projects: [entry]})
+
+      # A plain activation — what every `?project=` mount, palette row click,
+      # `open_workspace`/`open_project`/`open_by_path` and `handle_params` run
+      # lands in — settles a leftover genesis mode on the evolve default.
+      opened = EvoDashWeb.ProjectsLive.ProjectFlow.activate(base, entry.point)
+      assert opened.assigns.task_mode == "evolve_simple"
+
+      assert opened.assigns.task_mode_info ==
+               EvoDashWeb.Helpers.mode_info_message("evolve_simple")
+
+      # Creating a project (the palette's "Create New Project" action marks the
+      # intent before it requests the open) KEEPS the genesis mode: that is the
+      # one activation that asked for a new codebase.
+      created =
+        base
+        |> Phoenix.Component.assign(:project_create_intent, true)
+        |> then(&EvoDashWeb.ProjectsLive.ProjectFlow.activate(&1, entry.point))
+
+      assert created.assigns.task_mode == "genesis_new"
+      # One-shot: the activation CONSUMED it...
+      assert created.assigns.project_create_intent == nil
+      # ...so the next plain activation cannot inherit it and settles again.
+      assert EvoDashWeb.ProjectsLive.ProjectFlow.activate(created, entry.point).assigns.task_mode ==
+               "evolve_simple"
+    end
+
+    test "a plain open drops a create intent left over from an earlier action" do
+      entry = activation_entry("vct:///workspaces/reused", "/nonexistent/reused")
+
+      base =
+        project_socket(%{task_mode: "genesis_new", task_mode_info: "", projects: [entry]})
+
+      # `open_workspace/2` is the palette row / open-by-path entry point for an
+      # EXISTING project, so it clears the intent instead of carrying it into
+      # the `activate/2` that follows the `push_patch`.
+      opened =
+        base
+        |> Phoenix.Component.assign(:project_create_intent, true)
+        |> then(&EvoDashWeb.ProjectsLive.ProjectFlow.open_project(&1, %{"path" => entry.point}))
+
+      assert opened.assigns.project_create_intent == nil
+
+      assert opened.redirected ==
+               {:live, :patch,
+                %{to: "/projects?project=#{URI.encode_www_form(entry.point)}", kind: :push}}
+
+      assert EvoDashWeb.ProjectsLive.ProjectFlow.activate(opened, entry.point).assigns.task_mode ==
+               "evolve_simple"
+    end
+  end
+
+  # A flat `EvoGit.VCT.workspace_entry/0` fixture for the activation-intent
+  # tests: ONE primary member resolving the OS path `member_path`.
+  defp activation_entry(point, member_path) do
+    %{
+      slug: String.replace_prefix(point, "vct:///workspaces/", ""),
+      name: "activation",
+      description: nil,
+      point: point,
+      path: nil,
+      members: [
+        %{"id" => "member-1", "role" => "primary", "path" => member_path, "point" => nil}
+      ],
+      missing: [],
+      nested: []
+    }
   end
 
   test "an unknown explicit remote target cannot activate a local path", %{
