@@ -1742,7 +1742,7 @@ defmodule EvoDashWeb.ReviewLiveArchiveTest do
         %{"agent_id" => "agent-1", "parent_id" => nil, "objective" => "Root agent", "depth" => 0}
       ]
 
-      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
+      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
 
       # The Archive tab reads the archive through the PAGED seam; serve the
       # fixture records as one complete page.
@@ -1844,7 +1844,7 @@ defmodule EvoDashWeb.ReviewLiveArchiveTest do
       # also pins the :idle case of the lazy archive: the Archive tab is never
       # visited, so no fetch runs and `export_available?/1` stays false even
       # though the Archive tab itself renders.
-      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
+      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
 
       {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
       html = flush_review_load(view)
@@ -5066,7 +5066,7 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
     test "keeps today's rendering, offers the follow-up action, renders no outcome banner", %{
       conn: conn
     } do
-      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
+      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
       {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
       html = flush_review_load(view)
       settle_debounced_task_reload(view)
@@ -5186,7 +5186,7 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
     test "a failed task whose branch still exists still withholds merge and reject", %{
       conn: conn
     } do
-      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
+      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
 
       task = EvoGit.Store.get_task(EvoGit.Store, task_id)
       assert :ok = EvoGit.Store.put_task(EvoGit.Store, %{task | status: :failed})
@@ -5218,7 +5218,7 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
          %{
            conn: conn
          } do
-      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
+      {_repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
 
       task = EvoGit.Store.get_task(EvoGit.Store, task_id)
       assert :ok = EvoGit.Store.put_task(EvoGit.Store, %{task | status: :cancelled})
@@ -5321,7 +5321,7 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
     end
 
     test "with persisted SHAs the diff stays viewable read-only", %{conn: conn} do
-      {repo_path, task_id, _change_sha} = create_review_task_with_repo!("dev", nil)
+      {repo_path, task_id, _change_sha} = create_review_task_with_repo!("main", nil)
       # The branch was deleted on a previous visit (merge/reject) while the task
       # kept its base/commit SHAs, so the diff is still reachable from them.
       git!(repo_path, ["branch", "-D", "task-branch"])
@@ -6459,7 +6459,7 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
     # (settle_repo_action/4). A partial resolution stays on the page and must
     # leave the warmed sidebar snapshot byte-for-byte unchanged.
     setup do
-      {primary_dir, _member_dir, task_id, _primary_sha, _member_sha} =
+      {_primary_dir, _member_dir, task_id, _primary_sha, _member_sha} =
         create_multi_repo_review_task!("main", "dev")
 
       Application.put_env(:evo_dash, :review_merge_runner, fn _n, _p, _b, _t ->
@@ -6724,8 +6724,11 @@ defmodule EvoDashWeb.ReviewLiveSyncTest do
         html = render_click(view, "create_pr")
 
         # In flight: the shared task-level `loading` disables the task actions
-        # and the action marker names the request.
-        assert task_action_state(html, "resume").disabled?
+        # and the action marker names the request. The fixture is a workspace
+        # run, which is not resumable, so no `resume` control is rendered —
+        # assert on the overflow-menu actions, which carry the same shared gate.
+        assert task_action_state(html, "create_pr").disabled?
+        assert task_action_state(html, "extract_skills").disabled?
 
         # `assigns/1` is a `:sys.get_state` round-trip and is only served AFTER
         # messages already queued in the LiveView mailbox — with a stub that
