@@ -188,17 +188,17 @@ Tracks the last-seen Genesis version in `version_state.toml` (config dir); `get_
 `current_version/0` reads `Application.spec(:evo_git, :vsn) |> to_string()`; `save_version/1` persists a version string (`save_version/0` persists `current_version/0`) answering `:ok | {:error, reason}`; `upgraded?/0` is recorded ≠ current; `record_current_version/0` persists `current_version/0` (call after showing the update log).
 
 ### `EvoGit.ProjectConfig` (per-repo genesis.toml)
-`read/1` (parse `genesis.toml` from the repo root); `worktree_script/1,2` (init script for the current/given OS, with variant resolution); `write_worktree_script/2` (writes/merges `[worktree].script`, preserving existing sections/keys); `commands/1` (user dev-command shortcuts); `foreign_repos/1` (`ForeignRepo` structs).
+`read/1` (the ONE parse funnel for `genesis.toml` from the repo root); `worktree_script/1,2` (init script for the current/given OS, with variant resolution); `write_worktree_script/2` (writes/merges `[worktree].script`, preserving existing sections/keys); `commands/1` (user dev-command shortcuts).
 
 ### genesis.toml Structure
-Three tables: `[worktree]` `script` (single fallback) with optional OS-specific variants as TOML dotted keys (`script.linux`/`script.macos`/`script.windows`; resolution `script.<current_os>` → `script` → `nil`), `[commands]` user shortcuts displayed in the dashboard and manually triggered (never auto-executed), and `[foreign_repos.<id>]` with `path` + `description` (+ `writable`/`base_sha`, see below).
+Two recognized tables: `[worktree]` `script` (single fallback) with optional OS-specific variants as TOML dotted keys (`script.linux`/`script.macos`/`script.windows`; resolution `script.<current_os>` → `script` → `nil`) and `[commands]` user shortcuts displayed in the dashboard and manually triggered (never auto-executed); a `[foreign_repos]` section is ignored (see below).
 
-### Foreign repos — schema & machine-binding gotchas
-- **There is NO `[[repos]]`/repo-registry table in `config.toml`**: `Definitions.schemas/0` contains no repo/path key, so `Schema.validate/1` never validates a repository path and `Config.resolve/0` returns no repo list; the only repository configuration is per-repo `genesis.toml` `[foreign_repos.<id>]` (sibling `../project_config.ex`, deliberately NOT Ecto-validated) plus the per-task `:foreign_repos` opt.
-- **Schema**: `path` REQUIRED (missing → entry dropped + a `Logger.warning`), `description` optional; the TOML table key IS the id; the key is `description`, NOT `name` (a `name` key is silently ignored), and there is no opt-in flag.
-- **Committed to git**: `genesis.toml` is not git-ignored and Genesis Mode B auto-creates it, so absolute `[foreign_repos]` paths are committed and wrong on any other machine.
-- **Path handling**: nothing validates absolute paths but they are semantically required — `ForeignRepo.new/3` only runs `EvoGit.Platform.safe_expand/1` (`~` → home, RELATIVE → the PROCESS CWD, no `$VAR` expansion) and nothing checks existence, so a missing path reaches the agent context and fails only at delegation (`build_subagent_phylo_node` matches `{:ok, foreign_head} = Git.rev_parse(...)`).
-- **Task-opt merge**: `Runtime.Helpers.merge_foreign_repos/2` normalizes both lists and `Map.merge(toml_map, opt_map)` — the task opt wins per id and can OVERRIDE but never REMOVE a `genesis.toml` entry; the dashboard list lives only in socket assigns and `ResumeContext` does NOT carry `:foreign_repos` (only `MergeContext` does).
+### Ignored `[foreign_repos]` section
+- **Read and IGNORED**: a `[foreign_repos.<id>]` table is not a repository-configuration input — `read/1` (the ONE parse funnel) DROPS the `"foreign_repos"` key before any caller sees it, so a malformed, empty or absent section is equally harmless and it never reaches a task.
+- **ONE warning per config PATH**: `read/1` emits exactly ONE `Logger.warning/1` per `genesis.toml` path, latched in `:persistent_term` under `{EvoGit.ProjectConfig, :foreign_repos_warned, path}` (best-effort at-most-once); `reset_foreign_repos_warning/1` is the `@doc false` test-only seam.
+- **A `write_worktree_script/2` round trip rewrites the file WITHOUT the section**, because `read/1` never returned it.
+- **There is NO `[[repos]]`/repo-registry table in `config.toml`**: `Definitions.schemas/0` contains no repo/path key, so `Schema.validate/1` never validates a repository path and `Config.resolve/0` returns no repo list; a workspace's ordered member list is the repository model.
+- **Committed to git**: `genesis.toml` is not git-ignored and Genesis Mode B auto-creates it.
 
 ### Worktree Init Script Environment Variables
 | Variable | Description |
