@@ -24,6 +24,7 @@ defmodule EvoDashWeb.ReviewLive.Page do
       assign(assigns,
         remote_gate?: RemoteGateComponents.gate_active?(assigns),
         shell_project: if(scope_ready?, do: assigns.workbench_project),
+        shell_git_project: if(scope_ready?, do: assigns.repo_path),
         shell_title: if(scope_ready?, do: assigns[:objective]),
         shell_task: unless(unresolved_remote?, do: assigns.task_id),
         history_scope_pending?: LoadRequest.history_scope_pending?(assigns)
@@ -39,7 +40,7 @@ defmodule EvoDashWeb.ReviewLive.Page do
       connection_statuses={assigns[:connection_statuses] || %{}}
       workbench_project={@shell_project}
       workbench_history_scope_pending?={@history_scope_pending?}
-      workbench_git_project={@shell_project}
+      workbench_git_project={@shell_git_project}
       workbench_task={@shell_task}
       workbench_title={@shell_title}
       current_node_name={@current_node_name}
