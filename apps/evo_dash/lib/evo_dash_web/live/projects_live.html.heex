@@ -96,7 +96,6 @@
     workbench_git_project={if workbench_project == git_project, do: git_project}
     workbench_git_branch={@workbench_reconnect_params["wb_git_branch"]}
     workbench_starting_commit={@workbench_reconnect_params["starting_commit"]}
-    github_status={@github_status}
     current_node_name={@current_node_name}
     running_tasks={@running_tasks}
     session_list={assigns[:session_list] || []}
@@ -336,14 +335,6 @@
             />
         <% end %>
         <%!-- end of node-context cond --%>
-
-        <%= if @github_modal_open do %>
-          <EvoDashWeb.GitHubComponents.issues_modal
-            github_status={@github_status}
-            issues={@github_issues}
-            fixing={@github_fixing}
-          />
-        <% end %>
       </div>
     </div>
   </EvoDashWeb.Layouts.app>
