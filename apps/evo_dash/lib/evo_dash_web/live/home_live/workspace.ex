@@ -40,6 +40,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   alias EvoDashWeb.HomeLive.ChatState
   alias EvoDashWeb.ProjectsLive.ProjectFlow
   alias EvoGit.Util.Strings
+  alias EvoGit.VCT.Path, as: VctPath
 
   @workspace_prefix "vct:///workspaces/"
 
@@ -256,6 +257,11 @@ defmodule EvoDashWeb.HomeLive.Workspace do
 
     cond do
       kind == :workspace and workspace_point?(point) ->
+        # ONE identity per workspace: a non-canonical spelling of its point is
+        # canonicalized here too, so `point` (the draft-scope token) and `path`
+        # (the admission value) never depend on how the point was spelled.
+        point = canonical_point(point)
+
         %{
           kind: :workspace,
           point: point,
@@ -556,7 +562,21 @@ defmodule EvoDashWeb.HomeLive.Workspace do
         _ -> []
       end
 
-    Enum.find(entries, &(Map.get(&1, :point) == point))
+    # The roster's `:point` is CANONICAL, while this point may arrive verbatim
+    # from the URL or a persisted draft (`vct:////workspaces//foo/`), so BOTH
+    # sides are compared in canonical form — no RPC, no core edit.
+    wanted = canonical_point(point)
+    Enum.find(entries, &(canonical_point(Map.get(&1, :point)) == wanted))
+  end
+
+  # TOTAL: the canonical spelling of a VCT point when
+  # `EvoGit.VCT.Path.canonical/1` accepts it, else the raw value — so a point
+  # that names nothing still compares (and would be stored) byte-exactly.
+  defp canonical_point(point) do
+    case VctPath.canonical(point) do
+      {:ok, canonical} -> canonical
+      {:error, :invalid_point} -> point
+    end
   end
 
   defp build_workspace_selection(node_id, target, entry) do
@@ -696,8 +716,15 @@ defmodule EvoDashWeb.HomeLive.Workspace do
   defp file_name(nil, fallback), do: fallback
   defp file_name(path, _fallback), do: Path.basename(path)
 
-  defp workspace_point?(point),
-    do: is_binary(point) and String.starts_with?(point, @workspace_prefix)
+  # A workspace point may arrive in a NON-CANONICAL spelling (`vct:////workspaces//foo/`
+  # from a URL or a persisted draft), so the namespace test runs on the
+  # canonical form — this is a namespace check, never a spelling check.
+  defp workspace_point?(point) do
+    case VctPath.canonical(point) do
+      {:ok, canonical} -> String.starts_with?(canonical, @workspace_prefix)
+      {:error, :invalid_point} -> false
+    end
+  end
 
   # A new-shape workspace selection carries its point as `path`; when the
   # `:point` key is absent, a workspace point found there IS the point.
