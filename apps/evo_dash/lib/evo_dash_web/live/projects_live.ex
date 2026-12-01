@@ -16,7 +16,6 @@ defmodule EvoDashWeb.ProjectsLive do
     Assigns,
     ProjectFlow,
     RemoteView,
-    GitHub,
     AsyncLoad,
     ModelSelectionScope,
     Workspace,
@@ -207,14 +206,6 @@ defmodule EvoDashWeb.ProjectsLive do
           # never be rendered, logged, or serialized — base64 encoding happens
           # only when building the task opt at submit.
           staged_attachments: [],
-          # GitHub issue integration: async-detected upstream status, issues
-          # modal state, and the issue number whose markdown is being fetched
-          # (per-row "Fix" spinner). All GitHub data access is async via
-          # EvoDashWeb.ProjectsLive.GitHub — never on the page-load path.
-          github_status: nil,
-          github_modal_open: false,
-          github_issues: GitHub.idle_issues(),
-          github_fixing: nil,
           # Project OVERVIEW surface (EvoDashWeb.ProjectsLive.Overview): shown
           # instead of the task composer when a project or a workspace is
           # selected and the user did not explicitly ask to compose a task.
@@ -317,10 +308,7 @@ defmodule EvoDashWeb.ProjectsLive do
     # (file_pick_bases) is per-node client state — clear it alongside the
     # other client state on node switches (mirrors the StatePersistence
     # clearing above; that module owns task_prompt and friends, this assign
-    # is LiveView-local). The GitHub issue state is per-node too: a stale
-    # :ok status from the previous node must never render the GitHub button
-    # for the wrong node (results are stale-guarded on node, but an already
-    # resolved status would survive the switch otherwise).
+    # is LiveView-local).
     socket =
       if node_context_changed? do
         socket
@@ -341,7 +329,6 @@ defmodule EvoDashWeb.ProjectsLive do
         |> assign(:workspace_name_input, nil)
         |> assign(:workspace_description_input, nil)
         |> assign(:workspace_member_input, "")
-        |> GitHub.maybe_reset(true)
       else
         socket
       end
@@ -489,14 +476,6 @@ defmodule EvoDashWeb.ProjectsLive do
           socket
       end
 
-    # Async GitHub-upstream detection (never runs synchronously — spawns a
-    # supervised Task). Runs AFTER project restoration above so
-    # `active_project_path`/`task_mode` are settled; no-ops when no project
-    # is active, the mode is genesis_new, or a status is already present.
-    # A workspace point has no single checkout of its own, so the GitHub seam
-    # skips it inside `maybe_check/1`.
-    socket = GitHub.maybe_check(socket)
-
     socket =
       if socket.assigns.workbench_open_requested, do: open_project_palette(socket), else: socket
 
@@ -509,8 +488,8 @@ defmodule EvoDashWeb.ProjectsLive do
   # `EvoDashWeb.ProjectsLive.Events`, which routes every event name to
   # `Events.Project` (project/palette, workspace editor, remote node, project
   # settings, path/directory pickers, `run_command`) or `Events.Task` (task
-  # form/mode/quality/agent/model selection, the task launch, task management
-  # and the GitHub issue flows). This module keeps ONE delegating clause so the
+  # form/mode/quality/agent/model selection, the task launch and task
+  # management). This module keeps ONE delegating clause so the
   # page still answers every event through a single entry point.
   @impl true
   def handle_event(event, params, socket), do: Events.handle(event, params, socket)
