@@ -127,10 +127,11 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmitWorkspaceTest do
     assert assigns == before
   end
 
-  # A workspace run has no single repository to scaffold: a genesis request — a
-  # crafted payload, a restored/legacy mode or a direct caller — settles on the
-  # evolve default instead of failing at submit.
-  test "a genesis request for a workspace target settles on evolve/simple" do
+  # The 2-arity settlement has NO workspace entry to consult, so it stays
+  # conservative: a genesis request on a workspace point settles on the evolve
+  # default. The page passes the selected entry through `settle/3` /
+  # `settle_ui_mode/3` to enable genesis (tests below).
+  test "the 2-arity settlement keeps a genesis request for a workspace on evolve" do
     assert TaskSubmit.settle(TaskSubmit.mode("genesis_new"), @workspace_point) ==
              {:evolve, "simple"}
 
@@ -139,21 +140,88 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmitWorkspaceTest do
 
     assert TaskSubmit.settle({:genesis, "new"}, @workspace_point) == {:evolve, "simple"}
 
+    assert TaskSubmit.settle_ui_mode("genesis_new", @workspace_point) == "evolve_simple"
+    assert TaskSubmit.settle_ui_mode("genesis_existing", @workspace_point) == "evolve_simple"
+  end
+
+  test "genesis survives settlement for a workspace with a resolvable primary member" do
+    entry = workspace_entry([resolved_member()])
+
+    assert TaskSubmit.settle(TaskSubmit.mode("genesis_new"), @workspace_point, entry) ==
+             {:genesis, "new"}
+
+    assert TaskSubmit.settle(TaskSubmit.mode("genesis_existing"), @workspace_point, entry) ==
+             {:genesis, "existing"}
+
+    assert TaskSubmit.settle_ui_mode("genesis_new", @workspace_point, entry) == "genesis_new"
+
+    assert TaskSubmit.settle_ui_mode("genesis_existing", @workspace_point, entry) ==
+             "genesis_existing"
+  end
+
+  test "genesis falls back to evolve for a workspace with no resolvable primary member" do
+    for entry <- [
+          workspace_entry([]),
+          workspace_entry([member("gone", nil, "primary")]),
+          workspace_entry([member("blank", "", "primary")])
+        ] do
+      assert TaskSubmit.settle(TaskSubmit.mode("genesis_new"), @workspace_point, entry) ==
+               {:evolve, "simple"}
+
+      assert TaskSubmit.settle_ui_mode("genesis_new", @workspace_point, entry) ==
+               "evolve_simple"
+    end
+
+    # A not-yet-loaded workspace (nil entry) is likewise settled conservatively.
+    assert TaskSubmit.settle(TaskSubmit.mode("genesis_new"), @workspace_point, nil) ==
+             {:evolve, "simple"}
+  end
+
+  test "build_opts/6 keeps a genesis request on a workspace whose primary member resolves" do
+    assigns = workspace_assigns([resolved_member()])
+    before = assigns
+
     assert {:ok, opts} =
              TaskSubmit.build_opts(
-               "Scaffold something",
+               "Scaffold the project",
                :genesis,
                "new",
                @workspace_point,
                %{},
-               workspace_assigns([resolved_member()])
+               assigns
              )
 
-    assert opts[:mode] == "simple"
-    assert opts[:objective] == "Scaffold something"
-    refute Keyword.has_key?(opts, :prompt)
-    refute Keyword.has_key?(opts, :build_system)
+    assert opts[:path] == @workspace_point
+    assert opts[:mode] == "new"
+    assert opts[:prompt] == "Scaffold the project"
+    refute Keyword.has_key?(opts, :objective)
     refute Keyword.has_key?(opts, :foreign_repos)
+    assert assigns == before
+  end
+
+  test "build_opts/6 settles genesis on a not-yet-loaded workspace to evolve" do
+    assigns = assigns(%{projects: [], active_project_path: @workspace_point})
+
+    assert {:ok, opts} =
+             TaskSubmit.build_opts("Scaffold it", :genesis, "new", @workspace_point, %{}, assigns)
+
+    assert opts[:mode] == "simple"
+    assert opts[:objective] == "Scaffold it"
+    refute Keyword.has_key?(opts, :prompt)
+  end
+
+  test ":genesis + custom is never rewritten, so the core's raise stays reachable" do
+    entry = workspace_entry([resolved_member()])
+
+    assert TaskSubmit.settle({:genesis, "custom"}, @workspace_point, entry) ==
+             {:genesis, "custom"}
+
+    assert TaskSubmit.settle({:genesis, "custom"}, @workspace_point) == {:genesis, "custom"}
+
+    assert_raise ArgumentError, ~r/custom mode is evolve-only/, fn ->
+      {type, mode} = TaskSubmit.settle({:genesis, "custom"}, @workspace_point, entry)
+      EvoGit.TaskRegistry.RuntimeOpts.mode_atom(type, mode)
+    end
   end
 
   test "settle leaves every project target and every evolve pair unchanged" do

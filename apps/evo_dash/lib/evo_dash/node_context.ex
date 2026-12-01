@@ -1122,11 +1122,13 @@ defmodule EvoDash.NodeContext do
   end
 
   @doc """
-  Creates or REPLACES a Virtual Context Tree workspace on the given node.
+  Convenience wrapper over the CANONICAL `create_workspace/5`.
 
-  Delegates to `EvoGit.RemoteNode.create_workspace/5` with a `nil` description
-  (the core arity is `(name, description, members, opts)`, so this 4-arity
-  fills the description with `nil` — use `create_workspace/5` to set one).
+  Creates or REPLACES a Virtual Context Tree workspace on the given node. The
+  description comes from `opts[:description]` (`Keyword.get(opts, :description)`)
+  and is passed to `EvoGit.RemoteNode.create_workspace/5` — the core arity is
+  `(name, description, members, opts)`, so use `create_workspace/5` to set the
+  description positionally instead.
   This is an IDEMPOTENT UPSERT keyed by the SLUGIFIED `name`
   (`EvoGit.VCT.Table.point_segment/1`): re-creating the same name REPLACES the
   stored name, members and description and refreshes `last_opened_at` instead
@@ -1144,11 +1146,14 @@ defmodule EvoDash.NodeContext do
   @spec create_workspace(node(), String.t(), [map()], keyword()) ::
           {:ok, EvoGit.VCT.Link.t()} | {:error, term()}
   def create_workspace(node, name, members, opts) do
-    create_workspace(node, name, nil, members, opts)
+    create_workspace(node, name, description_opt(opts), members, opts)
   end
 
+  defp description_opt(opts) when is_list(opts), do: Keyword.get(opts, :description)
+  defp description_opt(_opts), do: nil
+
   @doc """
-  Creates or REPLACES a Virtual Context Tree workspace with a description.
+  (CANONICAL form) Creates or REPLACES a Virtual Context Tree workspace with a description.
 
   Delegates to `EvoGit.RemoteNode.create_workspace/5` — the core arity
   `(name, description, members, opts)`. Same slug-keyed idempotent upsert and

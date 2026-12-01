@@ -35,6 +35,10 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistenceTest do
     %{id: id, role: "primary", name: id, path: path, point: "vct:///projects/#{id}"}
   end
 
+  defp socket(assigns) do
+    %Phoenix.LiveView.Socket{assigns: Map.put(assigns, :__changed__, %{})}
+  end
+
   describe "draft_scope/1 — workspace selection" do
     test "answers the selected workspace's point" do
       assigns = %{
@@ -76,6 +80,68 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistenceTest do
 
       assert DraftScope.store_key("local", token) ==
                ~S(dashboard_state:["local","vct:///workspaces/foobar"])
+    end
+  end
+
+  describe "maybe_restore_task_mode/2 — workspace genesis settlement" do
+    test "keeps a persisted genesis mode when the workspace's primary member path is known" do
+      socket =
+        socket(%{
+          task_mode: "evolve_simple",
+          active_project_path: @workspace_point,
+          projects: [workspace_entry(@workspace_point, [member("repo", "/Source/repo")])]
+        })
+
+      assert StatePersistence.maybe_restore_task_mode(socket, "genesis_new").assigns.task_mode ==
+               "genesis_new"
+
+      assert StatePersistence.maybe_restore_task_mode(socket, "genesis_existing").assigns.task_mode ==
+               "genesis_existing"
+    end
+
+    test "falls back to evolve_simple when the workspace has no resolvable primary member" do
+      for members <- [[], [%{member("gone", nil) | role: "primary"}]] do
+        socket =
+          socket(%{
+            task_mode: "evolve_simple",
+            active_project_path: @workspace_point,
+            projects: [workspace_entry(@workspace_point, members)]
+          })
+
+        assert StatePersistence.maybe_restore_task_mode(socket, "genesis_new").assigns.task_mode ==
+                 "evolve_simple"
+      end
+
+      not_loaded = socket(%{task_mode: "evolve_simple", active_project_path: @workspace_point})
+
+      assert StatePersistence.maybe_restore_task_mode(not_loaded, "genesis_new").assigns.task_mode ==
+               "evolve_simple"
+    end
+
+    test "a non-workspace target keeps a persisted genesis mode" do
+      socket =
+        socket(%{task_mode: "evolve_simple", active_project_path: "/Source/repo", projects: []})
+
+      assert StatePersistence.maybe_restore_task_mode(socket, "genesis_new").assigns.task_mode ==
+               "genesis_new"
+    end
+
+    test "still normalizes reflect and skips nil/empty" do
+      socket =
+        socket(%{
+          task_mode: "genesis_new",
+          active_project_path: @workspace_point,
+          projects: []
+        })
+
+      assert StatePersistence.maybe_restore_task_mode(socket, "reflect").assigns.task_mode ==
+               "evolve_simple"
+
+      assert StatePersistence.maybe_restore_task_mode(socket, nil).assigns.task_mode ==
+               "genesis_new"
+
+      assert StatePersistence.maybe_restore_task_mode(socket, "").assigns.task_mode ==
+               "genesis_new"
     end
   end
 end
