@@ -89,6 +89,20 @@
     current_node_id={@current_node_id}
     remote_targets={assigns[:remote_targets] || []}
     connection_statuses={assigns[:connection_statuses] || %{}}
+    active_project_path={@active_project_path}
+    workbench_launch={
+      %{
+        model_selection: @model_selection,
+        model_selection_scope: @model_selection_scope,
+        model_selection_ready?: @model_selection_ready?,
+        model_selection_error: @model_selection_error,
+        pending_model_selection: @pending_model_selection,
+        selected_model_spec: @selected_model_spec,
+        selected_agent_id: @selected_agent_id,
+        quality_level: @quality_level,
+        persist_agent_state?: @persist_agent_state?
+      }
+    }
     workbench_project={workbench_project}
     workbench_context_name={context_name}
     workbench_new_conversation?={new_conversation?}
