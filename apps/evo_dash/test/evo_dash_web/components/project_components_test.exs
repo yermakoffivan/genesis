@@ -941,7 +941,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
       assert Floki.find(doc, "form[phx-submit=add_workspace_member]") != []
     end
 
-    test "an in-flight save disables every editor control" do
+    test "an in-flight save disables the save button and the whole member editor" do
       entry =
         workspace_entry(
           members: [
@@ -953,7 +953,9 @@ defmodule EvoDashWeb.ProjectComponentsTest do
       html = render_settings(entry, workspace_saving: :details)
       doc = parse(html)
 
-      # The submit button becomes the "Saving…" in-flight affordance.
+      # The submit button becomes the "Saving…" in-flight affordance. NOTE:
+      # the details name/description inputs themselves stay enabled in
+      # production — only the submit and the member editor use the marker.
       assert disabled?(single(doc, "#workspace-details-form button[type=submit]"))
 
       assert single(doc, "#workspace-details-form button[type=submit]") |> Floki.text() =~
