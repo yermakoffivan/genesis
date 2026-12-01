@@ -109,8 +109,8 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
             class="assistant-project-path"
           >
             <span class="font-medium">{gettext("Read-only")}</span>
-            <%!-- zh_CN: 只读说明——工作区虚拟节点可读取每个已链接项目，但只有 CONTEXT.md 上下文文件可以修改 --%>{gettext(
-              "This conversation runs in the workspace node and can read every linked project, but only CONTEXT.md context files can change."
+            <%!-- zh_CN: 只读说明——此对话可以读取工作区的成员仓库，但不能修改它们；任何修改都要通过启动任务来完成 --%>{gettext(
+              "This conversation reads the workspace's member repositories. Start a task to make changes."
             )}
           </p>
           <ul
@@ -148,7 +148,11 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
                 phx-click="workspace_pick"
                 phx-value-point={entry.workspace.point}
                 disabled={@workspace_locked or @workspace_loading}
-                title={gettext("Open this workspace as a read-only node")}
+                title={
+                  gettext(
+                    "Open this workspace: its member repositories are this conversation's read scope"
+                  )
+                }
                 class="assistant-menu-item min-w-0 flex-1"
               >
                 <.icon name="hero-rectangle-stack" class="size-4" />
@@ -186,18 +190,24 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
               id={"workspace-ws-members-" <> dom_id(entry.workspace.point)}
               class="assistant-project-recent"
             >
-              <li :for={member <- entry.members}>
+              <li :for={member <- entry.members} data-member-id={member[:id]} class="py-0.5">
                 <button
                   type="button"
                   phx-click="workspace_select"
                   phx-value-path={member.path}
                   disabled={@workspace_locked or @workspace_loading}
                   title={member.path}
-                  class="assistant-menu-item"
+                  class="assistant-menu-item w-full"
                 >
-                  <.icon name="hero-folder" class="size-4" /><span class="truncate">{member.name ||
-                    member.path}</span>
+                  <.icon name="hero-folder" class="size-4" />
+                  <span class="truncate">{member.name || member.path}</span>
+                  <span :if={member[:role]} class="shrink-0 text-xs text-base-content/60">
+                    {member_role(member[:role])}
+                  </span>
                 </button>
+                <p class="assistant-project-path truncate pl-6" title={member.path}>
+                  {member.path}
+                </p>
               </li>
               <li :for={ref <- entry.missing} class="assistant-project-path">
                 {Workspace.member_label(ref)} — {gettext("missing on this node")}
@@ -243,12 +253,19 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
     """
   end
 
-  # A workspace selection is labelled by the workspace itself: it is ONE
-  # read-only virtual node, not the member project it can read through.
+  # A workspace selection is labelled by the workspace itself: ONE project unit
+  # with an editable name, not the member repository it reads through.
   defp current_label(%{kind: :workspace, name: name}),
     do: gettext("Workspace %{workspace}", workspace: name)
 
   defp current_label(_workspace), do: gettext("Current project")
+
+  # zh_CN: 成员角色标签, primary 表示工作区的主仓库
+  defp member_role("primary"), do: gettext("primary")
+  # zh_CN: 成员角色标签, member 表示工作区的其他成员仓库
+  defp member_role("member"), do: gettext("member")
+  defp member_role(role) when is_binary(role), do: role
+  defp member_role(_role), do: ""
 
   defp expanded?(%MapSet{} = expanded, point), do: MapSet.member?(expanded, point)
   defp expanded?(_expanded, _point), do: false

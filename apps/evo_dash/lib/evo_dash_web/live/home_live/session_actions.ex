@@ -139,6 +139,14 @@ defmodule EvoDashWeb.HomeLive.SessionActions do
   non-empty canonical spec is supplied — omitted entirely for Auto) and
   `:attachments` (included only when non-empty). `:depth`/`:parent_id` are
   never passed: sessions are root-only.
+
+  `:assistant_workspace` carries the normalized project/workspace selection to
+  the core. A WORKSPACE selection WITH at least one resolved member also
+  contributes `:path` = its workspace point, which (together with
+  `repo_less: true`) makes the core build the workspace-scoped READ-ONLY
+  session over the member repositories. A project selection, a zero-member
+  workspace and no selection all omit `:path`, so the conversation stays
+  repo-less and the selection rides along as advisory metadata only.
   """
   @spec session_opts(term(), term()) :: keyword()
   def session_opts(text, opts \\ []) do
@@ -273,15 +281,25 @@ defmodule EvoDashWeb.HomeLive.SessionActions do
 
   defp workspace_opts(base, opts) do
     if Keyword.has_key?(opts, :assistant_workspace) do
-      Keyword.put(
-        base,
-        :assistant_workspace,
-        EvoDashWeb.HomeLive.Workspace.normalize(opts[:assistant_workspace])
-      )
+      workspace = EvoDashWeb.HomeLive.Workspace.normalize(opts[:assistant_workspace])
+
+      base
+      |> Keyword.put(:assistant_workspace, workspace)
+      |> workspace_path_opt(workspace)
     else
       base
     end
   end
+
+  # A member-bearing WORKSPACE selection is admitted at its point, which — with
+  # `repo_less: true` — builds the workspace-scoped read-only session. Every
+  # other selection omits `:path` (a zero-member workspace is still selectable,
+  # but a repo-less conversation is all it can start).
+  defp workspace_path_opt(base, %{kind: :workspace, point: point, members: [_ | _]})
+       when is_binary(point),
+       do: Keyword.put(base, :path, point)
+
+  defp workspace_path_opt(base, _workspace), do: base
 
   defp build_message(text, attachments) do
     text = if is_binary(text), do: text, else: ""
