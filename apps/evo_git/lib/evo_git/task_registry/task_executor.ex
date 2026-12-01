@@ -43,11 +43,23 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
 
     # TaskRegistry must admit before persistence. Recheck here so a profile
     # removed/changed after enqueue cannot silently select a default.
-    with {:ok, opts} <- RuntimeOpts.admit_model_selection(opts, EvoGit.Config.resolve()) do
+    with :ok <- admit_task_shape(task_type, opts),
+         {:ok, opts} <- RuntimeOpts.admit_model_selection(opts, EvoGit.Config.resolve()) do
       ensure_task_tmpdir(task_id, opts)
       do_execute_task(task_type, opts, task_id)
     end
   end
+
+  # A `:reflect` task is REPO-LESS by design: it has no repository or worktree,
+  # so a workspace point (which names a multi-repository location) cannot be its
+  # subject. Refuse it explicitly instead of silently dropping the workspace
+  # facts and running the repo-less self-reflective agent as if nothing were
+  # asked. Every other task type keeps today's behaviour.
+  defp admit_task_shape(:reflect, opts) do
+    if workspace_task?(opts), do: {:error, :workspace_not_supported_for_reflect}, else: :ok
+  end
+
+  defp admit_task_shape(_task_type, _opts), do: :ok
 
   # Creates the shared per-task scratch directory at the SINGLE catch-all choke
   # point (this public entry funnels every task type), AFTER the process-
@@ -201,11 +213,17 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   end
 
   # Rewrites a workspace run's opts into an ORDINARY single-repository genesis run
-  # in the PRIMARY member: `:path` becomes that member's OS path
-  # (`workspace_primary_path!/1`, shared with `:extract_skills`) and every
-  # workspace fact is dropped, so the builder produces exactly the runtime opts an
-  # ordinary genesis task gets.
-  defp genesis_repo_opts!(opts) do
+  # in the PRIMARY member (`docs/workspace-model.md` §3): `:path` becomes that
+  # member's OS path (`workspace_primary_path!/1`, shared with `:extract_skills`)
+  # and every workspace fact is dropped, so the builder produces exactly the
+  # runtime opts an ordinary genesis task gets. `:persistent_state` is dropped
+  # too: admission FORCES it `false` for a workspace run (there is no single
+  # restorable repository run), but a genesis run on the primary member IS an
+  # ordinary repo run, so it restores the normal default (`true`) and stays
+  # pausable/persistent like any other repo task. Exposed `@doc false` as the
+  # test seam for that rewrite.
+  @doc false
+  def genesis_repo_opts!(opts) when is_list(opts) do
     if workspace_task?(opts) do
       opts
       |> Keyword.put(:path, workspace_primary_path!(opts))
@@ -215,7 +233,9 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
         :workspace_point,
         "workspace_point",
         :vct_point,
-        "vct_point"
+        "vct_point",
+        :persistent_state,
+        "persistent_state"
       ])
     else
       opts

@@ -138,6 +138,55 @@ defmodule EvoGit.TaskControlVctPointTest do
     end
   end
 
+  describe "session_mode on a workspace point" do
+    test "prepare forwards an interactive mode and start admits it", %{tmp_dir: tmp_dir} do
+      slug = "sm-#{unique()}"
+      member = init_repo!(Path.join(tmp_dir, slug))
+      {_member_link, workspace} = workspace!(slug, member)
+      canonical = workspace.point
+
+      assert {:ok, prepared} =
+               Tools.prepare("genesis_start_task", %{
+                 "path" => canonical,
+                 "objective" => "chat",
+                 "session_mode" => "interactive"
+               })
+
+      # The point survives byte-identically and the driver selection rides along.
+      assert prepared["path"] == canonical
+      assert prepared["session_mode"] == "interactive"
+
+      # Emptying the scheduler's profiles makes the interactive session reject
+      # immediately (`:llm_not_configured`) — bounded, offline, no real agent.
+      without_model_profiles(fn ->
+        assert {:ok, %{id: id}} = TaskControl.start(prepared)
+
+        task = TaskRegistry.get_task(id)
+        # `:session_mode` is a STRING-keyed persisted opt, so the round-tripped
+        # row carries the decoded spelling.
+        assert {"session_mode", "interactive"} in task.opts
+
+        stop_task!(id)
+      end)
+    end
+
+    test "an invalid mode fails ADMISSION and enqueues nothing", %{tmp_dir: tmp_dir} do
+      slug = "smbad-#{unique()}"
+      member = init_repo!(Path.join(tmp_dir, slug))
+      {_member_link, workspace} = workspace!(slug, member)
+
+      assert {:error, %{code: "start_failed", message: message}} =
+               TaskControl.start(%{
+                 "path" => workspace.point,
+                 "objective" => "x",
+                 "session_mode" => "bogus"
+               })
+
+      assert message =~ "invalid_session_mode"
+      assert TaskRegistry.list_tasks() == []
+    end
+  end
+
   describe "a PROJECT link point starts an ordinary repository task" do
     test "admits the link's OS target and no workspace facts", %{tmp_dir: tmp_dir} do
       slug = "proj-#{unique()}"

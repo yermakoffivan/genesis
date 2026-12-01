@@ -28,7 +28,7 @@ Related integration suites include `reflect_tools_test.exs` and the parent tool-
 | `direct_api.ex` / `DirectAPI` | Literal exact-MFA/tier registry, generated fixed real-function invocations and shared direct-API help. |
 | `read.ex` / `Read`, `Write` | Fixed broker-backed runtime inspection and mutation APIs, not direct access to runtime structs or configuration. |
 | `projection.ex` / `Projection` | Scalar runtime projections, paginated task options, task-id validation, scalar normalization and the `@doc false` `statuses/0`/`agent_statuses/0` whitelist accessors. |
-| `validation.ex` / `Validation` | `start_options/2`, `guide/2` and `scheduler_options/1` validate mutation arguments using literal keys and enums. |
+| `validation.ex` / `Validation` | `start_options/2`, `guide/2` and `scheduler_options/1` validate mutation arguments using literal keys and enums; a repository task path is an absolute OS path OR a `vct:///…` link point, forwarded unchanged. |
 | `render.ex` / `Render`, `IOShim` | UTF-8-safe byte-capped rendering and Dune stdout shims. |
 | `bounded_io.ex` / `BoundedIO` | `start/1`, `output/1`, `stop/1` supply a bounded monitored group leader for native character output. |
 
@@ -175,7 +175,7 @@ Accepted selectors are forwarded unchanged and add model_id_locked: true; an abs
 Supplying both selectors is explicitly refused as ambiguous because this integration has no established runtime model_spec-precedence contract.
 The shared Schema resolver is an integration dependency owned by the configuration node; until that API is present, explicit-selector execution cannot be verified and raises an undefined-function error rather than falling back to truncated Projection membership.
 These restrictions apply only to `Write.start_task/2`; admitted direct `TaskRegistry.start_task/2` calls bypass facade validators and preserve actual arguments and API returns.
-Start strings are nonblank valid UTF-8 without NUL and at most 8,000 bytes; non-reflect tasks require an absolute path of at most 1,024 bytes, existing except for genesis-new, while reflect rejects path.
+Start strings are nonblank valid UTF-8 without NUL and at most 8,000 bytes; non-reflect tasks require an absolute path of at most 1,024 bytes, existing except for genesis-new, OR a `vct:///…` link point (accepted byte-identically, never expanded, and resolved by `TaskRegistry.start_task/2` at admission), while reflect rejects path.
 Modes are genesis new/existing, evolve simple and reflect reflect; custom, merge/resume and foreign-repo options are not exposed, extraction rejects objective/prompt, and a valid explicit model selector adds `model_id_locked: true`.
 Self-targeting mutations are refused; cancel permits pending/running/awaiting_input, force-kill running/awaiting_input/cancelling, pause running/pausing/paused (an idle `:awaiting_input` interactive session is refused — the registry answers `:not_pausable`), resume paused only, and delete completed/failed/cancelled tasks.
 `Broker.cancel_statuses/0` is the task-registry's gracefully-cancellable set plus the facade's intentional `:pending` pre-start cancellation, and `Broker.force_kill_statuses/0` is exactly the task-registry's killable set, so an idle `:awaiting_input` interactive session is cancellable and killable like a running task.

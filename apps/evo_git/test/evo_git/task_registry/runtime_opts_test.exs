@@ -629,6 +629,34 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
       refute Keyword.has_key?(runtime_opts, :workspace)
       refute Keyword.has_key?(runtime_opts, :workspace_point)
     end
+
+    test "a workspace run DROPS :starting_commit while a repo run still threads it" do
+      # Each member bases on its own seeded/HEAD commit, so a single path-less
+      # caller-supplied SHA is meaningless for a workspace run.
+      {nil, workspace_opts} =
+        RuntimeOpts.build_common_runtime_opts(
+          [
+            path: "/physical/ws",
+            starting_commit: "abc123",
+            vct_point: "vct:///workspaces/foo",
+            workspace: workspace_map("vct:///workspaces/foo"),
+            workspace_point: "vct:///workspaces/foo"
+          ],
+          "task-sc-ws",
+          :evolve
+        )
+
+      refute Keyword.has_key?(workspace_opts, :starting_commit)
+
+      {nil, repo_opts} =
+        RuntimeOpts.build_common_runtime_opts(
+          [path: "/tmp/repo", starting_commit: "abc123"],
+          "task-sc-repo",
+          :evolve
+        )
+
+      assert repo_opts[:starting_commit] == "abc123"
+    end
   end
 
   describe "evolution_mode_atom/1" do

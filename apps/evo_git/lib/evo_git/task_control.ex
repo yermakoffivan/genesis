@@ -10,7 +10,7 @@ defmodule EvoGit.TaskControl do
   alias EvoGit.Store.Codec
 
   @terminal [:completed, :failed, :cancelled]
-  @start_keys ~w(path objective task_type mode resume_from model_id persistent_state)
+  @start_keys ~w(path objective task_type mode resume_from model_id persistent_state session_mode)
 
   # The caller-facing FILTER vocabulary for `list/1` (`"all"` plus one value per
   # persisted task status, so a paused task is listable/filterable like any
@@ -70,7 +70,7 @@ defmodule EvoGit.TaskControl do
          {:ok, path} <- required_path(args),
          :ok <- ready_project(path),
          {:ok, _} <- required_string(args, "objective"),
-         :ok <- optional_strings(args, ~w(task_type mode resume_from model_id)),
+         :ok <- optional_strings(args, ~w(task_type mode resume_from model_id session_mode)),
          :ok <- model_profile(args),
          :ok <- optional_boolean(args, "persistent_state"),
          {:ok, args} <- task_mode(args),
@@ -103,7 +103,7 @@ defmodule EvoGit.TaskControl do
     opts = if type == :genesis, do: Keyword.put(opts, :prompt, args["objective"]), else: opts
 
     opts =
-      Enum.reduce(~w(resume_from model_id persistent_state)a, opts, fn key, acc ->
+      Enum.reduce(~w(resume_from model_id persistent_state session_mode)a, opts, fn key, acc ->
         case Map.get(args, Atom.to_string(key)) do
           nil -> acc
           value -> Keyword.put(acc, key, value)

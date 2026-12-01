@@ -491,7 +491,13 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
     session_mode = session_mode(Keyword.get(opts, :session_mode))
 
     node_path = Keyword.get(opts, :node_path)
-    starting_commit = Keyword.get(opts, :starting_commit)
+
+    # A WORKSPACE RUN bases every member on its own seeded/HEAD commit
+    # (`Runtime.Workspace.member_bases/2`), so a single caller-supplied
+    # path-less `:starting_commit` is meaningless there: dropping it keeps a
+    # workspace run's runtime opts free of the repo-scoped key, while an
+    # ordinary repo run still threads it byte-identically.
+    starting_commit = if workspace, do: nil, else: Keyword.get(opts, :starting_commit)
 
     archive = Keyword.get(opts, :archive)
 
