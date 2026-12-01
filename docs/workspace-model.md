@@ -31,7 +31,7 @@ Read this before changing the workspace surface, task admission, the runtime pha
 Workspace management is a first-class core surface, mirrored by `EvoGit.AgentScheduler.RemoteAPI`, `EvoGit.RemoteNode`, the dashboard and the CLI.
 
 - `EvoGit.VCT.create_workspace/2` (`name, members`), `/3` (`name, members, opts` OR `name, description, members` — a third argument that is a list is read as opts), and `/4` (`name, description, members, opts`). `members` is a non-empty ordered list of atom- or string-keyed `%{"point" => …}` / `%{"path" => …}` maps; the only opts key is `:slug` (plus `:description` in the compatibility clause). It returns `{:ok, entry}`.
-- `rename_workspace/2`; `set_workspace_description/2` (a blank description normalizes to nil); `add_workspace_member/3` (opts `:position`, 0-based, clamped, nil appends); `remove_workspace_member/2` (accepts a member id, a ref map, a bare point or an absolute path; refuses `:last_member`); `reorder_workspace_members/2` (a list of member ids); `delete_workspace/1` (`:ok | {:error, :not_found}`).
+- `rename_workspace/2`; `set_workspace_description/2` (a blank description normalizes to nil); `add_workspace_member/3` (opts `:position`, 0-based, clamped, nil appends; a ref that RESOLVES to an existing member — the same point, the same normalized absolute path, or a point resolving to that member's path — is `{:error, :member_exists}`, identity rather than point+path equality); `remove_workspace_member/2` (accepts a member id, a ref map, a bare point or an absolute path; refuses `:last_member`); `reorder_workspace_members/2` (a list of member ids); `delete_workspace/1` (`:ok | {:error, :not_found}`).
 - `workspace_entries/1` (batched roster, newest first, `:limit`); `workspace_entries/2` (one workspace; its opts list is accepted and IGNORED); `workspace_for_path/1` (a point or absolute path; exact-or-descendant member match, most specific path wins, ties newest; it does not accept a bare workspace name); `workspace_members/1`, `workspaces/1`, `workspaces_for/1`, and the process-free `workspace_point?/1`.
 - Entry shape (flat, atom keys, no outer `:workspace`): `%{slug, name, description, point, path, members, missing, nested}`. `path` is the physical directory, and resolved member maps are `%{id, role, name, path, point}`. `missing` and `nested` carry normalized refs (derived id/role, canonical point, normalized path): `nested` is a ref that resolves to a workspace link, `missing` one that resolves to nothing.
 - Error vocabulary: `:no_members, :invalid_slug, :invalid_name, :invalid_members, {:invalid_member, ref}, {:member_is_workspace, point}, :member_exists, :member_not_found, :last_member, :invalid_member_order, :not_found, :not_a_workspace, :invalid_point, :vct_unavailable`.
@@ -67,7 +67,8 @@ A task or interactive session admitted on a workspace point is a **workspace run
 
 | Surface | State |
 |---|---|
-| `%EvoGit.Core.ForeignRepo{}` | deleted; `EvoGit.Core.LinkedRoot` is built from workspace members only |
+| `%EvoGit.Core.ForeignRepo{}` | deleted |
+| `EvoGit.Core.LinkedRoot` | deleted; the workspace member list is the sole multi-root representation |
 | `EvoGit.AgentScheduler.ForeignWorktree` | deleted; member worktrees are the one mechanism |
 | task opt `:foreign_repos` | never admitted; absent from `RuntimeOpts`, dispatch/spec plumbing, archive writers and `@atomized_opt_keys`, and `EvoGit.TaskCommitGraph` never reads it |
 | `genesis.toml` `foreign_repos` | `EvoGit.ProjectConfig.read/1` drops the key and logs ONE deprecation warning per config path, latched in `:persistent_term` (`reset_foreign_repos_warning/1` is the test seam); `foreign_repos/1` is not public API, and a malformed value never raises |
@@ -78,7 +79,7 @@ A task or interactive session admitted on a workspace point is a **workspace run
 
 A stored task created by an older build may still carry `:foreign_repos` in its opts; such a task is inert — no surface renders extra repositories.
 
-`EvoGit.Core.LinkedRoot` is RETAINED but members-only: `kind: :workspace_member`, `writable: false`, and `from_workspace_members/1` the sole funnel (dedupe by normalized absolute path, returning `{roots, missing_points}`). Nothing produces its consumers today — `Agent.State.linked_roots` and the `:linked_roots`/`:linked_missing`/`:vct_point` spec opts are forwarded end to end, but no prompt section or sandbox grant reads them — so it is vestigial plumbing rather than a live path.
+`EvoGit.Core.LinkedRoot` is DELETED: the workspace member list is the only multi-root representation and the sole source of extra roots. What remains in agent state and the spec opts is plain resolved maps (no struct); nothing renders them, because the only extra-root prompt section a run has is a workspace run's `# Workspace`.
 
 ## 5. Non-goals
 
@@ -102,5 +103,4 @@ A stored task created by an older build may still carry `:foreign_repos` in its 
 
 1. Does a subagent need a writable worktree for a member another agent of the same task is editing, given each agent's worktree is isolated and the parent merges?
 2. Unlinking a member's project link leaves the ref in the row reported `missing`: keep reporting it, drop it on unlink, or surface it for repair?
-3. Should the vestigial `LinkedRoot` and its unconsumed forwarded opts be deleted?
-4. A reorder submitted while a member is `missing` is refused `:invalid_member_order` because the dashboard never submits unresolved ids. Should the core accept a partial order, or should the dashboard reorder the stored ref instead?
+3. A reorder submitted while a member is `missing` is refused `:invalid_member_order` because the dashboard never submits unresolved ids. Should the core accept a partial order, or should the dashboard reorder the stored ref instead?
