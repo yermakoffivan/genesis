@@ -254,7 +254,15 @@ defmodule EvoDashWeb.ProjectsLive.Info do
           # The VCT registry is the point source for a URL-activated project
           # whose activation ran before this list landed — re-run the physical
           # path lookup now that the point is known (still one read per key).
-          {:noreply, socket |> assign(:projects, projects) |> PhysicalPath.maybe_spawn()}
+          # The AUTHORITATIVE roster also carries a renamed workspace's new
+          # display name, which `:active_project` derived once at activation:
+          # refresh it so the palette trigger row and the workbench tab title
+          # agree with the roster after every reload.
+          {:noreply,
+           socket
+           |> assign(:projects, projects)
+           |> PhysicalPath.maybe_spawn()
+           |> refresh_active_project_name_from(projects)}
 
         {:error, _reason} ->
           {:noreply, socket}
@@ -611,7 +619,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
         |> assign(:workspace_open_requested, nil)
         |> assign(:remote_project_loading, nil)
 
-      case result do
+      case workspace_result(result) do
         {:ok, entry} ->
           point =
             case entry do
@@ -652,15 +660,20 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     else
       socket = assign(socket, :workspace_saving, nil)
 
-      case result do
-        {:ok, _entry} ->
-          socket = reload_vct(socket)
+      case workspace_result(result) do
+        {:ok, entry} ->
+          socket =
+            socket
+            |> reload_vct()
+            |> refresh_active_project_name(entry, point)
 
           case action do
             :add_member ->
               {:noreply, assign(socket, :workspace_member_input, "")}
 
             :details ->
+              # A rename is already visible in `:active_project` (above), so the
+              # typed editor inputs can safely reset to the persisted values.
               {:noreply,
                socket
                |> assign(:workspace_name_input, nil)
@@ -671,6 +684,8 @@ defmodule EvoDashWeb.ProjectsLive.Info do
           end
 
         {:error, reason} ->
+          # Keep the typed editor inputs (and the pending member text) on
+          # screen so the refused value can be corrected and resubmitted.
           {:noreply, put_flash(socket, :error, Workspace.error_message(reason))}
       end
     end
@@ -715,6 +730,57 @@ defmodule EvoDashWeb.ProjectsLive.Info do
       end
     else
       socket
+    end
+  end
+
+  # Normalizes a SafeCall-wrapped workspace answer to `{:ok, entry | nil} |
+  # {:error, reason}` (the same unwrap `TasksLive.mutation_result/1` does).
+  # `EvoDash.SafeCall.start/4` sends `{tag, run(fun)}`, and the
+  # `EvoDashWeb.ProjectsLive.WorkspaceEdit` bodies already answer
+  # `{:ok, entry} | {:error, reason}`, so a clean answer is DOUBLE-wrapped:
+  # `{:ok, {:ok, entry}}` / `{:ok, {:error, reason}}`, while a caught
+  # exit/raise/throw (a transport failure) arrives as `{:error, reason}`.
+  # The last clause tolerates an answer that reached the continuation already
+  # unwrapped (a direct caller/test of this module) instead of crashing the
+  # LiveView on a FunctionClauseError.
+  defp workspace_result({:ok, {:ok, entry}}), do: {:ok, entry}
+  defp workspace_result({:ok, {:error, reason}}), do: {:error, reason}
+  defp workspace_result({:error, reason}), do: {:error, reason}
+  defp workspace_result({:ok, entry}), do: {:ok, entry}
+
+  # `:active_project` keeps only the display facts of the selection, and its
+  # `name` is derived ONCE at activation. A rename lands in the saved entry and
+  # in the VCT roster but not in that assign, so the palette trigger row and the
+  # workbench tab title would keep the old name until the next activation.
+  # Refresh ONLY the display name: the point (and `active_project_path`) are
+  # immutable, so no other assign changes.
+  defp refresh_active_project_name(socket, entry, point)
+       when is_map(entry) and is_binary(point) do
+    case socket.assigns[:active_project] do
+      %{point: ^point} = active ->
+        assign(
+          socket,
+          :active_project,
+          Map.put(active, :name, Workspace.display_name(entry, point))
+        )
+
+      _ ->
+        socket
+    end
+  end
+
+  defp refresh_active_project_name(socket, _entry, _point), do: socket
+
+  # Re-derives the selection's display name from an AUTHORITATIVE roster
+  # (`{:projects_loaded, …}`): a selection whose point is still in the roster
+  # picks up the entry's current name, a vanished point keeps its last one.
+  defp refresh_active_project_name_from(socket, projects) do
+    case socket.assigns[:active_project] do
+      %{point: point} when is_binary(point) ->
+        refresh_active_project_name(socket, Workspace.entry(projects, point), point)
+
+      _ ->
+        socket
     end
   end
 

@@ -227,16 +227,21 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
     {:noreply, assign(socket, :config_tab, tab)}
   end
 
+  # `ProjectFlow.*` entry points return a BARE socket (they are used inside
+  # socket pipelines — `Palette.handle_key/3`, `open_workspace/2`,
+  # `create_project/2`'s own `request_open/3` chain), while every `handle/3`
+  # clause in this module is dispatched from the page's ONE delegating
+  # `handle_event/3` and MUST return the LiveView `{:noreply, socket}` tuple.
   def handle("create_project", params, socket) do
-    ProjectFlow.create_project(socket, params)
+    {:noreply, ProjectFlow.create_project(socket, params)}
   end
 
   def handle("open_project", params, socket) do
-    ProjectFlow.open_project(socket, params)
+    {:noreply, ProjectFlow.open_project(socket, params)}
   end
 
   def handle("select_project", params, socket) do
-    ProjectFlow.select_project(socket, params)
+    {:noreply, ProjectFlow.select_project(socket, params)}
   end
 
   # Forgets ("Forget project") ONE project — i.e. deletes its workspace LINK
