@@ -1716,6 +1716,50 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert has_element?(view, "#task-form #task-launch-button")
       assert has_element?(view, "details#workbench-task-settings > summary", "Project Settings")
     end
+
+    # A LOCAL `?project=<absolute path>` is only a TRANSIENT selection: the
+    # page activates it and asks `ProjectFlow.request_open/3` to resolve it to
+    # the workspace that owns it. The resolver's answer is DOUBLE-wrapped by
+    # `EvoDash.SafeCall.start/4` (`{:ok, {:ok, entry}}`), but
+    # `Info.handle({{:workspace_opened, …}, result})` matches the transport
+    # envelope as if it were the resolver's own answer: `entry` becomes
+    # `{:ok, entry}`, the `%{point: p}` clause does not match, so `point` falls
+    # back to the raw PATH, and the continuation patches `?project=<raw path>`
+    # straight back into `handle_params/3` — which sees the same
+    # `active_project_path` (activation is a no-op) and re-requests.
+    #
+    # Observed: the page never settles (every answer mints a new
+    # `workspace_open_seq` and `remote_project_loading` stays on the raw path);
+    # expected: one request, then a `push_patch` to the resolved
+    # `vct:///workspaces/<slug>` point with `remote_project_loading` cleared.
+    # This is a reported page defect, so the test pins the REQUEST and the
+    # never-clearing marker instead of a settled mount (a settled mount would
+    # hang), and proves the re-request by the sequence advancing.
+    test "a raw-path ?project= mount requests its own resolution and never settles (defect)", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      project = Path.join(tmp_dir, "raw-path-url-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(project)
+
+      {:ok, view, _html} =
+        live(conn, "/projects?" <> URI.encode_query(%{"project" => project}))
+
+      assigns = assigns(view)
+      # The raw path IS the transient selection, and the open request records it
+      # in the loading marker while the resolver runs.
+      assert assigns[:active_project_path] == project
+      assert assigns[:workspace_open_requested] == project
+      assert assigns[:remote_project_loading] == project
+      first_seq = assigns[:workspace_open_seq]
+      assert is_integer(first_seq) and first_seq >= 1
+
+      # The mishandled continuation re-requests instead of settling: the seq is
+      # monotonic, so a bump proves handle_params/3 ran again for this URL.
+      wait_assigns(view, fn a -> a[:workspace_open_seq] > first_seq end)
+      assert assigns(view)[:remote_project_loading] == project
+      assert assigns(view)[:active_project_path] == project
+    end
   end
 
   # The task-form draft identity is `{node, EvoDashWeb.DraftScope.token(...)}`.
@@ -2159,12 +2203,12 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ ~s(phx-value-point="#{workspace_point_for(project_a)}")
     end
 
-    # A project's DISPLAY identity is the link's friendly `name` (the basename
-    # it was registered with), with the OS path as the secondary line; the VCT
-    # `point` stays the registry/search/forget identity. Row EVENTS stay
-    # OS-path-keyed. Unique basenames keep the VCT's `-N` dedup suffix out of
-    # the picture, and the expected point is derived from the registry (never
-    # hardcoded).
+    # A project's DISPLAY identity is the workspace `name` (the editable label
+    # a rename changes), with the resolved MEMBER ROSTER as the secondary line —
+    # never the OS path. The VCT `point` stays the registry/search/forget
+    # identity and is what every row event carries. Unique workspace names keep
+    # the VCT's `-N` dedup suffix out of the picture, and the expected point is
+    # derived from the seeded entry (never hardcoded).
     test "palette_menu shows the workspace name as the identity with the roster secondary", %{
       conn: conn,
       tmp_dir: tmp_dir
@@ -2381,7 +2425,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       File.mkdir_p!(project_b)
       link_a = seed_project(project_a, Path.basename(project_a))
       # Seed b LAST so the mount auto-load activates project_b, not project_a
-      seed_project(project_b, Path.basename(project_b))
+      link_b = seed_project(project_b, Path.basename(project_b))
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       # The project list AND the most-recent-project auto-activation both arrive
@@ -2399,23 +2443,33 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # Removed from the palette UI OPTIMISTICALLY (this render): no row and no
       # per-entry forget button for it. (The sidebar's own recents section is
       # refreshed by the later `:vct_updated` broadcast, so it may still carry
-      # the point in its title until then.)
-      refute html =~ ~s(phx-value-point="#{workspace_point_for(project_a)}")
+      # the point in its title until then.) The point is read from the SEEDED
+      # entry, never re-derived through `workspace_point_for/1`: that helper
+      # RE-CREATES a workspace whose link has just been deleted, which would
+      # resurrect the row behind the async continuation.
+      refute html =~ ~s(phx-value-point="#{link_a.point}")
       refute html =~ ~s(aria-label="Forget #{Path.basename(project_a)}")
       # The row's open-project action did NOT fire — project_b is still active
-      assert assigns(view)[:active_project_path] == workspace_point_for(project_b)
+      assert assigns(view)[:active_project_path] == link_b.point
       # The palette stays open so more entries can be managed
       assert assigns(view)[:project_palette_open] == true
       assert assigns(view)[:palette_selected_index] == 0
 
-      # The server-side forget of a WORKSPACE point is NOT pinned here: the
-      # mounted page's supervised forget child leaves the row in the isolated
-      # registry (reported as a page-path defect), so a registry assertion would
-      # pin broken behaviour instead of the contract. What IS pinned is that the
-      # async `{:projects_forgotten, ...}` continuation re-reads the
-      # authoritative roster instead of leaving the optimistic list in place.
+      # The forget continuation re-reads the AUTHORITATIVE roster, so the row
+      # disappears from the page's `:projects` assign too — and the deletion
+      # really happened in the VCT registry (the member project link survives:
+      # forgetting a workspace removes only its workspace row).
       await_async_loads(view)
-      assert is_list(assigns(view)[:projects])
+
+      wait_assigns(view, fn assigns ->
+        not Enum.any?(assigns[:projects] || [], &(&1.point == link_a.point))
+      end)
+
+      refute Enum.any?(assigns(view)[:projects], &(&1.point == link_a.point))
+      refute render(view) =~ ~s(phx-value-point="#{link_a.point}")
+      assert {:error, :not_found} = EvoDash.NodeContext.workspace_for_path(node(), project_a)
+      refute Enum.any?(EvoGit.VCT.workspace_entries(), &(&1.point == link_a.point))
+      assert Enum.any?(EvoGit.VCT.projects(), &(&1.path == project_a))
     end
 
     # Covers the SEED-FREE half of `palette_keydown` clamping: the index bound
@@ -2749,6 +2803,119 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       assert File.dir?(existing)
     end
+
+    # The create → open happy path, driven at the `Events`/`ProjectFlow`
+    # boundary. REPORTED PRODUCTION DEFECT (never faked here):
+    # `Events.Project.handle("create_project", …)` returns the BARE socket from
+    # `ProjectFlow.create_project/2` while the page's `handle_event/3` forwards
+    # that value straight back to LiveView — a real palette form submit raises
+    # `ArgumentError: invalid return from handle_event/3` and the LiveView
+    # crashes. So this test drives the handler directly and pins what it DOES
+    # produce: the directory is created, the workspace is linked (with the new
+    # repo as its primary member) by the off-process resolver, and the
+    # workspace POINT is the resolved selection. A future fix that returns
+    # `{:noreply, socket}` (and lets the envelope arm activate the point) will
+    # change the FIRST assertion deliberately.
+    test "create_project creates + links the workspace and requests its open (bare-socket defect)",
+         %{tmp_dir: tmp_dir} do
+      full_path = Path.join(tmp_dir, "created-via-palette-#{System.unique_integer([:positive])}")
+
+      assert File.dir?(full_path) == false
+
+      created =
+        EvoDashWeb.ProjectsLive.Events.Project.handle(
+          "create_project",
+          %{"path" => full_path},
+          project_socket()
+        )
+
+      # AS OBSERVED: a bare `%Phoenix.LiveView.Socket{}` — NOT the
+      # `{:noreply, socket}` a LiveView callback must return (the defect above).
+      assert %Phoenix.LiveView.Socket{} = created
+      assert created.assigns.flash["info"] =~ "Project created"
+      assert File.dir?(full_path) == true
+
+      # The creation also REQUESTED the open (off-process resolution), so the
+      # workspace the path resolves to is what a page-level activation would
+      # select.
+      assert created.assigns.remote_project_loading == full_path
+      assert created.assigns.workspace_open_requested == full_path
+      seq = created.assigns.workspace_open_seq
+
+      assert_receive {{:workspace_opened, ^seq, local_node, ^full_path}, answer},
+                     async_wait_budget()
+
+      assert local_node == node()
+      # `SafeCall.start/4` delivers `{tag, run(fun)}`, i.e. the resolver's own
+      # `{:ok, entry}` doubled.
+      assert {:ok, {:ok, entry}} = answer
+      assert String.starts_with?(entry.point, "vct:///workspaces/")
+      assert entry.name == Path.basename(full_path)
+      assert [primary] = entry.members
+      assert primary.role == "primary"
+      assert primary.path == full_path
+      assert {:ok, ^entry} = EvoDash.NodeContext.workspace_for_path(node(), full_path)
+    end
+  end
+
+  describe "workspace rename" do
+    test "a rename changes the palette row (and leaves the composer top bar stale — defect)",
+         %{conn: conn, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "rename-me-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(path)
+      entry = seed_project(path, "Original label")
+
+      {:ok, view, _html} = live(conn, ~p"/projects")
+      open_project!(view, path)
+
+      # The composer top bar renders the ACTIVE PROJECT's cached name.
+      assert render(view) =~ "Original label"
+      refute render(view) =~ "Renamed label"
+
+      # Rename through the REAL workspace-editor events (the Project Settings
+      # form's own inputs + save). `save_workspace_details` runs the rename
+      # OFF-PROCESS; its `{:workspace_saved, …}` continuation reloads the
+      # authoritative VCT roster.
+      render_change(view, "workspace_details_input", %{
+        "name" => "Renamed label",
+        "description" => "renamed description"
+      })
+
+      render_click(view, "save_workspace_details", %{})
+
+      wait_assigns(view, fn assigns ->
+        Enum.any?(assigns[:projects] || [], fn e ->
+          Map.get(e, :point) == entry.point and Map.get(e, :name) == "Renamed label"
+        end)
+      end)
+
+      # The registry fact really changed.
+      assert {:ok, renamed} = EvoDash.NodeContext.workspace_for_path(node(), path)
+      assert renamed.name == "Renamed label"
+      assert renamed.point == entry.point
+
+      # The PALETTE row is re-projected from the reloaded roster: new name,
+      # same (immutable) point.
+      palette = render_click(view, "open_project_palette", %{})
+      row = palette_row(palette, entry.point)
+      # The display NAME is re-projected: new label on the identity line.
+      assert row =~ ~r{>\s*Renamed label\s*</div>}
+      refute row =~ ~r{>\s*Original label\s*</div>}
+      # The POINT still encodes the creation-time slug (a slug is immutable).
+      assert row =~ ~s(phx-value-point="#{entry.point}")
+
+      # REPORTED PRODUCTION DEFECT (never fixed here): the reload only assigns
+      # `:projects`; it never re-activates the selection, so `:active_project`
+      # keeps the name cached by `ProjectFlow.activate/2` at selection time. The
+      # composer's top bar therefore still reads the OLD label until the user
+      # re-selects the project (a remount or an `open_workspace` re-activation).
+      # Pinned as observed so a fix shows up as a deliberate change.
+      render_click(view, "close_project_palette", %{})
+      top_bar = render(view)
+      assert top_bar =~ "Original label · Local"
+      refute top_bar =~ "Renamed label · Local"
+      assert assigns(view)[:active_project].name == "Original label"
+    end
   end
 
   describe "project path normalization regression" do
@@ -3047,6 +3214,65 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     # tasks" lives in `EvoDashWeb.ProjectsLiveSyncTest` below — its final
     # zero-timeout refute follows a real reload, whose scan diffs the RUN-WIDE
     # store, so it is the same GLOBAL-quiet claim as the other moved tests.
+  end
+
+  describe "async project-load stale guards" do
+    # The `{:projects_loaded, seq, node_id, node, result}` continuation (the
+    # authoritative VCT roster reload) is stale-guarded on the monotonic seq,
+    # the viewed target id AND the viewed BEAM node. A result carrying a
+    # FOREIGN node or an OLDER seq must be DROPPED — otherwise a late answer
+    # for a node the user already left would replace the current roster with
+    # another node's projects. The boundary is driven directly (a hand-built
+    # socket) so the guard is proven without racing a live broadcast.
+    test "a projects_loaded result from a foreign node or an older seq is dropped" do
+      row = %{
+        point: "vct:///workspaces/foreign-node-row",
+        slug: "foreign-node-row",
+        name: "Foreign node row",
+        path: nil,
+        members: [],
+        missing: [],
+        nested: []
+      }
+
+      socket =
+        project_socket(%{
+          projects: [],
+          projects_seq: 3,
+          current_node: node(),
+          current_node_id: nil
+        })
+
+      foreign_node = :"foreign_projects_page@127.0.0.1"
+
+      # A CURRENT seq/target id carrying another node's roster is dropped.
+      assert {:noreply, foreign} =
+               EvoDashWeb.ProjectsLive.Info.handle(
+                 {:projects_loaded, 3, nil, foreign_node, {:ok, [row]}},
+                 socket
+               )
+
+      assert foreign.assigns.projects == []
+
+      # An OLDER seq on THIS node is dropped too.
+      assert {:noreply, stale} =
+               EvoDashWeb.ProjectsLive.Info.handle(
+                 {:projects_loaded, 2, nil, node(), {:ok, [row]}},
+                 socket
+               )
+
+      assert stale.assigns.projects == []
+
+      # POSITIVE CONTROL: the same message with the CURRENT seq and node applies,
+      # so the two refutes above pin the guard and not a broken message shape.
+      assert {:noreply, applied} =
+               EvoDashWeb.ProjectsLive.Info.handle(
+                 {:projects_loaded, 3, nil, node(), {:ok, [row]}},
+                 socket
+               )
+
+      assert applied.assigns.projects == [row]
+    end
   end
 
   describe "remote node contexts" do
@@ -3480,7 +3706,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert assigns(view)[:project_palette_open] == false
     end
 
-    test "open_project during the gate records the in-flight request without selecting on the mounted page",
+    test "open_project during the :connecting gate bypasses the page guard and links the path locally (defect)",
          %{
            conn: conn,
            tmp_dir: tmp_dir
@@ -3493,10 +3719,16 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, "/projects?node=" <> id)
 
-      # A pending (connecting) target falls back to the LOCAL node in
-      # `assign_node/3`, so the forged entry point records the request and starts
-      # the resolver — but the answer is delivered to the CALLER, never to the
-      # mounted page, so the page's own selection stays nil.
+      # AS OBSERVED — a PRODUCTION DEFECT, pinned (not fixed) here:
+      # `ProjectFlow.open_project/2` (and `request_open/3` beneath it) performs
+      # NO pending/`:connecting` gate check. The page's own `maybe_request_open/2`
+      # guard is bypassed because the event dispatcher reaches the flow directly
+      # ("open_project" → `ProjectFlow.open_project/2`), and a pending
+      # (connecting) target falls back to the LOCAL node in `assign_node/3`. The
+      # forged entry point therefore records the request and STARTS the local
+      # resolver — linking the (locally existing) path in the LOCAL registry.
+      # The answer goes to the CALLER, never to the mounted page, so the page's
+      # own selection stays nil.
       value = tmp_dir
 
       {requested, _result, _applied} =
@@ -3509,13 +3741,22 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert requested.assigns.workspace_open_requested == value
       assert requested.assigns.active_project_path == nil
       assert assigns(view)[:active_project_path] == nil
-
-      # Reported production defect (NOT fixed here): the direct entry point
-      # resolves against the LOCAL `current_node` the pending gate falls back
-      # to, so this request still links the (locally existing) path in the local
-      # registry — the page-level gate only suppresses the palette UI. Pinned as
-      # observed so a future guard shows up as a deliberate change.
       assert Enum.any?(EvoGit.VCT.projects(), &(&1.path == value))
+
+      # COUNTER-PROOF that the gate exists at the page boundary: the very same
+      # mounted socket sent through `ProjectsLive.maybe_request_open/2` is
+      # refused while the target is pending — no in-flight marker, no resolver
+      # spawn, and the gated path never reaches the registry.
+      gated_value = Path.join(tmp_dir, "gated-request-#{System.unique_integer([:positive])}")
+      mounted = :sys.get_state(view.pid, 30_000).socket
+
+      refused =
+        EvoDashWeb.ProjectsLive.maybe_request_open(mounted, gated_value)
+
+      assert refused.assigns[:remote_project_loading] == nil
+      assert refused.assigns[:workspace_open_requested] == nil
+      assert refused.assigns[:active_project_path] == nil
+      refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == gated_value))
     end
 
     test "opening a repository path resolves its workspace off-process with the repo as primary member",
@@ -6066,6 +6307,54 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert applied.assigns[:active_project_path] == remote_path
       # The failed resolution never registered the path on THIS dashboard.
       refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == remote_path))
+    end
+
+    # Restores the pre-workspace-migration coverage: a REMOTE (viewed) node
+    # renders the project OVERVIEW and never drops into the composer. The old
+    # test mounted `?project=<path>&node=<id>` against a fake activation seam
+    # that no longer exists AND the mounted raw-path URL re-requests itself
+    # forever (the `{:workspace_opened, …}` envelope defect — see the test
+    # above), so the page boundary is driven instead: the assigns are exactly
+    # what `handle_params/3` leaves for a CONNECTED remote target while its raw
+    # path is the selection (`ProjectFlow.activate/2`). The OVERVIEW surface is
+    # rendered from those assigns.
+    test "renders the overview in the remote context and never in the composer" do
+      remote_path = "/remote/projects/remote-overview"
+      remote_node = :"genesis_remote@127.0.0.1"
+      id = "remote-overview-target"
+
+      activated =
+        EvoDashWeb.ProjectsLive.ProjectFlow.activate(
+          project_socket(%{
+            current_node: remote_node,
+            current_node_id: id,
+            remote?: true,
+            remote_status: %{phase: :connected}
+          }),
+          remote_path
+        )
+
+      assert activated.assigns.active_project_path == remote_path
+      assert activated.assigns.active_project.path == nil
+
+      # The overview OWNS the surface; the composer does not.
+      assert Overview.visible?(activated.assigns)
+      refute Overview.compose_task?(activated.assigns)
+      assert Overview.scope(activated.assigns).kind == :project
+
+      html = render_component(&Overview.overview/1, page: activated.assigns)
+
+      assert html =~ ~s(id="workbench-project-overview")
+      assert html =~ ~s(data-overview-kind="project")
+      # The remote path and the viewed NODE are what the overview shows.
+      assert html =~ remote_path
+      assert html =~ ~s(data-overview-path)
+      assert html =~ ~s(data-overview-node)
+      assert html =~ id
+      # Both entry points, and no composer markup at all.
+      assert html =~ ~s(id="overview-new-task")
+      refute html =~ ~s(id="workbench-task-composer")
+      refute html =~ ~s(id="task-launch-button")
     end
   end
 
