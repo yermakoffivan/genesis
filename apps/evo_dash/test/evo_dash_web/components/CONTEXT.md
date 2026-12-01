@@ -3,8 +3,8 @@
 ## Intent
 
 ExUnit suites for the function components in `apps/evo_dash/lib/evo_dash_web/components/`, including isolated shared-picker and task-form provider-selection integration contracts.
-All suites are `async: true`, import `Phoenix.LiveViewTest`, and render with `render_component/2` + Floki — Floki is always fed a PARSED tree (each file has its own `parse/1` = `Floki.parse_document!/1`, because `Floki.find/2` + `attribute/2` reject a raw binary).
-There is **no `live(...)` call anywhere in this directory**: every component is rendered in ISOLATION.
+All suites are `async: true` and import `Phoenix.LiveViewTest`; Floki assertions always read a PARSED tree (each file has its own `parse/1` = `Floki.parse_document!/1`, because `Floki.find/2` + `attribute/2` reject a raw binary).
+Components render through `render_component/2`, except `workbench_github_test.exs` (a file-local `live_isolated/3` host) and `workbench_topbar_test.exs` (real `/projects` and `/tasks` pages).
 
 ## Routing Table
 
@@ -26,7 +26,7 @@ There is **no `live(...)` call anywhere in this directory**: every component is 
 | `custom_tools_panel_test.exs` | `EvoDashWeb.CustomToolsPanelTest` | 2 / 24 — `custom_tools_panel/1` render contract + pure `custom_tool_names/1` |
 | `layouts_sidebar_test.exs` | `EvoDashWeb.LayoutsSidebarTest` | Active Tasks grouping, ListEnter keys, lifecycle destinations, Needs review, and Conversations |
 | `layouts_test.exs` | `EvoDashWeb.LayoutsTest` | Sidebar structure, recent projects, scope-sensitive rail actions, Source Control host wiring, shell navigation/focus, responsive configuration warnings, and the desktop custom title bar |
-| `project_git_test.exs` | `EvoDashWeb.ProjectGitTest` | Source Control markup from the real LiveComponent render callback: fixed controls, selected views, list counts and events, async-state presentation, diff portal, and the GitHub footer |
+| `project_git_test.exs` | `EvoDashWeb.ProjectGitTest` | Source Control markup from the real LiveComponent render callback: fixed controls, selected views, list counts and events, async-state presentation, diff portal, the Issues trigger as a push-only button for the top-bar owner, and the status-only `send_update/2` case |
 | `workbench_topbar_test.exs` | `EvoDashWeb.Components.WorkbenchTopBarTest` | 15 async tests — the pure `resolve_selection/4` fallback contract (`active_project_path` → `project` → node-matched `{node_id, selection}` cache → nil), recent-workspace rows through a real page (cap 8, display name + muted primary repo, `aria-current="page"`, `/projects?project=<POINT>&wb_open=1[&node=<id>]`, empty-state link), the `:active_project` transport-cache round-trip, and `send_update(refresh: true)` re-read vs a plain re-render (`:project_registry` seed) |
 | `workbench_github_test.exs` | `EvoDashWeb.WorkbenchGitHubTest` | 10 async tests — the ONE GitHub owner rendering nothing (no selection, no detection path, failed `:github_runner`, gated/remote-inactive target), stale-scope drops via hand-built sockets for status/issues/markdown results (with positive controls), the Source-Control footer `data-github-push-target="#workbench-github-owner"` plus its own-button modal open, and the `FixIssue.start/3` refusal landing verbatim in `#github-fix-error[role="alert"]` and clearing on close/reopen and on a filter change |
 | `llm_selection_components_test.exs` | `EvoDashWeb.LLMSelectionComponentsTest` | 37 async tests — fused-capsule structure (hook + two client-switched views, no provider select), reasoning effort-stop rendering/resolution, provider drill-down labels/selection, provider scoping, fallback, unavailable/empty/disabled states, events and accessibility |
@@ -193,7 +193,8 @@ The async suite renders `ProjectGit.render/1` with real `mount/1` defaults and s
 The heading, summary, view switcher and branch-only search precede the body as siblings; exactly one of Changes/Branches/Commits renders inside it, and the three component-targeted buttons expose one pressed state.
 Changes pin group order, actual totals, original snapshot indexes across grouping, status tints, group-local paging and the clean-tree/zero-tracking state; Branches pin filtered totals versus the display cap, empty search, current vs remote rows, refs, and disabled actions while busy.
 Commits pin retained rows and loaded counts during append, plus distinct first-load skeleton, empty and retryable-error surfaces; Git status pins initial load vs cached refresh vs error/disconnected states.
-The diff test pins the portal target, viewport focus affordances, scope metadata, selected file and clipped text, and the GitHub footer test requires a valid parent upstream status and checks that Issues targets the parent rather than the component.
+The diff test pins the portal target, viewport focus affordances, scope metadata, selected file and clipped text; the footer row is `#workbench-git-github-issues`, carrying `phx-hook="WorkbenchGitHub"` + `data-github-push-target="#workbench-github-owner"` and NO `phx-click`/`phx-target`, and it still requires a valid upstream status.
+A status-only `send_update/2` (`%{id: "workbench-git-content", github_status: status}`) keeps the pane and its mount-seeded defaults.
 `layouts_test.exs` covers the other half of the portal contract: the empty host is beside the main scroller and the Git toggle controls the initially hidden pane, with no Git shell in the unscoped case.
 These are HTML contracts only: mounted Git actions/async ownership and browser portal movement, focus and overflow are outside this suite.
 
@@ -224,7 +225,8 @@ Drag coverage asserts NO `data-tauri-drag-region` on the strip or anywhere in th
 The shared brand link (`href="/"`, both logos) renders with the sidebar losing its wordmark but keeping `#sidebar-mobile-close` inside a `lg:hidden` drawer header.
 Default-mode sidebar coverage keeps the brand row and `#sidebar-mobile-close` in place, and `layouts_sidebar_test.exs` needs no change because its structural claims walk `nav.workbench-sidebar-nav`, not `#app-layout`'s children.
 These are render contracts, not browser viewport or keyboard-interaction tests, and do not snapshot full class strings.
-Helpers: `render_app/1`, `sidebar_group_names/1`, `sidebar_task_links/1`, `sidebar_task_labels/1`, `sidebar_session_headers/1`, `sidebar_label_texts/1`, `conversations_headers/1`, `conversations_sections/1`, `conversations_section_text/1`, `element_children/1`, `task/1`, `config_warning/1`, `assert_classes/2`, plus the workbench-chrome group `ancestors_where/2`, `walk_to_match/3`, `render_workbench_projects/1`, `recent_link/2`, `project_links/1`, `project_row_paths/1`, `current_row_paths/1`, `has_id?/2`, `has_class?/2`, `contains?/2`, `sidebar_nav?/1`, `sidebar_aside?/1`, `tools_details?/1`.
+Helpers: `render_app/1`, `sidebar_group_names/1`, `sidebar_task_links/1`, `sidebar_task_labels/1`, `sidebar_session_headers/1`, `sidebar_label_texts/1`, `conversations_headers/1`, `conversations_sections/1`, `conversations_section_text/1`, `element_children/1`, `task/1`, `config_warning/1`, `assert_classes/2`, plus the workbench-chrome group `ancestors_where/2`, `walk_to_match/3`, `render_workbench_projects/1`, `workspace_entry/2`, `member/1`, `project_links/1`, `project_row_points/1`, `current_row_points/1`, `has_id?/2`, `has_class?/2`, `contains?/2`, `sidebar_nav?/1`, `sidebar_aside?/1`.
+Recent-project fixtures are built by `workspace_entry/2` + `member/1`, and `project_row_points/1` / `current_row_points/1` read workspace POINTS, never repository paths.
 
 ## Canonical provider editor and field regressions
 `provider_profiles_editor_test.exs` uses string-keyed account fixtures and indexed draft maps, never a mounted LiveView or configuration-file read.
@@ -260,7 +262,7 @@ Pure units for `SettingsComponents.CategoryMetadata`: `category_display_name/1`,
 - No component test renders a New Workspace form, workspace membership mutations or `create_workspace` payloads; the palette explicitly refutes that vocabulary and the mounted Projects suites (`live/projects_live/`) own the events.
 - `ProjectComponents.project_settings_body/1` has no direct render test: the settings body is exercised through `project_settings_tab/1` and `project_settings_panel/1` only, and the `worktree_script` / `commands` assigns those fixtures pass are never asserted.
 - `project_git_test.exs` pins a SINGLE-repo Source Control surface (one `@project` OS path with one snapshot / branch / commit view), including the "This project does not have a Git repository." error state; it has no multi-repo or workspace-member contract.
-- `layouts_test.exs`'s only workspace pin is tab-rail heading precedence (`workbench_context_name` beats the execution member path, line 363), and `layouts_sidebar_test.exs` has none.
+- `layouts_test.exs` covers the recent-workspace shortcut list (workspace-point rows, the forced current row a dead render still produces, the at-most-five cap in the registry's newest-first order, no member repository as a row of its own, and `is-current` requiring both the node and the point) plus tab-rail heading precedence (`workbench_context_name` beats the execution member path), while `layouts_sidebar_test.exs` has no workspace coverage.
 ## Known Issues / Notes for Agents
 
 - `EvoDashWeb.ProjectComponentsTest`'s `palette lists ONE row per workspace` describe renders the open palette WITH a populated project list, so the row's primary/secondary lines are pinned there; the Forget sibling lives in `palette project rows and Forget action`, and the trigger's own label/secondary lines are pinned by `trigger_label/1` + `trigger_secondary/1`.
