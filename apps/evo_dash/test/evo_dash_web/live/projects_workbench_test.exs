@@ -130,6 +130,55 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest.Helpers do
     assert_no_default_draft(view)
   end
 
+  # A PROJECT IS A WORKSPACE (`docs/workspace-model.md`): seed one workspace
+  # over the given directories and return its ENTRY map, whose `:point` is the
+  # page's project selection (`?project=vct:///workspaces/<slug>`). The
+  # per-test unique name makes the slug — and so the point — unique too.
+  def register_workspace!(paths, opts \\ []) do
+    name =
+      Keyword.get_lazy(opts, :name, fn -> "workspace #{System.unique_integer([:positive])}" end)
+
+    members =
+      paths
+      |> List.wrap()
+      |> Enum.map(fn path ->
+        {:ok, link} = EvoGit.VCT.link(path, name: Path.basename(path))
+        %{"path" => path, "point" => link.point}
+      end)
+
+    {:ok, entry} = EvoDash.NodeContext.create_workspace(node(), name, nil, members, [])
+    on_exit(fn -> delete_workspace_quietly(entry) end)
+    entry
+  end
+
+  def delete_workspace_quietly(entry) do
+    # Teardown-only rescue: a cleanup failure must never mask a test failure.
+    try do
+      EvoDash.NodeContext.delete_workspace(node(), entry.slug)
+    rescue
+      _ -> :ok
+    end
+  end
+
+  def workspace_overview, do: "#workbench-project-overview[data-overview-kind=workspace]"
+
+  # A WORKSPACE owns NO OS path, so the shell's project scope stays empty: the
+  # path-scoped History panel and Source Control toggle do not render at all,
+  # and the workspace identity lives in the tab rail's context title.
+  def assert_empty_workspace_view(view) do
+    assert has_element?(view, ~s(#app-layout[data-workbench-project=""]))
+    assert has_element?(view, "#dashboard-root[data-workbench-compose=false]:not([data-project])")
+    assert has_element?(view, "#workbench-tabs[phx-update=ignore]")
+    refute has_element?(view, "#workbench-tabs > *")
+    assert has_element?(view, "#workbench-idle")
+    refute has_element?(view, "#workbench-history-filters")
+    refute has_element?(view, "#workbench-git-toggle")
+    refute has_element?(view, "#workbench-project-overview")
+    refute has_element?(view, "#task-form")
+    refute has_element?(view, "#dashboard-root[phx-hook=StatePersistence]")
+    assert_no_default_draft(view)
+  end
+
   def assert_no_default_draft(view) do
     refute has_element?(view, "#app-layout[data-workbench-default-draft]")
   end
@@ -211,29 +260,54 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       assert_empty_project_view(view, second)
       wait_for(view, fn -> history_row_ids(view) == [second_id] end)
 
-      # An invalid absolute path isn't a selected project, even when another
-      # valid selection was visible immediately before it.
-      missing = Path.join(second, "not-a-directory")
-      render_patch(view, ~p"/projects?#{%{project: missing, wb_home: "1"}}")
-
+      # Selecting a WORKSPACE drops the path scope entirely: the shell keeps no
+      # project path, so no path-scoped history row survives the switch.
+      workspace = register_workspace!(second, name: unique_phrase("scope"))
+      render_patch(view, ~p"/projects?#{%{project: workspace.point, wb_home: "1"}}")
+      assert_empty_workspace_view(view)
       assert has_element?(view, ".workbench-tab-rail > .workbench-context-title", "Projects")
+      refute has_element?(view, row_selector(second_id))
+    end
+
+    test "a workspace point keeps the workspace scope and renders its read-only overview", %{
+      conn: conn,
+      tmp_dir: path
+    } do
+      workspace = register_workspace!(path)
+      seed_task!(path: path, objective: unique_phrase("workspace"), status: :completed)
+      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
+
+      wait_for(view, fn ->
+        has_element?(view, workspace_overview() <> " [data-overview-point]", workspace.point)
+      end)
+
+      # The workspace IS the project: its point is the identity row, and it owns
+      # no OS path, so no Path row, Git toggle or path-scoped history render.
+      refute has_element?(view, workspace_overview() <> " [data-overview-path]")
+      assert has_element?(view, "#dashboard-root[data-workbench-compose=false]")
       assert has_element?(view, ~s(#app-layout[data-workbench-project=""]))
+      refute has_element?(view, "#workbench-git-toggle")
+      refute has_element?(view, "#workbench-history-filters")
 
       assert has_element?(
                view,
-               "#workbench-idle [data-workbench-idle-projects]:not([hidden])",
-               "No projects"
+               ~s(.workbench-tab-rail > .workbench-context-title[title="#{workspace.name}"])
              )
 
-      assert has_element?(view, "#workbench-idle [data-workbench-idle-window][hidden]")
-      refute has_element?(view, "#workbench-history-filters")
-      refute has_element?(view, row_selector(second_id))
-      assert_no_default_draft(view)
+      # The workspace advertises its OWN point as the scoped draft project.
+      draft =
+        view
+        |> render()
+        |> Floki.parse_document!()
+        |> Floki.attribute("#app-layout", "data-workbench-default-draft")
+        |> List.first()
 
-      # The invalid path must also omit the hint without wb_home suppressing it.
-      render_patch(view, ~p"/projects?#{%{project: missing}}")
-      assert has_element?(view, ~s(#app-layout[data-workbench-project=""]))
-      assert_no_default_draft(view)
+      assert draft =~ "/assistant?"
+      assert URI.decode_query(URI.parse(draft).query)["wb_project"] == workspace.point
+      # Closing the last tab keeps the same workspace scope with no view.
+      render_patch(view, ~p"/projects?#{%{project: workspace.point, wb_home: "1"}}")
+      assert_empty_workspace_view(view)
+      assert has_element?(view, ".workbench-tab-rail > .workbench-context-title", "Projects")
     end
   end
 
@@ -847,26 +921,31 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
       assigns[:notified_task_ids_ready?] == true
     end)
 
-    overview = "#workbench-project-overview[data-overview-kind=project]"
-    assert has_element?(view, "#{overview} [data-overview-path]", path)
-    assert {:error, :not_found} = VCT.resolve(path)
-    assert_no_default_draft(view)
+    # The first local read is a PATH; the page resolves it off-process to the
+    # workspace that owns it, so the settled surface is the WORKSPACE overview.
+    wait_for(view, fn -> has_element?(view, workspace_overview() <> " [data-overview-point]") end)
 
-    # Keep the settled overview markup while exercising the real manual action.
-    overview_dom = view |> element(overview) |> render() |> Floki.parse_fragment!()
-    new_task = "#{overview} button#overview-new-task[phx-click=compose_task]:not([disabled])"
-    view |> element(new_task, "New task") |> render_click()
+    point =
+      view
+      |> element(workspace_overview())
+      |> render()
+      |> Floki.parse_fragment!()
+      |> Floki.attribute("[data-overview-point]")
+      |> List.first()
 
-    assert %URI{path: "/projects", query: query} =
-             view |> assert_patch(@async_wait_budget_ms) |> URI.parse()
-
-    assert URI.decode_query(query) == %{"project" => path, "wb_task" => "1"}
-    assert has_element?(view, "#dashboard-root[data-workbench-compose=true] form#task-form")
-    assert {:error, :not_found} = VCT.resolve(path)
-
-    assert Floki.find(overview_dom, "a#overview-chat-assistant[href]") == []
-    assert Floki.find(overview_dom, "button#overview-chat-assistant:not([disabled])") == []
-    assert Floki.text(overview_dom) =~ ~r/\bproject picker\b/i
+    assert point =~ "vct:///workspaces/"
+    refute has_element?(view, "#{workspace_overview()} [data-overview-path]")
+    assert_scoped_default_draft(view, point)
+    # The path is now a MEMBER of a real workspace, not an unregistered URL.
+    assert {:ok, workspace} = EvoDash.NodeContext.workspace_for_path(node(), path)
+    assert workspace.point == point
+    assert {:ok, link} = VCT.resolve(path)
+    assert link.point =~ "vct:///projects/"
+    # A workspace IS startable on its own point, so the scoped Assistant chat is
+    # offered and no "open it through the picker" detour is rendered.
+    overview_dom = view |> element(workspace_overview()) |> render() |> Floki.parse_fragment!()
+    assert Floki.find(overview_dom, "a#overview-chat-assistant[href]") != []
+    refute Floki.text(overview_dom) =~ ~r/\bproject picker\b/i
   end
 
   describe "project empty-tabs route" do
@@ -998,33 +1077,45 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
 
   defp assert_project_window_destination(view, conn, path) do
     # ProjectWindow uses push_navigate after its async mount, not the parent
-    # LiveView's legacy push_patch path.
+    # LiveView's legacy push_patch path. A repository PATH is not a project
+    # identity any more: opening one resolves off-process to the workspace that
+    # owns it, and the page navigates to that workspace's POINT.
     {to, _flash} = assert_redirect(view, @async_wait_budget_ms)
     assert File.dir?(path)
-    assert {:ok, %{path: ^path, point: point}} = VCT.resolve(path)
+    assert {:ok, workspace} = EvoDash.NodeContext.workspace_for_path(node(), path)
+    assert workspace.point =~ "vct:///workspaces/"
     assert %URI{path: "/projects", query: query} = URI.parse(to)
-    assert URI.decode_query(query) == %{"project" => path}
-
+    assert URI.decode_query(query) == %{"project" => workspace.point}
     {:ok, overview, _html} = live(conn, to)
-    selector = "#workbench-project-overview[data-overview-kind=project]"
+    selector = workspace_overview()
 
     wait_for(overview, fn ->
-      has_element?(overview, "#{selector} [data-overview-point]", point)
+      has_element?(overview, "#{selector} [data-overview-point]", workspace.point)
     end)
 
-    assert has_element?(overview, "#{selector} [data-overview-path]", path)
+    refute has_element?(overview, "#{selector} [data-overview-path]")
     assert has_element?(overview, "#dashboard-root[data-workbench-compose=false]")
-    assert_scoped_default_draft(overview, path)
+    assert_scoped_default_draft(overview, workspace.point)
   end
 
+  # Opening an unregistered PATH makes the page LINK it and fold it into a new
+  # workspace, so teardown forgets exactly what this test created whether the
+  # assertion passed or not.
   defp expect_unregistered_project(path) do
-    assert {:error, :not_found} = VCT.resolve(path)
-
     on_exit(fn ->
-      # Clean up the exact test link even when the navigation assertion fails.
-      case VCT.resolve(path) do
-        {:ok, link} -> assert :ok = VCT.forget(link.point)
-        {:error, :not_found} -> :ok
+      # Teardown-only rescue: a cleanup failure must never mask a test failure.
+      try do
+        case EvoDash.NodeContext.workspace_for_path(node(), path) do
+          {:ok, entry} -> EvoDash.NodeContext.delete_workspace(node(), entry.slug)
+          {:error, _} -> :ok
+        end
+
+        case VCT.resolve(path) do
+          {:ok, link} -> VCT.forget(link.point)
+          {:error, _} -> :ok
+        end
+      rescue
+        _ -> :ok
       end
     end)
   end
@@ -1046,11 +1137,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
     assert Floki.attribute(overview, "#app-layout", "data-workbench-default-draft") == [chat_href]
   end
 
-  defp register_project!(path) do
-    assert {:ok, link} = EvoGit.VCT.link(path)
-    on_exit(fn -> EvoGit.VCT.forget(link.point) end)
-    link.point
-  end
+  defp register_project!(path), do: register_workspace!(path).point
 
   defp connecting_target!(name) do
     id = unique_phrase("target")
@@ -1071,7 +1158,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
   defp await_confirmed_overview(view, point, task_id) do
     wait_for(view, fn ->
       has_element?(view, "#workbench-project-overview [data-overview-point]", point) and
-        has_element?(view, row_selector(task_id))
+        (is_nil(task_id) or has_element?(view, row_selector(task_id)))
     end)
   end
 
