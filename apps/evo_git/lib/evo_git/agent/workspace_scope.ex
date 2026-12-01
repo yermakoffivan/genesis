@@ -12,7 +12,7 @@ defmodule EvoGit.Agent.WorkspaceScope do
   an ordinary agent).
 
   Subagent delegation narrows that scope further, by the node path the child is
-  requested at (`EvoGit.Agent.SubagentProcessing.build_subagent_specs/3`):
+  requested at (`EvoGit.Agent.SubagentProcessing.build_subagent_specs/2`):
 
     * `"./<member-id>"` or `"./<member-id>/…"` — where `<member-id>` IS a member
       id of the parent — reaches exactly that member;

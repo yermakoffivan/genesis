@@ -186,7 +186,7 @@ A WORKSPACE run passes `nil` as the primary repo path (`TaskExecutor.ensure_task
 
 ## First User Prompt Assembly
 
-`run/1` builds `<context>` then `<objective>`, joined by a `---` rule with blank sections omitted; the ROOT/NESTED authority statement is `ContextBuilder.build_authority_section/1` (ROOT ⇔ `AgentState.parent_id == nil` ⇔ `SchedMeta` depth 0, wired ONLY in `Agent.Session.Setup.build_initial_state/3`, `""` for repo-less and single-repo tasks) and `build_quality_guidance_section/1` adds the ROOT `QualityLevel` block via `Runtime.Helpers.build_root_agent_spec/6`; a workspace run's authority and `# Workspace` section come from the same builder → `./agent/CONTEXT.md`.
+`run/1` builds `<context>` then `<objective>`, joined by a `---` rule with blank sections omitted; `Agent.Session.Setup.build_initial_state/3` wires the state, and the ROOT/NESTED authority line exists ONLY for a WORKSPACE run — `EvoGit.Agent.WorkspacePrompt` (`workspace_authority_line/1`, ROOT ⇔ `parent_id == nil` ⇔ `SchedMeta` depth 0) renders it inside the `# Workspace` section, while a repo-less or single-repo run HAS no authority section (that section is `""`); `build_quality_guidance_section/1` adds the ROOT `QualityLevel` block via `Runtime.Helpers.build_root_agent_spec/6` → `./agent/CONTEXT.md`.
 
 ## Injected User Messages (mid-run, multimodal)
 

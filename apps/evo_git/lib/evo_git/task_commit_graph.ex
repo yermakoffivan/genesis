@@ -11,7 +11,7 @@ defmodule EvoGit.TaskCommitGraph do
   recycles an agent — recycling deletes both its ETS rows AND its
   `evogit-agent-*` branch. The commits survive on DURABLE refs recorded on the
   task row: `commit_sha` + `branch_name` (the `genesis/agent_<hex>` result
-  branch created in `EvoGit.Runtime.Helpers.merge_and_report/4`) and the
+  branch created in `EvoGit.Runtime.Helpers.merge_and_report/3`) and the
   per-repo entries in the result's `"repos"` map.
 
   A WORKSPACE task (a `vct:///workspaces/<slug>` run) carries no single

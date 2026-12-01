@@ -139,8 +139,9 @@ defmodule EvoGit.Agent.ContextBuilder do
 
   Input: a plain map with keys `:parent_id`, `:repo_less`, `:quality_level` —
   pure function, never reads the process dictionary, robust to missing keys
-  (`Map.get/3`). Mirrors `build_authority_section/1`'s empty-string convention
-  so the runner's existing blank-filter drops the section.
+  (`Map.get/3`). Mirrors the empty-string convention of the other section
+  builders (`build_workspace_section/1` included) so the runner's existing
+  blank-filter drops the section.
   """
   def build_quality_guidance_section(%{} = state) do
     cond do

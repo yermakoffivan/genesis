@@ -74,4 +74,4 @@ Either notice is delivered the SAME way: ONE non-user-authored `:user` harness m
 - `../../agent_state/CONTEXT.md` → the durable store, `Record`'s column mapping, the `agent_states.pending_tool_batch` JSON column and the `pause_commit` marker; `Snapshot` is the ONE whole-tree read model.
 - `../../../agent_scheduler/CONTEXT.md` → `reattach_sub_agents/2,3`, `SubagentReattach`, `rebuild_subagent_batch/3`, `SubagentRebuild`, `Salvage`/`WorktreeManager.salvage_for_retry/2`, `Lifecycle.retry_agent/4`, `Dispatch.resume_plan/5` and `Dispatch.apply_crash_base/5`.
 - `../../../../docs/task-pause.md` → the task-level pause/resume design record (clean vs dirty, resume protocol).
-- `../subagent_processing.ex` → `format_subagent_result/1`, `perform_merge/3`, `delete_merged_branches/2`, `build_merge_message/4`, `merge_child/5`, `resolve_subagent_path/4`.
+- `../subagent_processing.ex` → `format_subagent_result/1`, `perform_merge/3`, `delete_merged_branches/2`, `build_merge_message/4`, `merge_child/5`, `resolve_subagent_path/3`.

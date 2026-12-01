@@ -510,7 +510,7 @@ defmodule EvoGit.Agent.Session.Setup do
     #     the task computes the identical dir regardless of which repo it runs in.
     #   * `:per_repo` depends on the TASK's PRIMARY repo. The root agent computes
     #     it rooted at the primary repo and threads it down via
-    #     `spec.opts[:task_tmpdir]` (see `SubagentProcessing.build_subagent_specs/3`),
+    #     `spec.opts[:task_tmpdir]` (see `SubagentProcessing.build_subagent_specs/2`),
     #     so a subagent — including one working in a workspace member
     #     repository — inherits the SAME dir instead of rooting it at its own
     #     repo.
