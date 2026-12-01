@@ -415,12 +415,170 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
                "That repository is not part of this project."
     end
 
+    test "a bare invalid-member atom is not a vanished project" do
+      assert Workspace.error_message(:invalid_member) == "Invalid repository."
+
+      refute Workspace.error_message(:invalid_member) == "This project no longer exists."
+    end
+
+    test "a bare nested-project atom says a project cannot contain another project" do
+      assert Workspace.error_message(:member_is_workspace) ==
+               "A project cannot contain another project."
+    end
+
+    test "a missing repository folder gets its own line" do
+      assert Workspace.error_message(:repository_not_found) ==
+               "That repository folder does not exist."
+    end
+
+    test "no member error copy names a workspace" do
+      # Only the COPY is asserted: the tuple arms echo the rejected ref, which
+      # may itself be a workspace point.
+      for reason <- [:not_found, :invalid_member, :member_is_workspace, :repository_not_found] do
+        refute Workspace.error_message(reason) =~ "workspace"
+      end
+
+      refute Workspace.error_message({:invalid_member, "repos/alpha"}) =~ "workspace"
+    end
+
     test "a nested-workspace and an invalid-member pair render their ref" do
       assert Workspace.error_message({:member_is_workspace, %{"point" => "vct:///workspaces/x"}}) ==
                "A project cannot contain another project: vct:///workspaces/x"
 
       assert Workspace.error_message({:invalid_member, %{"path" => "relative/one"}}) ==
                "Invalid repository: relative/one"
+    end
+  end
+
+  # The entry readers are TOTAL over the two key shapes: the core's entry has
+  # atom keys, a JSON-restored one is string-keyed, and `%EvoGit.VCT.Link{}`
+  # structs carry atom keys only.
+  describe "Workspace readers over string-keyed maps and VCT.Link structs" do
+    test "entry/2 finds a string-keyed entry by point" do
+      entry = %{
+        "slug" => "stringly",
+        "name" => "Stringly",
+        "description" => "From JSON.",
+        "point" => @workspace_prefix <> "stringly",
+        "path" => nil,
+        "members" => [
+          %{
+            "id" => "core",
+            "role" => "primary",
+            "name" => "Core Repo",
+            "path" => "/repos/core",
+            "point" => "vct:///projects/core"
+          }
+        ],
+        "missing" => [%{"path" => "/repos/gone"}],
+        "nested" => []
+      }
+
+      assert Workspace.entry([entry], @workspace_prefix <> "stringly") == entry
+      assert Workspace.entry([entry], @workspace_prefix <> "other") == nil
+    end
+
+    test "members/1, member_path/1, member_label/1, member_role/1 and primary_path/1 are tolerant" do
+      entry = %{
+        "members" => [
+          %{"id" => "core", "role" => "member", "name" => nil, "path" => "/repos/core"},
+          %{"id" => "docs", "role" => "primary", "name" => "Docs Repo", "path" => "/repos/docs"}
+        ]
+      }
+
+      assert [core, docs] = Workspace.members(entry)
+      assert Workspace.member_path(core) == "/repos/core"
+      assert Workspace.member_label(core) == "core"
+      assert Workspace.member_role(core) == "member"
+      assert Workspace.member_label(docs) == "Docs Repo"
+      assert Workspace.member_role(docs) == "primary"
+      assert Workspace.primary_path(entry) == "/repos/docs"
+    end
+
+    test "resolved_members/1, secondary_line/1 and missing_refs/1 read string keys" do
+      entry = %{
+        "description" => nil,
+        "members" => [
+          %{"id" => "core", "role" => "primary", "name" => "Core Repo", "path" => "/repos/core"},
+          %{"id" => "gone", "role" => "member", "name" => nil, "path" => nil}
+        ],
+        "missing" => [%{"path" => "/repos/gone"}],
+        "nested" => [%{"point" => "vct:///workspaces/outer"}]
+      }
+
+      assert Enum.map(Workspace.resolved_members(entry), &Workspace.member_id/1) == ["core"]
+      assert Workspace.secondary_line(entry) == "Core Repo"
+
+      assert Workspace.missing_refs(entry) == ["/repos/gone", "vct:///workspaces/outer"]
+
+      # A description always wins; a bare entry is nil.
+      assert Workspace.secondary_line(Map.put(entry, "description", "From JSON.")) ==
+               "From JSON."
+
+      assert Workspace.secondary_line(%{"description" => nil, "members" => []}) == nil
+    end
+
+    test "the readers accept a VCT.Link workspace struct" do
+      link = %EvoGit.VCT.Link{
+        point: @workspace_prefix <> "structly",
+        name: "Structly",
+        kind: "workspace",
+        description: nil,
+        members: [
+          %{
+            "id" => "core",
+            "role" => "primary",
+            "name" => nil,
+            "path" => "/repos/core",
+            "point" => "vct:///projects/core"
+          }
+        ]
+      }
+
+      assert [member] = Workspace.members(link)
+      assert Workspace.member_path(member) == "/repos/core"
+      assert Workspace.member_label(member) == "core"
+      assert Workspace.member_role(member) == "primary"
+      assert Workspace.primary_path(link) == "/repos/core"
+      assert Workspace.secondary_line(link) == "core"
+      assert Workspace.display_name(link, link.point) == "Structly"
+      assert Workspace.entry([link], link.point) == link
+      refute Workspace.launch_blocked?(link)
+    end
+
+    test "launch_blocked?/1 reads a string-keyed entry and a VCT.Link workspace" do
+      resolved = %{
+        "slug" => "resolved",
+        "point" => @workspace_prefix <> "resolved",
+        "members" => [
+          %{"id" => "core", "role" => "primary", "path" => "/repos/core"}
+        ]
+      }
+
+      unresolved = %{
+        "slug" => "unresolved",
+        "point" => @workspace_prefix <> "unresolved",
+        "members" => [%{"id" => "gone", "role" => "primary", "path" => nil}]
+      }
+
+      refute Workspace.launch_blocked?(resolved)
+      assert Workspace.launch_blocked?(unresolved)
+
+      # A git-kind VCT link carries a `members` key too (defaulted to `[]`) and
+      # is NEVER a blocked workspace; a workspace-kind one is gated by members.
+      git_link = %EvoGit.VCT.Link{point: "vct:///projects/alpha", path: "/repos/alpha"}
+      assert Workspace.launch_blocked?(git_link) == false
+
+      workspace_link = %EvoGit.VCT.Link{
+        point: @workspace_prefix <> "struct",
+        kind: "workspace",
+        members: []
+      }
+
+      assert Workspace.launch_blocked?(workspace_link)
+
+      assert Workspace.launch_error_message(:no_resolved_members) ==
+               "This project has no repository yet. Add one in Project Settings before starting a task."
     end
   end
 

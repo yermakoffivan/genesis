@@ -178,13 +178,10 @@ defmodule EvoDashWeb.ReviewLiveWorkspaceOutcomeTest do
     assert card_ids(html) == ["repo-card-web", "repo-card-api"]
 
     # No member recorded changes (the result is nil), so each card states that
-    # for ITS repository — the per-member "no changes" wording, never the
-    # legacy single-repo outcome sentence (that one belongs to a task with no
-    # member roster).
+    # for ITS repository — the per-repo "no changes" wording names the task
+    # OUTCOME for a workspace member exactly as it does for a legacy entry.
     for member <- ["web", "api"] do
-      assert has_element?(view, "#repo-card-#{member}", "No changes in this repository")
-
-      refute has_element?(
+      assert has_element?(
                view,
                "#repo-card-#{member}",
                "This repository produced no changes — the task failed."

@@ -96,14 +96,18 @@ defmodule EvoDashWeb.DraftScope do
   Returns the absolute OS path of a selection — the value File, git and
   project-config reads take (task admission uses `exec_path/1` instead).
 
-  Never returns a `vct:` value: a selection that only carries a VCT point (a
-  workspace link has no path at all) answers nil.
+  Never returns a `vct:` value, and a WORKSPACE never has one of its own: a
+  workspace point, a workspace link AND the core's workspace ENTRY map (which
+  carries the materialized VCT directory in `:path`) all answer nil, because a
+  workspace owns no OS path — only its members do. A non-workspace map answers
+  its `:path`.
   """
   @spec path(selection()) :: String.t() | nil
   def path(selection) when is_binary(selection), do: os_path(selection)
 
-  def path(selection) when is_map(selection),
-    do: selection |> first_present(@path_keys) |> os_path()
+  def path(selection) when is_map(selection) do
+    if workspace?(selection), do: nil, else: selection |> first_present(@path_keys) |> os_path()
+  end
 
   def path(_selection), do: nil
 

@@ -1277,8 +1277,8 @@ defmodule EvoDash.NodeContextVctTest do
   end
 
   # Creates one uniquely-named local workspace through the 4-arity delegate
-  # under test — the shim whose description is always `nil` — and forgets it on
-  # teardown.
+  # under test — the shim that reads its description from `opts[:description]`
+  # — and forgets it on teardown.
   defp workspace!(label, members, opts \\ []) do
     name = unique_workspace_name(label)
 
@@ -1546,12 +1546,22 @@ defmodule EvoDash.NodeContextVctTest do
       assert EvoDash.NodeContext.workspace_for_path(node(), unrelated) == {:error, :not_found}
     end
 
+    test "create_workspace/4 carries opts[:description] into the stored workspace" do
+      project = link_unique!("ws_desc_opt")
+
+      workspace =
+        workspace!("desc_opt", [%{"point" => project.point}], description: "A short description")
+
+      assert workspace.description == "A short description"
+      assert workspace_entry!(workspace.point).description == "A short description"
+    end
+
     test "re-creating the same name replaces name/description/members without a duplicate row" do
       first = link_unique!("ws_replace_a")
       second = link_unique!("ws_replace_b")
 
-      # The 4-arity shim fills the description with `nil` (the core arity is
-      # `(name, description, members, opts)`): that is what it is here for.
+      # The 4-arity shim reads the description from `opts[:description]`; with no
+      # option it stays `nil`.
       workspace = workspace!("replace", [%{"point" => first.point}])
       assert workspace.description == nil
 

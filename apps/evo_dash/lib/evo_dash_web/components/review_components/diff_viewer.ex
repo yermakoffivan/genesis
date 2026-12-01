@@ -424,6 +424,7 @@ defmodule EvoDashWeb.ReviewComponents.DiffViewer do
   attr(:back_url, :string, required: true)
   attr(:task_title, :string, default: nil)
   attr(:unavailable, :boolean, default: false)
+  attr(:workspace_context, :boolean, default: false)
 
   def commit_detail_header(assigns) do
     ~H"""
@@ -456,6 +457,15 @@ defmodule EvoDashWeb.ReviewComponents.DiffViewer do
       </div>
       <p :if={@unavailable} id="review-commit-error" class="mt-3 text-sm text-base-content/80">
         {gettext("This commit’s changes could not be loaded.")}
+      </p>
+      <p
+        :if={@workspace_context and not @unavailable}
+        id="review-workspace-context-commit"
+        class="mt-3 text-sm text-base-content/80"
+      >
+        {gettext(
+          "This commit records the workspace's CONTEXT.md changes in the VCT root repository, so it has no member-repository diff."
+        )}
       </p>
     </header>
     """

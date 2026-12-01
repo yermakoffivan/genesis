@@ -129,12 +129,17 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
                  WorkspaceView.name(before)
                )
 
-      # NOTE (production gap, deliberately not asserted away): the page's
-      # `{{:workspace_saved, …}, result}` continuation matches `{:ok, _}` on the
-      # DOUBLE-wrapped `SafeCall` result (`{:ok, {:error, :invalid_name}}`), so
-      # today a refusal takes the success arm and NO flash reaches the page —
-      # `apps/evo_dash/lib/evo_dash_web/live/projects_live/info.ex` unwraps one
-      # level where `TasksLive.mutation_result/1` unwraps two.
+      # The refusal REACHES the page: the continuation unwraps ONE level of the
+      # `SafeCall` payload (`{:ok, {:error, :invalid_name}}`), so the error arm
+      # runs and flashes the mapped line …
+      assert assigns(view)[:flash]["error"] == "Enter a project name."
+      assert has_element?(view, "#flash-error", "Enter a project name.")
+
+      # … and BOTH drafts stay on screen for the user to correct, instead of
+      # snapping back to the persisted values.
+      assert assigns(view)[:workspace_name_input] == "   "
+      assert assigns(view)[:workspace_description_input] == "nope"
+      assert has_element?(view, "#workspace-description-input", "nope")
     end
   end
 
@@ -233,13 +238,22 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert Workspace.error_message(:member_exists) ==
                "That repository is already part of this project."
 
-      # KNOWN PRODUCTION GAP (pinned, not asserted away): the page's
-      # `{{:workspace_saved, …}, result}` continuation matches `{:ok, _}` on the
-      # DOUBLE-wrapped `SafeCall` result (`{:ok, {:error, :member_exists}}`), so
-      # the refusal takes the SUCCESS arm — the input is cleared and NO flash
-      # reaches the page (`apps/evo_dash/lib/evo_dash_web/live/projects_live/info.ex`).
-      assert has_element?(view, "#workspace-member-input[value='']")
-      refute render(view) =~ "already part of this project"
+      # The refusal now REACHES the page: its `{{:workspace_saved, …}, result}`
+      # continuation unwraps ONE level of the `SafeCall` payload
+      # (`{:ok, {:error, :member_exists}}`), so the error arm runs and flashes
+      # the mapped line …
+      assert assigns(view)[:flash]["error"] == "That repository is already part of this project."
+
+      assert has_element?(
+               view,
+               "#flash-error",
+               "That repository is already part of this project."
+             )
+
+      # … and the typed value STAYS on screen so it can be corrected and
+      # resubmitted (only a successful add clears `workspace_member_input`).
+      assert assigns(view)[:workspace_member_input] == alpha.path
+      assert has_element?(view, "#workspace-member-input[value='#{alpha.path}']")
     end
 
     test "a repository added by its PROJECT POINT is NOT recognised as a duplicate (pinned defect)",
@@ -282,9 +296,10 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
                length(WorkspaceView.members(before)) + 1
     end
 
-    test "an absolute path that is not a directory on the node is refused with :not_found", %{
-      conn: conn
-    } do
+    test "an absolute path that is not a directory on the node is refused with :repository_not_found",
+         %{
+           conn: conn
+         } do
       root = tmp_root!()
       {point, _links} = workspace!(root, ["alpha"])
       before = persisted_entry(point)
@@ -303,17 +318,27 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
         &(ordered_member_ids(&1) == ordered_member_ids(before))
       )
 
-      # The off-process flow probes the node's filesystem BEFORE linking …
-      assert {:error, :not_found} = WorkspaceEdit.add_member(node(), point, missing)
+      # The off-process flow probes the node's filesystem BEFORE linking and
+      # names the real problem: the PATH is missing, the workspace is not.
+      assert {:error, :repository_not_found} =
+               WorkspaceEdit.add_member(node(), point, missing)
 
       # … so no project link was registered for it and the roster is unchanged.
       refute Enum.any?(NodeContext.projects(node()), &(Map.get(&1, :path) == missing))
       assert ordered_member_ids(persisted_entry(point)) == ordered_member_ids(before)
 
-      # DEFECT NOTE: `error_message(:not_found)` is the PROJECT-gone line, which
-      # does not describe a repository path that is missing on the node — and
-      # the page swallows this refusal too (see the duplicate-add test above).
-      assert Workspace.error_message(:not_found) == "This project no longer exists."
+      # The page flashes that refusal (whatever its exact copy — the
+      # `:repository_not_found` line is owned by the workspace error table) and
+      # KEEPS the typed value on screen.
+      assert is_binary(assigns(view)[:flash]["error"])
+      assert assigns(view)[:flash]["error"] != ""
+      assert assigns(view)[:workspace_member_input] == missing
+      assert has_element?(view, "#workspace-member-input[value='#{missing}']")
+
+      # The refusal is NOT the project-gone line any more: a repository that
+      # does not exist on the node is a different problem.
+      assert Workspace.error_message(:repository_not_found) !=
+               Workspace.error_message(:not_found)
     end
 
     test "a nested project point and a relative path are both refused", %{conn: conn} do

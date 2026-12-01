@@ -57,9 +57,16 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
   # --- Task Form Events ---
 
   def handle("task_change", %{"mode" => mode}, socket) do
-    # A virtual node owns no repository, so a genesis mode (a crafted payload or
-    # a stale client) settles on the evolve default instead of being selected.
-    mode = TaskSubmit.settle_ui_mode(mode, socket.assigns.active_project_path)
+    # A genesis mode survives ONLY on a workspace whose selected entry resolves
+    # a primary member path (the core routes genesis to that primary member);
+    # every other workspace point settles on the evolve default, so a crafted
+    # payload or a stale client can never select a genesis mode it cannot run.
+    mode =
+      TaskSubmit.settle_ui_mode(
+        mode,
+        socket.assigns.active_project_path,
+        Workspace.selected(socket.assigns)
+      )
 
     # Custom Agent mode requires a chosen agent (task_submit re-validates
     # it). When the user switches TO custom mode with no agent selected,
@@ -360,7 +367,12 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
   # up: the attachment-cap refusal, the async launch and the flashes.
   defp do_task_submit(prompt, combined_mode, params, socket) do
     path = socket.assigns.active_project_path
-    {task_type, mode} = TaskSubmit.mode(combined_mode) |> TaskSubmit.settle(path)
+    entry = Workspace.selected(socket.assigns)
+
+    # Same entry-aware settle as build_opts/6 below, so the `{task_type, mode}`
+    # pair handed to `start_task` always agrees with the built opts: a genesis
+    # request survives only on a workspace with a resolvable primary member.
+    {task_type, mode} = TaskSubmit.mode(combined_mode) |> TaskSubmit.settle(path, entry)
 
     case TaskSubmit.build_opts(prompt, task_type, mode, path, params, socket.assigns) do
       {:ok, opts} ->

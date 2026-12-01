@@ -4614,7 +4614,7 @@ defmodule EvoDashWeb.ReviewLiveChromeTest do
       # The informational no-changes notice is still shown — PER REPO: the
       # primary produced no branch, so its card states exactly that (the claim
       # is never generalised to the task).
-      assert html =~ "No changes in this repository"
+      assert html =~ "No code changes in this repository"
     end
   end
 
@@ -5107,13 +5107,13 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
       assert assigns(view)[:is_no_changes] == false
 
       primary = repo_card_html(html, "web")
-      assert primary =~ "No changes in this repository"
+      assert primary =~ "No code changes in this repository"
       refute primary =~ ~s(id="merge-form-web")
       refute primary =~ ~s(phx-click="reject")
 
       # The changed member keeps its OWN merge/reject row.
       member = repo_card_html(html, "api")
-      refute member =~ "No changes in this repository"
+      refute member =~ "No code changes in this repository"
       assert member =~ ~s(id="merge-form-api")
       assert member =~ ~s(phx-click="reject")
 

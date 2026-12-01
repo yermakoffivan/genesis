@@ -364,9 +364,9 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
                     </button>
                   </span>
                 </div>
-                <%= if path = Workspace.member_path(member) do %>
-                  <span class="text-xs font-mono text-base-content/70 truncate" title={path}>
-                    {path}
+                <%= if detail = Workspace.member_detail(member) do %>
+                  <span class="text-xs font-mono text-base-content/70 truncate" title={detail}>
+                    {detail}
                   </span>
                 <% end %>
               </li>

@@ -273,6 +273,45 @@ defmodule EvoDashWeb.DraftScopeTest do
       assert DraftScope.path(%{path: 42}) == nil
       assert DraftScope.path([{:path, "/repo"}]) == nil
     end
+
+    test "a core workspace entry map answers nil, never its materialized VCT directory" do
+      entry = %{
+        slug: "foobar",
+        name: "Foobar",
+        description: nil,
+        point: "vct:///workspaces/foobar",
+        path: "/data/vct/workspaces/foobar",
+        members: [
+          %{id: "repo", role: "primary", name: "repo", path: "/Source/repo", point: nil}
+        ],
+        missing: [],
+        nested: []
+      }
+
+      assert DraftScope.path(entry) == nil
+      assert DraftScope.token(entry) == "vct:///workspaces/foobar"
+      assert DraftScope.exec_path(entry) == "vct:///workspaces/foobar"
+      assert DraftScope.project(entry) == nil
+      assert DraftScope.workspace(entry) == "vct:///workspaces/foobar"
+      # No OS path => no legacy path-keyed draft can be derived from it.
+      assert DraftScope.legacy_store_key("local", entry) == nil
+    end
+
+    test "a kind-tagged workspace map with a path answers nil for path/1" do
+      assert DraftScope.path(%{
+               kind: "workspace",
+               slug: "foobar",
+               path: "/data/vct/workspaces/foobar"
+             }) == nil
+
+      assert DraftScope.path(%{kind: :workspace, path: "/data/vct/workspaces/foobar"}) == nil
+      assert DraftScope.exec_path(%{kind: :workspace, path: "/data/vct/workspaces/foobar"}) == nil
+    end
+
+    test "a plain non-workspace map still answers its path" do
+      assert DraftScope.path(%{name: "x", path: "/repo"}) == "/repo"
+      assert DraftScope.path(%{"path" => "/repo"}) == "/repo"
+    end
   end
 
   describe "store_key/2" do

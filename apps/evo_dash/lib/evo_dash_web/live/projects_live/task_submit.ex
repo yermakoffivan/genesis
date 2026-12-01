@@ -45,10 +45,13 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
   A PROJECT is a workspace (`docs/workspace-model.md`), so the admission `path`
   a caller passes IS the workspace point (`vct:///workspaces/<slug>`) — the
   members are the task's repositories and no `:foreign_repos` opt exists any
-  more. A workspace can never scaffold a repository, so a genesis request is
-  settled to evolve, and a workspace whose loaded entry has ZERO resolved
-  members is refused up front (`{:error, :no_resolved_members}`) so the page can
-  point the user at Project Settings instead of starting a task that cannot run.
+  more. A workspace run executes one agent scope over its ORDERED member
+  repositories, and a genesis task runs in the PRIMARY member
+  (`docs/workspace-model.md` §3), so a genesis request is kept when the selected
+  entry resolves a primary member OS path and settles to evolve otherwise; a
+  workspace whose loaded entry has ZERO resolved members is refused up front
+  (`{:error, :no_resolved_members}`) so the page can point the user at Project
+  Settings instead of starting a task that cannot run.
   """
 
   alias EvoDashWeb.DraftScope
@@ -85,34 +88,54 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
 
   @doc """
   Settles a requested `{task_type, core_mode_string}` pair for the target
-  `path`.
+  `path`, optionally consulting the selected workspace ENTRY.
 
-  A WORKSPACE (`vct:///workspaces/<slug>`) is executed at the workspace level
-  and owns no single repository to scaffold, so a genesis request — a
-  legacy/restored state, a crafted form payload or a direct caller — settles on
-  `{:evolve, "simple"}` instead of failing at submit. Every other target and
-  every evolve pair passes through unchanged.
+  A WORKSPACE (`vct:///workspaces/<slug>`) runs one agent scope over its ORDERED
+  member repositories and a genesis task runs in the PRIMARY member
+  (`docs/workspace-model.md` §3), so a genesis request is kept as submitted when
+  the selected entry resolves a primary member OS path
+  (`EvoDashWeb.ProjectsLive.Workspace.primary_path/1`) and settles on
+  `{:evolve, "simple"}` otherwise. A `"custom"` mode is NEVER rewritten, so the
+  core's documented "custom mode is evolve-only" raise stays reachable. Every
+  non-workspace target and every evolve pair passes through unchanged.
+
+  The 2-arity form carries no entry and is therefore conservative: a genesis
+  request on a workspace point settles on evolve.
   """
-  @spec settle({task_type(), String.t()}, term()) :: {task_type(), String.t()}
-  def settle({task_type, mode}, path) do
-    if workspace_target?(path) and (task_type == :genesis or genesis_mode?(mode)),
-      do: {:evolve, "simple"},
-      else: {task_type, mode}
+  @spec settle({task_type(), String.t()}, term(), map() | nil) :: {task_type(), String.t()}
+  def settle(pair, path, entry \\ nil)
+
+  def settle({task_type, mode} = pair, path, entry) do
+    cond do
+      not workspace_target?(path) -> pair
+      mode == "custom" -> pair
+      not (task_type == :genesis or genesis_mode?(mode)) -> pair
+      workspace_genesis_available?(entry) -> pair
+      true -> {:evolve, "simple"}
+    end
   end
 
-  def settle(pair, _path), do: pair
+  def settle(pair, _path, _entry), do: pair
 
   @doc """
-  Settles a combined UI mode for the target `path`: a genesis UI mode on a
-  workspace becomes `"evolve_simple"` (the capsule offers only evolution there),
-  while evolve modes and every project target pass through unchanged.
+  Settles a combined UI mode for the target `path`, optionally consulting the
+  selected workspace ENTRY: a genesis UI mode on a workspace whose selected
+  entry resolves no primary member OS path becomes `"evolve_simple"`, while
+  evolve modes, a workspace with a resolvable primary member and every project
+  target pass through unchanged.
+
+  The 2-arity form carries no entry and stays conservative (genesis settles to
+  `"evolve_simple"` on any workspace point).
   """
-  @spec settle_ui_mode(term(), term()) :: term()
-  def settle_ui_mode(mode, path) do
-    if workspace_target?(path) and mode in @genesis_ui_modes,
-      do: "evolve_simple",
-      else: mode
+  @spec settle_ui_mode(term(), term(), map() | nil) :: term()
+  def settle_ui_mode(mode, path, entry \\ nil) do
+    if workspace_target?(path) and mode in @genesis_ui_modes and
+         not workspace_genesis_available?(entry),
+       do: "evolve_simple",
+       else: mode
   end
+
+  defp workspace_genesis_available?(entry), do: is_binary(Workspace.primary_path(entry))
 
   defp workspace_target?(path), do: DraftScope.workspace_point?(path)
 
@@ -134,12 +157,14 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
   @spec build_opts(String.t(), task_type(), String.t(), term(), map(), map()) ::
           {:ok, keyword()} | {:error, term()}
   def build_opts(prompt, task_type, mode, path, params, assigns) do
-    # Defense in depth: a workspace can never launch as a genesis task, even
-    # when a direct caller (or a restored/legacy state) asks for one.
-    {task_type, mode} = settle({task_type, mode}, path)
+    entry = Workspace.selected(assigns)
+    # Defense in depth: a workspace's genesis request survives only when the
+    # selected entry resolves a primary member OS path; otherwise it settles to
+    # evolve exactly as before.
+    {task_type, mode} = settle({task_type, mode}, path, entry)
 
     with :ok <- check_attachments(assigns[:staged_attachments]),
-         :ok <- check_workspace_members(path, assigns) do
+         :ok <- check_workspace_members(path, entry) do
       [path: path, mode: mode]
       |> put_message(prompt, task_type)
       |> put_build_system(params["build_system"], task_type)
@@ -235,9 +260,9 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
   # already loaded (Workspace.selected/1 is a pure lookup), so an EMPTY one is
   # refused here instead of starting a task that cannot run; a not-yet-loaded
   # entry is left to the core's own `:vct_link_unresolvable` refusal.
-  defp check_workspace_members(path, assigns) do
+  defp check_workspace_members(path, entry) do
     if workspace_target?(path) do
-      case Workspace.selected(assigns) do
+      case entry do
         %{} = entry ->
           if Workspace.resolved_members(entry) == [],
             do: {:error, :no_resolved_members},

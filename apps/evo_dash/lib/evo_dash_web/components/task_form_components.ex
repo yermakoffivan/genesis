@@ -185,7 +185,7 @@ defmodule EvoDashWeb.TaskFormComponents do
   defp workspace_member_roster(assigns) do
     assigns =
       assign(assigns,
-        workspace_member_rows: List.wrap(Map.get(assigns.workspace_entry, :members)),
+        workspace_member_rows: Workspace.members(assigns.workspace_entry),
         workspace_unresolved: Workspace.missing_refs(assigns.workspace_entry),
         workspace_empty?: Workspace.resolved_members(assigns.workspace_entry) == []
       )
@@ -204,7 +204,7 @@ defmodule EvoDashWeb.TaskFormComponents do
         <ul class="mt-2 flex flex-col gap-1">
           <li
             :for={member <- @workspace_member_rows}
-            data-workspace-member-id={member_field(member, :id)}
+            data-workspace-member-id={Workspace.member_id(member)}
             data-workspace-missing={if is_nil(Workspace.member_path(member)), do: "true"}
             class="flex min-w-0 items-center gap-2"
           >
@@ -216,9 +216,9 @@ defmodule EvoDashWeb.TaskFormComponents do
             </span>
             <span
               class="ml-auto min-w-0 max-w-[55%] truncate text-2xs text-base-content/60"
-              title={Workspace.member_path(member)}
+              title={Workspace.member_detail(member)}
             >
-              {Workspace.member_path(member) || gettext("Path not resolved")}
+              {Workspace.member_detail(member) || gettext("Path not resolved")}
             </span>
           </li>
         </ul>
@@ -241,7 +241,7 @@ defmodule EvoDashWeb.TaskFormComponents do
         <p class="min-w-0 flex-1 text-xs text-base-content/70">
           <%!-- zh_CN: workspace 即项目；空工作区不能启动任务，先去项目设置添加仓库。 --%>
           {gettext(
-            "This workspace has no repository yet — add one in Project Settings before launching."
+            "This project has no repository yet — add one in Project Settings before launching."
           )}
         </p>
         <button
@@ -947,18 +947,6 @@ defmodule EvoDashWeb.TaskFormComponents do
   defp attachment_attr(att, key) do
     Map.get(att, key) || Map.get(att, Atom.to_string(key))
   end
-
-  # Defensive accessor for a workspace member entry: the core's flat
-  # `EvoGit.VCT.workspace_entry/0` members are atom-keyed, a JSON-restored one
-  # may be string-keyed. Only a non-blank binary survives (nil otherwise).
-  defp member_field(member, key) when is_map(member) do
-    case Map.get(member, key) || Map.get(member, Atom.to_string(key)) do
-      value when is_binary(value) and value != "" -> value
-      _ -> nil
-    end
-  end
-
-  defp member_field(_member, _key), do: nil
 
   # Role badge label for a workspace member: the first stored member is the
   # primary, every other one a plain member (`Workspace.member_role/1`).

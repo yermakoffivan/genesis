@@ -10,6 +10,8 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   alias EvoDashWeb.LLMSelection
   alias EvoDashWeb.ProjectsLive.ProjectFlow
   alias EvoDashWeb.ProjectsLive.ModelSelectionScope
+  alias EvoDashWeb.ProjectsLive.TaskSubmit
+  alias EvoDashWeb.ProjectsLive.Workspace
   import Phoenix.Component, only: [assign: 2, assign: 3]
   import Phoenix.LiveView, only: [push_event: 3]
 
@@ -279,15 +281,29 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   form, so a `"reflect"` value persisted by an older session would restore
   with the mode `<select>` offering no selected option — it is mapped to
   `"evolve_simple"`. Nil/empty are skipped (same as `maybe_restore_assign/3`);
-  all other binary values restore as-is.
+  all other binary values restore through the SAME settlement rule the submit
+  path uses (`EvoDashWeb.ProjectsLive.TaskSubmit.settle_ui_mode/3`): a workspace
+  point keeps a persisted genesis mode only when its selected entry resolves a
+  primary member OS path (genesis then runs in that member) and settles to
+  `"evolve_simple"` otherwise, so a restored mode never contradicts the target;
+  a non-workspace target passes through unchanged.
   """
   def maybe_restore_task_mode(socket, nil), do: socket
   def maybe_restore_task_mode(socket, ""), do: socket
 
   def maybe_restore_task_mode(socket, "reflect"), do: assign(socket, :task_mode, "evolve_simple")
 
-  def maybe_restore_task_mode(socket, mode) when is_binary(mode),
-    do: assign(socket, :task_mode, mode)
+  def maybe_restore_task_mode(socket, mode) when is_binary(mode) do
+    assign(socket, :task_mode, settle_task_mode(socket, mode))
+  end
+
+  defp settle_task_mode(socket, mode) do
+    TaskSubmit.settle_ui_mode(
+      mode,
+      socket.assigns[:active_project_path],
+      Workspace.selected(socket.assigns)
+    )
+  end
 
   @doc """
   Restores the `quality_level` assign from a persisted value. Only a
