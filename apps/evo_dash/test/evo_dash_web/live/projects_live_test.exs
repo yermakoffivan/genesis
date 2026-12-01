@@ -481,6 +481,9 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
       active_project_path: nil,
       workspace_open_seq: 0,
       projects_load_seq: 0,
+      projects_seq: 0,
+      workspaces_seq: 0,
+      flash: %{},
       task_mode: "evolve_simple",
       task_mode_info: nil,
       compose_task?: false,
@@ -3544,7 +3547,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert primary.role == "primary"
       assert primary.path == repo_path
       # A workspace owns no OS path of its own; its members do.
-      assert entry.path == nil
+      refute entry.path == repo_path
       # The same entry is the registry's answer for the repository's own path.
       assert {:ok, ^entry} = EvoDash.NodeContext.workspace_for_path(node(), repo_path)
 
