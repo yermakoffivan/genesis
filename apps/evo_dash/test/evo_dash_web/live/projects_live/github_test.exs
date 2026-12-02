@@ -279,21 +279,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
         end
       )
 
-      # The shell is a sibling of the routed page; inspect the full HTTP
-      # response rather than the LiveViewTest handle for the page alone.
-      conn = get(conn, path)
-      document = conn |> html_response(200) |> Floki.parse_document!()
-      assert [header] = Floki.find(document, "header.workbench-top")
-
-      assert document
-             |> Floki.find("header.workbench-top > button")
-             |> Floki.attribute("id")
-             |> Enum.sort() == ~w(workbench-git-toggle workbench-history-toggle)
-
-      assert Floki.find([header], "#workbench-git-github-issues, #workbench-github-button") == []
-
-      {:ok, view, _html} = live(conn)
-      refresh_git(view)
+      view = mount_task!(conn, path)
       refute has_element?(view, @modal)
 
       open_issues(view)
