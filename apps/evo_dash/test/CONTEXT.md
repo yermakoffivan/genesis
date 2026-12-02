@@ -178,7 +178,7 @@ Page level: `select_quality_level` moves the assign and threads `:quality_level`
 `/assistant` is ONE long-lived interactive session per conversation (`?session=<agent_id>`), `:awaiting_input` its non-terminal idle status, and `/help` a 302 alias preserving the query string; per-contract detail → `evo_dash_web/CONTEXT.md`, `live/home_live/CONTEXT.md`, `live_hooks/CONTEXT.md`.
 Atom-exact ranges, never widen: Cancel `[:pending, :running, :awaiting_input]`, Force kill `[:running, :awaiting_input, :cancelling, :pausing, :paused]`, Pause `[:running, :pausing]` (hidden for `session_mode: "interactive"`, offered when absent), Resume `:paused` ungated.
 `/server/status` and the update gate stay busy on exactly `[:running, :pending, :finalizing, :cancelling, :pausing]`: `:pausing` blocks and participates, `:paused` neither blocks nor is waited on.
-`pause_kind` is the **18th** task-summary key, and every per-task action runs off-process behind the page's ONE `action_busy` map.
+`pause_kind` is the **18th** task-summary key and `linked_workspace_point` the **19th** (the store-owned task→workspace annotation, not a task fact), and every per-task action runs off-process behind the page's ONE `action_busy` map.
 The update wind-down ASKS idle `:awaiting_input` sessions to close via `close_session/3`, drops a stuck one after the grace polls and never force-kills one; the `session_mode` filter narrows rows AND the SQL total through `PageLoad.filters/1` → `Filters.where_session_mode_filter/2`.
 Tasks page suite inventory: `evo_dash_web/live/tasks_live/CONTEXT.md`.
 

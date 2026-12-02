@@ -202,15 +202,18 @@ defmodule EvoDash.NodeContextTest do
     # `EvoGit.RemoteNode` → `RemoteAPI` → `EvoGit.TaskRegistry` → `EvoGit.Store`,
     # so they are served by the run-wide store with real rows. Each test pins
     # its own unique `project_path`, which keeps every count assertion exact.
-    # The exact summary projection: 18 keys, all of them scalar/lite. The 17th
+    # The exact summary projection: 19 keys, all of them scalar/lite. The 17th
     # (`session_mode`) is the task's driver mode — `"oneshot"` / `"interactive"`
     # — decoded by the core through `Codec.decode_session_mode/1`; the 18th
     # (`pause_kind`) is `:clean | :dirty | nil` — the paused task's resumability
-    # class, decoded by the core through `Codec.decode_pause_kind/1`.
+    # class, decoded by the core through `Codec.decode_pause_kind/1`; the 19th
+    # (`linked_workspace_point`) is the store-owned task→workspace annotation
+    # (`vct:///workspaces/<slug>` | nil) passed through RAW — it is NOT a task
+    # fact and never reaches `%EvoGit.TaskInfo{}`.
     @summary_keys ~w(
       id status review_status started_at finished_at type project_path opts
       branch_name model_id agent_count base_sha commit_sha lease_expires_at
-      updated_at error session_mode pause_kind
+      updated_at error session_mode pause_kind linked_workspace_point
     )a
     test "list_tasks_page/2 returns summary rows + the filtered total (no heavy blobs)" do
       project_path = unique_project_path()
@@ -224,7 +227,7 @@ defmodule EvoDash.NodeContextTest do
       assert row.project_path == project_path
       # A task that is not paused carries no pause class at all.
       assert row.pause_kind == nil
-      # The 18-key projection: heavy blobs are never part of a summary row.
+      # The 19-key projection: heavy blobs are never part of a summary row.
       assert Enum.sort(Map.keys(row)) == Enum.sort(@summary_keys)
       refute Map.has_key?(row, :result)
       refute Map.has_key?(row, :usage)

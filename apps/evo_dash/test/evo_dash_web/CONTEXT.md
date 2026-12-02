@@ -41,12 +41,12 @@ Coverage is deliberately split so no suite duplicates another:
 | `:awaiting_input` badge/dot/tint families and cross-status distinctness (plus the `:pausing` amber and `:paused` info families, distinct from every other status) | `helpers_test.exs` |
 | Card reply box + Close session (only for an idle session), Cancel range `[:pending, :running, :awaiting_input]`, Force kill range `[:running, :awaiting_input, :cancelling, :pausing, :paused]`, Pause `[:running, :pausing]` hidden for `session_mode: "interactive"` (absent → offered) / Resume `:paused` ungated, with `action_busy` and the clean/dirty paused explainer | `components/task_card_components_test.exs` |
 | Sidebar "Sessions" group (interactive rows, violet dot, never "Other") | `components/layouts_test.exs` |
-| Tasks page: server-side `session_mode` filter (rows AND total, whitelist, clear), `:awaiting_input`/`:pausing`/`:paused` status filter, reply/close flows, the pause modal → `:running → :pausing` transition, resume → `:running`, per-reason pause/resume flashes, the 18-key summary pin | `live/tasks_live_test.exs` |
+| Tasks page: server-side `session_mode` filter (rows AND total, whitelist, clear), `:awaiting_input`/`:pausing`/`:paused` status filter, reply/close flows, the pause modal → `:running → :pausing` transition, resume → `:running`, per-reason pause/resume flashes, the 19-key summary pin | `live/tasks_live_test.exs` |
 | `/server/status` busy set = `[:running, :pending, :finalizing, :cancelling, :pausing]` atom-exactly (`:paused`/`:awaiting_input` excluded) | `controllers/server_status_controller_test.exs` |
 | Update wind-down closes idle sessions via `close_session`, drops a stuck session after the grace polls, never force-kills one | `live/system_live_test.exs` (`SystemLiveSyncTest`) |
 | Sidebar active list admits `:pausing`/`:paused` (`partition_active_tasks/1` + the live/active partition, only `:pausing` pulses) | `live_hooks/node_aware_test.exs` + `components/layouts_test.exs` |
 | Update gate busy set = `[:running, :pending, :cancelling, :finalizing, :pausing]`: a draining pause blocks/participates, a paused task neither blocks nor is waited on | `live/system_live_test.exs` (`SystemLiveSyncTest`) |
-| `NodeContext.pause_task/2` / `resume_task/2` verbatim delegations + the 18-key summary projection (`pause_kind` 18th) | `evo_dash/node_context_test.exs` |
+| `NodeContext.pause_task/2` / `resume_task/2` verbatim delegations + the 19-key summary projection (`pause_kind` 18th, `linked_workspace_point` 19th) | `evo_dash/node_context_test.exs` |
 
 ## Notes for Agents
 

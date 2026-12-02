@@ -2738,10 +2738,11 @@ defmodule EvoDashWeb.TasksLiveTest do
     end
   end
 
-  # The 18 summary keys of the lightweight /tasks page load (the
-  # `EvoDash.NodeContext.list_tasks_page/2` projection). `result`, `usage`,
-  # `logs` and `archive_metadata` are deliberately absent — they are fetched
-  # per card, on demand.
+  # The 19 summary keys of the lightweight /tasks page load (the
+  # `EvoDash.NodeContext.list_tasks_page/2` projection; the 19th,
+  # `linked_workspace_point`, is the store-owned task→workspace annotation, not
+  # a task fact). `result`, `usage`, `logs` and `archive_metadata` are
+  # deliberately absent — they are fetched per card, on demand.
   @summary_keys [
     :id,
     :status,
@@ -2760,7 +2761,8 @@ defmodule EvoDashWeb.TasksLiveTest do
     :updated_at,
     :error,
     :session_mode,
-    :pause_kind
+    :pause_kind,
+    :linked_workspace_point
   ]
 
   describe "lightweight page load (summary rows)" do
