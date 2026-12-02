@@ -17,11 +17,6 @@ defmodule EvoDashWeb.WorkbenchProjects do
 
   `EvoDashWeb.WorkbenchComponent` owns the state, the cache and the async read;
   this module is presentation plus the pure row-shaping helpers.
-
-  The workbench TOP BAR's recent-projects quick switcher
-  (`EvoDashWeb.WorkbenchTopBar`) is the same read and the same rows, only with
-  its own cap and its own href option (`wb_open: true`) — it never forks the
-  shaping.
   """
 
   use EvoDashWeb, :html
