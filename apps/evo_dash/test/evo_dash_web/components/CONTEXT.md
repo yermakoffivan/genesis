@@ -3,7 +3,8 @@
 ## Intent
 
 ExUnit suites for the function components in `apps/evo_dash/lib/evo_dash_web/components/`, including isolated shared-picker and task-form provider-selection integration contracts.
-All suites are `async: true` and import `Phoenix.LiveViewTest`; Floki assertions always read a PARSED tree (each file has its own `parse/1` = `Floki.parse_document!/1`, because `Floki.find/2` + `attribute/2` reject a raw binary).
+Suites use `Phoenix.LiveViewTest` where needed and are generally `async: true`; the VCT-backed `workspace_settings_component_test.exs` lifecycle suite runs synchronously.
+Floki selectors and attributes operate on parsed trees, not raw HTML.
 Components generally render in isolation through `render_component/2`.
 `project_window_test.exs` and `workbench_github_test.exs` use small `live_isolated/3` hosts for component lifecycle cases.
 The project window and top-bar suites also mount real workbench pages for shared shell and asynchronous ownership contracts.
@@ -14,6 +15,7 @@ The project window and top-bar suites also mount real workbench pages for shared
 |------|--------|-------------------|
 | `project_components_test.exs` | `EvoDashWeb.ProjectComponentsTest` | 14 / 55 — command palette (`project_omnibox/1`, incl. pure `filter_projects/2` + `Palette.item_count/3` units) + `project_settings_body/1` (directory-picker browse buttons, PathAutocomplete wiring, remote gating, the workspace details editor, the ordered member editor, the primary-member genesis.toml/project-root/worktree-script/dev-command facts and the retired foreign-repo refutations) |
 | `project_window_test.exs` | `EvoDashWeb.ProjectWindowTest` | Project picker create/open/select modes, error recovery, and mounted shell markup without a Project Settings modal or settings-mode prepare trigger |
+| `workspace_settings_component_test.exs` | `EvoDashWeb.WorkspaceSettingsComponentTest` | Page-owned `WorkspaceSettingsComponent` loading, scope changes and stale replies, persisted edits, error/draft behavior, and member path picking |
 | `task_form_components_test.exs` | `EvoDashWeb.TaskFormComponentsTest` | 6 / 65 — `layout_for/1` boundaries, shared composer/task toolbar, inline form-associated options, speed ↔ quality capsule, the read-only workspace member roster (`#task-form-workspace-members`, empty-workspace launch block), and attachment controls |
 | `commit_graph_view_test.exs` | `EvoDashWeb.CommitGraphViewTest` | 15 / 33 — `AgentsComponents.CommitGraphView.commit_graph_view/1` vertical per-agent-lane temporal view, incl. folded gap rows, the per-repo fold controls and the shared no-mid-air-edge invariant |
 | `commit_graph/geometry_test.exs` | `EvoDashWeb.CommitGraphGeometryTest` | 4 / 12 — PURE lane-geometry / jog-staggering units plus the same-row rounded-SHELF route for `CommitGraphView.Geometry` |
@@ -265,7 +267,10 @@ Pure units for `SettingsComponents.CategoryMetadata`: `category_display_name/1`,
 - `task_card_components_test.exs` pins the workspace RUN through `EvoDashWeb.WorkspaceFacts` (`pausable?/1`, `task_repos/2`, `result_repos/1`) over the member-keyed RESULT `repos` map and the `task_card/1 — workspace run` describe; `WorkspaceFacts` has no dedicated unit suite of its own.
 - `task_form_components_test.exs`'s `workspace-as-project target` describe pins the read-only `#task-form-workspace-members` roster and the empty-workspace launch block; the task-option surface it pins is `node_path` / `starting_commit` / `resume_from`, `archive`, persist-agent-state and the genesis-only build-system select.
 - No component test renders a New Workspace form, workspace membership mutations or `create_workspace` payloads; the palette explicitly refutes that vocabulary and the mounted Projects suites (`live/projects_live/`) own the events.
-- `ProjectComponents.project_settings_body/1` has DIRECT render tests in `project_components_test.exs`: the `workspace details editor`, `workspace member editor` and `project_settings_body/1 primary-member facts` describes carry the `project_root` / `config` / `worktree_script` / `commands` asserts, and no test renders the removed `tab/1` / `panel/1` / `link_identity/1`.
+- `ProjectComponents.project_settings_body/1` has direct render tests in `project_components_test.exs` for workspace details, the member editor, and primary-member facts (`project_root`, `config`, `worktree_script`, `commands`).
+- The body renders the local Browse button as a targeted `pick_member_directory` event, without a standalone `DirectoryPicker` hook; remote editors keep the manual path input without that button.
+- `workspace_settings_component_test.exs` mounts the editor with explicit point and node assigns, observes `workspace_settings_saved` notifications, and exercises the directory picker through the component owner rather than through a global `prepare` event.
+- The component scope-change harness verifies that an obsolete load cannot replace a newly selected project's roster and that drafts and errors do not leak between projects.
 - `project_git_test.exs` pins a SINGLE-repo Source Control surface (one `@project` OS path with one snapshot / branch / commit view), including the "This project does not have a Git repository." error state; it has no multi-repo or workspace-member contract.
 - `layouts_test.exs` covers the recent-workspace shortcut list (workspace-point rows, the forced current row a dead render still produces, the at-most-five cap in the registry's newest-first order, no member repository as a row of its own, and `is-current` requiring both the node and the point) plus tab-rail heading precedence (`workbench_context_name` beats the execution member path), while `layouts_sidebar_test.exs` has no workspace coverage.
 ## Known Issues / Notes for Agents
