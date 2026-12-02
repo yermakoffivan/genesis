@@ -103,6 +103,44 @@ function blocks(header, source) {
   return found;
 }
 
+test("the split workbench keeps a measurable center without subgrid", () => {
+  const workbench = css["workbench.css"];
+  const [fallback] = blocks("@supports not (grid-template-columns: subgrid)", workbench);
+  assert.ok(fallback, "the shared grid needs a fallback for engines without subgrid");
+
+  const flattened = [...fallback.matchAll(/([^{}]+)\{[^{}]*display:\s*contents\b[^{}]*\}/g)]
+    .flatMap(([, selectors]) => selectors.split(",").map(selector => selector.trim()))
+    .sort();
+  assert.deepEqual(flattened, [
+    "#workbench-shell",
+    "#workbench-shell #shell-row",
+    "#workbench-shell .workbench-main",
+    "#workbench-shell > #workbench-chrome"
+  ]);
+  assert.match(fallback, /#workbench-shell \.workbench-center\s*\{[^}]*display:\s*flex\b/);
+  assert.match(workbench, /grid-template:\s*subgrid\s*\/\s*subgrid/);
+  assert.equal(
+    values(blocks("#workbench-chrome .workbench-center", workbench)[0])["grid-area"],
+    "topbar / canvas / bottom / right-resize"
+  );
+});
+
+test("fixed workbench dialogs layer above the right drawer but below flashes", () => {
+  const workbench = css["workbench.css"];
+  const layouts = readFileSync(join(APP_DIR, "lib/evo_dash_web/components/layouts.ex"), "utf8");
+  const flashZ = Number(layouts.match(/def flash_group\(assigns\) do\s*~H"""\s*<div\b[^>]*\bz-\[(\d+)\]/)?.[1]);
+  const drawer = leafRules("workbench.css").find(rule =>
+    rule.selectors.includes(".workbench-history") && values(rule.body).position === "fixed"
+  );
+  const drawerZ = Number(values(drawer?.body ?? "")["z-index"]);
+  const overlayZ = selector => Number(values(blocks(selector, workbench)[0] ?? "")["z-index"]);
+  const issuesZ = overlayZ("#app-layout div#github-issues-modal");
+  const quitZ = overlayZ("#app-layout #workbench-page > .fixed:has(#desktop-quit-confirm-btn)");
+
+  assert.ok(drawerZ < issuesZ && issuesZ < flashZ, "Issues must cover the open Git drawer from either owner");
+  assert.ok(drawerZ < quitZ && quitZ < flashZ, "the desktop quit prompt must cover an open drawer");
+});
+
 // --- the allowlist: the shell roots and the top-layer surfaces -------------
 const SHELL_ROOT = [/^body$/, /^#app-layout(?![\w-])/, /^#sidebar$/, /^html$/];
 const TOP_LAYER = [
