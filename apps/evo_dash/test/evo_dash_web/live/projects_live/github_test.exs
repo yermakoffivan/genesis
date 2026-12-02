@@ -224,15 +224,30 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
       put_github_seams(github_runner: answering_upstream_runner())
       view = mount_checkout!(conn, stale, point_stale)
       stale_pid = await_upstream_started(view, stale)
-      stale_ref = Process.monitor(stale_pid)
 
       activate_checkout(view, current, point_current)
       current_pid = await_upstream_started(view, current)
-      # Let A finish while B is still checking: only the scope guard can
-      # distinguish the two upstream results in that state. The async task
-      # delivers its result before its normal exit; a fresh render observes it.
+
+      # Keep B parked until the view receives A's successful result. A monitor
+      # on the worker alone only tells us when it exited, not what the view saw.
+      view_pid = view.pid
+      assert 1 = :erlang.trace(view_pid, true, [:receive])
       answer_upstream(stale_pid, "acme", "widgets")
-      assert_receive {:DOWN, ^stale_ref, :process, ^stale_pid, :normal}, @async_wait_budget_ms
+
+      assert_receive {:trace, ^view_pid, :receive,
+                      {:phoenix, :async_result,
+                       {:start, {_, _, {:github_status_result, ^stale, _, _}, result}}}},
+                     @async_wait_budget_ms
+
+      :erlang.trace(view_pid, false, [:receive])
+
+      assert {:ok,
+              {:github_request, _, {:ok, %{gh_available: true, owner: "acme", repo: "widgets"}}}} =
+               result
+
+      # Wait for the handler to return before rendering so any footer update
+      # it enqueued on the same view is also visible to the assertion.
+      _ = :sys.get_state(view_pid, @async_wait_budget_ms)
       refute rendered?(view, @repo_label, "acme/widgets")
       refute rendered?(view, @issues_button)
 
@@ -264,7 +279,21 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
         end
       )
 
-      view = mount_task!(conn, path)
+      # The shell is a sibling of the routed page; inspect the full HTTP
+      # response rather than the LiveViewTest handle for the page alone.
+      conn = get(conn, path)
+      document = conn |> html_response(200) |> Floki.parse_document!()
+      assert [header] = Floki.find(document, "header.workbench-top")
+
+      assert document
+             |> Floki.find("header.workbench-top > button")
+             |> Floki.attribute("id")
+             |> Enum.sort() == ~w(workbench-git-toggle workbench-history-toggle)
+
+      assert Floki.find([header], "#workbench-git-github-issues, #workbench-github-button") == []
+
+      {:ok, view, _html} = live(conn)
+      refresh_git(view)
       refute has_element?(view, @modal)
 
       open_issues(view)
@@ -272,8 +301,6 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
       assert_receive {:issues_fetched, ^local, ^repo, [state: "open"]}, @async_wait_budget_ms
       await_rendered(view, @modal, "#42")
       assert has_element?(view, @modal, "Fix the thing")
-      refute has_element?(view, ".workbench-top #workbench-git-github-issues")
-      refute has_element?(view, ".workbench-top #workbench-github-button")
     end
 
     test "closing the modal with its close control removes it", %{conn: conn, path: path} do
