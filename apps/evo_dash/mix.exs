@@ -77,7 +77,9 @@ defmodule EvoDash.MixProject do
       # 1.15 carries the RFC 9113 HTTP/2 hardening series (flattened response
       # bodies for HTTP/2, CONNECT and :path/:method validation, stream-id regressions)
       {:bandit, "~> 1.15.0"},
-      {:mdex, "~> 0.1"},
+      # >= 0.15.0 — the MDEx CPU-denial-of-service batch (EEF-CVE-2026-131906,
+      # -135775, -129522, -137162, -134915, -134916); 0.14.9 is still affected
+      {:mdex, "~> 0.15.0"},
       {:floki, "~> 0.38.0", only: :test}
     ]
   end

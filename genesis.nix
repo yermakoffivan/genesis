@@ -41,7 +41,7 @@ let
   mixFodDeps = beamPackages.fetchMixDeps {
     pname = "mix-deps-${pname}";
     inherit src version;
-    hash = "sha256-t1y8z8MK2ywb/We1CBi68G+d4/VqqJr+MhzCI3WGgAQ=";
+    hash = "sha256-smoiffDuli5K5lTcLCh2sY9f/JxLR1kh8ACS8tHfZpg=";
   };
 
 
@@ -91,7 +91,7 @@ let
   #
   # To update hashes: use lib.fakeHash, build, then copy the reported hashes.
   precompiled_nifs = [
-    # ── mdex_native 0.3.4 (base) ─────────────────────────────────
+    # ── mdex_native 0.3.5 (base) ─────────────────────────────────
     # Only the plain, unsuffixed asset is fetched: it is the variant selected
     # by the unset compile-time config
     # Application.compile_env(:mdex_native, :syntax_highlighter, nil) plus
@@ -99,13 +99,13 @@ let
     # "--lumis"/"--syntect"/"--legacy_cpu" variants exist but are never
     # used — do not reintroduce them.
     {
-      prefix = "libmdex_native_nif-v0.3.4-nif-2.15";
-      urlPrefix = "https://github.com/leandrocp/mdex_native/releases/download/v0.3.4";
+      prefix = "libmdex_native_nif-v0.3.5-nif-2.15";
+      urlPrefix = "https://github.com/leandrocp/mdex_native/releases/download/v0.3.5";
       hashes = {
-        x86_64-unknown-linux-gnu = "sha256-vAJHdvSk0jeD/YzRXODfQbXiUvGhpqUMQNSsnGMw7Vg=";
-        aarch64-unknown-linux-gnu = "sha256-l0IdiAQ+dJBlCGYXh2G7BsuQmVtDm0e14NAEsaaWslM=";
-        x86_64-apple-darwin = "sha256-HwyDp4DHRZuOHOqT4UqUOpKsG8RwmDe3ea+Xn2LXT/w=";
-        aarch64-apple-darwin = "sha256-aYsL2jceTL7RYJSgY/eXTEPU4k5yA6k4vPvk2sZFGdc=";
+        x86_64-unknown-linux-gnu = "sha256-RxRbj1b/E7CyKwkxY+VdspeTPeBE+6sO8m/eQmVdNHw=";
+        aarch64-unknown-linux-gnu = "sha256-fuOstHGQPnk9M/6IBmOSva7SyoGwbGKWYBqKl/Uhydk=";
+        x86_64-apple-darwin = "sha256-v8VG05XRqU+0WMlRU/1+HrkylsAnSYRVwPDpyge5Ldk=";
+        aarch64-apple-darwin = "sha256-YGzkX3lAjJP9ZuvAbP5BWAK76CqulFt58UWKTHFR4UU=";
       };
     }
 
