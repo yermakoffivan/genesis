@@ -1366,7 +1366,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # Pass the suite's async deadline explicitly: `render_async/2`'s 100 ms default is a fixed-load assumption, while this page's async work is scheduled by the shared BEAM.
       render_async(view, async_wait_budget())
 
-      assert has_element?(view, "#workbench-idle [data-workbench-idle-projects]", "No projects")
+      assert has_element?(view, "#workbench-idle [data-workbench-idle-projects]", "No workspaces")
 
       assert [_] =
                Floki.find(Floki.parse_document!(html), "#workbench-shell #workbench-new-project")
@@ -1391,7 +1391,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       for path <- ["/", "/projects"] do
         {:ok, view, html} = live(conn, path)
 
-        assert html =~ "No projects"
+        assert html =~ "No workspaces"
         refute html =~ "task-launch-button"
         refute html =~ "chat-form"
         refute html =~ "project-omnibox"
@@ -1472,22 +1472,22 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute has_element?(shell, "#workbench-create [data-workbench-project-window]")
 
       # TWO identities, never mixed: the shell's `data-workbench-project` scope
-      # is the workspace POINT (the workbench is keyed by it end to end), while
-      # the Source Control pane needs a REAL OS checkout and keeps NO project
-      # scope for this selection — a workspace owns no checkout, so
-      # `workbench_git_project` is nil and the pane itself is absent. Those
-      # panel contracts stay pinned by the workbench suites, which mount them
-      # against a real repository.
+      # is the workspace POINT (the workbench is keyed by it end to end) while
+      # the Git slot is the PRIMARY member's OS checkout — a workspace owns no
+      # checkout of its own. Both travel with the SELECTION, so the right dock
+      # offers History AND Git here (and on every other tab of it).
       assert has_element?(view, "#workbench-page[data-workbench-project='#{entry.point}']")
+      assert has_element?(view, "#workbench-page[data-workbench-git-project='#{tmp_dir}']")
       assert has_element?(view, "#dashboard-root[data-project='#{entry.point}']")
+      # The recents-only shell bound here carries just the History scope (its
+      # session seeds no checkout), so its Git control is asserted by the
+      # mounted workspace suite instead.
       assert has_element?(shell, "#workbench-history-toggle")
-      refute has_element?(shell, "#workbench-git-toggle")
-      refute has_element?(view, "#workbench-git-content[data-workbench-git-scope]")
       refute has_element?(view, "#dashboard-root[data-workbench-compose=true]")
 
       # The idle sliver groups itself by that scope: the selected WORKSPACE is
       # the shell's project, so the window half is the visible one and the
-      # "No projects" half is hidden.
+      # "No workspaces" half is hidden.
       refute has_element?(view, "#workbench-idle [data-workbench-idle-projects]:not([hidden])")
 
       assert has_element?(
@@ -2047,7 +2047,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert has_element?(
                view,
                "#workbench-task-composer a#task-project-settings[data-phx-link=patch]",
-               "Project Settings"
+               "Workspace Settings"
              )
 
       refute has_element?(view, "#workbench-task-settings, #project-settings-editor")
@@ -2216,7 +2216,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       {:ok, view, html} = live(conn, ~p"/projects")
 
       # Closed: the search input and backdrop are not rendered
-      assert html =~ "No projects"
+      assert html =~ "No workspaces"
       refute html =~ ~s(id="palette-search-input")
 
       html = render_click(view, "open_project_palette", %{})
@@ -2225,7 +2225,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       html = render_click(view, "close_project_palette", %{})
       refute html =~ ~s(id="palette-search-input")
-      assert html =~ "No projects"
+      assert html =~ "No workspaces"
     end
 
     test "palette_mode switches to open_path mode showing the path input", %{conn: conn} do
@@ -3805,7 +3805,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # Local UI is back: the task form renders again
       assert has_element?(view, "#workbench-idle")
       refute html =~ ~s(id="prompt")
-      assert html =~ "No projects"
+      assert html =~ "No workspaces"
     end
 
     test "connecting-phase gate suppresses the palette trigger", %{conn: conn} do
@@ -6612,7 +6612,7 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
 
       # Dead render: renders normally, zero store work.
       static = get(conn, ~p"/projects")
-      assert html_response(static, 200) =~ "No projects"
+      assert html_response(static, 200) =~ "No workspaces"
 
       # Connected mount: renders normally, zero store work, page stays alive.
       {:ok, view, _html} = live(conn, ~p"/projects")
@@ -6620,7 +6620,7 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
       assert Process.alive?(view.pid)
       assert assigns(view)[:projects] == []
       assert assigns(view)[:notified_task_ids_ready?] == false
-      assert render(view) =~ "No projects"
+      assert render(view) =~ "No workspaces"
 
       # A debounced reload while the id set is unseeded must not scan (and so
       # can never notify), and the handler returns while the store is still

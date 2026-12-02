@@ -167,7 +167,7 @@
       tabindex="0"
       aria-orientation="vertical"
       aria-controls="sidebar"
-      aria-label={gettext("Resize project sidebar")}
+      aria-label={gettext("Resize workspace sidebar")}
     >
     </div>
 
@@ -202,8 +202,8 @@
             class="workbench-icon-button"
             aria-controls="workbench-history"
             aria-expanded="false"
-            title={gettext("Project history")}
-            aria-label={gettext("Project history")}
+            title={gettext("Workspace history")}
+            aria-label={gettext("Workspace history")}
           >
             <.icon name="hero-clock" class="size-5" />
           </button>
@@ -232,12 +232,12 @@
       <aside
         id="workbench-history"
         class="workbench-history"
-        aria-label={gettext("Project history")}
+        aria-label={gettext("Workspace history")}
         data-panel-state="closed"
         hidden
       >
         <div class="workbench-section-heading">
-          <div class="text-sm font-semibold">{gettext("Project history")}</div>
+          <div class="text-sm font-semibold">{gettext("Workspace history")}</div>
           <div class="flex items-center gap-1">
             <button
               type="button"
@@ -264,7 +264,7 @@
       <aside
         id="workbench-git"
         class="workbench-history workbench-git"
-        aria-label={gettext("Project Git")}
+        aria-label={gettext("Workspace Git")}
         phx-mounted={JS.ignore_attributes(["hidden", "data-panel-state"])}
         data-panel-state="closed"
         hidden

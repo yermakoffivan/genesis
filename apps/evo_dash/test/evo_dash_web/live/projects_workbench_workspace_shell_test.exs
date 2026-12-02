@@ -109,7 +109,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceShellTest do
 
     page_dom = Floki.parse_fragment!(page_html)
     assert [empty] = Floki.find(page_dom, idle)
-    assert Floki.text(empty) |> String.trim() == "No projects"
+    assert Floki.text(empty) |> String.trim() == "No workspaces"
     assert Floki.find(page_dom, "#workbench-project-loading") == []
     WorkbenchClient.bind_shell(page, shell)
 
@@ -143,6 +143,17 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceShellTest do
     # page's scope token while the shell is confirming its binding.
     path = ~p"/projects?#{%{project: point, wb_home: "1"}}"
     {page, shell} = WorkbenchClient.mount(conn, path)
+
+    # The dock's Git identity is the workspace's PRIMARY member checkout, which
+    # the page publishes once its roster lands. Wait for that last scope change
+    # before confirming the binding, so the token cannot be superseded mid-flight.
+    WorkbenchClient.await_html(page, "the workspace's Git checkout scope", fn html ->
+      Floki.find(
+        Floki.parse_fragment!(html),
+        ~s(#workbench-page[data-workbench-git-project="#{checkout}"])
+      ) != []
+    end)
+
     WorkbenchClient.bind_shell(page, shell)
 
     # Binding can finish before the page's async remote-context load. Wait for

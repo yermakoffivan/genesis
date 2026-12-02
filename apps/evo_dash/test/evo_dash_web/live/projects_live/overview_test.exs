@@ -229,7 +229,7 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
       # Both entry points keep the workspace point and selected node, without
       # carrying any task composer parameters into Project Settings.
       params = %{"project" => point, "node" => node_id}
-      assert_settings_link(doc, "#overview-project-settings", "Project Settings", params)
+      assert_settings_link(doc, "#overview-project-settings", "Workspace Settings", params)
 
       assert_settings_link(
         doc,
@@ -308,7 +308,7 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
       assert Floki.find(doc, "#overview-add-repository") == []
       assert [_] = Floki.find(doc, "button#overview-new-task:not([disabled])")
 
-      assert_settings_link(doc, "#overview-project-settings", "Project Settings", %{
+      assert_settings_link(doc, "#overview-project-settings", "Workspace Settings", %{
         "project" => point
       })
     end
