@@ -1,3 +1,5 @@
+Code.require_file("workbench_client.exs", __DIR__)
+
 defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest.Host do
   @moduledoc false
   use Phoenix.LiveView
@@ -197,6 +199,14 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest.Harness do
 
   def create_workspace!(tmp_dir, name, opts \\ []) do
     path = Path.join(tmp_dir, name)
+    create_checkout!(path, opts)
+    assert {:ok, link} = EvoGit.VCT.link(path, name: name)
+    members = [%{"path" => path, "point" => link.point}]
+    assert {:ok, workspace} = NodeContext.create_workspace(node(), name, nil, members, [])
+    {path, workspace.point}
+  end
+
+  def create_checkout!(path, opts) do
     File.mkdir_p!(path)
     File.write!(Path.join(path, "CONTEXT.md"), "# Test project\n")
     git!(path, ~w(init --template= -b main))
@@ -205,11 +215,6 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest.Harness do
       git!(path, ~w(-c user.name=Workbench -c user.email=workbench@example.invalid
                     -c core.hooksPath=.git/hooks commit --allow-empty --no-gpg-sign -m fixture))
     end
-
-    assert {:ok, link} = EvoGit.VCT.link(path, name: name)
-    members = [%{"path" => path, "point" => link.point}]
-    assert {:ok, workspace} = NodeContext.create_workspace(node(), name, nil, members, [])
-    {path, workspace.point}
   end
 
   def git!(path, args) do
@@ -628,19 +633,43 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesLaunchTest do
 
   alias EvoDash.Test.Seam
   alias EvoDashWeb.ProjectsLive.Project
+  alias EvoDashWeb.WorkbenchTestClient, as: WorkbenchClient
   alias EvoGit.TaskRegistry
+  alias Phoenix.Socket.Message
 
   @budget 30_000
   @modal "#github-issues-modal"
   @fix "#{@modal} button[phx-value-number='42']"
+  @picker "#task-llm-selection"
+  @issues "template#workbench-git-portal[data-phx-portal='#workbench-git'] #workbench-git-github-issues"
+  @markdown "# GitHub Issue #42: Fix the thing\n\nBody text"
+  @objective "Fix Fix the thing\n\n" <> @markdown
   @spec_selection %{
     "provider_profile_id" => "account-a",
     "model" => "claude-opus-5",
     "reasoning_effort" => "low"
   }
 
-  test "Fix admits the selected workspace and preserves the locked spec or Auto", %{conn: conn} do
+  setup %{conn: conn} do
     {conn, tmp_dir} = setup_fixture(conn)
+    write_model_config!()
+    use_test_config_in_registry!()
+
+    test_pid = self()
+    Seam.put(:github_issues_runner, fn _node, _path, _opts -> {:ok, [issue()]} end)
+
+    Seam.put(:github_issue_markdown_runner, fn _node, checkout, number ->
+      send(test_pid, {:fix_markdown, checkout, number})
+      {:ok, @markdown}
+    end)
+
+    {:ok, conn: conn, tmp_dir: tmp_dir}
+  end
+
+  test "Fix admits the selected workspace rather than its GitHub checkout", %{
+    conn: conn,
+    tmp_dir: tmp_dir
+  } do
     # An accidental repository launch also stops before agent dispatch: this
     # checkout has .git but no HEAD. Workspace runs need the runtime guard below.
     {path, point} = create_workspace!(tmp_dir, Path.basename(tmp_dir), commit?: false)
@@ -650,73 +679,158 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesLaunchTest do
       EvoGit.VCT.forget(path)
     end)
 
-    write_model_config!()
-    use_test_config_in_registry!()
     stub_workspace_runtime!()
-
-    markdown = "# GitHub Issue #42: Fix the thing\n\nBody text"
-    objective = "Fix Fix the thing\n\n" <> markdown
     assert {:ok, physical} = EvoGit.VCT.physical_path(point)
     destination = "/projects?" <> URI.encode_query(project: point, wb_task: "1")
 
-    test_pid = self()
-    Seam.put(:github_issues_runner, fn _node, _path, _opts -> {:ok, [issue()]} end)
+    launch = %{
+      model_selection: Project.load_model_selection(node()),
+      model_selection_scope: {nil, node()},
+      model_selection_ready?: true,
+      selected_model_spec: @spec_selection
+    }
 
-    Seam.put(:github_issue_markdown_runner, fn _node, checkout, number ->
-      send(test_pid, {:fix_markdown, checkout, number})
-      {:ok, markdown}
-    end)
+    view = mount_git!(conn, path, point, %{"launch" => launch})
+    open_issues(view)
+    await_element(view, @fix, "Fix")
+    view |> element(@fix) |> render_click()
 
-    for selection <- [@spec_selection, %{}] do
-      launch = %{
-        model_selection: Project.load_model_selection(node(), true),
-        model_selection_scope: {nil, node()},
-        model_selection_ready?: true,
-        selected_model_spec: selection
-      }
+    assert_receive {:fix_markdown, ^path, 42}, @budget
+    id = launched_task_id!(assert_redirect(view, destination, @budget))
 
-      view = mount_git!(conn, path, point, %{"launch" => launch})
-      open_issues(view)
-      await_element(view, @fix, "Fix")
-      view |> element(@fix) |> render_click()
+    objective = @objective
+    assert_receive {:fix_workspace_run, ^objective, ^physical, worker}, @budget
+    release_worker(worker, :finish_fix)
+    {task, opts} = fix_task!(id)
+    assert opts[:path] == physical
+    refute opts[:path] in [point, path]
+    assert_model_options(task, opts, @spec_selection)
 
-      assert_receive {:fix_markdown, ^path, 42}, @budget
-      flash = assert_redirect(view, destination, @budget)
+    {:ok, next_view, _html} = live(conn, destination)
+    render_async(next_view, @budget)
+    assert has_element?(next_view, "#dashboard-root[data-task-draft-scope='#{point}']")
+    assert has_element?(next_view, "#task-launch-button")
+    refute has_element?(next_view, @modal)
+  end
 
-      assert [id] =
-               Regex.run(~r/task started with ID: ([a-f0-9]{16})/, flash["info"],
-                 capture: :all_but_first
-               )
+  for {variant, expected} <- [
+        {"an explicit model and reasoning choice", @spec_selection},
+        {"Auto by rules after an explicit choice", %{}}
+      ] do
+    @tag expected_spec: expected
+    test "Fix uses #{variant} from the routed model picker", %{
+      conn: conn,
+      tmp_dir: tmp_dir,
+      expected_spec: expected
+    } do
+      assert :ok = EvoGit.CustomAgents.save_model_selection_script(~s("account-a"))
+      path = Path.join(tmp_dir, "checkout")
+      destination = "/projects?" <> URI.encode_query(project: path, wb_task: "1")
 
-      on_exit(fn -> TaskRegistry.delete_task(id) end)
+      # A resolvable checkout URL is canonicalized to a workspace, whose task
+      # composer has no Git dock. Let the raw-path composer settle first, then
+      # create the checkout without a HEAD so Fix cannot dispatch an agent.
+      {page, shell} = WorkbenchClient.mount(conn, destination)
+      auto = ~s(#{@picker}-provider-list button[phx-value-provider_profile_id=""])
+      opus = ~s(#{@picker} button[phx-value-model="claude-opus-5"])
+      low = ~s(#{@picker} button[phx-value-reasoning_effort="0"])
+      rendered_control!(page, auto <> ":not([disabled])")
+      create_checkout!(path, commit?: false)
 
-      assert_receive {:fix_workspace_run, ^objective, ^physical, worker}, @budget
-      release_worker(worker, :finish_fix)
-      assert %{type: :evolve, status: :failed} = task = await_terminal_task(id)
+      WorkbenchClient.bind_shell(page, shell)
 
-      # The workspace point governs admission; neither the point nor the GitHub
-      # checkout survives as :path in the persisted task options.
-      opts = Map.new(task.opts)
-      assert opts[:path] == physical
-      refute opts[:path] in [point, path]
-      assert opts[:mode] == "simple"
-      assert opts[:objective] == objective
-      refute option_present?(opts, :model_id)
+      assert [_] =
+               Floki.find(Floki.parse_fragment!(WorkbenchClient.render(shell)), "#workbench-git")
 
-      if selection == %{} do
-        refute option_present?(opts, :model_spec)
-        refute option_present?(opts, :model_id_locked)
-        assert task.model_id == nil
-      else
-        assert (opts[:model_spec] || opts["model_spec"]) == selection
-        assert (opts[:model_id_locked] || opts["model_id_locked"]) == true
+      click_control(page, opus)
+      rendered_control!(page, opus <> ~s([aria-selected="true"]))
+      rendered_control!(page, low <> ~s([aria-pressed="false"]))
+      click_control(page, low)
+      rendered_control!(page, low <> ~s([aria-pressed="true"]))
+
+      if expected == %{} do
+        click_control(page, auto)
+        rendered_control!(page, auto <> ~s([aria-selected="true"]))
       end
 
-      {:ok, next_view, _html} = live(conn, destination)
-      render_async(next_view, @budget)
-      assert has_element?(next_view, "#dashboard-root[data-task-draft-scope='#{point}']")
-      assert has_element?(next_view, "#task-launch-button")
-      refute has_element?(next_view, @modal)
+      footer = rendered_control!(page, @issues <> ~s([phx-hook="WorkbenchGitHub"]))
+      assert ["#" <> target] = Floki.attribute(footer, "data-github-push-target")
+      # The client's HTML snapshots omit the browser-injected component IDs.
+      assert {:ok, components} = Phoenix.LiveView.Debug.live_components(page.pid)
+      assert [%{cid: cid}] = Enum.filter(components, &(&1.id == target))
+      component_event(page, cid, "hook", "open_github_issues", %{})
+
+      click_control(page, @fix <> ":not([disabled])")
+      assert_receive {:fix_markdown, ^path, 42}, @budget
+
+      topic = page.topic
+      assert_receive %Message{topic: ^topic, event: "live_redirect", payload: payload}, @budget
+      id = launched_task_id!(Phoenix.LiveView.Utils.verify_flash(@endpoint, payload.flash))
+      assert payload.to == destination
+      {task, opts} = fix_task!(id)
+      assert opts[:path] == path
+      assert_model_options(task, opts, expected)
+    end
+  end
+
+  defp rendered_control!(page, selector) do
+    html =
+      WorkbenchClient.await_html(page, selector, fn html ->
+        Floki.find(Floki.parse_fragment!(html), selector) != []
+      end)
+
+    assert [control] = html |> Floki.parse_fragment!() |> Floki.find(selector)
+    control
+  end
+
+  defp click_control(page, selector) do
+    {_tag, attrs, _children} = control = rendered_control!(page, selector)
+    assert [event] = Floki.attribute(control, "phx-click")
+    values = for {"phx-value-" <> key, value} <- attrs, into: %{}, do: {key, value}
+
+    case Floki.attribute(control, "phx-target") do
+      [] -> WorkbenchClient.event(page, event, values)
+      [cid] -> component_event(page, String.to_integer(cid), "click", event, values)
+    end
+  end
+
+  defp component_event(page, cid, type, event, values) do
+    WorkbenchClient.request(page, "event", %{
+      "type" => type,
+      "event" => event,
+      "value" => values,
+      "cid" => cid
+    })
+  end
+
+  defp launched_task_id!(flash) do
+    assert [id] =
+             Regex.run(~r/task started with ID: ([a-f0-9]{16})/, flash["info"],
+               capture: :all_but_first
+             )
+
+    on_exit(fn -> TaskRegistry.delete_task(id) end)
+    id
+  end
+
+  defp fix_task!(id) do
+    assert %{type: :evolve, status: :failed} = task = await_terminal_task(id)
+    opts = Map.new(task.opts)
+    assert opts[:mode] == "simple"
+    assert opts[:objective] == @objective
+    {task, opts}
+  end
+
+  defp assert_model_options(task, opts, expected) do
+    refute option_present?(opts, :model_id)
+
+    if expected == %{} do
+      refute option_present?(opts, :model_spec)
+      refute option_present?(opts, :model_id_locked)
+      assert task.model_id == nil
+    else
+      assert (opts[:model_spec] || opts["model_spec"]) == expected
+      assert (opts[:model_id_locked] || opts["model_id_locked"]) == true
     end
   end
 
