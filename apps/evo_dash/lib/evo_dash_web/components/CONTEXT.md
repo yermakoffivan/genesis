@@ -270,8 +270,11 @@ Model, JS behaviour and CSS half of the shell chrome → `../CONTEXT.md` (§Work
   The row's ordinary `/projects` overview href and `data-workbench-project` use the same workspace point, and only the deliberate last-tab close uses `wb_home=1` to suppress auto-open.
   `.workbench-project-name` stays a title at `var(--text-sm)` weight 500/600 with full-strength ink, never smaller than a task label.
 - **Top bar**: `Layouts.workbench_chrome/1` renders `header.workbench-top` with `WorkbenchTabRail` plus the scoped Git and History toggles, without recents, a top-bar LiveComponent, or an Issues control.
-- **GitHub ownership**: the routed `WorkbenchGitHubOwner` adapter resolves an explicit page selection first, with a remembered selection eligible only for the same node ID and resolved node.
-  For a workspace, the adapter resolves its primary member's OS checkout path with a guarded asynchronous workspace read on the selected node; a `vct:` point or an absent checkout never starts `gh` detection.
+- **GitHub ownership**: the routed `WorkbenchGitHubOwner` adapter requires a confirmed Git checkout from the page and never seeds detection from a remembered workspace selection.
+  While a task lookup is pending with no checkout, the adapter may reserve the last confirmed scope on the same node with no conflicting explicit selection, but suppresses Git actions and Issues until the lookup settles.
+  Reserved state is reused only once the page confirms the same node, selection and checkout.
+  For a workspace, the guarded asynchronous read checks that the page checkout belongs to that workspace before selecting its primary member's OS path for `gh` detection.
+  Registry refreshes revalidate the primary path without restarting upstream detection when it is unchanged.
   `WorkbenchGitHub` is the single upstream, issue-list, modal and fix owner, and scopes async replies to their request and checkout rather than publishing or seeding a transport GitHub status cache.
   It renders `ProjectGit` through `#workbench-git-portal` into the persistent shell's `#workbench-git` aside without transferring LiveView or event ownership.
   `ProjectGit` renders only the supplied `github_status` for Issues, clearing it on an explicit `nil` or a scope change without status while deriving scope from merged assigns for partial updates.
