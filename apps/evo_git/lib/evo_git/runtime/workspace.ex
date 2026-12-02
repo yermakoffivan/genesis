@@ -4,12 +4,15 @@ defmodule EvoGit.Runtime.Workspace do
   multi-repository run (`docs/workspace-model.md` §3).
 
   A workspace is the PROJECT UNIT: an ordered list of real git repositories
-  (`EvoGit.Core.Workspace`). The root agent works one directory ABOVE all of
-  them, in a synthetic per-agent VIEW directory
-  (`EvoGit.Runtime.Workspace.View`) whose entries are directory symlinks named
-  by member `id`, each pointing at THAT agent's own worktree inside that
-  member's repository (`EvoGit.AgentScheduler.WorkspaceWorktrees`). Every
-  member is an ordinary git repository and all members share ONE branch name.
+  (`EvoGit.Core.Workspace`). The workspace LEVEL is itself a git repository —
+  the VCT root (`EvoGit.VCT.root_dir/0`) — so the root agent runs in a REAL
+  worktree of that repository, `EvoGit.AgentScheduler.WorkspaceWorktree`:
+  `<vct_root>/.genesis/workers/worker_T<n>_A<m>`, whose `workspaces/<slug>`
+  directory is the agent's cwd. That directory holds one directory symlink per
+  REACHED member, named by member `id` and pointing at that member's own
+  worktree, plus the workspace's own `CONTEXT.md` as a regular file tracked by
+  the VCT repository. Every member is an ordinary git repository and all
+  members share ONE branch name.
 
   ## Shape
 
@@ -34,8 +37,10 @@ defmodule EvoGit.Runtime.Workspace do
   `complete/3` delegates to `EvoGit.Runtime.Helpers.workspace_report/4`, which
   produces `repos: %{member_id => %{commit_sha, branch_name, base_sha}}` for
   EVERY member plus the top-level `commit_sha`/`branch_name`, mirrored from the
-  PRIMARY member, and `vct: %{point, commit_sha}` — the latter a best-effort
-  VCT-root context commit (`EvoGit.Runtime.Workspace.ContextCommit`).
+  PRIMARY member, and `vct: %{point, commit_sha, branch_name}` — the workspace's
+  VCT-root commit facts, which the AGENT reports on its own `%Result{}`
+  (`workspace_commit` / `workspace_branch`, committed in the agent process while
+  its worktree still exists) and are read here defensively.
 
   The per-member `base_sha` map comes from `member_bases/2`: each member's
   seeded starting commit from a previous workspace task (`opts[:workspace_bases]`,
@@ -45,6 +50,14 @@ defmodule EvoGit.Runtime.Workspace do
   per-member seed rides the agent spec opts so
   `EvoGit.AgentScheduler.WorkspaceWorktrees.ensure_all/5` bases every member
   worktree on exactly the commit the report names as `base_sha`.
+
+  ## No worktree lifecycle here
+
+  The phase creates no worktree and tears none down: the session's own lifecycle
+  provisions the VCT-root worktree (registered `keep_on_exit: false`, so its
+  removal keeps the branch) and reclaims it, exactly like every other agent
+  worktree. A `{:paused, _}` and every `{:error, _}` propagate unchanged; the
+  success path is report-only.
   """
 
   alias EvoGit.Agent.Result
@@ -53,7 +66,6 @@ defmodule EvoGit.Runtime.Workspace do
   alias EvoGit.Core.ContextNode
   alias EvoGit.Core.Workspace
   alias EvoGit.Runtime.Helpers
-  alias EvoGit.Runtime.Workspace.View
 
   require Logger
 
@@ -79,9 +91,8 @@ defmodule EvoGit.Runtime.Workspace do
   continued/merge task put one there AND it resolves in that member repository,
   else that member repository's HEAD. The same seed map rides the spec opts, so
   every member worktree is created from the commit the report names. After a
-  successful run `complete/3` composes the report, then the run's private view
-  directories are reclaimed; a failed run reclaims them too. `{:error, _}` and
-  `{:paused, _}` are propagated unchanged.
+  successful run `complete/3` composes the report; a failed run and a paused run
+  are propagated unchanged, and this phase never touches a worktree.
   """
   def run(objective, opts) when is_binary(objective) and is_list(opts) do
     # Fetch up front: a workspace run without its physical directory is a spec
@@ -169,8 +180,8 @@ defmodule EvoGit.Runtime.Workspace do
 
   `bases` is the per-member `%{member_id => base_sha}` map captured before
   dispatch. `opts` must carry the workspace facts (`:workspace`) and may carry
-  `:task_id` (the deterministic branch-name fallback) and `:vct_root` (a test
-  seam for the VCT context commit).
+  `:task_id` (the deterministic branch-name fallback). The `vct` entry's
+  `commit_sha`/`branch_name` come from the agent's own `%Result{}`.
   """
   @spec complete(Result.t(), map(), keyword()) :: {:ok, map()}
   def complete(%Result{} = result, bases, opts \\ []) when is_map(bases) and is_list(opts) do
@@ -200,31 +211,16 @@ defmodule EvoGit.Runtime.Workspace do
 
         case AgentScheduler.run_agent(spec) do
           {:ok, %Result{} = result} ->
-            # The report (and the per-member commits it names) exists now, so
-            # the run's private VIEW directories are no longer needed.
-            report = complete(result, bases, opts)
-            reclaim_view(opts)
-            report
+            complete(result, bases, opts)
 
           {:paused, _info} = paused ->
             paused
 
           error ->
             Logger.error("Workspace failed: #{inspect(error)}")
-            reclaim_view(opts)
             error
         end
     end
-  end
-
-  # Best-effort reclaim of this run's view directories (the task-level
-  # `<data_dir>/workspace_views/<task_id>` tree, which covers the root agent,
-  # its subagents and any crash-retry leftover) — `EvoGit.Runtime.Workspace.View`
-  # never raises and never touches a member worktree. Called at the END of a
-  # run, AFTER the report and the per-member commits exist.
-  defp reclaim_view(opts) do
-    View.remove_task(Keyword.get(opts, :task_id))
-    :ok
   end
 
   @doc """
