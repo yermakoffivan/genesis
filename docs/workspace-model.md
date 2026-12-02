@@ -4,7 +4,7 @@ Status: **implemented.**
 This record defines the current model in which a project IS a workspace: one or more real git repositories behind one editable project name, executed as ONE agent scope.
 A workspace point is a writable multi-repository run; no point is executed as a read-only virtual node.
 `docs/virtual-tree.md` stays authoritative for the `vct:///` namespace, storage and materialization.
-`docs/vct-links.md` §6 covers workspace execution and §8 the `foreign_repos` removal.
+`docs/vct-links.md` §6 covers workspace execution and §8 accounts for the `foreign_repos` removal, whose contract is §4 of this record.
 Read this before changing the workspace surface, task admission, the runtime phases, the sandbox spec, a role prompt, the review surface, or anything that reads `foreign_repos`.
 
 ## 1. The model
