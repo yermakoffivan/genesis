@@ -44,13 +44,15 @@ defmodule EvoDashWeb.Layouts do
       data-workbench-prev-tab={gettext("Previous tab (Alt+Left)")}
       data-workbench-chats={gettext("Conversations")}
     >
-      <%!-- These are independent LiveViews. The shell sets its stable root id
-           in mount; LiveView's :id render option only applies to nested views. --%>
+      <%!-- LiveViewTest.ClientProxy v1.2.15 picks the first LiveView in DOM order,
+           not data-phx-main. Keep the routed root first; assets own the visual order. --%>
+      <div id="workbench-page-host" class="contents">{@inner_content}</div>
+      <%!-- The independent shell sets its stable root id in mount; the :id
+           render option only applies to nested views. --%>
       {live_render(@conn, EvoDashWeb.WorkbenchShell,
         session: @shell_session,
         container: {:div, class: "flex flex-1 flex-col min-h-0 min-w-0"}
       )}
-      <div id="workbench-page-host" class="contents">{@inner_content}</div>
     </div>
     """
   end

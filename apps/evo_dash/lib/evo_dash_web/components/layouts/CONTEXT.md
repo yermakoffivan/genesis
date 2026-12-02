@@ -11,8 +11,10 @@ The same script persists locale via `phx:locale` and a cookie, maintains RTL dir
 ## Constraints
 Preserve `@inner_content`, CSRF metadata, tracked relative assets, `#favicon`, theme attributes/event names/storage keys, and locale metadata/event names/cookie behavior when polishing visuals.
 The body uses `bg-base-200 text-base-content antialiased h-dvh overflow-hidden selection:bg-primary/30`; it bounds the viewport without becoming the page scroller.
-Render `@inner_content` directly under `<body>` without adding a shell or scroll wrapper here.
-The sibling `layouts.ex` mounts the persistent `#workbench-shell` as a flex container and owns positioning the independent page host for its asset owner.
+Outside the workbench session, render `@inner_content` directly under `<body>` without adding a shell or scroll wrapper here.
+The static Workbench frame in `layouts.ex` renders `#workbench-page-host` around the routed root first, followed by the independent `#workbench-shell` LiveView.
+Phoenix LiveViewTest.ClientProxy v1.2.15 selects the first LiveView in document order, not the root marked `data-phx-main`, so the routed root must precede the shell.
+Keep both roots and the shell's portal targets in the initial HTML; client CSS and JS own page-host positioning and stacking independently of document order.
 Both `/welcome` and `/welcome/complete` use the workbench layout without special handling in this document template.
 Workbench pages that fill `main#main-content` use `.shell-fill` rather than viewport units; `.workbench-window-page` instead sizes against its own iframe viewport.
 Keep `viewport-fit=cover` and `interactive-widget=resizes-content` for mobile safe-area and keyboard-aware layout behavior.
