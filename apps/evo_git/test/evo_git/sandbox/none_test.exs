@@ -217,7 +217,11 @@ defmodule EvoGit.Sandbox.NoneTest do
 
       assert reason =~ "#{EvoGit.Platform.os()} has no OS-level sandbox"
       assert reason =~ "member worktrees are writable but protected only by the tool layer"
-      assert reason =~ "view directory stays read-only by tool policy alone"
+      # The run's OWN workspace directory inside its VCT worktree is writable
+      # too, and nothing below the tool layer fences the VCT root or a member
+      # repository.
+      assert reason =~ "as is the run's own VCT worktree directory"
+      assert reason =~ "prevents a write anywhere in the VCT root or in a member repository"
     end
 
     test "warn_read_only_cwd/0 logs exactly ONE line per BEAM" do

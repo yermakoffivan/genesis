@@ -43,6 +43,7 @@ defmodule EvoGit.AgentScheduler.WorktreeFrameworkGuardTest do
   alias EvoGit.AgentScheduler.Worktrees
   alias EvoGit.AgentSpec
   alias EvoGit.Core.ContextNode
+  alias EvoGit.Core.Workspace
 
   defmodule DummyAgent do
     @moduledoc false
@@ -172,8 +173,12 @@ defmodule EvoGit.AgentScheduler.WorktreeFrameworkGuardTest do
       # ... and no longer lists the removed worktree.
       assert {:ok, listing} = Git.run(["worktree", "list", "--porcelain"], vct_root)
       refute listing =~ worktree
-      # The agent branch is gone too (a plain branch delete inside the repo).
-      assert {:error, _} = Git.rev_parse(vct_root, "evogit-agent-T9-A1")
+      # The branch STAYS: it lives in the VCT FRAMEWORK repository, where it
+      # carries the run's `workspaces/<slug>/CONTEXT.md` deliverable, so a
+      # workspace teardown removes the worktree but never prunes the branch.
+      # (An ordinary/member repository branch IS still deleted — pinned by the
+      # restart-rail test below.)
+      assert {:ok, ^base_sha} = Git.rev_parse(vct_root, "evogit-agent-T9-A1")
     end
   end
 
@@ -255,6 +260,91 @@ defmodule EvoGit.AgentScheduler.WorktreeFrameworkGuardTest do
       assert File.read!(probe) == @probe_content
 
       drop_registration(agent_id)
+    end
+
+    test "a manager restart rebuilds a workspace registration against the VCT root and keeps its deliverable branch",
+         %{vct_root: vct_root, base_sha: base_sha} do
+      agent_id = unique_agent_id()
+      branch = "evogit-agent-T9-A1"
+
+      # The VCT-root worktree a workspace run's agent owns, carrying the run's
+      # DELIVERABLE: the workspace's own CONTEXT.md committed on the branch.
+      worktree = Path.join([vct_root, ".genesis/workers", "worker_T9_A1"])
+      File.mkdir_p!(Path.dirname(worktree))
+      assert {:ok, _} = Git.add_worktree(vct_root, worktree, base_sha, branch)
+
+      deliverable = Path.join([worktree, "workspaces/demo/CONTEXT.md"])
+      File.mkdir_p!(Path.dirname(deliverable))
+      File.write!(deliverable, "# Demo workspace\n")
+      assert {:ok, _} = Git.add(worktree)
+      assert {:ok, _} = Git.commit(worktree, "workspace context")
+      assert {:ok, deliverable_sha} = Git.rev_parse(worktree)
+      assert {:ok, ^branch} = Git.current_branch(worktree)
+
+      # A member repository with its own worktree on the SAME shared branch.
+      member_root = member_repo_fixture!()
+      assert {:ok, member_base} = Git.rev_parse(member_root)
+      member_worktree = Path.join([member_root, ".genesis/workers", "worker_T9_A1"])
+      File.mkdir_p!(Path.dirname(member_worktree))
+      assert {:ok, _} = Git.add_worktree(member_root, member_worktree, member_base, branch)
+
+      # The durable rows a live workspace dispatch leaves behind.
+      workspace_physical_dir = Path.join(vct_root, "workspaces/demo")
+      spec = workspace_spec(workspace_physical_dir, member_root)
+      owner = spawn(fn -> Process.sleep(:infinity) end)
+
+      put_agent_rows!(agent_id, spec, workspace_physical_dir,
+        worktree: worktree,
+        session_pid: owner,
+        member_worktrees: %{"alpha" => member_worktree}
+      )
+
+      # Restart the manager exactly like a crash restart: `init/1` rebuilds the
+      # registration from the durable rows. A workspace agent's durable
+      # `repo_root` is the workspace PHYSICAL directory (inside the VCT tree),
+      # so the rebuilt PRIMARY root must come from the WORKTREE PATH instead.
+      restart_manager!()
+
+      entry = manager_agent_info(agent_id)
+      assert is_map(entry)
+      assert entry.repo_root == vct_root
+      assert entry.keep_on_exit == true
+
+      assert [
+               %{worktree_path: ^worktree},
+               %{worktree_path: ^member_worktree}
+             ] = WorktreeRegistry.all(entry)
+
+      # An ABNORMAL owner exit reclaims exactly as before: both worktrees go,
+      # the framework repository's branch (the deliverable) stays, the member
+      # repository's branch is deleted.
+      ref = Process.monitor(owner)
+      assert {:ok, ^agent_id} = WorktreeManager.kept_registration_owner(worktree)
+      Process.exit(owner, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^owner, :killed}
+
+      assert :ok =
+               wait_until(fn ->
+                 WorktreeManager.kept_registration_owner(worktree) == {:ok, nil}
+               end)
+
+      refute File.dir?(worktree)
+      refute File.dir?(member_worktree)
+
+      assert {:ok, listing} = Git.run(["worktree", "list", "--porcelain"], vct_root)
+      refute listing =~ worktree
+
+      assert {:ok, member_listing} =
+               Git.run(["worktree", "list", "--porcelain"], member_root)
+
+      refute member_listing =~ member_worktree
+
+      # The VCT repository's branch survives WITH its deliverable ...
+      assert {:ok, ^deliverable_sha} = Git.rev_parse(vct_root, branch)
+      # ... while an ordinary/member repository branch is deleted.
+      refute Git.branch_exists?(member_root, branch)
+
+      delete_agent_rows(agent_id)
     end
   end
 
@@ -343,14 +433,22 @@ defmodule EvoGit.AgentScheduler.WorktreeFrameworkGuardTest do
     delete_agent_rows(agent_id)
   end
 
-  defp put_agent_rows!(agent_id, spec, repo_root) do
+  # The durable scheduler rows for one agent. `task_number: 9` and
+  # `task_local_id: 1` are fixed, so the derived branch is always
+  # `evogit-agent-T9-A1`; `opts` adds the LIVE-workspace facts a crash restart
+  # rebuilds from (`:worktree`, `:session_pid`, `:member_worktrees`) and leaves
+  # every default untouched when absent.
+  defp put_agent_rows!(agent_id, spec, repo_root, opts \\ []) do
     meta = %SchedMeta{
       id: agent_id,
       depth: 0,
       spec: spec,
       retries: 0,
       task_number: 9,
-      task_id: "framework-guard-#{unique_agent_id()}"
+      task_id: "framework-guard-#{unique_agent_id()}",
+      worktree: Keyword.get(opts, :worktree),
+      session_pid: Keyword.get(opts, :session_pid),
+      member_worktrees: Keyword.get(opts, :member_worktrees, %{})
     }
 
     Store.put_agent_state(agent_id, %AgentState{
@@ -364,6 +462,89 @@ defmodule EvoGit.AgentScheduler.WorktreeFrameworkGuardTest do
 
     Store.put_sched_meta(agent_id, meta)
     meta
+  end
+
+  # A real member repository whose directory name carries the owning BEAM: this
+  # file has no `@moduletag :tmp_dir`, and `System.unique_integer/0` alone is
+  # unique only WITHIN one BEAM (two concurrent runs could mint one path).
+  defp member_repo_fixture! do
+    tmp =
+      Path.join(
+        System.tmp_dir!(),
+        "evogit_framework_guard_member_#{:os.getpid()}_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(tmp)
+    on_exit(fn -> File.rm_rf(tmp) end)
+
+    {:ok, _} = Git.init(tmp)
+    File.write!(Path.join(tmp, "README.md"), "# member repo\n")
+    {:ok, _} = Git.add(tmp, "README.md")
+    {:ok, _} = Git.commit(tmp, "initial commit")
+    tmp
+  end
+
+  # The WRITABLE workspace spec a dispatch builds: the workspace facts ride the
+  # `:workspace` opt, and member `"alpha"` resolves to the member repository.
+  defp workspace_spec(workspace_physical_dir, member_root) do
+    workspace = %Workspace{
+      point: "vct:///workspaces/demo",
+      slug: "demo",
+      name: "Demo",
+      path: workspace_physical_dir,
+      members: [
+        %Workspace.Member{
+          id: "alpha",
+          role: "primary",
+          name: "alpha",
+          path: member_root
+        }
+      ]
+    }
+
+    AgentSpec.new(
+      %ContextNode{path: "./", repo: workspace_physical_dir},
+      nil,
+      DummyAgent,
+      "objective",
+      workspace: Workspace.to_map(workspace)
+    )
+  end
+
+  # A WorktreeManager-only restart: the same `start_link`/`init/1` path as a
+  # crash restart, without exhausting the supervisor's automatic-restart budget.
+  defp restart_manager!(timeout \\ 10_000) do
+    old_pid = Process.whereis(WorktreeManager)
+    assert is_pid(old_pid)
+
+    assert :ok = Supervisor.terminate_child(EvoGit.Supervisor, WorktreeManager)
+    assert {:ok, new_pid} = Supervisor.restart_child(EvoGit.Supervisor, WorktreeManager)
+    assert new_pid != old_pid
+
+    wait_until(fn -> Process.whereis(WorktreeManager) == new_pid end, timeout)
+    new_pid
+  end
+
+  # Event-driven wait: the awaited event must be REACHABLE by construction, so
+  # the budget only absorbs scheduling latency. The beat starts at 1 ms and
+  # doubles to a 15 ms cap, so an imminent event is not quantized.
+  defp wait_until(fun, timeout \\ 30_000) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    do_wait_until(fun, deadline, 1)
+  end
+
+  defp do_wait_until(fun, deadline, interval) do
+    cond do
+      fun.() ->
+        :ok
+
+      System.monotonic_time(:millisecond) >= deadline ->
+        flunk("wait_until timed out")
+
+      true ->
+        Process.sleep(interval)
+        do_wait_until(fun, deadline, min(interval * 2, 15))
+    end
   end
 
   defp delete_agent_rows(agent_id) do
