@@ -206,7 +206,11 @@ defmodule EvoDashWeb.TasksLiveTest do
     wait_until(fn -> match?(%{state: :ok}, detail_entry(view, requested)) end, 5_000)
     assert has_element?(view, "#tasks-list #task-#{requested}-objective-copy")
     refute has_element?(view, "#tasks-list [phx-value-task_id='#{other}']")
-    assert has_element?(view, "#app-layout[data-workbench-project='/tmp/workbench']")
+    # Project scope belongs to the routed page; the detached shell owns the chrome.
+    assert has_element?(
+             view,
+             "[data-workbench-page='tasks'][data-workbench-project='/tmp/workbench']"
+           )
   end
 
   # The workbench tab rail owns the page name ("Tasks"), so the canvas must not

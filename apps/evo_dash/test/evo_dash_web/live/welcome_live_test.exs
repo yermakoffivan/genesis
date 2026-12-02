@@ -1696,13 +1696,21 @@ defmodule EvoDashWeb.WelcomeLiveTest.TaskBroadcast do
 
   test "task finalizing broadcast does not crash the LiveView", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/welcome")
+    %{tasks_load_seq: initial_seq} = EvoDash.Test.SettingsAwait.assigns(view)
 
-    Phoenix.PubSub.broadcast(
-      EvoGit.PubSub,
-      "tasks",
-      {:task_updated, "test-finalizing", :finalizing, node()}
-    )
+    :ok =
+      Phoenix.PubSub.broadcast(
+        EvoGit.PubSub,
+        "tasks",
+        {:task_updated, "test-finalizing", :finalizing, node()}
+      )
 
-    assert render(view) =~ "Welcome to Genesis"
+    # Wait for the broadcast's debounced fetch to settle before checking the
+    # routed wizard, not the title rendered by the detached shell.
+    EvoDash.Test.SettingsAwait.await_assigns(view, "the task reload to settle", fn assigns ->
+      assigns.tasks_load_seq > initial_seq and assigns.tasks_reload_pending == false
+    end)
+
+    assert has_element?(view, "#main-content #wizard-step-provider")
   end
 end
