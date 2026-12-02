@@ -125,21 +125,37 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   end
 
   # `:session_mode` is a STRING-keyed persisted opt (`EvoGit.Store.Codec`'s
-  # `@string_opt_keys`), so the DECODED opts a resume reads carry
-  # `{"session_mode", value}` while a caller handing `start_task/2` raw opts
-  # carries the atom key. Both are admitted — matching only the atom spelling
-  # would let a decoded row's invalid value straight through.
-  defp fetch_session_mode(opts) do
-    case Keyword.fetch(opts, :session_mode) do
-      {:ok, mode} ->
-        {:ok, mode}
-
-      :error ->
-        case List.keyfind(opts, "session_mode", 0) do
-          {_key, mode} -> {:ok, mode}
-          nil -> :error
-        end
+  # `@string_opt_keys`), so the DECODED opts a resumed/re-dispatched task reads
+  # carry `{"session_mode", value}` while a caller handing `start_task/2` raw
+  # opts carries the atom key. `session_mode_opt/1` is the ONE reader; it
+  # prefers the STRING spelling (the decoded data-plane default), then the atom
+  # one, so an admitted task and a decoded row agree.
+  @doc """
+  Reads the OPTIONAL `:session_mode` task opt under EITHER key spelling,
+  preferring the STRING spelling (the persisted/decoded form) and falling back
+  to the atom spelling. Returns `nil` when absent. TOTAL.
+  """
+  @spec session_mode_opt(keyword() | term()) :: term() | nil
+  def session_mode_opt(opts) when is_list(opts) do
+    case List.keyfind(opts, "session_mode", 0) do
+      {"session_mode", mode} -> mode
+      nil -> Keyword.get(opts, :session_mode)
     end
+  end
+
+  def session_mode_opt(_opts), do: nil
+
+  defp fetch_session_mode(opts) do
+    case session_mode_opt(opts) do
+      nil -> if session_mode_key?(opts), do: {:ok, nil}, else: :error
+      mode -> {:ok, mode}
+    end
+  end
+
+  # Presence of EITHER spelling, so an explicit `nil` value stays distinct from
+  # an absent key (an explicit nil is an invalid mode; absent means "oneshot").
+  defp session_mode_key?(opts) do
+    List.keymember?(opts, "session_mode", 0) or Keyword.has_key?(opts, :session_mode)
   end
 
   # Rewrites the spelling that was actually present, so an admitted decoded row
@@ -371,7 +387,7 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
       {:ok, entry} ->
         workspace = EvoGit.Core.Workspace.from_entry(entry)
 
-        case {workspace.members, workspace_run_path(entry, point)} do
+        case {workspace.members, workspace_run_path(workspace, point)} do
           {[_member | _rest], path} when is_binary(path) ->
             {:ok,
              opts
@@ -407,31 +423,19 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
     end
   end
 
-  # The directory the workspace run executes in: the workspace's materialized
-  # directory (`<vct_dir>/workspaces/<slug>`), or the location resolver's
-  # physical path when the entry carries none. The resolver is still asked for
-  # its side effect — it reconciles the VCT tree, best effort — but its answer
-  # never overrides an entry path.
-  defp workspace_run_path(entry, point) do
-    entry_path = entry |> entry_field(:path) |> blank_to_nil()
+  # The directory the workspace run executes in — the ONE derivation the whole
+  # system shares (`EvoGit.AgentScheduler.WorkspaceDispatch.repo_root/2`): the
+  # workspace's own resolved `path` wins, and the location resolver's physical
+  # path (which reconciles the VCT tree as a side effect) is the fallback.
+  defp workspace_run_path(%EvoGit.Core.Workspace{} = workspace, point) do
+    os_path =
+      case EvoGit.VCT.executable_location(point) do
+        {:ok, %{path: path}} -> blank_to_nil(path)
+        {:error, :vct_link_unresolvable} -> nil
+      end
 
-    case EvoGit.VCT.executable_location(point) do
-      {:ok, %{path: os_path}} -> entry_path || blank_to_nil(os_path)
-      {:error, :vct_link_unresolvable} -> entry_path
-    end
+    EvoGit.AgentScheduler.WorkspaceDispatch.repo_root(workspace, %{context_node: %{repo: os_path}})
   end
-
-  # Reads a field of a workspace ENTRY under either spelling: the live
-  # `EvoGit.VCT.workspace_entry/2` shape is atom-keyed, a JSON-restored one is
-  # string-keyed.
-  defp entry_field(entry, key) when is_map(entry) do
-    case Map.get(entry, key) do
-      nil -> Map.get(entry, Atom.to_string(key))
-      value -> value
-    end
-  end
-
-  defp entry_field(_entry, _key), do: nil
 
   defp blank_to_nil(value) when is_binary(value) do
     case String.trim(value) do
@@ -551,9 +555,10 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
 
     # Interactive-session driver selection. Same strictness convention as
     # `:mode` above: the data-plane value is a STRING, an atom (or any other
-    # value) raises. Omitted when it is the default so every one-shot runtime
-    # path is unchanged.
-    session_mode = session_mode(Keyword.get(opts, :session_mode))
+    # value) raises. Read under BOTH spellings (`session_mode_opt/1`) so a
+    # DECODED row (string key) and an admitted task (atom key) agree; omitted
+    # when it is the default so every one-shot runtime path is unchanged.
+    session_mode = session_mode(session_mode_opt(opts))
 
     node_path = Keyword.get(opts, :node_path)
 
@@ -654,17 +659,11 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   defp point_opt(_opts, _key), do: nil
 
   # `true` when the opts carry the workspace facts `admit_task_path/1` sets for a
-  # workspace run. Keyed on the `:workspace` opt (either spelling) — a mere
-  # `:workspace_point` never marks a run on its own — and any non-nil value
-  # counts, so a malformed map still refuses pausing/persistence instead of
-  # silently admitting them.
-  defp workspace_run?(opts) do
-    case point_opt(opts, :workspace) do
-      nil -> false
-      false -> false
-      _workspace -> true
-    end
-  end
+  # workspace run. The verdict is the ONE predicate
+  # `EvoGit.Core.Workspace.run?/1` — keyed on the `:workspace` opt (either
+  # spelling) — so `:workspace => false`, `nil` and a pointless map are all "not
+  # a run".
+  defp workspace_run?(opts), do: EvoGit.TaskRegistry.WorkspaceFacts.workspace_run?(opts)
 
   # The canonical point of an ADMITTED workspace run: the explicit
   # `:workspace_point` opt when present, else the point the `:workspace` map

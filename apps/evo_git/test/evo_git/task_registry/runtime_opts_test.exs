@@ -445,6 +445,82 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
     end
   end
 
+  describe "build_common_runtime_opts/3 — :session_mode" do
+    test "carries an interactive session mode from the atom spelling" do
+      {nil, runtime_opts} =
+        RuntimeOpts.build_common_runtime_opts(
+          [path: "/tmp/repo", session_mode: "interactive"],
+          "task-sm-1",
+          :evolve
+        )
+
+      assert runtime_opts[:session_mode] == "interactive"
+    end
+
+    test "carries an interactive session mode from the decoded STRING spelling" do
+      {nil, runtime_opts} =
+        RuntimeOpts.build_common_runtime_opts(
+          [{"session_mode", "interactive"}, path: "/tmp/repo"],
+          "task-sm-2",
+          :evolve
+        )
+
+      assert runtime_opts[:session_mode] == "interactive"
+    end
+
+    test "omits :session_mode when absent (the one-shot default)" do
+      {nil, runtime_opts} =
+        RuntimeOpts.build_common_runtime_opts([path: "/tmp/repo"], "task-sm-3", :evolve)
+
+      refute Keyword.has_key?(runtime_opts, :session_mode)
+    end
+
+    test "omits an explicit \"oneshot\" because it is the default" do
+      {nil, runtime_opts} =
+        RuntimeOpts.build_common_runtime_opts(
+          [path: "/tmp/repo", session_mode: "oneshot"],
+          "task-sm-4",
+          :evolve
+        )
+
+      refute Keyword.has_key?(runtime_opts, :session_mode)
+    end
+
+    test "a workspace run reads the decoded STRING spelling too" do
+      # The minimal STRING-keyed shape `EvoGit.Core.Workspace.to_map/1` produces.
+      workspace = %{
+        "point" => "vct:///workspaces/foo",
+        "slug" => "foo",
+        "name" => "Foo",
+        "path" => "/tmp/ws-view",
+        "members" => [
+          %{
+            "id" => "one",
+            "role" => "primary",
+            "name" => "one",
+            "path" => "/tmp/ws-view/one",
+            "point" => "vct:///projects/one"
+          }
+        ]
+      }
+
+      {nil, runtime_opts} =
+        RuntimeOpts.build_common_runtime_opts(
+          [
+            {:path, "/tmp/ws-view"},
+            {"session_mode", "interactive"},
+            {"workspace", workspace}
+          ],
+          "task-sm-5",
+          :evolve
+        )
+
+      assert runtime_opts[:session_mode] == "interactive"
+      assert is_map(runtime_opts[:workspace])
+      assert runtime_opts[:persistent_state] == false
+    end
+  end
+
   describe "build_common_runtime_opts/3 — :persistent_state" do
     test "an absent opt yields :persistent_state true (present, never omitted)" do
       {_first, runtime_opts} =
@@ -656,6 +732,38 @@ defmodule EvoGit.TaskRegistry.RuntimeOptsTest do
         )
 
       assert repo_opts[:starting_commit] == "abc123"
+    end
+  end
+
+  describe "session_mode_opt/1" do
+    test "prefers the STRING spelling when both are present" do
+      assert RuntimeOpts.session_mode_opt([
+               {"session_mode", "interactive"},
+               {:session_mode, "oneshot"}
+             ]) == "interactive"
+
+      assert RuntimeOpts.session_mode_opt([
+               {:session_mode, "oneshot"},
+               {"session_mode", "interactive"}
+             ]) == "interactive"
+    end
+
+    test "falls back to the atom spelling when it is the only one" do
+      assert RuntimeOpts.session_mode_opt(session_mode: "interactive") == "interactive"
+    end
+
+    test "answers nil when the key is absent" do
+      assert RuntimeOpts.session_mode_opt([]) == nil
+    end
+
+    test "answers nil for an explicit nil value" do
+      assert RuntimeOpts.session_mode_opt(session_mode: nil) == nil
+    end
+
+    test "is total on non-lists" do
+      assert RuntimeOpts.session_mode_opt(%{session_mode: "interactive"}) == nil
+      assert RuntimeOpts.session_mode_opt(nil) == nil
+      assert RuntimeOpts.session_mode_opt("interactive") == nil
     end
   end
 

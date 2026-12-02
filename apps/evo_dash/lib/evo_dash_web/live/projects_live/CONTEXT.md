@@ -1,7 +1,7 @@
 # ProjectsLive support
 
 ## Intent
-These modules support `EvoDashWeb.ProjectsLive`: workspace selection and overview, Project Settings, task composition and launch, and node-aware loading.
+These modules support `EvoDashWeb.ProjectsLive`: workspace selection and overview, Workspace Settings, task composition and launch, and node-aware loading.
 A workspace is one project, one selection, and one task and draft scope; its `vct:///workspaces/<slug>` point is the execution value, not a member's OS path.
 The LiveView orchestrates the surfaces, while `EvoDashWeb.WorkspaceSettingsComponent` owns the workspace editor and its draft state.
 
@@ -75,9 +75,9 @@ The overview loader is off-process and derives recent rows from the workspace's 
 ## Known Issues
 `PhysicalPath` still reads one path per `{node, point}` although no page template consumes the result.
 Native composer attachment picker replies use stable picker IDs, not per-open generations; a dialog reply after returning from Settings cannot be identified if a new pick reuses its ID.
-`projects_live.html.heex` derives `workbench_project` only for a workspace point and `workbench_git_project` only for a non-workspace selection (and nil while `settings?`), so the persistent right dock shows at most one of Git/History and drops Git on a workspace or on the Settings tab, although `Layouts.workbench_chrome/1` and the `WorkbenchGitHubOwner` both accept the pair at once.
-The dock's availability is recomputed client-side from routed-page metadata (`data-workbench-project` in the `Workbench` page snapshot, `syncHistoryPanel`'s `available = !pending && Boolean(this.project)`), so a tab switch re-runs the whole shell sweep and briefly collapses the dock; `WorkbenchSection.updated/0` deliberately bypasses the sync probe for the same reason.
-No UI or API renames a workspace slug: the only in-product way to a different slug is "Forget project" (`delete_workspace`) followed by re-opening a path whose basename sanitizes to the desired segment.
+The right dock's two identities come from `Overview.workbench_project/1` and `Overview.git_project/1`, which read the SELECTION only (never the tab, the composer or the draft): the workspace POINT scopes History and the top-bar label, while Git takes the PRIMARY member's OS checkout, so a workspace offers both controls on every tab (overview, new task, settings) and neither ever receives a `vct:` value.
+The dock's availability is recomputed client-side from routed-page metadata (`data-workbench-project`/`data-workbench-git-project` in the `Workbench` page snapshot, `syncHistoryPanel`'s `available = !pending && Boolean(this.project)`); those scalars are identical on every tab of a selection, so a tab switch never changes the dock's scope.
+No UI or API renames a workspace slug: the only in-product way to a different slug is "Forget workspace" (`delete_workspace`) followed by re-opening a path whose basename sanitizes to the desired segment.
 <!-- genesis:local -->
 ## Test Strategy
 Page and support suites live in `apps/evo_dash/test/evo_dash_web/live/` and its `projects_live/` subtree; see that test context for seams, store fixtures and waiting helpers.

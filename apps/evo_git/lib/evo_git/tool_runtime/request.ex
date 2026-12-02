@@ -27,7 +27,10 @@ defmodule EvoGit.ToolRuntime.Request do
     * `:role` — the ROLE-GUARD inputs `EvoGit.Agent.Tools.execute/5` consults
       (`:repo_less`, `:repo_id`, `:vct_point`) plus the
       WORKSPACE-run facts (`:workspace`,
-      `:workspace_view`, `:member_worktrees`, `:workspace_context_root`,
+      `:workspace_view` = the agent's workspace directory
+      (`<vct worktree>/workspaces/<slug>`) inside its git worktree of the VCT
+      root repository, holding one directory symlink per member id plus the
+      workspace `CONTEXT.md`; `:member_worktrees`, `:workspace_context_root`,
       `:workspace_primary_worktree`, `:workspace_point`). Absent workspace
       facts are `nil`/`%{}`, so an ordinary agent's tool tasks are unchanged.
   """

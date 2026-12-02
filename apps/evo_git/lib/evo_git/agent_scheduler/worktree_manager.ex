@@ -86,6 +86,15 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   `register_worktrees/3` appends a workspace run's member worktrees. EVERY
   teardown path (`:DOWN`, `salvage_for_retry/2`, deferred cleanup after a create
   finished, the crash-restart rebuild) iterates over ALL of them.
+
+  Teardown is NOT unconditional: `destroy_worktree/3` refuses — with ONE error
+  and no reap at all — any path
+  `EvoGit.AgentScheduler.WorkspaceWorktree.framework_root?/1` names as part of
+  the VCT framework repository (its root, an ancestor of it, or anything under
+  `<vct_root>/.genesis` outside the workers directory), and
+  `WorktreeRegistry` never tracks such an element in the first place. An
+  agent's own `<vct_root>/.genesis/workers/<worker>` worktree is not a framework
+  path and is reclaimed as usual.
   """
 
   use GenServer
@@ -93,6 +102,7 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   alias EvoGit.Adapters.Git
   alias EvoGit.AgentScheduler.Salvage
   alias EvoGit.AgentScheduler.Store
+  alias EvoGit.AgentScheduler.WorkspaceWorktree
   alias EvoGit.AgentScheduler.WorktreeRegistry
   alias EvoGit.AgentScheduler.WorktreeRetry
   alias EvoGit.AgentScheduler.Worktrees
@@ -1126,14 +1136,32 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   # rm_rf failure we log at ERROR level and skip BOTH the prune and the branch
   # delete, keeping the dir+registration pair consistent for a later
   # create/cleanup to rm_rf properly.
+  #
+  # FRAMEWORK-PATH GUARD: a path the VCT framework repository itself owns — its
+  # root, an ancestor of it, or anything under `<vct_root>/.genesis` outside the
+  # workers directory (`WorkspaceWorktree.framework_root?/1`) — is answered `:ok`
+  # after ONE error, BEFORE the background-job reap and before
+  # `Worktrees.destroy/3`, so this teardown never even starts on it. The agent's
+  # own `<vct_root>/.genesis/workers/<worker>` worktree is not a framework path
+  # and is reclaimed as usual; `Worktrees.destroy/3` keeps the same guard as the
+  # last line of defence.
   defp destroy_worktree(worktree_path, repo_root, branch_name) do
-    # A detached background job whose cwd is inside this directory must never
-    # outlive it — a still-running job would hold the dir open and break rm_rf.
-    safe_reap(worktree_path)
+    if WorkspaceWorktree.framework_root?(worktree_path) do
+      Logger.error(
+        "WorktreeManager: Refusing to tear down framework repository path #{worktree_path}: " <>
+          "the VCT framework repository is never destroyed by worktree reclaim"
+      )
 
-    # rm_rf → worktree prune → branch delete live in `Worktrees.destroy/3` so
-    # the workspace member cleanup uses the SAME teardown.
-    Worktrees.destroy(repo_root, worktree_path, branch_name)
+      :ok
+    else
+      # A detached background job whose cwd is inside this directory must never
+      # outlive it — a still-running job would hold the dir open and break rm_rf.
+      safe_reap(worktree_path)
+
+      # rm_rf → worktree prune → branch delete live in `Worktrees.destroy/3` so
+      # the workspace member cleanup uses the SAME teardown.
+      Worktrees.destroy(repo_root, worktree_path, branch_name)
+    end
   end
 
   # Tears down EVERY worktree an agent tracks: one for an ordinary agent, one
@@ -1233,6 +1261,14 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   # (primary first, then every member worktree the durable `member_worktrees`
   # map records) plus the reverse `monitors` map entry — so cleanup after the
   # restart is identical to the normal path.
+  #
+  # A WORKSPACE agent's durable `repo_root` is the workspace's PHYSICAL directory
+  # (a path inside `<data_dir>/vct`), never the repository its own worktree
+  # belongs to, so the primary entry derives its root from the worktree PATH
+  # (`<vct_root>/.genesis/workers/<worker>` names the VCT root). The entry is
+  # also flagged `keep_on_exit: true`, exactly like the live registration
+  # `register_worktrees/4` makes: a normal exit leaves a completed run's member
+  # worktrees and their shared deliverable branch standing.
   defp rebuild_monitor(state, agent_id, meta) do
     with %{worktree: worktree, session_pid: session_pid, task_number: task_number}
          when is_binary(worktree) and is_pid(session_pid) and is_integer(task_number) <- meta,
@@ -1242,24 +1278,25 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
          false <- Map.has_key?(state.agents, agent_id) do
       ref = Process.monitor(session_pid)
 
+      members = WorktreeRegistry.workspace_worktrees(meta, task_local_id)
+
       primary =
         WorktreeRegistry.worktree(
           worktree,
-          repo_root || Worktrees.repo_root_from_worktree(worktree),
+          primary_repo_root(worktree, repo_root, members),
           Worktrees.branch_for(meta, task_local_id, meta.spec),
           meta_base_sha(meta)
         )
 
-      members = WorktreeRegistry.workspace_worktrees(meta, task_local_id)
+      entry =
+        WorktreeRegistry.put(
+          %{status: :live, monitor_ref: ref, keep_on_exit: members != []},
+          [primary | members]
+        )
 
       %{
         state
-        | agents:
-            Map.put(
-              state.agents,
-              agent_id,
-              WorktreeRegistry.put(%{status: :live, monitor_ref: ref}, [primary | members])
-            ),
+        | agents: Map.put(state.agents, agent_id, entry),
           monitors: Map.put(state.monitors, ref, agent_id)
       }
     else
@@ -1267,4 +1304,20 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
         state
     end
   end
+
+  # The repository root of the rebuilt PRIMARY worktree: an ordinary agent keeps
+  # its durable root (the path derivation yields the same root), while a
+  # WORKSPACE agent derives it from the worktree PATH, because its durable root
+  # names the workspace's physical directory inside the VCT tree.
+  defp primary_repo_root(worktree, durable_root, members) do
+    derived = Worktrees.repo_root_from_worktree(worktree)
+
+    if members != [] or not usable_root?(durable_root) do
+      derived
+    else
+      durable_root
+    end
+  end
+
+  defp usable_root?(root), do: is_binary(root) and root != ""
 end

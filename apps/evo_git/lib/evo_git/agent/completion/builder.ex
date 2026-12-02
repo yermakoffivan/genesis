@@ -84,8 +84,9 @@ defmodule EvoGit.Agent.Completion.Builder do
   # agents have no worktree and no commit of their own, so completion receives a
   # `nil` sha for them.
   #
-  # A WORKSPACE agent's `:repo_path` is its synthetic VIEW directory, which is
-  # not a git repository: its commit is the PRIMARY member's worktree HEAD,
+  # A WORKSPACE agent's `:repo_path` is its workspace directory inside a real
+  # VCT-root worktree, while its MEMBER commits still come from the per-member
+  # worktrees: the reported commit is the PRIMARY member's worktree HEAD,
   # installed as `:workspace_primary_worktree` by the per-member commit step.
   # A missing/unreadable worktree answers `nil` instead of raising — the report
   # carries the per-member facts (`repos`), never a single HEAD.
@@ -108,7 +109,8 @@ defmodule EvoGit.Agent.Completion.Builder do
   end
 
   # A workspace agent is identified by the members' worktree facts the scheduler
-  # installs, never by the view directory (which is not a repository).
+  # installs, never by its workspace directory (which lives inside the VCT-root
+  # worktree, so it is not a repository of its own).
   defp workspace_agent? do
     is_binary(workspace_primary_worktree()) or is_map(Process.get(:workspace))
   end

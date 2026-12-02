@@ -36,19 +36,19 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
         disabled={@workspace_locked}
         title={
           if @workspace_locked,
-            do: gettext("Project locked while replying"),
+            do: gettext("Workspace locked while replying"),
             else: @workspace && @workspace.path
         }
         class="assistant-context-button"
       >
         <.icon name="hero-folder" class="size-4" />
-        <span class="truncate">{if @workspace, do: @workspace.name, else: gettext("Select project")}</span>
+        <span class="truncate">{if @workspace, do: @workspace.name, else: gettext("Select workspace")}</span>
         <.icon name="hero-chevron-down" class="size-3" />
       </button>
       <div
         id="workspace-panel"
         role="dialog"
-        aria-label={gettext("Select project")}
+        aria-label={gettext("Select workspace")}
         phx-hook="MotionPanel"
         data-motion-want={to_string(@workspace_open)}
         hidden={!@workspace_open}
@@ -138,7 +138,7 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
             phx-click="workspace_clear"
             disabled={@workspace_locked or @workspace_loading}
             class="assistant-menu-item"
-          >{gettext("Clear project")}</button>
+          >{clear_label(@workspace)}</button>
         </div>
         <div
           :if={@workspace_workspaces != []}
@@ -168,7 +168,12 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
                 <.icon name="hero-rectangle-stack" class="size-4" />
                 <span class="truncate">{entry.workspace.name}</span>
                 <span class="shrink-0 text-xs text-base-content/60">
-                  {gettext("%{count} projects", count: length(entry.members))}
+                  <%!-- zh_CN: 成员仓库数量 —— 工作区下已解析的成员仓库数，不是项目数 --%>{ngettext(
+                    "%{count} repository",
+                    "%{count} repositories",
+                    length(entry.members),
+                    count: length(entry.members)
+                  )}
                 </span>
                 <span
                   :if={entry.missing != []}
@@ -182,7 +187,7 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
                 phx-value-point={entry.workspace.point}
                 aria-expanded={to_string(expanded?(@workspace_expanded, entry.workspace.point))}
                 aria-controls={"workspace-ws-members-" <> dom_id(entry.workspace.point)}
-                title={gettext("Show projects")}
+                title={gettext("Show repositories")}
                 class="assistant-menu-item shrink-0"
               >
                 <.icon
@@ -252,7 +257,7 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
               type="submit"
               disabled={@workspace_locked or @workspace_loading}
               class="assistant-menu-submit"
-            >{if @workspace_loading, do: gettext("Loading…"), else: gettext("Select project")}</button>
+            >{if @workspace_loading, do: gettext("Loading…"), else: gettext("Select workspace")}</button>
           </.form>
         </details>
         <p :if={@workspace_error} id="workspace-error" role="alert" class="assistant-compose-error">
@@ -269,6 +274,11 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
     do: gettext("Workspace %{workspace}", workspace: name)
 
   defp current_label(_workspace), do: gettext("Current project")
+
+  # The clear action names the unit it drops: a workspace selection clears a
+  # workspace, a single member repository selection clears a project.
+  defp clear_label(%{kind: :workspace}), do: gettext("Clear workspace")
+  defp clear_label(_workspace), do: gettext("Clear project")
 
   # zh_CN: 成员角色标签, primary 表示工作区的主仓库
   defp member_role("primary"), do: gettext("primary")

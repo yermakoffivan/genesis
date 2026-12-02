@@ -9,16 +9,43 @@ const PAGE_DATASET_KEYS = [
   "workbenchGitBranch", "workbenchStartingCommit", "workbenchAccentDefault",
   "workbenchHistoryScopePending",
 ]
+// Draft-only page fields: they describe the DRAFT of the current URL, never the
+// dock's scope. `Overview.default_draft_path/1` (Elixir) returns nil as soon as
+// the URL names a tab, so a tab switch rewrites all three without touching the
+// node, project or Git scope — they stay in the page snapshot because the draft
+// consumers (`maybeOpenDefaultDraft/1`, the rail's chat→draft alias) read them,
+// but they are NEVER inputs of the dock's dirty signature.
+const DRAFT_DATASET_KEYS = ["workbenchDraft", "workbenchDraftProject", "workbenchDefaultDraft"]
+
+// The dock sweep's own signature inputs: every captured page field EXCEPT the
+// draft-only ones, derived ONCE here instead of scattering conditionals through
+// the probe. `workbenchPageInputs/1` keeps the full list for page identity.
+export const DOCK_SIGNATURE_KEYS = PAGE_DATASET_KEYS.filter(key => !DRAFT_DATASET_KEYS.includes(key))
+
 const SCOPE_KEY = "workbenchShellScope"
 const PAGE_ATTRIBUTES = [...PAGE_DATASET_KEYS, SCOPE_KEY].map(key =>
   "data-" + key.replace(/[A-Z]/g, letter => "-" + letter.toLowerCase()))
 
-export function workbenchPageInputs(data) {
-  return PAGE_DATASET_KEYS.map(key => {
+const EMPTY_OK = new Set(["workbenchPage", "workbenchRoute"])
+
+function pageInputs(keys, data = {}) {
+  return keys.map(key => {
     // Distinguish a missing page or route guard from an explicitly empty value.
     const value = data[key]
-    return value == null ? (key === "workbenchPage" || key === "workbenchRoute" ? null : "") : String(value)
+    return value == null ? (EMPTY_OK.has(key) ? null : "") : String(value)
   })
+}
+
+export function workbenchPageInputs(data = {}) {
+  return pageInputs(PAGE_DATASET_KEYS, data)
+}
+
+export function dockSignatureInputs(data = {}) {
+  return pageInputs(DOCK_SIGNATURE_KEYS, data)
+}
+
+export function draftSignatureInputs(data = {}) {
+  return pageInputs(DRAFT_DATASET_KEYS, data)
 }
 
 function findPage(layout, host) {

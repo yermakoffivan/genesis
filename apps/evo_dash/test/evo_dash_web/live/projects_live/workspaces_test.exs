@@ -125,7 +125,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       doc = palette([workspace("Alpha")], search: "zzz-no-such-project")
 
       assert Floki.find(doc, "[data-workbench-project-point]") == []
-      assert text(doc) =~ "No matching projects"
+      assert text(doc) =~ "No matching workspaces"
     end
 
     # NOTE: the retired per-member writability/read-only notion is refuted where
@@ -296,7 +296,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       assert Workspace.launch_blocked?(blocked)
 
       assert Workspace.launch_error_message(:no_resolved_members) ==
-               "This project has no repository yet. Add one in Project Settings before starting a task."
+               "This workspace has no repository yet. Add one in Workspace Settings before starting a task."
 
       assert Workspace.launch_blocked?(nil) == false
       assert Workspace.launch_blocked?(%{point: "vct:///projects/alpha"}) == false
@@ -369,7 +369,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
                {:error, :member_is_workspace}
 
       assert Workspace.error_message({:member_is_workspace, "vct:///workspaces/outer"}) ==
-               "A project cannot contain another project: vct:///workspaces/outer"
+               "A workspace cannot contain another workspace: vct:///workspaces/outer"
     end
 
     test "a blank, relative or non-binary value is an invalid member" do
@@ -403,27 +403,27 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
 
   describe "Workspace.error_message/1" do
     test "maps every documented core refusal to its own flash line" do
-      assert Workspace.error_message(:not_found) == "This project no longer exists."
+      assert Workspace.error_message(:not_found) == "This workspace no longer exists."
 
       assert Workspace.error_message(:last_member) ==
-               "A project needs at least one repository."
+               "A workspace needs at least one repository."
 
       assert Workspace.error_message(:member_exists) ==
-               "That repository is already part of this project."
+               "That repository is already part of this workspace."
 
       assert Workspace.error_message(:member_not_found) ==
-               "That repository is not part of this project."
+               "That repository is not part of this workspace."
     end
 
-    test "a bare invalid-member atom is not a vanished project" do
+    test "a bare invalid-member atom is not a vanished workspace" do
       assert Workspace.error_message(:invalid_member) == "Invalid repository."
 
-      refute Workspace.error_message(:invalid_member) == "This project no longer exists."
+      refute Workspace.error_message(:invalid_member) == "This workspace no longer exists."
     end
 
-    test "a bare nested-project atom says a project cannot contain another project" do
+    test "a bare nested-workspace atom says a workspace cannot contain another workspace" do
       assert Workspace.error_message(:member_is_workspace) ==
-               "A project cannot contain another project."
+               "A workspace cannot contain another workspace."
     end
 
     test "a missing repository folder gets its own line" do
@@ -431,19 +431,20 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
                "That repository folder does not exist."
     end
 
-    test "no member error copy names a workspace" do
+    test "no member error copy names a project" do
       # Only the COPY is asserted: the tuple arms echo the rejected ref, which
-      # may itself be a workspace point.
+      # may itself be a project point. A project is one member repository, so
+      # the container-level refusal copy never uses that noun.
       for reason <- [:not_found, :invalid_member, :member_is_workspace, :repository_not_found] do
-        refute Workspace.error_message(reason) =~ "workspace"
+        refute Workspace.error_message(reason) =~ "project"
       end
 
-      refute Workspace.error_message({:invalid_member, "repos/alpha"}) =~ "workspace"
+      refute Workspace.error_message({:invalid_member, "repos/alpha"}) =~ "project"
     end
 
     test "a nested-workspace and an invalid-member pair render their ref" do
       assert Workspace.error_message({:member_is_workspace, %{"point" => "vct:///workspaces/x"}}) ==
-               "A project cannot contain another project: vct:///workspaces/x"
+               "A workspace cannot contain another workspace: vct:///workspaces/x"
 
       assert Workspace.error_message({:invalid_member, %{"path" => "relative/one"}}) ==
                "Invalid repository: relative/one"
@@ -578,7 +579,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       assert Workspace.launch_blocked?(workspace_link)
 
       assert Workspace.launch_error_message(:no_resolved_members) ==
-               "This project has no repository yet. Add one in Project Settings before starting a task."
+               "This workspace has no repository yet. Add one in Workspace Settings before starting a task."
     end
   end
 

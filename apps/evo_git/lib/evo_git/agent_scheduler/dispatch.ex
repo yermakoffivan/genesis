@@ -27,7 +27,6 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   alias EvoGit.AgentScheduler.WorkspaceDispatch
   alias EvoGit.AgentSpec
   alias EvoGit.Config.Keys
-  alias EvoGit.Core.Workspace
   alias EvoGit.AgentScheduler.Subagents
 
   # --- Agent Registry ---
@@ -108,6 +107,45 @@ defmodule EvoGit.AgentScheduler.Dispatch do
          id,
          opts
        ) do
+    # Resolve the repo root BEFORE anything is written. A workspace POINT that
+    # reached dispatch without its admitted workspace facts can never be a git
+    # repo (the workspace itself is backed by the VCT root repo, so a `git init`
+    # in there would corrupt the materialized tree), so it is refused here with
+    # nothing written to ETS or the store and no counter movement.
+    case resolve_agent_repo_root(spec, state) do
+      {:error, reason} ->
+        {:error, reason}
+
+      agent_repo_root ->
+        do_register_agent(
+          state,
+          spec,
+          selection,
+          from,
+          parent_id,
+          depth,
+          task_id,
+          task_number,
+          id,
+          opts,
+          agent_repo_root
+        )
+    end
+  end
+
+  defp do_register_agent(
+         state,
+         spec,
+         selection,
+         from,
+         parent_id,
+         depth,
+         task_id,
+         task_number,
+         id,
+         opts,
+         agent_repo_root
+       ) do
     # The spawn facts become part of the STORED spec, so the `%SchedMeta{}` row
     # carries where in the parent's batch this child started.
     spec = %{spec | opts: Keyword.merge(spec.opts, SpawnFacts.spawn_facts(opts))}
@@ -127,9 +165,6 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     }
 
     # Agent summary table: the agent process's read model (spatial/temporal state)
-    # Resolve repo root from the spec's own data (avoids reading shared mutable state)
-    agent_repo_root = resolve_agent_repo_root(spec, state)
-
     # Resolve the whole selection before any ETS/counter mutation. Resource
     # identity stays separate from the legacy selection id and request model.
     resolved_model_id = selection.model_id
@@ -329,6 +364,27 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   end
 
   defp do_try_dispatch(state, agent_id, meta, agent_state) do
+    # A workspace POINT that reached dispatch without its admitted workspace
+    # facts can never be a git repo — the workspace is backed by the VCT root
+    # repository, so dispatching on it would let the runtime `git init` inside
+    # the materialized tree. It is routed through the crash funnel: logged,
+    # retried up to `agent_max_retries`, then replied as a PERMANENT failure to
+    # the caller. Nothing is dispatched and no sched_meta worktree is recorded.
+    case resolve_agent_repo_root(meta.spec, state) do
+      {:error, reason} ->
+        Logger.error("AgentScheduler: refusing to dispatch agent #{agent_id}: #{inspect(reason)}")
+
+        {:noreply, state} =
+          EvoGit.AgentScheduler.Lifecycle.handle_agent_crash(state, agent_id, reason)
+
+        state
+
+      agent_repo_root ->
+        do_dispatch_with_root(state, agent_id, meta, agent_state, agent_repo_root)
+    end
+  end
+
+  defp do_dispatch_with_root(state, agent_id, meta, agent_state, agent_repo_root) do
     retries = meta.retries
     spec = meta.spec
     task_local_id = agent_state.task_local_id
@@ -337,8 +393,6 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     # Compute the worktree path and store it in sched_meta BEFORE starting the
     # session, so cancel_agent can find the worktree even if the session hasn't
     # finished its setup yet.
-    agent_repo_root = resolve_agent_repo_root(spec, state)
-
     worktree_path =
       dispatch_worktree_path(agent_repo_root, meta, task_local_id, spec)
 
@@ -540,12 +594,17 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     else
       # A WRITABLE WORKSPACE run has no git repository of its own: its cwd is a
       # VIEW directory of member symlinks, so the funnel commits EVERY member
-      # worktree this agent tracks, one repository at a time; git is NEVER run in
-      # the view directory. Every other agent keeps its single-worktree
-      # behaviour byte-identically.
+      # worktree this agent tracks, one repository at a time, then the
+      # workspace's OWN `CONTEXT.md` on the agent's branch in its worktree of the
+      # VCT root repository; git is NEVER run in the view directory. Every other
+      # agent keeps its single-worktree behaviour byte-identically.
       case WorkspaceDispatch.commit_pending_members() do
-        :ok -> :ok
-        :not_workspace -> commit_pending_single_worktree()
+        :ok ->
+          WorkspaceDispatch.commit_pending_context()
+          :ok
+
+        :not_workspace ->
+          commit_pending_single_worktree()
       end
     end
   end
@@ -951,10 +1010,11 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   # --- Worktree Path ---
   # The worktree path a dispatch records. Ordinary agents get the task-scoped
   # directory under the repo's `.genesis/workers/`; a WRITABLE WORKSPACE run's
-  # cwd is its private VIEW directory (`EvoGit.Runtime.Workspace.View`), never
-  # anything under a member repo. A READ-ONLY workspace session has no view
-  # directory, so it records the ordinary synthetic repo-less path — never
-  # materialized, sched_meta bookkeeping only.
+  # cwd is the PLANNED `<vct_root>/.genesis/workers/<worker>/workspaces/<slug>`
+  # directory inside its VCT-root worktree (`WorkspaceWorktree`), never anything
+  # under a member repo. A READ-ONLY workspace session owns no such directory,
+  # so it records the ordinary synthetic repo-less path — never materialized,
+  # sched_meta bookkeeping only.
   defp dispatch_worktree_path(agent_repo_root, meta, task_local_id, spec) do
     # `&&` (not `and`): `spec/1` answers `nil` for a non-workspace spec.
     if WorkspaceDispatch.spec(spec) && not read_only_workspace_session?(spec) do
@@ -1008,8 +1068,18 @@ defmodule EvoGit.AgentScheduler.Dispatch do
 
   For primary repo agents, derives from phylo_node.repo (which is either
   the repo root for top-level agents or a worktree path for subagents).
+
+  A WORKSPACE run resolves to the workspace's PHYSICAL directory from its
+  ADMITTED facts (`spec.opts[:workspace]`, normalized by
+  `EvoGit.AgentScheduler.WorkspaceDispatch.spec/1`). A workspace POINT that
+  reaches here WITHOUT those facts is refused loudly as
+  `{:error, {:workspace_facts_missing, point}}`: a workspace is a grouping of
+  member repositories backed by the VCT root repository, never an ordinary
+  checkout, so handing it to the runtime as a repo root could `git init` inside
+  the materialized VCT tree.
   """
-  @spec resolve_agent_repo_root(AgentSpec.t(), State.t()) :: String.t() | nil
+  @spec resolve_agent_repo_root(AgentSpec.t(), State.t()) ::
+          String.t() | nil | {:error, {:workspace_facts_missing, String.t()}}
   def resolve_agent_repo_root(%AgentSpec{} = spec, state) do
     cond do
       # A WORKSPACE run — WRITABLE or the READ-ONLY project-scoped Assistant —
@@ -1024,32 +1094,92 @@ defmodule EvoGit.AgentScheduler.Dispatch do
       workspace = WorkspaceDispatch.spec(spec) ->
         WorkspaceDispatch.repo_root(workspace, spec)
 
-      Keyword.get(spec.opts, :repo_less) ->
-        # The workspace arm above normally decides a workspace session; this
-        # fallback keeps the workspace physical directory if one ever gets here.
-        case WorkspaceDispatch.spec(spec) do
-          %Workspace{} = workspace ->
-            WorkspaceDispatch.repo_root(workspace, spec)
+      # A workspace POINT without admitted workspace facts: refused BEFORE any
+      # other arm (the `repo_less` one in particular) can answer a filesystem
+      # path for it. Refusing is the only safe answer — there is no single git
+      # repo to run in, and the workspace's enclosing VCT root repository must
+      # never be `git init`-ed or committed into on the task's behalf.
+      point = workspace_point_without_facts(spec) ->
+        {:error, {:workspace_facts_missing, point}}
 
-          nil ->
-            # Repo-less agents (e.g. self-reflective/chatbot agents) run WITHOUT
-            # a git repo or worktree. Their phylo_node is nil, so the regular
-            # primary-repo branch below would crash on `spec.phylo_node.repo`.
-            # Resolve a plain binary instead — the real Genesis source root
-            # (self-reflective agents analyze the codebase that runs them) or
-            # the "[system]" placeholder. Both this and
-            # `EvoGit.Runtime.SelfReflective.source_root/0` delegate to the
-            # shared `EvoGit.SelfReflectiveSource.reference_path/0` (single
-            # source of truth) so they always agree.
-            if spec.agent_module == EvoGit.Agents.SelfReflective,
-              do: "[system]",
-              else: resolve_repo_less_root()
-        end
+      Keyword.get(spec.opts, :repo_less) ->
+        # The admitted-workspace arm above already decided every workspace
+        # session (writable and read-only), so only a plain repo-less agent is
+        # left here. Repo-less agents (e.g. self-reflective/chatbot agents) run
+        # WITHOUT a git repo or worktree. Their phylo_node is nil, so the
+        # regular primary-repo branch below would crash on
+        # `spec.phylo_node.repo`. Resolve a plain binary instead — the real
+        # Genesis source root (self-reflective agents analyze the codebase that
+        # runs them) or the "[system]" placeholder. Both this and
+        # `EvoGit.Runtime.SelfReflective.source_root/0` delegate to the shared
+        # `EvoGit.SelfReflectiveSource.reference_path/0` (single source of
+        # truth) so they always agree.
+        if spec.agent_module == EvoGit.Agents.SelfReflective,
+          do: "[system]",
+          else: resolve_repo_less_root()
 
       true ->
         resolve_agent_repo_root_regular(spec, state)
     end
   end
+
+  # The WORKSPACE POINT a spec names WITHOUT carrying admitted workspace facts,
+  # as a STRING, or `nil` when it names none (or carries the facts).
+  # `EvoGit.AgentScheduler.WorkspaceDispatch.spec/1` answering a
+  # `%EvoGit.Core.Workspace{}` means admission already attached the facts, so
+  # the ordinary workspace arm owns that spec and this helper stays inert.
+  #
+  # The point is looked for on every channel a spec can carry it, taking the
+  # FIRST present one: the explicit `:workspace_point` / `:vct_point` opts, the
+  # `:path` opt, the context node's repo, and finally the phylo node's repo (only
+  # when it is a struct/map carrying `repo`). A binary or a
+  # `%EvoGit.VCT.Path{}` both count; anything else is `nil`. The verdict is pure
+  # — `EvoGit.VCT.Table.workspace_point?/1` answers a plain boolean with no
+  # filesystem or process access.
+  defp workspace_point_without_facts(%AgentSpec{} = spec) do
+    if WorkspaceDispatch.spec(spec) != nil do
+      nil
+    else
+      spec
+      |> workspace_point_candidate()
+      |> workspace_point_string()
+    end
+  end
+
+  defp workspace_point_candidate(%AgentSpec{} = spec) do
+    opts = if is_list(spec.opts), do: spec.opts, else: []
+
+    [
+      Keyword.get(opts, :workspace_point),
+      Keyword.get(opts, :vct_point),
+      Keyword.get(opts, :path),
+      repo_field(spec.context_node),
+      repo_field(spec.phylo_node)
+    ]
+    |> Enum.find(&present_point?/1)
+  end
+
+  # `%{repo: repo}` matches any struct or map carrying the key and never matches
+  # `nil` (a repo-less spec's phylo node), so the extraction is total.
+  defp repo_field(%{repo: repo}), do: repo
+  defp repo_field(_node), do: nil
+
+  defp present_point?(point) when is_binary(point), do: point != ""
+  defp present_point?(%EvoGit.VCT.Path{}), do: true
+  defp present_point?(_point), do: false
+
+  defp workspace_point_string(nil), do: nil
+
+  defp workspace_point_string(point) when is_binary(point) do
+    if EvoGit.VCT.Table.workspace_point?(point), do: point, else: nil
+  end
+
+  defp workspace_point_string(%EvoGit.VCT.Path{} = point) do
+    string = to_string(point)
+    if EvoGit.VCT.Table.workspace_point?(string), do: string, else: nil
+  end
+
+  defp workspace_point_string(_point), do: nil
 
   # Regular repo-root resolution: the repo the spec's OWN phylo node points at,
   # with the `.genesis/workers/` suffix stripped. The PRIMARY id always reaches

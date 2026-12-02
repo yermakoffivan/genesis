@@ -329,11 +329,17 @@ defmodule EvoGit.Store.Operations.SafetyTest do
       assert logs =~ "falling back to chunked re-reads"
 
       # Exactly ONE skip warning per poisoned row — never one per chunk, and
-      # never a duplicate from the batch + per-row paths.
+      # never a duplicate from the batch + per-row paths. The lines are narrowed
+      # to THIS fixture's ids first: ExUnit's log-capture handler records every
+      # log event in the node, so a concurrently running async test's own
+      # undecodable-row warning can land in this capture too.
       skip_lines =
         logs
         |> String.split("\n")
         |> Enum.filter(&(&1 =~ "Store: skipping undecodable row in tasks"))
+        |> Enum.filter(fn line ->
+          Enum.any?(all_ids, &String.contains?(line, "(id: #{inspect(&1)})"))
+        end)
 
       assert length(skip_lines) == 3
 

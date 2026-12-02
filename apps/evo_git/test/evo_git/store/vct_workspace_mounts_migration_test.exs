@@ -26,6 +26,10 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
   Fixtures are crafted with RAW xqlite (never through the migration modules), so
   the old DDL below is the pre-workspace release's own shape.
 
+  Every fixture boot also runs `20260815000013_task_workspace_linkage` after the
+  rename (the `tasks` table below exists for it), so the pending-version lists
+  carry all three versions and nothing here asserts on a task row.
+
   ## Pinned properties
 
     * IDENTITY — the five legacy columns are copied, never re-derived, and
@@ -78,8 +82,9 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
   """
 
   # Every version BEFORE the workspace rebuild — stamped as applied, so the only
-  # pending migrations on such a database are `…00011` and `…00012_vct_links`
-  # (version 10 is RETIRED and must never be reused).
+  # pending migrations on such a database are `…00011`, `…00012_vct_links` and
+  # `…00013_task_workspace_linkage` (version 10 is RETIRED and must never be
+  # reused).
   @applied_versions [
     20_260_815_000_001,
     20_260_815_000_002,
@@ -96,9 +101,27 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
   @workspace_module EvoGit.Repo.Migrations.VctWorkspaceMounts
   @vct_links_version 20_260_815_000_012
 
-  # Both pending versions of a pre-workspace database, in chain order: the
-  # rebuild first, then the rename to the CURRENT table name.
-  @pending_versions [@workspace_version, @vct_links_version]
+  # The task → workspace ANNOTATION migration: this suite is about the LINK
+  # table, but it runs on every fixture boot after the rename, so the
+  # `tasks` table below must exist for it.
+  @linked_workspace_point_version 20_260_815_000_013
+
+  # Every pending version of a pre-workspace database, in chain order: the
+  # rebuild, the rename to the CURRENT table name, then the annotation column.
+  @pending_versions [@workspace_version, @vct_links_version, @linked_workspace_point_version]
+
+  # The pre-13 `tasks` table shape this suite's fixture carries: migration 13
+  # refuses to run without it, and nothing here reads or writes a task row.
+  @tasks_ddl """
+  CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    type TEXT,
+    status TEXT NOT NULL,
+    opts TEXT,
+    project_path TEXT,
+    updated_at TEXT
+  )
+  """
 
   @stamped_at "2026-08-15 00:00:00"
 
@@ -231,7 +254,9 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
       build_old_db!(path, @fixture_rows, @applied_versions ++ [@vct_links_version])
 
       pid = start_repo!(path)
-      assert Boot.run_migrations(pid) == [@workspace_version]
+
+      assert Boot.run_migrations(pid) ==
+               [@workspace_version, @linked_workspace_point_version]
 
       snapshot = {pre_rename_rows(pid), query_rows(pid, "PRAGMA table_info(vct_mounts)")}
 
@@ -327,12 +352,12 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
   # Raw xqlite: the OLD five-column `vct_mounts` with the given
   # `{point, path, name, kind, last_opened_at}` rows, plus a `schema_migrations`
   # stamped with `stamped_versions` (by default every PRE-workspace version, so
-  # both `…00011` and `…00012` are pending).
+  # `…00011`, `…00012` and `…00013` are pending).
   defp build_old_db!(path, rows, stamped_versions \\ @applied_versions) do
     File.mkdir_p!(Path.dirname(path))
     {:ok, conn} = Xqlite.open(path, journal_mode: :wal, synchronous: :normal)
 
-    for ddl <- [@old_mounts_ddl, @schema_migrations_ddl], do: exec!(conn, ddl)
+    for ddl <- [@old_mounts_ddl, @tasks_ddl, @schema_migrations_ddl], do: exec!(conn, ddl)
 
     for version <- stamped_versions do
       exec!(conn, "INSERT INTO schema_migrations (version, inserted_at) VALUES (?1, ?2)", [

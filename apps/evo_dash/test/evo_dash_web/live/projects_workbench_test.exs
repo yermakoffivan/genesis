@@ -3,7 +3,9 @@
 #
 #   * a project IS a workspace, so a selection value is `vct:///workspaces/<slug>`
 #     and a workspace owns NO OS path: the routed page carries its point in
-#     `data-workbench-project`, but the shell offers History, not Source Control.
+#     `data-workbench-project`, while the shell binds its Git dock to the
+#     workspace's PRIMARY MEMBER checkout (never to the `vct:` point) and so
+#     offers History AND Source Control, History only when no member resolves.
 #   * the routed page publishes the current scope; the independent Workbench
 #     shell owns the History dock and tab rail. WorkbenchClient joins the page
 #     and shell for the scope-switch test; static scope checks mount the shell
@@ -174,6 +176,26 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest.Helpers do
     entry
   end
 
+  # A workspace whose ONLY member ref is a point with no registered repository
+  # link: the roster keeps the (unresolved) member, so the selection opens but
+  # no OS checkout exists — no Git surface at all, History only.
+  def register_unresolved_workspace!(opts \\ []) do
+    name =
+      Keyword.get_lazy(
+        opts,
+        :name,
+        fn -> "unresolved workspace #{System.unique_integer([:positive])}" end
+      )
+
+    ghost = "vct:///projects/ghost-#{System.unique_integer([:positive])}"
+
+    {:ok, entry} =
+      EvoDash.NodeContext.create_workspace(node(), name, nil, [%{"point" => ghost}], [])
+
+    on_exit(fn -> delete_workspace_quietly(entry) end)
+    entry
+  end
+
   def delete_workspace_quietly(entry) do
     # Teardown-only rescue: a cleanup failure must never mask a test failure.
     try do
@@ -214,7 +236,12 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest.Helpers do
     scope
   end
 
-  def assert_closed_workspace_history(shell, point) do
+  # A workspace with a RESOLVED primary member offers BOTH right-dock controls:
+  # History is scoped to the workspace point and Git is bound to the PRIMARY
+  # MEMBER's OS checkout (a `vct:` value is never handed to Git, so the routed
+  # page owns the Git pane's portal). Pass `git: false` for a workspace whose
+  # members never resolve: History only, no Git control at all.
+  def assert_closed_workspace_history(shell, point, opts \\ []) do
     assert has_element?(shell, "#workbench-history[hidden][data-panel-state=closed]")
 
     assert has_element?(
@@ -229,15 +256,28 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest.Helpers do
 
     assert has_element?(shell, "#workbench-history-overlay[hidden]")
     assert has_element?(shell, "#workbench-right-resize[hidden]")
-    refute has_element?(shell, "#workbench-git-toggle")
-    # The shell always reserves an empty portal target, even with no checkout.
+
+    if Keyword.get(opts, :git, true) do
+      assert has_element?(
+               shell,
+               "#workbench-git-toggle[aria-controls=workbench-git][aria-expanded=false]"
+             )
+    else
+      refute has_element?(shell, "#workbench-git-toggle")
+    end
+
+    # The shell always reserves an empty portal target; the pane itself is a
+    # portal owned by the routed page.
     assert has_element?(shell, "aside#workbench-git[hidden]")
     refute has_element?(shell, "#workbench-git > *")
   end
 
   # A workspace's POINT is page metadata; the closed History dock is checked
   # on the shell, not by inspecting the routed LiveView for absent chrome.
-  def assert_empty_workspace_view(view, point) do
+  # The routed page keeps owning the Git pane's portal for a RESOLVED primary
+  # member (`git: false` pins a workspace whose members never resolve), so the
+  # portal is the ONE surviving body element beside the idle marker.
+  def assert_empty_workspace_view(view, point, opts \\ []) do
     assert has_element?(view, ~s(#workbench-page[data-workbench-project="#{point}"]))
 
     assert has_element?(
@@ -246,7 +286,14 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest.Helpers do
            )
 
     assert has_element?(view, "#workbench-idle")
-    refute has_element?(view, "#workbench-git-portal, #workbench-project-overview, #task-form")
+
+    if Keyword.get(opts, :git, true) do
+      assert has_element?(view, "#workbench-git-portal")
+    else
+      refute has_element?(view, "#workbench-git-portal")
+    end
+
+    refute has_element?(view, "#workbench-project-overview, #task-form")
     refute has_element?(view, "#dashboard-root[phx-hook=StatePersistence]")
     assert_no_default_draft(view)
   end
@@ -374,9 +421,11 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       end)
 
       # The workspace IS the project: its POINT is the identity row AND the
-      # shell's project scope, and it owns no OS path, so no Path row and no Git
-      # toggle render. The history panel is mounted keyed by the point but
-      # CLOSED, so its filters are present yet unreachable.
+      # shell's project scope, and it owns no OS path of its own — so no Path
+      # row renders and the Git pane is bound to the PRIMARY MEMBER's checkout,
+      # which the routed page renders as its portal. The history panel is
+      # mounted keyed by the point but CLOSED, so its filters are present yet
+      # unreachable.
       refute has_element?(view, workspace_overview() <> " [data-overview-path]")
 
       assert has_element?(
@@ -385,7 +434,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
              )
 
       assert has_element?(view, ~s(#workbench-page[data-workbench-project="#{workspace.point}"]))
-      refute has_element?(view, "#workbench-git-portal")
+      wait_for(view, fn -> has_element?(view, "#workbench-git-portal") end)
 
       wait_for_route_name(view, workspace.name)
       shell = mount_shell(conn, view)
@@ -404,7 +453,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
   end
 
   describe "right workbench panels" do
-    test "the history panel renders closed and does not repeat the project name", %{
+    test "the history panel renders closed and does not repeat the workspace name", %{
       conn: conn,
       tmp_dir: path
     } do
@@ -427,12 +476,18 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       assert [] = Floki.find(document, "#workbench-page #workbench-history")
 
       # The connected shell loads its own filters for the current route scope.
+      # Wait for the PRIMARY member's checkout to resolve first: the page's
+      # signed scope carries that Git project, so a shell bound before the
+      # roster lands could never render the Git control.
+      wait_for(view, fn -> has_element?(view, "#workbench-git-portal") end)
       shell = mount_shell(conn, view)
       assert_closed_workspace_history(shell, workspace.point)
-      refute has_element?(view, "#workbench-git-portal")
+      # With a resolved primary member the routed page renders the Git pane's
+      # portal next to the closed History dock.
+      assert has_element?(view, "#workbench-git-portal")
 
       # The panel's OWN heading/scope chrome does not repeat the workspace name.
-      # The one place the name appears is the project filter's OPTION — the
+      # The one place the name appears is the workspace filter's OPTION — the
       # workspace is offered as a filter choice, not echoed as a panel title.
       panel = shell |> element("#workbench-history") |> render() |> Floki.parse_fragment!()
 
@@ -449,10 +504,26 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
                |> Floki.find("#workbench-history-project-filter option")
                |> Enum.filter(&(Floki.text(&1) |> String.trim() == workspace.name))
     end
+
+    test "a workspace whose member ref never resolves keeps History and offers no Git", %{
+      conn: conn
+    } do
+      workspace = register_unresolved_workspace!()
+      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
+
+      wait_for(view, fn ->
+        has_element?(view, ~s(#workbench-page[data-workbench-project="#{workspace.point}"]))
+      end)
+
+      # No member resolves to a checkout, so the Git pane has nothing to show.
+      refute has_element?(view, "#workbench-git-portal")
+      shell = mount_shell(conn, view)
+      assert_closed_workspace_history(shell, workspace.point, git: false)
+    end
   end
 
   describe "history filters" do
-    test "one server-side form places the project and status filters before search",
+    test "one server-side form places the workspace and status filters before search",
          %{conn: conn, tmp_dir: tmp_dir} do
       {view, _html} = mount_history(conn, tmp_dir)
 
@@ -469,12 +540,12 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       refute has_element?(view, "#workbench-history-query[hidden]")
       refute has_element?(view, "#workbench-history-search-toggle")
 
-      # The project filter offers "All projects" first and DEFAULTS to the
-      # project being viewed.
+      # The workspace filter offers "All workspaces" first and DEFAULTS to the
+      # workspace being viewed.
       project_select = view |> element("#workbench-history-project-filter") |> render()
       [first_option | _] = select_options(project_select)
       assert Floki.attribute([first_option], "value") == [""]
-      assert Floki.text(first_option) == "All projects"
+      assert Floki.text(first_option) == "All workspaces"
       assert selected_option_values(project_select) == [tmp_dir]
 
       project_name = Path.basename(tmp_dir)
@@ -511,7 +582,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       assert has_element?(
                view,
                "label.workbench-history-field[for='workbench-history-project-filter']",
-               "Project"
+               "Workspace"
              )
 
       assert has_element?(
@@ -524,7 +595,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       assert has_element?(view, "#workbench-history-status-filter.workbench-history-filter")
     end
 
-    test "selecting All projects widens the scope server-side", %{conn: conn, tmp_dir: tmp_dir} do
+    test "selecting All workspaces widens the scope server-side", %{conn: conn, tmp_dir: tmp_dir} do
       other_dir = make_project_dir!("evogit_workbench_other")
       prefix = unique_phrase("widen")
 
@@ -533,7 +604,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
 
       {view, _html} = mount_history(conn, tmp_dir)
 
-      # Default scope = the project being viewed.
+      # Default scope = the workspace being viewed.
       wait_for(view, fn -> has_element?(view, row_selector(current_id)) end)
       refute has_element?(view, row_selector(other_id))
 
@@ -555,7 +626,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       assert has_element?(
                view,
                "#workbench-history-project-filter option[value='']",
-               "All projects"
+               "All workspaces"
              )
 
       refute has_element?(
@@ -983,7 +1054,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
       view
       |> element(
         "#workbench-project-window button[phx-click=open]:not([disabled])",
-        "Open project"
+        "Open workspace"
       )
       |> render_click()
 

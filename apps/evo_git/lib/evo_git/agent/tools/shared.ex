@@ -453,7 +453,7 @@ defmodule EvoGit.Agent.Tools.Shared do
   def validate_file_scope(expanded_path, node_path, repo_path, formatter)
       when is_binary(node_path) do
     # A WORKSPACE agent is scoped to THIS agent's member worktrees — decided
-    # FIRST, because its view directory is `:repo_path` and the ordinary
+    # FIRST, because its workspace directory is `:repo_path` and the ordinary
     # node-scope math would reject a real member path. The member-root check IS
     # the decision.
     case WorkspaceScope.check_scope(expanded_path) do
@@ -487,9 +487,9 @@ defmodule EvoGit.Agent.Tools.Shared do
   @doc """
   Validates a CONTEXT.md target for a WORKSPACE agent, and everything else.
 
-  A workspace agent's anchor is `Process.get(:workspace_context_root)` (its
-  physical dir, inside the VCT root repository), NOT its view directory, and the
-  target must RESOLVE under it — see `EvoGit.Agent.Tools.WorkspaceScope`.
+  A workspace agent's anchor is `Process.get(:workspace_context_root)` (its own
+  workspace directory, inside the VCT root repository), NOT its `repo_path`, and
+  the target must RESOLVE under it — see `EvoGit.Agent.Tools.WorkspaceScope`.
   Otherwise the ordinary `validate_file_scope/4` rules apply byte-identically.
   """
   def validate_workspace_context_scope(

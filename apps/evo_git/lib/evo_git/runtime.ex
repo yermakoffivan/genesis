@@ -11,6 +11,12 @@ defmodule EvoGit.Runtime do
   Ensures a Git repository exists at the given path.
   If not, initializes one, stages all existing files, and creates an initial commit.
   A `.gitignore` is written to exclude `/.genesis` worktrees.
+
+  A path inside the VCT FRAMEWORK tree (`EvoGit.VCT.root_dir/0`, its ancestors
+  and `<vct root>/.genesis` outside `workers/`) is REFUSED with
+  `{:error, {:workspace_point_requires_admission, path}}`: a `vct:///…` point is
+  admitted into an ordinary repo path (or a VCT worktree) BEFORE this function
+  runs, so initializing a repository here would only corrupt the framework tree.
   """
   def ensure_repo(repo_path) do
     # UNC / network-share roots are unsupported for worktree-based tasks —
@@ -19,6 +25,20 @@ defmodule EvoGit.Runtime do
     # safe_expand'd :repo_path).
     Helpers.validate_repo_path!(repo_path)
 
+    if EvoGit.AgentScheduler.WorkspaceWorktree.framework_root?(repo_path) do
+      Logger.error(
+        "Refusing to initialize a git repository inside the VCT framework tree: #{repo_path}"
+      )
+
+      {:error, {:workspace_point_requires_admission, repo_path}}
+    else
+      initialize_or_keep_repo(repo_path)
+    end
+  end
+
+  # Initializes the repository only when it is not one already; every other path
+  # keeps the pre-existing return contract (`:ok` or the git error tuple).
+  defp initialize_or_keep_repo(repo_path) do
     if File.dir?(Path.join(repo_path, ".git")) do
       :ok
     else

@@ -40,12 +40,13 @@ defmodule EvoGit.Store.MaintenanceTest do
   # Every shipped store migration: baseline adoption, data normalization, the
   # two index migrations, the archive table, the redundant-index prune, the VCT
   # link table (created as `vct_mounts`), the `session_mode` adoption, the
-  # `pause_kind` adoption, the workspace-column rebuild and the frozen rename to
-  # `vct_links` — so `schema_migrations` holds 11 rows (version 10 is RETIRED).
-  @migration_count 11
+  # `pause_kind` adoption, the workspace-column rebuild, the frozen rename to
+  # `vct_links` and the task → workspace annotation column — so
+  # `schema_migrations` holds 12 rows (version 10 is RETIRED).
+  @migration_count 12
 
   # One schema-complete, CHECKPOINTED database built per module
-  # (`EvoGit.TestSupport.StoreTemplate`): a brand-new file plus the eleven
+  # (`EvoGit.TestSupport.StoreTemplate`): a brand-new file plus the twelve
   # migrations costs ~12 ms per boot, a byte copy of this template ~0.1 ms.
   # Every test still gets its own isolated file with the identical schema, so
   # the isolation semantics are unchanged. The `:template` context value is the

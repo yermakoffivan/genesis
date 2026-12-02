@@ -95,7 +95,7 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
   const historyMethods = load('workbench_history', 'historyMethods', {...globals, Event});
   const localStorage = storage(local);
   const sidebarHook = load('sidebar_collapse', 'SidebarCollapse', {window, document, localStorage, Event});
-  const page = load('workbench_page', '{readWorkbenchPage, createWorkbenchPageBridge, workbenchPageInputs}', {MutationObserver});
+  const page = load('workbench_page', '{readWorkbenchPage, createWorkbenchPageBridge, workbenchPageInputs, dockSignatureInputs, draftSignatureInputs}', {MutationObserver});
   const windows = load('workbench_windows', '{windowMethods, forwardSettingsEscape}', {
     ...globals, ...helpers, window, closeAnimated: dialog => dialog.close(),
   });
@@ -386,7 +386,7 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
       overlay: nodes.get('#workbench-history-overlay'), nodes, dialog, panelButton, ...settings,
       putRows, clearRows, putPage, mutate, mountSidebar, ...entries, ...gitUI, captured, pushed, events, replies,
       observer: () => pageObservers.get(pageHost),
-      section(target) { delegated.get('workbench:section')?.({target}); },
+      section(target, fields = {}) { delegated.get('workbench:section')?.({target, ...fields}); },
       dispatchPush(name, payload) { for (const fn of handlers.get(name) || []) fn(payload); },
       delegate(type, target, fields) { delegated.get(type)?.({type, target, ...fields}); },
       escape(target) {
@@ -975,9 +975,9 @@ test('a scoped page observer handles insertion/removal, while clean patches leav
   assert.equal(replacement.children[0].dataset.tabKey, taskKey('task-1'));
   f.trace.length = 0;
   section(historyContent);
-  assert.ok(f.trace.some(([, part]) => part === 'preview'), 'independent History/Git/sidebar hooks still force their repairs');
+  assert.deepEqual(f.trace, [], 'a section patch with unchanged probe inputs repairs the canvas without a sweep');
   f.trace.length = 0;
-  section(layout);
+  section(layout, {workbenchForce: true});
   assert.ok(f.trace.some(([, part]) => part === 'preview'), 'the project preview timeout still forces a sweep');
 
   layout.dataset.workbenchTitle = 'Legacy root title';

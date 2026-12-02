@@ -65,14 +65,19 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
       assert_empty_git_hosts(tree)
     end
 
-    test "a workspace point without a checkout offers History only" do
+    # The dock's two controls are independent gates on the CHROME inputs: the
+    # page pairs them by resolution, so a workspace publishes its POINT for
+    # History and its primary member's checkout for Git together. These tests
+    # pin the gates themselves — a workspace whose checkout has not resolved
+    # keeps History without a Git control, and a bare checkout keeps Git.
+    test "a workspace point whose checkout has not resolved offers History only" do
       tree = render_chrome(workbench_project: @workspace)
 
       assert_header_controls(tree, [:history])
       assert_empty_git_hosts(tree)
     end
 
-    test "a checkout without a History scope offers Git only" do
+    test "a bare checkout without a History scope offers Git only" do
       assert_header_controls(render_chrome(workbench_git_project: @checkout), [:git])
     end
 
@@ -90,7 +95,7 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
       assert [_] = Floki.find(page, "#workbench-page[data-workbench-history-scope-pending=true]")
       assert_header_controls(chrome, [:history])
       assert [status] = Floki.find(chrome, "#workbench-history-content [role=status]")
-      assert Floki.text(status) =~ "Resolving project"
+      assert Floki.text(status) =~ "Resolving workspace"
     end
 
     test "a remote page awaiting its node does not offer Git for a supplied path" do

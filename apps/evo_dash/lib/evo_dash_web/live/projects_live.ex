@@ -373,7 +373,7 @@ defmodule EvoDashWeb.ProjectsLive do
 
   defp page_title(:settings), do: gettext("Project Settings")
   defp page_title(:system_dashboard), do: gettext("System Dashboard")
-  defp page_title(_), do: gettext("Projects")
+  defp page_title(_), do: gettext("Workspaces")
 
   # --- Event dispatch ----------------------------------------------------
   #

@@ -56,21 +56,22 @@ defmodule EvoGit.Sandbox.None do
   @doc """
   The one-line notice for a granted (writable) working directory on this backend.
 
-  A VCT WORKSPACE run's per-member worktree write roots are enforced by the TOOL
-  layer here, never by the OS — this backend applies no filesystem isolation at
-  all, so the sandbox cannot honour a `write_roots:` spec. The rendering callers
+  A VCT WORKSPACE run's per-member worktree write roots and its own VCT worktree
+  directory are enforced by the TOOL layer here, never by the OS — this backend
+  applies no filesystem isolation at all, so the sandbox cannot honour a
+  `write_roots:` spec. The rendering callers
   (`EvoGit.Sandbox.{Linux,Bwrap,MacOS}`) enforce it natively; a caller that
   resolves THIS backend for such a run calls `warn_read_only_cwd/0` so the
   degradation is stated once instead of being silently assumed. The wording
-  names the read-only workspace view directory too, so it never claims the whole
-  working directory is OS-protected.
+  names the writable workspace worktree directory too, so it never claims the
+  VCT root or a member repository working tree is protected.
   """
   @spec read_only_reason() :: String.t()
   def read_only_reason do
     "Sandbox: #{EvoGit.Platform.os()} has no OS-level sandbox, so a workspace " <>
       "run's member worktrees are writable but protected only by the tool layer, " <>
-      "and its view directory stays read-only by tool policy alone — nothing " <>
-      "below the tools prevents a write in either place"
+      "as is the run's own VCT worktree directory — nothing below the tools " <>
+      "prevents a write anywhere in the VCT root or in a member repository"
   end
 
   @doc """
@@ -117,10 +118,10 @@ defmodule EvoGit.Sandbox.None do
 
   This backend applies NO filesystem isolation and NO writable-path gating, so
   `:write_roots` / `:read_only_cwd` / `:git_metadata_dir` have nothing to
-  narrow or grant here and are deliberately IGNORED: the read-only working
-  directory of a workspace run's view and its per-member worktree
-  write roots are tool-enforced only, and the DISPATCHER states that degradation
-  by calling `warn_read_only_cwd/0`. The capability exists so
+  narrow or grant here and are deliberately IGNORED: a workspace run's own VCT
+  worktree directory and its per-member worktree write roots are tool-enforced
+  only, and the DISPATCHER states that degradation by calling
+  `warn_read_only_cwd/0`. The capability exists so
   `EvoGit.Sandbox.run/4` can take one uniform optional-arity path for every
   backend.
   """

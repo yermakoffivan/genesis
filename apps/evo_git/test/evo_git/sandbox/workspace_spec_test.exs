@@ -9,10 +9,12 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
   # The subject is the DISPATCH layer for a VCT WORKSPACE run: a process that
   # carries `Process.get(:workspace_members)` (one `%{id, path, worktree}` map per
   # member repository) is a WRITABLE multi-repo run whose sandbox opts grant each
-  # member WORKTREE as a write root and each member's git metadata dir in the
-  # LIST, while its read-only VIEW directory is never granted. An ordinary
-  # process keeps the byte-identical pre-workspace dispatch. This replaces the
-  # retired read-only virtual-node pins (`sandbox/virtual_node_test.exs`).
+  # member WORKTREE plus the run's OWN workspace directory as write roots and
+  # each member's git metadata dir plus the VCT root repository's `.git` in the
+  # LIST. The run's cwd is the workspace directory inside a real git worktree of
+  # the VCT ROOT repository (`<vct>/.genesis/workers/worker_T1_A1/workspaces/demo`),
+  # so that directory — never the VCT root itself — is writable. An ordinary
+  # process keeps the byte-identical pre-workspace dispatch.
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
 
@@ -73,7 +75,7 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
     # clearing it here is enough.
     Process.delete(:workspace_members)
     Process.delete(:workspace_context_root)
-    Process.delete(:genesis_repo_root)
+    Process.delete(:vct_root)
     None.reset_read_only_warning()
     Sandbox.reset_unisolated_warning()
 
@@ -133,26 +135,62 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
     ]
   end
 
-  defp view_dir(tmp_dir), do: Path.join(tmp_dir, "view")
-
-  # The VCT root repository a workspace run's framework root points at
-  # (`:genesis_repo_root`); its `.git` must stay writable for the workspace's own
-  # CONTEXT.md commit.
+  # The VCT root repository a workspace run's git worktree lives in. The grant
+  # only accepts a REAL directory, so the fixture creates it (with a `.git`).
   defp vct_root(tmp_dir), do: Path.join(tmp_dir, "vct")
 
-  defp context_root(tmp_dir), do: Path.join([vct_root(tmp_dir), "workspaces", "demo"])
+  # The workspace directory inside the agent's VCT worktree: the run's cwd and
+  # the anchor holding the deliverable `CONTEXT.md`. It must be a REAL directory
+  # (it is a write root, and a real shell chdirs into it).
+  defp workspace_dir(tmp_dir) do
+    Path.join([
+      vct_root(tmp_dir),
+      ".genesis",
+      "workers",
+      "worker_T1_A1",
+      "workspaces",
+      "demo"
+    ])
+  end
 
   # Installs the sandbox facts a workspace run carries on its process
   # dictionary: the canonical `[%{id, path, worktree}]` carrier, the workspace
-  # CONTEXT.md anchor and the VCT root as the framework root.
+  # CONTEXT.md anchor and the VCT root repository it derives from.
   defp install_workspace_facts(tmp_dir) do
     members = workspace_members(tmp_dir)
+    vct = vct_root(tmp_dir)
+    workspace = workspace_dir(tmp_dir)
+
+    File.mkdir_p!(workspace)
+    File.mkdir_p!(Path.join(vct, ".git"))
+
     Process.put(:workspace_members, members)
-    Process.put(:workspace_context_root, context_root(tmp_dir))
-    Process.put(:genesis_repo_root, vct_root(tmp_dir))
+    Process.put(:workspace_context_root, workspace)
+    Process.put(:vct_root, vct)
+
     members
   end
 
+  # A fixture root OUTSIDE the ExUnit tmp dir. The VCT root derivation splits
+  # the workspace path on the FIRST `/.genesis/workers/`, and this suite can
+  # itself run from a Genesis agent worktree whose own path carries that
+  # marker — which would shadow the fixture's. A per-run scratch dir under
+  # `System.tmp_dir!()` is marker-free (its name carries the owning BEAM).
+  defp scratch_root! do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "evogit_ws_spec_#{:os.getpid()}_#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+    root
+  end
+
+  # Every git metadata dir a workspace grant must keep writable: one per member
+  # worktree (each derived from its member repo root) plus the VCT root
+  # repository's own `.git` (the workspace CONTEXT.md commit runs git there).
   defp grant_git_metadata_dirs(members, tmp_dir) do
     Enum.map(members, &Path.join(&1.path, ".git")) ++ [Path.join(vct_root(tmp_dir), ".git")]
   end
@@ -167,24 +205,25 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
       refute_received {:backend_run, 5, _args, _opts}
     end
 
-    test "a workspace run reaches the OPTIONAL run/5 with the member worktree grant", %{
+    test "a workspace run reaches the OPTIONAL run/5 with the worktree grant", %{
       tmp_dir: tmp_dir
     } do
       use_backend(RecordingBackend)
       members = install_workspace_facts(tmp_dir)
 
-      view = view_dir(tmp_dir)
+      workspace = workspace_dir(tmp_dir)
 
-      assert {"", 0} = Sandbox.run(view, "/usr/bin/env", [])
+      assert {"", 0} = Sandbox.run(workspace, "/usr/bin/env", [])
       assert_received {:backend_run, 5, [cwd, _executable, [], nil], opts}
-      assert cwd == view
+      assert cwd == workspace
 
       member_worktrees = Enum.map(members, & &1.worktree)
-      # ONE write root per member worktree, in member order.
-      assert opts[:write_roots] == member_worktrees
-
-      # The view directory is NOT a write root.
-      refute view in opts[:write_roots]
+      # ONE write root per member worktree, in member order, then the workspace
+      # directory itself (it holds the deliverable CONTEXT.md).
+      assert opts[:write_roots] == member_worktrees ++ [workspace]
+      assert workspace in opts[:write_roots]
+      # The VCT ROOT repository is never a write root.
+      refute vct_root(tmp_dir) in opts[:write_roots]
 
       # EVERY member's git metadata dir rides the LIST, plus the VCT root
       # repository's own metadata dir (the workspace CONTEXT.md commit runs git
@@ -192,6 +231,40 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
       assert opts[:git_metadata_dir] == grant_git_metadata_dirs(members, tmp_dir)
       refute Keyword.has_key?(opts, :read_only_cwd)
       refute_received {:backend_run, 4, _args}
+    end
+
+    test "derives the VCT root from the workspace path when :vct_root is absent or stale" do
+      use_backend(RecordingBackend)
+
+      root = scratch_root!()
+      vct = Path.join(root, "vct")
+
+      workspace =
+        Path.join([vct, ".genesis", "workers", "worker_T1_A1", "workspaces", "demo"])
+
+      File.mkdir_p!(workspace)
+      File.mkdir_p!(Path.join(vct, ".git"))
+
+      members = workspace_members(root)
+      Process.put(:workspace_members, members)
+      Process.put(:workspace_context_root, workspace)
+
+      vct_git_dir = Path.join(vct, ".git")
+
+      for stale <- [:absent, Path.join(root, "does-not-exist")] do
+        # The `/.genesis/workers/` split of the workspace directory is the
+        # fallback, so a missing or non-directory `:vct_root` fact lowers
+        # nothing.
+        case stale do
+          :absent -> Process.delete(:vct_root)
+          path -> Process.put(:vct_root, path)
+        end
+
+        assert {"", 0} = Sandbox.run(workspace, "/usr/bin/env", [])
+        assert_received {:backend_run, 5, _args, opts}
+        assert vct_git_dir in opts[:git_metadata_dir]
+        assert opts[:write_roots] == Enum.map(members, & &1.worktree) ++ [workspace]
+      end
     end
 
     test "a member with no worktree grants nothing (an ordinary 4-arity call)", %{
@@ -203,7 +276,7 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
         %{id: "alpha", path: Path.join(tmp_dir, "repos/alpha"), worktree: nil}
       ])
 
-      assert {"", 0} = Sandbox.run(view_dir(tmp_dir), "/usr/bin/env")
+      assert {"", 0} = Sandbox.run(workspace_dir(tmp_dir), "/usr/bin/env")
       assert_received {:backend_run, 4, _args}
       refute_received {:backend_run, 5, _args, _opts}
     end
@@ -212,9 +285,9 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
       use_backend(Run4OnlyBackend)
       install_workspace_facts(tmp_dir)
 
-      assert {"", 0} = Sandbox.run(view_dir(tmp_dir), "/usr/bin/env")
+      assert {"", 0} = Sandbox.run(workspace_dir(tmp_dir), "/usr/bin/env")
       assert_received {:backend_run, 4, [cwd, _executable, [], nil]}
-      assert cwd == view_dir(tmp_dir)
+      assert cwd == workspace_dir(tmp_dir)
     end
   end
 
@@ -237,17 +310,20 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
       assert_received {:backend_partial, 7, _args, ^opts}
     end
 
-    test "a workspace run REPLACES caller write roots with the member grant", %{tmp_dir: tmp_dir} do
+    test "a workspace run REPLACES caller write roots with the worktree grant", %{
+      tmp_dir: tmp_dir
+    } do
       use_backend(RecordingBackend)
       members = install_workspace_facts(tmp_dir)
 
       # A caller that asks for its own write root must NOT win: the member
-      # worktrees are what the workspace run means.
+      # worktrees (plus this run's own workspace directory) are what the
+      # workspace run means.
       opts = [execution_id: "proc-1", write_roots: ["/would/be/writable"]]
 
       assert {:ok, "", 0} =
                Sandbox.run_with_partial(
-                 view_dir(tmp_dir),
+                 workspace_dir(tmp_dir),
                  "/usr/bin/env",
                  [],
                  nil,
@@ -257,11 +333,14 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
                )
 
       assert_received {:backend_partial, 7, _args, narrowed}
-      assert narrowed[:write_roots] == Enum.map(members, & &1.worktree)
+
+      assert narrowed[:write_roots] ==
+               Enum.map(members, & &1.worktree) ++ [workspace_dir(tmp_dir)]
+
       assert narrowed[:git_metadata_dir] == grant_git_metadata_dirs(members, tmp_dir)
       # The macOS narrowing rides every grant: the workspace's OWN context path,
       # never the whole data dir.
-      assert narrowed[:workspace_write_paths] == [context_root(tmp_dir)]
+      assert narrowed[:workspace_write_paths] == [workspace_dir(tmp_dir)]
       # Observability keys are preserved untouched.
       assert narrowed[:execution_id] == "proc-1"
     end
@@ -287,39 +366,46 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
     end
   end
 
-  describe "the member grant renders writable in every backend" do
+  describe "the worktree grant renders writable in every backend" do
     @describetag :tmp_dir
 
-    test "each member worktree is writable and the view dir is not", %{tmp_dir: tmp_dir} do
+    test "each member worktree and the workspace dir are writable, the VCT root is not", %{
+      tmp_dir: tmp_dir
+    } do
       use_backend(RecordingBackend)
       members = install_workspace_facts(tmp_dir)
 
-      view = view_dir(tmp_dir)
+      workspace = workspace_dir(tmp_dir)
+      vct = vct_root(tmp_dir)
 
-      assert {:ok, "", 0} = Sandbox.run_with_partial(view, "/usr/bin/env", [], view, 5_000)
+      assert {:ok, "", 0} =
+               Sandbox.run_with_partial(workspace, "/usr/bin/env", [], workspace, 5_000)
+
       assert_received {:backend_partial, 7, _args, narrowed}
 
       member_worktrees = Enum.map(members, & &1.worktree)
-      vct_git_dir = Path.join(vct_root(tmp_dir), ".git")
+      vct_git_dir = Path.join(vct, ".git")
 
-      # Linux (systemd-run): ONE ReadWritePaths entry per member worktree, plus
-      # the VCT root repository's metadata dir, and none for the read-only view
-      # directory. The view stays the cwd.
-      linux = Linux.args(view, "bash", ["-c", "true"], view, narrowed)
+      # Linux (systemd-run): ONE ReadWritePaths entry per member worktree plus
+      # the run's own workspace directory, and the VCT root's metadata dir — but
+      # never the VCT root repository itself. The workspace stays the cwd.
+      linux = Linux.args(workspace, "bash", ["-c", "true"], workspace, narrowed)
       writable = systemd_read_write_paths(linux)
       assert Enum.all?(member_worktrees, &(&1 in writable))
+      assert workspace in writable
       assert vct_git_dir in writable
-      refute view in writable
-      assert "WorkingDirectory=#{view}" in linux
+      refute vct in writable
+      assert "WorkingDirectory=#{workspace}" in linux
 
-      # bwrap: one writable bind per member worktree (plus the VCT root's git
-      # metadata), none for the view dir, while the read-only root bind and the
-      # chdir stay.
-      bwrap = Bwrap.args(view, "bash", ["-c", "true"], view, narrowed)
+      # bwrap: one writable bind per member worktree plus the workspace
+      # directory (and the VCT root's git metadata), none for the VCT root
+      # itself, while the read-only root bind and the chdir stay.
+      bwrap = Bwrap.args(workspace, "bash", ["-c", "true"], workspace, narrowed)
       binds = bwrap_writable_binds(bwrap)
       assert Enum.all?(member_worktrees, &(&1 in binds))
+      assert workspace in binds
       assert vct_git_dir in binds
-      refute view in binds
+      refute vct in binds
 
       assert bwrap
              |> Enum.chunk_every(3, 1, :discard)
@@ -327,51 +413,55 @@ defmodule EvoGit.Sandbox.WorkspaceSpecTest do
 
       assert bwrap
              |> Enum.chunk_every(2, 1, :discard)
-             |> Enum.member?(["--chdir", view])
+             |> Enum.member?(["--chdir", workspace])
 
-      # macOS (Seatbelt): a file-write allow for every member worktree and the
-      # VCT root's git metadata, none for the view dir, which keeps its
-      # read-only allow.
-      profile = MacOS.generate_profile(view, view, narrowed)
+      # macOS (Seatbelt): a read+write pair for every member worktree, the
+      # workspace directory and the VCT root's git metadata; the VCT root itself
+      # gets no write rule.
+      profile = MacOS.generate_profile(workspace, workspace, narrowed)
       assert Enum.all?(member_worktrees, &(profile =~ ~s{(allow file-write* (subpath "#{&1}"))}))
+
+      assert profile =~
+               ~s{(allow file-read* (subpath "#{workspace}"))\n    (allow file-write* (subpath "#{workspace}"))}
+
       assert profile =~ ~s{(allow file-write* (subpath "#{vct_git_dir}"))}
-      refute profile =~ ~s{(allow file-write* (subpath "#{view}"))}
-      assert profile =~ ~s{(allow file-read* (subpath "#{view}"))}
+      refute profile =~ ~s{(allow file-write* (subpath "#{vct}"))}
     end
 
     test "macOS narrows the genesis grant to the workspace context path", %{tmp_dir: tmp_dir} do
-      install_workspace_facts(tmp_dir)
-      view = view_dir(tmp_dir)
+      members = install_workspace_facts(tmp_dir)
+      workspace = workspace_dir(tmp_dir)
 
       # The SAME grant shape the dispatcher builds for a workspace run.
       workspace_opts = [
-        write_roots: Enum.map(workspace_members(tmp_dir), & &1.worktree),
-        git_metadata_dir: grant_git_metadata_dirs(workspace_members(tmp_dir), tmp_dir),
-        workspace_write_paths: [context_root(tmp_dir)]
+        write_roots: Enum.map(members, & &1.worktree) ++ [workspace],
+        git_metadata_dir: grant_git_metadata_dirs(members, tmp_dir),
+        workspace_write_paths: [workspace]
       ]
 
-      profile = MacOS.generate_profile(view, view, workspace_opts)
-      assert profile =~ ~s{(allow file-write* (subpath "#{context_root(tmp_dir)}"))}
+      profile = MacOS.generate_profile(workspace, workspace, workspace_opts)
+      assert profile =~ ~s{(allow file-write* (subpath "#{workspace}"))}
       refute profile =~ ~s{(allow file-write* (subpath "#{EvoGit.Platform.data_dir()}"))}
       refute profile =~ ~s{(allow file-write* (subpath "#{EvoGit.Platform.config_dir()}"))}
 
       # An ORDINARY spec keeps its byte-identical config/data grant.
-      ordinary = MacOS.generate_profile(view, view, [])
+      ordinary = MacOS.generate_profile(workspace, workspace, [])
       assert ordinary =~ ~s{(allow file-write* (subpath "#{EvoGit.Platform.data_dir()}"))}
       assert ordinary =~ ~s{(allow file-write* (subpath "#{EvoGit.Platform.config_dir()}"))}
     end
   end
 
-  describe "the None backend cannot enforce the member grant" do
+  describe "the None backend cannot enforce the worktree grant" do
     test "a workspace run emits the one-shot workspace notice", %{tmp_dir: tmp_dir} do
       use_backend(None)
       Application.put_env(:evo_git, :sandbox_mode_override, :disabled)
-      Process.put(:workspace_members, workspace_members(tmp_dir))
+      install_workspace_facts(tmp_dir)
 
-      log = capture_log(fn -> Sandbox.run(view_dir(tmp_dir), "true") end)
+      log = capture_log(fn -> Sandbox.run(workspace_dir(tmp_dir), "true") end)
 
       assert log =~ "no OS-level sandbox"
       assert log =~ "member worktrees are writable but protected only by the tool layer"
+      assert log =~ "as is the run's own VCT worktree directory"
     end
 
     test "an ordinary process emits NO read-only notice" do

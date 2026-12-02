@@ -850,7 +850,7 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       refute html =~ "base_sha"
     end
 
-    test "an empty workspace blocks the launch and points at Project Settings" do
+    test "an empty workspace blocks the launch and points at Workspace Settings" do
       entry = workspace_entry(members: [])
 
       assert Workspace.launch_blocked?(entry)
@@ -870,10 +870,10 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       assert panel |> Floki.attribute("hidden") == ["hidden"]
 
       [empty] = Floki.find(doc, "#task-form-no-members")
-      assert text(empty) =~ "This project has no repository yet"
-      assert text(empty) =~ "Project Settings"
+      assert text(empty) =~ "This workspace has no repository yet"
+      assert text(empty) =~ "Workspace Settings"
 
-      # The one affordance is the Project Settings entry point, never a
+      # The one affordance is the Workspace Settings entry point, never a
       # repository editor inside the form.
       [add] = Floki.find(doc, "#task-form-add-repository")
       assert {"phx-click", "toggle_project_settings"} in elem(add, 1)
@@ -886,7 +886,7 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       # …and the refusal line the page flashes names the same fix.
       message = Workspace.launch_error_message(:no_resolved_members)
       assert message =~ "no repository yet"
-      assert message =~ "Project Settings"
+      assert message =~ "Workspace Settings"
     end
 
     test "a workspace with one resolved member is launchable and shows no refusal" do

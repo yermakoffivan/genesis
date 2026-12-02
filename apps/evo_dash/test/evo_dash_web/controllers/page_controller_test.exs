@@ -28,7 +28,7 @@ defmodule EvoDashWeb.PageControllerTest do
   test "GET / renders the Projects page and GET /assistant the chat page", %{conn: conn} do
     html = html_response(get(conn, ~p"/"), 200)
     assert html =~ ~s(id="workbench-idle")
-    assert html =~ "No projects"
+    assert html =~ "No workspaces"
     refute html =~ ~s(id="project-omnibox")
     refute html =~ ~s(id="task-form")
     refute html =~ ~s(id="chat-form")

@@ -54,7 +54,7 @@ Every write is stamped with `scope_token` (the write's scope token), so a later 
 Adoption order on restore is the scoped key, then the path key the same project used before its VCT point was known, then the un-scoped `dashboard_state` key.
 A stamp equal to the state's own `project` is a pre-point stamp — minted while the server had no point yet, e.g. the first frame before the async VCT link load lands — so it matches by path; a stamp that differs from the project is a real point/workspace identity and must match the scope token exactly.
 An unstamped legacy state matches by its `project` path, and a node mismatch never restores or persists.
-`StatePersistence` round-trips scoped form drafts only; Workbench separately stores open views in `genesis-workbench.tabs.v1`, while the Recent Projects roster comes from the server's VCT registry and is not persisted by JS.
+`StatePersistence` round-trips scoped form drafts only; Workbench separately stores open views in `genesis-workbench.tabs.v1`, while the Recent workspaces roster comes from the server's VCT registry and is not persisted by JS.
 Browser storage keys owned here: `dashboard_state` (sessionStorage), `guide_client_id` (sessionStorage), `sidebar-collapsed` (localStorage); `phx:theme` (localStorage) belongs to the inline script in `root.html.heex`, not this tree.
 The `persist_model_selection` server event carries `{node, project, model_spec}`, where `model_spec` is a string-keyed map containing `provider_profile_id`, `model`, and optional `reasoning_effort`, or the explicit empty map `{}` for Auto.
 The handler merges only `node`, `project` (the scope's own path, when it has one) and `model_spec`, leaving the saved prompt and unrelated fields untouched, and accepts an event only for the root's current `data-node-id` (default `local`) and the saved state's node when storage already exists.
@@ -90,6 +90,7 @@ Chrome `updated()` handles shell patches; a filtered `MutationObserver` on `#wor
 `WorkbenchSection` notifications bubble to `#app-layout` across both branches, and the page observer disconnects on teardown.
 `sync()` restores the saved left and right width variables and resize-handle ARIA values before any geometry read, writing only values that differ.
 Patch sync gates the full shell sweep on `workbenchSyncNeeded(state, appliedSyncState)`, which compares page inputs, Git data, loading/empty flags, re-render markers, and count/head/tail identities of the project and History lists without measuring layout.
+The probe's dirty signature is built from the DOCK SIGNATURE inputs — the page identity MINUS the draft-only fields (`workbenchDraft`, `workbenchDraftProject`, `workbenchDefaultDraft`) — so a tab switch or a draft change never rebuilds the docks (derivation and the full input list: `hooks/CONTEXT.md`).
 `sync()` records its probe baseline after the shell sweep, so a first mount (remembered state undefined) is always dirty and the baseline captures markers written by that sweep.
 The rail's `ResizeObserver` recomputes overflow as sidebar or dock transitions change the available width, and is disconnected on teardown.
 The list-shape signal (count + head + tail) detects recency inserts at the project-list head and History pagination at the tail, not arbitrary mid-list changes.
@@ -115,7 +116,7 @@ The right panels (`#workbench-history`, `#workbench-git`) are `aside.workbench-h
 JS timing constants in this subtree: `PANEL_CLOSE_FALLBACK_MS = 300` + `PANEL_TRANSITION_PROPERTY = "transform"` (`hooks/workbench_panel.js:15-16`), `PANEL_SETTLE_FALLBACK_MS = 200` (`hooks/motion_panel.js:32`), `DISCLOSURE_CLOSE_FALLBACK_MS = 200` (`hooks/disclosure_motion.js:31`), the 2000 ms project-preview handoff (`hooks/workbench_project_preview.js:171`), the 300 ms draft debounce (`hooks/state_persistence.js:62`).
 Storage keys owned here: `genesis-workbench.tabs.v1` (`sessionStorage`, `TAB_KEY` in `hooks/workbench_rail.js:5`), `genesis-workbench.accent`, `genesis-workbench.sidebar-widths` (`localStorage`), `genesis-workbench.history`, `genesis-workbench.git` (`sessionStorage`) — `hooks/workbench.js:10-13`.
 
-## Recent Projects Links
+## Recent Workspaces Links
 
 The shell's `#workbench-projects` LiveComponent renders server-owned workspace shortcuts (including each row's `is-current` and `aria-current="page"`), not a list of open views.
 Each `a.workbench-project-link` has a real `/projects?project=<workspace-point>` overview href with `node` for remote hosts and no `wb_open`; rows use LiveView `patch` from the dashboard (`current_page == :dashboard`) and LiveView `navigate` from other pages.
@@ -184,8 +185,8 @@ WORKBENCH_PROJECT_POINT=vct:///workspaces/example \
 node apps/evo_dash/assets/js/workbench_live_browser.cjs
 ```
 
-Use the dashboard's HTTP(S) origin, which must serve the integrated Workbench server code and its matching built assets, with the Tasks, Agents, Projects and Project Settings routes reachable from a fresh browser profile.
-Set `WORKBENCH_PROJECT_POINT` to an existing local workspace point with a usable member repository that appears in the settled Recent Projects sidebar (the first five workspaces), not just as a provisional row while the registry loads.
+Use the dashboard's HTTP(S) origin, which must serve the integrated Workbench server code and its matching built assets, with the Tasks, Agents, Workspaces and Workspace Settings routes reachable from a fresh browser profile.
+Set `WORKBENCH_PROJECT_POINT` to an existing local workspace point with a usable member repository that appears in the settled Recent workspaces sidebar (the first five workspaces), not just as a provisional row while the registry loads.
 No second workspace, task, agent or Assistant session is needed.
 The runner skips successfully if `WORKBENCH_BASE_URL` is unset, runs separately from the Node unit and synthetic browser tests, and does not start a server, provision fixtures or submit forms.
 It uses Node.js 20+ and Chrome over a DevTools pipe with no npm dependencies; set `CHROME_BIN` if the executable is not `google-chrome` and use `CHROME_NO_SANDBOX=1` only in an already isolated environment if Chrome cannot start its sandbox.

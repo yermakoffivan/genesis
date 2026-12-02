@@ -117,9 +117,10 @@ defmodule EvoGit.Runtime.Helpers do
       branch;
     * top-level `commit_sha`/`branch_name` MIRRORING the PRIMARY member's entry,
       plus `result`, `tag`, `usage` and `agent_count` from the `%Result{}`;
-    * `vct: %{point: point, commit_sha: short_sha | nil}` — the abbreviated
-      sha of the best-effort VCT-root context commit
-      (`EvoGit.Runtime.Workspace.ContextCommit`), or `nil`.
+    * `vct: %{point: point, commit_sha: short_sha | nil, branch_name: branch | nil}`
+      — the workspace-level VCT-root commit the AGENT made in its own completion
+      path, reported on its `%Result{}` as `workspace_commit`/`workspace_branch`
+      (both read defensively and `nil` when absent).
 
   The SHARED branch name is `agent_output.branch` when it is a binary (the
   scheduler's task-scoped `evogit-agent-T<n>-A<m>`); otherwise it falls back to
@@ -155,7 +156,7 @@ defmodule EvoGit.Runtime.Helpers do
        branch_name: Map.get(primary, :branch_name),
        tag: Map.get(agent_output, :tag),
        repos: repos,
-       vct: workspace_vct_report(workspace, opts)
+       vct: workspace_vct_report(workspace, agent_output)
      }
      |> maybe_put_usage(Map.get(agent_output, :usage))
      |> maybe_put_agent_count(Map.get(agent_output, :agent_count))}
@@ -260,15 +261,27 @@ defmodule EvoGit.Runtime.Helpers do
 
   defp workspace_primary_entry(_workspace, _repos), do: %{}
 
-  defp workspace_vct_report(%EvoGit.Core.Workspace{} = workspace, opts) do
+  defp workspace_vct_report(%EvoGit.Core.Workspace{} = workspace, agent_output) do
     %{
       point: workspace.point,
-      commit_sha:
-        EvoGit.Runtime.Workspace.ContextCommit.commit(workspace.point, workspace.path, opts)
+      commit_sha: short_sha_or_nil(Map.get(agent_output, :workspace_commit)),
+      branch_name: workspace_branch(Map.get(agent_output, :workspace_branch))
     }
   end
 
-  defp workspace_vct_report(_workspace, _opts), do: %{point: nil, commit_sha: nil}
+  defp workspace_vct_report(_workspace, _agent_output),
+    do: %{point: nil, commit_sha: nil, branch_name: nil}
+
+  # The agent's own VCT-root commit sha; anything that is not a nonempty binary
+  # is reported as `nil` and abbreviated to its first 12 characters, the shape
+  # the dashboard reads.
+  defp short_sha_or_nil(sha) when is_binary(sha) and sha != "",
+    do: binary_part(sha, 0, min(12, byte_size(sha)))
+
+  defp short_sha_or_nil(_sha), do: nil
+
+  defp workspace_branch(branch) when is_binary(branch) and branch != "", do: branch
+  defp workspace_branch(_branch), do: nil
 
   # The scheduler's task-scoped branch when the result carries one; otherwise a
   # deterministic fallback (see `workspace_report/4`).

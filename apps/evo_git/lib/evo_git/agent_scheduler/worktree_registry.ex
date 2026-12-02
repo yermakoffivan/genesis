@@ -19,11 +19,22 @@ defmodule EvoGit.AgentScheduler.WorktreeRegistry do
   identical to the single-worktree shape. `:status` and `:monitor_ref` are
   owned by the manager and never touched here.
 
-  Nothing in this module performs I/O, spawns, or talks to a GenServer: every
-  function is a total map transform, so the manager's message loop stays free of
-  extra work.
+  SAFETY FILTER: `put/2` DROPS any element whose `worktree_path` is a VCT
+  FRAMEWORK path — the framework repository itself, an ancestor of it, or
+  anything under `<vct_root>/.genesis` outside the workers directory, as decided
+  by the cheap TOTAL `EvoGit.AgentScheduler.WorkspaceWorktree.framework_root?/1`
+  predicate. Such a path is never tracked, so no teardown can ever destroy the
+  framework repository; an agent's own `<vct_root>/.genesis/workers/<worker>`
+  worktree passes the filter and is tracked as usual. When the filter empties
+  the list, `put/2` answers the entry unchanged (exactly like `put(info, [])`).
+
+  Nothing else in this module performs I/O, spawns, or talks to a GenServer:
+  every function is a total map transform, so the manager's message loop stays
+  free of extra work. The ONE exception is that framework filter, which resolves
+  the VCT root through the predicate's bounded read.
   """
 
+  alias EvoGit.AgentScheduler.WorkspaceWorktree
   alias EvoGit.AgentScheduler.Worktrees
 
   @type worktree :: %{
@@ -88,6 +99,12 @@ defmodule EvoGit.AgentScheduler.WorktreeRegistry do
 
   defp tracked(_worktree), do: nil
 
+  # A path that belongs to the VCT framework repository itself is never tracked
+  # (see the `moduledoc` / `put/2`). TOTAL: the predicate answers `false` for an
+  # unusable path, so this never rejects an ordinary worktree.
+  defp framework_path?(%{worktree_path: path}), do: WorkspaceWorktree.framework_root?(path)
+  defp framework_path?(_worktree), do: false
+
   # One element per PATH, first occurrence wins: the primary worktree a
   # workspace run's durable row also lists among its members is tracked once, so
   # a rebuilt/registered entry can never destroy the same worktree twice.
@@ -111,17 +128,32 @@ defmodule EvoGit.AgentScheduler.WorktreeRegistry do
 
   Used both for a fresh registration (`create_worktree_for_agent/6`) and for the
   crash-restart rebuild, so both paths produce the same shape.
+
+  A FRAMEWORK path (`WorkspaceWorktree.framework_root?/1`, a cheap TOTAL
+  predicate) is DROPPED here, after `dedupe/1`: the VCT framework repository —
+  its root, an ancestor of it, or anything under `<vct_root>/.genesis` outside
+  the workers directory — is never tracked, hence never destroyed. When nothing
+  survives the filter the answer is `agent_info` unchanged, exactly like
+  `put(agent_info, [])`.
   """
   @spec put(map(), [worktree()]) :: map()
   def put(agent_info, []), do: agent_info
 
   def put(agent_info, worktrees) when is_list(worktrees) do
-    tracked = dedupe(worktrees)
-    primary = hd(tracked)
+    tracked =
+      worktrees
+      |> dedupe()
+      |> Enum.reject(&framework_path?/1)
 
-    agent_info
-    |> Map.merge(primary)
-    |> Map.put(:worktrees, tracked)
+    case tracked do
+      [] ->
+        agent_info
+
+      [primary | _rest] ->
+        agent_info
+        |> Map.merge(primary)
+        |> Map.put(:worktrees, tracked)
+    end
   end
 
   @doc """
@@ -161,6 +193,10 @@ defmodule EvoGit.AgentScheduler.WorktreeRegistry do
   answer tracks the worktrees anyway, so a later teardown still reclaims them,
   with `status: :live` and `monitor_ref: nil` (the agent's own process is not
   known here — every teardown path tolerates an absent monitor ref).
+
+  A registration whose EVERY element the framework filter drops (see `put/2`)
+  tracks NOTHING, so an absent entry is not created at all: a worktree-less
+  entry would only be a monitor with nothing to reclaim.
   """
   @spec register(map(), term(), term()) :: map()
   def register(agents, agent_id, worktrees) when is_map(agents) do
@@ -169,7 +205,9 @@ defmodule EvoGit.AgentScheduler.WorktreeRegistry do
         agents
 
       {[_ | _] = entries, nil} ->
-        Map.put(agents, agent_id, put(%{status: :live, monitor_ref: nil, base_sha: nil}, entries))
+        entry = put(%{status: :live, monitor_ref: nil, base_sha: nil}, entries)
+
+        if all(entry) == [], do: agents, else: Map.put(agents, agent_id, entry)
 
       {[_ | _] = entries, info} ->
         Map.put(agents, agent_id, append(info, entries))

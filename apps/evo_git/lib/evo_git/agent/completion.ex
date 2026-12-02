@@ -19,8 +19,12 @@ defmodule EvoGit.Agent.Completion do
   For a WORKSPACE run the result additionally carries `member_commits`: the
   per-member commit map the scheduler's per-member commit step installed in the
   process dictionary (`:workspace_member_commits`, `member_id => commit_sha`).
-  Every other run reads that key as absent and gets `%{}`, so a single-repo
-  result is unchanged.
+  It also carries `workspace_commit`/`workspace_branch`: the commit that landed
+  the workspace's own `CONTEXT.md` on the agent's VCT branch and that branch's
+  name (`:workspace_context_commit` / `:workspace_vct_branch` in the process
+  dictionary). Those two facts are reported on the result ONLY — they are not
+  archived and not written into the git note. Every other run reads those keys
+  as absent and gets `nil`/`%{}`, so a single-repo result is unchanged.
 
   The side effects are identical regardless of how the report text was produced,
   so every downstream consumer is oblivious to the completion route.
@@ -41,6 +45,11 @@ defmodule EvoGit.Agent.Completion do
   from the process dictionary key `:workspace_member_commits` (a
   `member_id => commit_sha` map the scheduler's per-member commit step installs
   for a WORKSPACE run) and is `%{}` for every other run.
+  `workspace_commit`/`workspace_branch` are populated from the process
+  dictionary keys `:workspace_context_commit` / `:workspace_vct_branch` (the
+  commit that landed the workspace's own `CONTEXT.md` on the agent's VCT branch,
+  and that branch's name) and are `nil` for every other run; they are NOT
+  archived and NOT part of the git note.
 
   ## Options
     - `:base_commit` - The commit SHA the agent started on (required for metadata)
@@ -111,7 +120,9 @@ defmodule EvoGit.Agent.Completion do
       branch: branch_name,
       repo_id: Process.get(:evogit_repo_id),
       usage: Keyword.get(opts, :usage),
-      member_commits: workspace_member_commits()
+      member_commits: workspace_member_commits(),
+      workspace_commit: workspace_context_commit(),
+      workspace_branch: workspace_vct_branch()
     }
   end
 
@@ -125,6 +136,24 @@ defmodule EvoGit.Agent.Completion do
       _malformed -> %{}
     end
   end
+
+  # The commit that landed the workspace's own `CONTEXT.md` on the agent's VCT
+  # branch, installed in THIS process by the scheduler's workspace dispatch step.
+  # Every other run leaves the key absent, so it answers `nil`.
+  defp workspace_context_commit do
+    non_empty_binary(Process.get(:workspace_context_commit))
+  end
+
+  # The VCT branch the workspace's own `CONTEXT.md` commit landed on. A missing
+  # or malformed value answers `nil`, never raising.
+  defp workspace_vct_branch do
+    non_empty_binary(Process.get(:workspace_vct_branch))
+  end
+
+  # A process-dictionary fact is only reported when it is a NON-EMPTY binary;
+  # absent (`nil`), `""` and any non-binary degrade to `nil`.
+  defp non_empty_binary(value) when is_binary(value) and value != "", do: value
+  defp non_empty_binary(_value), do: nil
 
   defp lookup_task_info(agent_id) do
     case EvoGit.AgentScheduler.Store.get_task_info(agent_id) do

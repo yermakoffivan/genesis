@@ -85,7 +85,7 @@ defmodule EvoDashWeb.ProjectWindowTest do
   test "only create keeps a name form when switching picker modes", %{conn: conn} do
     {:ok, view, _html} = live_isolated(conn, Harness)
 
-    assert has_element?(view, @title, "Create New Project")
+    assert has_element?(view, @title, "Create New Workspace")
     assert has_element?(view, "#{@create_form}[phx-change=name_project][phx-submit=submit]")
     assert has_element?(view, "#{@location_form}[phx-change=select_location]")
     assert has_element?(view, "#{@window} [data-workbench-close-window]", "Cancel")
@@ -108,7 +108,7 @@ defmodule EvoDashWeb.ProjectWindowTest do
            )
 
     prepare(view, "open")
-    assert has_element?(view, @title, "Open Existing Project")
+    assert has_element?(view, @title, "Open Existing Workspace")
     refute has_element?(view, @create_form)
     assert has_element?(view, @location_form)
 
@@ -118,11 +118,11 @@ defmodule EvoDashWeb.ProjectWindowTest do
     dir = temp_directory!()
     browse(view, dir)
     assert has_element?(view, "#{@window} .project-picker-path", dir)
-    assert has_element?(view, "#{@open_button}:not([disabled])", "Open project")
+    assert has_element?(view, "#{@open_button}:not([disabled])", "Open workspace")
     refute has_element?(view, "#{@window} [role=alert]")
 
     prepare(view, "create")
-    assert has_element?(view, @title, "Create New Project")
+    assert has_element?(view, @title, "Create New Workspace")
     assert has_element?(view, ~s(#{@create_form} #workbench-project-name[value=""]))
     refute has_element?(view, @open_button)
   end
@@ -132,10 +132,10 @@ defmodule EvoDashWeb.ProjectWindowTest do
 
     prepare(view, "select")
 
-    assert has_element?(view, @title, "Select project")
+    assert has_element?(view, @title, "Select workspace")
     assert has_element?(view, "#{@location_form} select#project-location[disabled]")
     assert has_element?(view, @path_form)
-    assert has_element?(view, @open_button, "Select project")
+    assert has_element?(view, @open_button, "Select workspace")
     refute has_element?(view, @create_form)
   end
 

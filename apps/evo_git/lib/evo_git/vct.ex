@@ -129,6 +129,7 @@ defmodule EvoGit.VCT do
           | :invalid_content
           | :no_members
           | :invalid_slug
+          | :slug_taken
           | :member_exists
           | :member_not_found
           | :last_member
@@ -243,6 +244,12 @@ defmodule EvoGit.VCT do
   `{:vct_updated, node()}`, and a persist failure is logged and leaves the
   LOADED table in state, so memory and the database never disagree.
 
+  A boot that cannot READ the table is UNKNOWN, never empty: the merge, the
+  backfill, the persist and the materialization are all skipped, `links` stays
+  `[]` for reads, the state carries `loaded?: false`, and every mutation
+  answers `{:error, :store_unavailable}` until a boot reads it again.
+  A store row the decoder cannot understand is PRESERVED verbatim (it rides the
+  state and is written back on every persist), never deleted.
   ONE carve-out: a system link NEVER takes over an OS path owned by a PROJECT
   link — such an entry is skipped (logged at info, expected host state), while
   a reserved→reserved move is still performed.
@@ -478,6 +485,42 @@ defmodule EvoGit.VCT do
   @spec rename_workspace(term(), term()) :: {:ok, workspace_entry()} | {:error, error_reason()}
   def rename_workspace(key, name),
     do: Call.call(server(), {:rename_workspace, key, name}, {:error, :vct_unavailable})
+
+  @doc """
+  Repairs a workspace's POINT SLUG (`vct:///workspaces/<slug>`).
+
+  The slug is the point's LAST SEGMENT and therefore the `vct_links` PRIMARY
+  KEY, so this is the ONLY way to fix a workspace that a boot backfill minted
+  under a wrong/mismatched slug. Resolves `key` (a workspace point/`%Path{}` or
+  a bare workspace name), validates `new_slug` as ONE canonical `vct:///`
+  segment (`{:error, :invalid_slug}` for a blank, non-binary, multi-segment or
+  whitespace-bearing slug) and replaces ONLY the point: `name`, `description`,
+  `members` (ids, order and the positional `"primary"` role) and
+  `last_opened_at` are preserved verbatim. The old
+  `<vct_dir>/workspaces/<old_slug>` directory is removed and the new one
+  materialized.
+
+  Persisted task references are repointed BEST EFFORT after the row is
+  committed: `tasks.linked_workspace_point` plus the `$.vct_point`,
+  `$.workspace_point` and `$.workspace.point` JSON keys of `tasks.opts` where
+  they still name the old point (`EvoGit.Store.relink_workspace_point/2`). A
+  failed repoint logs one warning and never fails the reply — the link table is
+  authoritative.
+
+  The SAME slug is a NO-OP. Returns `{:ok, entry}` (the flat
+  `t:workspace_entry/0`) or an error (`:not_found`, `:not_a_workspace`,
+  `:reserved_point`, `:invalid_slug`, `:slug_taken`, `:store_unavailable`,
+  `:vct_unavailable`).
+  """
+  @spec change_workspace_slug(term(), term()) ::
+          {:ok, workspace_entry()} | {:error, error_reason()}
+  def change_workspace_slug(key, new_slug),
+    do:
+      Call.call(
+        server(),
+        {:change_workspace_slug, key, new_slug},
+        {:error, :vct_unavailable}
+      )
 
   @doc """
   Sets a workspace's `description` (blank → `nil`). The same value is a NO-OP.
@@ -853,13 +896,23 @@ defmodule EvoGit.VCT do
     store = Keyword.get(opts, :store, EvoGit.Store)
     pubsub = Keyword.get(opts, :pubsub, EvoGit.PubSub)
 
-    loaded = Links.load_links(store)
+    # A FAILED read is UNKNOWN, never "no links": `loaded?: false` skips the
+    # merge, the backfill, the persist AND the reconcile, and every mutation
+    # then answers `{:error, :store_unavailable}` — persisting the empty cache
+    # would delete rows that were never read.
+    {loaded, preserved, loaded?} =
+      case Links.load_table(store) do
+        {:ok, links, preserved} ->
+          {links, preserved, true}
 
-    {links, merged?} =
-      Links.merge_system_links(loaded, Keyword.get(opts, :system_links, []))
+        {:error, reason} ->
+          Logger.warning(
+            "VCT: the link table is UNKNOWN this boot (#{inspect(reason)}); " <>
+              "skipping the backfill, the persist and the materialization"
+          )
 
-    # Legacy single-repo projects become single-member workspaces, idempotently.
-    {links, backfilled?} = Backfill.apply_safe(links)
+          {[], [], false}
+      end
 
     state = %{
       name: name,
@@ -867,36 +920,57 @@ defmodule EvoGit.VCT do
       vct_dir: vct_dir,
       store: store,
       pubsub: pubsub,
-      links: links
+      links: loaded,
+      preserved: preserved,
+      loaded?: loaded?
     }
 
-    # ONE persist + ONE broadcast per boot, only when the table actually
-    # changed. A failed persist reverts the cache to the LOADED table: memory
-    # and the database must never disagree, and boot must never fail.
-    state =
-      if merged? or backfilled? do
-        case Links.persist(state.store, links) do
-          :ok ->
-            Links.broadcast_link_change(state.pubsub)
-            state
-
-          {:error, reason} ->
-            Logger.warning("VCT: could not persist the link table: #{inspect(reason)}")
-            %{state | links: loaded}
-        end
-      else
-        state
-      end
+    state = if loaded?, do: boot_sync(state, opts), else: state
 
     # The link TABLE is authoritative; the tree under the root is a derived
-    # best-effort mirror, so ONE reconcile brings it in line with `state.links`.
-    Materialize.reconcile(state.links, vct_dir)
+    # best-effort mirror, so ONE reconcile brings it in line with `state.links` —
+    # but only when that list IS the successfully loaded table.
+    if loaded?, do: Materialize.reconcile(state.links, vct_dir)
+
+    # AFTER `boot_sync/2` persisted the backfilled workspaces, so every workspace
+    # named here really exists in the persisted table: legacy project tasks are
+    # ANNOTATED (never re-shaped) with it. Best effort — boot never fails on it.
+    if loaded?, do: EvoGit.VCT.TaskLinkage.link_all_safe(state.links, state.store)
 
     # A global context already on disk (a restored backup) may lack its lazy git
     # repository: sync it now instead of waiting for `put_global_context/1`.
     GlobalContext.sync_boot(GlobalContext.path_for(vct_dir))
 
     {:ok, state}
+  end
+
+  # The `:system_links` merge followed by the legacy-project backfill, with ONE
+  # persist + ONE broadcast, only when the table actually changed. A failed
+  # persist reverts the cache to the LOADED table: memory and the database must
+  # never disagree, and boot must never fail.
+  defp boot_sync(state, opts) do
+    loaded = state.links
+
+    {links, merged?} = Links.merge_system_links(loaded, Keyword.get(opts, :system_links, []))
+
+    # Legacy single-repo projects become single-member workspaces, idempotently.
+    {links, backfilled?} = Backfill.apply_safe(links)
+
+    state = %{state | links: links}
+
+    if merged? or backfilled? do
+      case Links.persist(state.store, links, state.preserved) do
+        :ok ->
+          Links.broadcast_link_change(state.pubsub)
+          state
+
+        {:error, reason} ->
+          Logger.warning("VCT: could not persist the link table: #{inspect(reason)}")
+          %{state | links: loaded}
+      end
+    else
+      state
+    end
   end
 
   @impl true
@@ -911,6 +985,9 @@ defmodule EvoGit.VCT do
 
   def handle_call({:rename_workspace, key, name}, _from, state),
     do: WorkspaceAdmin.handle_rename(state, key, name)
+
+  def handle_call({:change_workspace_slug, key, new_slug}, _from, state),
+    do: EvoGit.VCT.SlugRepair.handle_change(state, key, new_slug)
 
   def handle_call({:set_workspace_description, key, description}, _from, state),
     do: WorkspaceAdmin.handle_set_description(state, key, description)
@@ -982,8 +1059,13 @@ defmodule EvoGit.VCT do
     do: {:reply, Links.link_target(state.links, key), state}
 
   def handle_call(:reconcile, _from, state) do
-    # Best effort: materialization NEVER changes the table or broadcasts.
-    Materialize.reconcile(state.links, state.vct_dir)
+    # Best effort: materialization NEVER changes the table or broadcasts. An
+    # UNKNOWN table (`loaded?: false`) is never reconciled — pruning against an
+    # empty list would wipe the derived tree of rows that were never read.
+    if Map.get(state, :loaded?, true) do
+      Materialize.reconcile(state.links, state.vct_dir)
+    end
+
     {:reply, :ok, state}
   end
 

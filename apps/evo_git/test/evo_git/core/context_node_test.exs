@@ -707,11 +707,16 @@ defmodule EvoGit.Core.ContextNodeTest do
       # A member is an ANCESTOR of a workspace-root agent: Shared only.
       refute output =~ "src local"
       refute output =~ "alpha-wt"
-      # Location block: workspace, never a worktree.
-      assert output =~ "Current Workspace: 'vct:///workspaces/acme' (not a git repository)"
+      # Location block: the workspace directory (a VCT-root worktree), never a
+      # member worktree, and never "outside git".
+      assert output =~ "Current Workspace: 'vct:///workspaces/acme'."
       assert output =~ "Current Assigned Node: './'"
-      assert output =~ "Current Workspace View: '#{ws.view_dir}'"
+      assert output =~ "Current Workspace Directory: '#{ws.view_dir}'"
+      assert output =~ "git worktree of the VCT root repository"
+      assert output =~ "tracked by the VCT repository"
+      assert output =~ "directory symlink named by its member id"
       refute output =~ "Current Repository (worktree)"
+      refute output =~ "not a git repository"
     end
 
     test "a node inside ONE member renders only that member's chain, assigned node :all", %{
@@ -771,7 +776,7 @@ defmodule EvoGit.Core.ContextNodeTest do
                {:error, :invalid_path}
     end
 
-    test "is_ignored?/2 probes the member worktree, never the workspace view dir", %{
+    test "is_ignored?/2 probes the member worktree, never the workspace directory", %{
       tmp_dir: tmp_dir
     } do
       repo = Path.join(tmp_dir, "member-repo")
@@ -785,7 +790,7 @@ defmodule EvoGit.Core.ContextNodeTest do
 
       assert ContextNode.is_ignored?(node, opts)
       refute ContextNode.is_ignored?(%{node | path: "./member/lib/app.ex"}, opts)
-      # The workspace root is not a git repository: never ignored.
+      # A workspace-level path (the workspace's own directory) is never ignored.
       refute ContextNode.is_ignored?(%{node | path: "./"}, opts)
       # An ordinary node keeps the original in-repo probe.
       ordinary = ContextNode.load("./ignored_dir/file.ex", repo)

@@ -46,7 +46,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     test "trigger renders the placeholder when no project is active" do
       html = render_component(&ProjectComponents.project_omnibox/1, active_project: nil)
 
-      assert html =~ "Open a project..."
+      assert html =~ "Open a workspace..."
     end
 
     test "trigger keeps the enlarged typography classes" do
@@ -401,7 +401,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
           projects: [workspace_entry(), workspace_entry()]
         )
 
-      assert html =~ "No matching projects"
+      assert html =~ "No matching workspaces"
       assert Floki.find(parse(html), "button[phx-click=open_workspace]") == []
       assert Floki.find(parse(html), "button[phx-click=forget_project]") == []
     end
@@ -436,7 +436,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
              ]
 
       assert Enum.all?(buttons, fn button ->
-               Floki.attribute(button, "title") == ["Forget project"] and
+               Floki.attribute(button, "title") == ["Forget workspace"] and
                  Floki.attribute(button, "phx-stop-propagation") != []
              end)
     end
@@ -781,7 +781,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
         render_component(&ProjectComponents.project_settings_body/1, active_project: nil)
 
       doc = parse(html)
-      assert Floki.text(doc) =~ "Loading project…"
+      assert Floki.text(doc) =~ "Loading workspace…"
       assert disabled?(single(doc, "#workspace-name-input"))
       assert disabled?(single(doc, "#workspace-description-input"))
       assert Floki.find(doc, "#workspace-member-add") == []

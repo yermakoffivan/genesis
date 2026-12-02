@@ -13,6 +13,7 @@ The same script persists locale via `phx:locale` and a cookie, maintains RTL dir
 `Layouts.workbench_root/1` wraps the document's routed content in a static `#app-layout` with localized control labels, a first child `#workbench-page-host` containing the routed root, and a sibling `#workbench-shell` LiveView seeded with the rendered route scope and locale.
 `Layouts.workbench_chrome/1` renders `chrome_frame.html.heex` from the shell's projected assigns, including `#workbench-chrome` with the `Workbench` hook, sidebar sections, rail, Git and History controls, and the standalone Settings dialog.
 `Layouts.app/1` renders `#workbench-page` with the routed page's metadata, content, feedback, project picker and Git owner, while `simple_nav` and `workbench_window` are separate framings without persistent chrome.
+`#workbench-page` publishes the dock's TWO identities — `data-workbench-project` (the workspace point, else the repository point/OS path) and `data-workbench-git-project` (the OS checkout a Git surface may use, i.e. a workspace's primary member) — so the Git and History controls describe the SELECTION on every tab; the dock's labels read "Workspace history" and "Workspace Git".
 The browser bridge reads routed metadata only from the committed page marker in the host and forwards its signed `data-workbench-shell-scope` token to `WorkbenchShell`, where `WorkbenchShell.Scope` binds it to the current page and transport.
 The shell owns the empty `#workbench-git` and `#workbench-git-diff-host` destinations, not the routed components that render into them.
 

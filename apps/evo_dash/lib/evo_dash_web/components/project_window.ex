@@ -60,9 +60,9 @@ defmodule EvoDashWeb.ProjectWindow do
         <header class="workbench-window-header">
           <h2 id="workbench-project-window-title">
             {case @mode do
-              "create" -> gettext("Create New Project")
-              "select" -> gettext("Select project")
-              _ -> gettext("Open Existing Project")
+              "create" -> gettext("Create New Workspace")
+              "select" -> gettext("Select workspace")
+              _ -> gettext("Open Existing Workspace")
             end}
           </h2>
           <button
@@ -246,8 +246,8 @@ defmodule EvoDashWeb.ProjectWindow do
             >
               {cond do
                 @busy -> gettext("Working…")
-                @mode == "select" -> gettext("Select project")
-                true -> gettext("Open project")
+                @mode == "select" -> gettext("Select workspace")
+                true -> gettext("Open workspace")
               end}
             </button>
           </footer>
@@ -436,7 +436,7 @@ defmodule EvoDashWeb.ProjectWindow do
   defp error_label(:invalid_name), do: gettext("Enter a project name without path separators.")
 
   defp error_label(:eexist),
-    do: gettext("A directory with this name already exists. Open it as an existing project.")
+    do: gettext("A directory with this name already exists. Open it as an existing workspace.")
 
   defp error_label(:eacces), do: gettext("Permission denied for this directory.")
   defp error_label(:link_failed), do: gettext("Could not add project. Try again.")

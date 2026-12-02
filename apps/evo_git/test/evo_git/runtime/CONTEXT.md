@@ -102,12 +102,15 @@ and `ensure_all/5` (one ordinary worktree per required member at
 `:workspace_bases` seed when that commit RESOLVES in the member repo, else that member's HEAD
 (`WorkspaceWorktrees.member_base/3`, an unresolvable seed warns and falls back), rollback on failure,
 `{:error, {:agent_state_missing, agent_id}}` without a row), the seeded-base capture
-(`member_bases/2`, the seed re-attached to the spec opts, `View.remove_task/2`), the VIEW directory
-(`Workspace.View.path/3`/`task_dir/2` under `<data_dir>/workspace_views/<task_id>/<agent_local_id>`, one DIRECTORY
-SYMLINK per member named by member `id`, the workspace's own `CONTEXT.md`, never a git repository), the
+(`member_bases/2` and the seed re-attached to the spec opts — this runtime provisions NO worktree and
+reclaims no agent directory; the session owns that lifecycle), the
 report (`Workspace.complete/3` → `repos` with one entry per member id incl. an unchanged member, the
-PRIMARY's `commit_sha`/`branch_name` on top level, the `vct` key), `ContextCommit.commit/3` (12-char
-short sha, `nil` for an unchanged or non-git root, nothing when the workspace is outside the VCT root),
+PRIMARY's `commit_sha`/`branch_name` on top level, the `vct` key read from the root `%Result{}`), a
+direct `Helpers.workspace_report/4` unit describe (a 40-hex `workspace_commit` + `workspace_branch`
+answer the same sha abbreviated to its first 12 characters and the branch; an absent field answers
+`nil` while `:point` is still the workspace point; the `vct` key set is exactly
+`[:branch_name, :commit_sha, :point]`; only `""`/`nil` normalize to `nil` — a non-empty binary,
+whitespace included, is reported as-is),
 `run/1,2` (seam routing, `{:error, :workspace_missing}` without facts) and `RuntimeOpts.admit_task_path/1`
 on a workspace point (`:path` = the physical directory, `:workspace`/`:workspace_point`/`:vct_point`,
 `persistent_state: false`, `{:error, :vct_link_unresolvable}` for an unknown or empty-member workspace).
@@ -115,9 +118,18 @@ Member worktrees never write the members' REAL working trees: a member repo show
 entry afterwards.
 `workspace_e2e_test.exs` runs the same runtime for REAL (real git repos, real worktrees, a scripted engine
 seam, no network and no LLM): ONE worktree per member under each member repo, the SAME branch name in
-every member repo, a commit in each CHANGED member repo, the expected `repos` map (one entry per
-member id, the primary mirroring top-level `commit_sha`/`branch_name`), and the view dir GONE
-(`View.task_dir/2` no longer exists) after a completed run, after a session close AND after a FAILED run.
+every member repo, a commit in each CHANGED member repo, and the expected `repos` map (one entry per
+member id, the primary mirroring top-level `commit_sha`/`branch_name`).
+The agent's cwd — observed INSIDE the scripted seam — is
+`<vct_root>/.genesis/workers/worker_T<n>_A<m>/workspaces/<slug>` in a REAL worktree of the VCT root
+repository (`EvoGit.AgentScheduler.WorkspaceWorktree`), holding one id-named DIRECTORY SYMLINK per
+member worktree plus the workspace's own `CONTEXT.md` as a regular file; after the run (and after the
+interactive `close_session/1`) that VCT worktree is gone while its branch survives in the VCT root, and
+the report's `vct` entry is `%{point: <point>, commit_sha: nil | <12-byte binary>, branch_name: nil | binary}`
+sourced from the root `%Result{}`'s `workspace_commit`/`workspace_branch`.
+A live-worktree fact must be captured inside the seam: `EvoGit.Agent.Session.terminate/3` destroys the
+VCT worktree before `Runtime.Workspace.run/2` returns, so `Git.current_branch/1` on that path cannot be
+read afterwards.
 It also pins the member-scoped prepare (`Worktrees.assign_and_prepare_worktree/4` takes the member spec) and the teardown rule: a FINISHED run keeps its member worktrees and their shared branch (`Session.Setup` registers them through `WorktreeManager.register_worktrees` with `keep_on_exit: true`, so a normal exit only drops the registration) while an ABNORMAL exit still salvages and reclaims them.
 `workspace_child_merge_report_test.exs` (`async: false`) pins the CHILD-MERGE REPORT PATH end to end with real git: a child commit in member A → `WorkspaceMerge.merge_children/3` + `record_member_commits/1` into the parent's member-A worktree → `WorkspaceDispatch.commit_pending_members/0` → `Completion.complete/4` → `Runtime.Workspace.complete/3` yields `repos["a"]` naming THAT merged commit (branch `evogit-agent-T1-A1`, base `base_sha`, reachable in member A) while member B stays `commit_sha == base_sha` / `branch_name nil`; a second case gives the parent its own member-A commit so the merge is a true merge commit and the report names that HEAD with the child's commit as an ancestor.
 `TaskCommitGraph.member_entry/2` is asserted on the same report (`changed?: true` for A, `false` for B).

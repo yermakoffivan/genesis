@@ -64,7 +64,13 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       assert has_element?(view, ~s(#workbench-page[data-workbench-history-scope-pending="true"]))
       bind_shell(view, shell)
       assert has_element?(shell, "#workbench-history-toggle")
-      assert has_element?(shell, "#workbench-history-content [role=status]", "Resolving project…")
+
+      assert has_element?(
+               shell,
+               "#workbench-history-content [role=status]",
+               "Resolving workspace…"
+             )
+
       refute has_element?(shell, "#workbench-git-toggle")
       refute has_element?(view, "#workbench-git-portal")
       refute_history_data(shell)
@@ -83,7 +89,10 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       await_review_load(view)
 
       assert_review_shell(view, shell, task_id, project)
-      refute has_element?(shell, "#workbench-history-content [role=status]", "Resolving project…")
+      # The resolving placeholder is GONE once the scope settles (the element
+      # only renders while `scope_pending?`), so assert its absence directly
+      # instead of refuting a string that cannot appear here.
+      refute has_element?(shell, "#workbench-history-content [role=status]")
 
       wait_for("resolved Review history", fn ->
         has_element?(shell, ~s(#workbench-history-rows [data-item-id="#{task_id}"]))
@@ -287,7 +296,12 @@ defmodule EvoDashWeb.ReviewNavigationTest do
 
       bind_shell(view, shell)
       assert has_element?(shell, "#workbench-history-toggle")
-      assert has_element?(shell, "#workbench-history-content [role=status]", "Resolving project…")
+
+      assert has_element?(
+               shell,
+               "#workbench-history-content [role=status]",
+               "Resolving workspace…"
+             )
 
       assert %{scope_pending?: true, project: nil, request: nil, project_options_scope: nil} =
                history_assigns(shell)
@@ -444,7 +458,7 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       assert %{scope_pending?: false, project: nil, request: nil, project_options_scope: nil} =
                history_assigns(shell)
 
-      refute has_element?(shell, "#workbench-history-content [role=status]", "Resolving project…")
+      refute has_element?(shell, "#workbench-history-content [role=status]")
       refute_history_data(shell)
       refute has_element?(shell, "#workbench-history-toggle")
       refute has_element?(shell, "#workbench-git-toggle")

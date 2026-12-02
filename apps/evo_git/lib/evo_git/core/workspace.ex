@@ -1,13 +1,15 @@
 defmodule EvoGit.Core.Workspace do
   @moduledoc """
-  The PROJECT UNIT of the Context Tree: one workspace, its ordered members and
-  the facts a run needs (`docs/workspace-model.md` §1, §3).
+  The workspace unit of the Context Tree: one workspace, its ordered members
+  and the facts a run needs (`docs/workspace-model.md` §1, §3).
 
-  A workspace is the one task/session admission value (`vct:///workspaces/<slug>`)
-  behind an editable display name, and it owns an ORDERED member list of real git
-  repositories. It never owns an OS path of its own: its members own paths, and
-  the workspace's own directory inside the VCT root is a materialized view of
-  them.
+  A workspace is a NAMED COLLECTION of one or more real git projects (member
+  repositories), admitted as the one task/session value
+  (`vct:///workspaces/<slug>`) behind an editable display name and an ORDERED
+  member list. The workspace LEVEL ITSELF is a git repository — the VCT root
+  repository at `EvoGit.VCT.root_dir/0` (`<data_dir>/vct`): a workspace run's
+  agent works in a real git worktree of that repository, while each member
+  keeps its own repository and worktrees.
 
   ## Fields
 
@@ -17,7 +19,7 @@ defmodule EvoGit.Core.Workspace do
   | `slug` | immutable point last segment |
   | `name` | editable display name |
   | `description` | free-form text, or `nil` |
-  | `path` | the workspace's materialized directory, or `nil` when unresolvable |
+  | `path` | the workspace's own directory inside the VCT root repository, or `nil` when unresolvable |
   | `members` | the RESOLVED members, in stored order (a member with no path is dropped) |
 
   A `%EvoGit.Core.Workspace.Member{}` carries a stable `id`, its `role`
@@ -54,9 +56,9 @@ defmodule EvoGit.Core.Workspace do
     ONE resolved workspace member: a real git repository inside a workspace.
 
     `id` is stable for the life of the membership (it names the member's symlink
-    in the workspace directory and its worktree view), `role` is `"primary"` for
-    the first member and `"member"` for the rest, `path` is the repository's
-    absolute OS path and `point` is its VCT link point when it is linked.
+    in the workspace directory), `role` is `"primary"` for the first member and
+    `"member"` for the rest, `path` is the repository's absolute OS path and
+    `point` is its VCT link point when it is linked.
     """
 
     @enforce_keys [:id, :role, :name]
@@ -162,6 +164,24 @@ defmodule EvoGit.Core.Workspace do
   end
 
   ## Reads
+
+  @doc """
+  `true` when the value IS a workspace run — i.e. `from_opts/1` normalizes it
+  to a `%Workspace{}`.
+
+  This is the ONE "is this a workspace run" predicate.
+  `EvoGit.TaskRegistry.RuntimeOpts`, `EvoGit.TaskRegistry.Pause`,
+  `EvoGit.TaskRegistry.PrevTaskRepos` and `EvoGit.TaskRegistry.TaskExecutor`
+  must all call it instead of keeping private copies (a private copy in
+  `TaskExecutor` today treats `:workspace => false` as a run, which is wrong).
+
+  TOTAL and strict: `nil`, `false`, `%{}`, a keyword/option list and a
+  workspace map with no usable point all answer `false`; only a `%Workspace{}`
+  — or a string-/atom-keyed map carrying a point, which `from_opts/1`
+  normalizes — answers `true`.
+  """
+  @spec run?(term()) :: boolean()
+  def run?(value), do: not is_nil(from_opts(value))
 
   @doc """
   The workspace's PRIMARY member: the one whose `role` is `"primary"`, else the

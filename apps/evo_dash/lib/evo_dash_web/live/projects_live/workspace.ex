@@ -284,7 +284,7 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   """
   @spec error_message(term()) :: String.t()
   def error_message(:not_found),
-    do: gettext("This project no longer exists.")
+    do: gettext("This workspace no longer exists.")
 
   def error_message(:repository_not_found),
     do: gettext("That repository folder does not exist.")
@@ -293,41 +293,41 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
     do: gettext("Invalid repository.")
 
   def error_message(:member_is_workspace),
-    do: gettext("A project cannot contain another project.")
+    do: gettext("A workspace cannot contain another workspace.")
 
   def error_message(:not_a_workspace),
-    do: gettext("This project is not a workspace.")
+    do: gettext("That VCT point is not a workspace.")
 
   def error_message(:invalid_point),
-    do: gettext("This project has an invalid VCT point.")
+    do: gettext("This workspace has an invalid VCT point.")
 
   def error_message(:invalid_name),
-    do: gettext("Enter a project name.")
+    do: gettext("Enter a workspace name.")
 
   def error_message(:invalid_slug),
-    do: gettext("This project has an invalid slug.")
+    do: gettext("This workspace has an invalid slug.")
 
   def error_message(:no_members),
-    do: gettext("Add at least one repository to this project.")
+    do: gettext("Add at least one repository to this workspace.")
 
   def error_message(:invalid_members),
-    do: gettext("The project's repositories are invalid.")
+    do: gettext("The workspace's repositories are invalid.")
 
   def error_message(:invalid_member_order),
-    do: gettext("The project's repository order is invalid.")
+    do: gettext("The workspace's repository order is invalid.")
 
   def error_message(:member_exists),
-    do: gettext("That repository is already part of this project.")
+    do: gettext("That repository is already part of this workspace.")
 
   def error_message(:member_not_found),
-    do: gettext("That repository is not part of this project.")
+    do: gettext("That repository is not part of this workspace.")
 
   def error_message(:last_member),
-    do: gettext("A project needs at least one repository.")
+    do: gettext("A workspace needs at least one repository.")
 
   def error_message({:member_is_workspace, ref}),
     do:
-      gettext("A project cannot contain another project: %{ref}",
+      gettext("A workspace cannot contain another workspace: %{ref}",
         ref: ref_text(ref)
       )
 
@@ -335,13 +335,13 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
     do: gettext("Invalid repository: %{ref}", ref: ref_text(ref))
 
   def error_message(:vct_unavailable),
-    do: gettext("The project registry is unavailable. Please try again.")
+    do: gettext("The workspace registry is unavailable. Please try again.")
 
   def error_message(:vct_link_unresolvable),
-    do: gettext("This project no longer resolves — relink it, or open one of its repositories.")
+    do: gettext("This workspace no longer resolves — relink it, or open one of its repositories.")
 
   def error_message(reason),
-    do: gettext("Could not update the project: %{reason}", reason: ref_text(reason))
+    do: gettext("Could not update the workspace: %{reason}", reason: ref_text(reason))
 
   @doc """
   Maps a task-launch refusal to its user-facing flash line.
@@ -351,7 +351,7 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   def launch_error_message(:no_resolved_members),
     do:
       gettext(
-        "This project has no repository yet. Add one in Project Settings before starting a task."
+        "This workspace has no repository yet. Add one in Workspace Settings before starting a task."
       )
 
   def launch_error_message(reason), do: error_message(reason)

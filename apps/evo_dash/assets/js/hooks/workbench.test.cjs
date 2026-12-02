@@ -17,7 +17,8 @@ const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const vm = require('node:vm');
 const {load, helpers} = require('./workbench_test_support.cjs');
-const workbenchPageInputs = load('workbench_page', 'workbenchPageInputs');
+const {workbenchPageInputs, dockSignatureInputs, draftSignatureInputs, DOCK_SIGNATURE_KEYS} =
+  load('workbench_page', '{workbenchPageInputs, dockSignatureInputs, draftSignatureInputs, DOCK_SIGNATURE_KEYS}');
 
 const src = readFileSync(`${__dirname}/workbench.js`, 'utf8');
 const start = src.indexOf('// --- Workbench: pure sync probe');
@@ -25,9 +26,9 @@ const start = src.indexOf('// --- Workbench: pure sync probe');
 const end = src.indexOf('// Workbench hook:', start);
 assert.ok(start !== -1 && end > start, 'pure sync probe block not found in workbench.js');
 const source = src.slice(start, end);
-const {workbenchSyncNeeded, syncStateSignature} = vm.runInContext(
-  `${source}\n({workbenchSyncNeeded, syncStateSignature});`,
-  vm.createContext({workbenchPageInputs})
+const {workbenchSyncNeeded, syncStateSignature, dockScopeSignature, sameDockScope} = vm.runInContext(
+  `${source}\n({workbenchSyncNeeded, syncStateSignature, dockScopeSignature, sameDockScope});`,
+  vm.createContext({dockSignatureInputs})
 );
 
 // One coherent probe state: exactly what the DOM half builds after a sweep
@@ -108,19 +109,95 @@ test('identical inputs decide identically — repeated patches cost no sweep', (
   assert.equal(workbenchSyncNeeded(reordered, state), false);
 });
 
-test('every captured dataset field is a signal (navigation must still sweep)', () => {
+test('every non-draft page field is a signal (navigation must still sweep)', () => {
   const base = cleanState();
+  const draftOnly = new Set(['workbenchDraft', 'workbenchDraftProject', 'workbenchDefaultDraft']);
   for (const key of Object.keys(base.dataset)) {
     const changed = cleanState();
     changed.dataset = {...base.dataset, [key]: `${base.dataset[key]}-changed`};
-    assert.equal(workbenchSyncNeeded(changed, base), true, `${key} change must sweep`);
     const cleared = cleanState();
     cleared.dataset = {...base.dataset};
     delete cleared.dataset[key];
+    if (draftOnly.has(key)) {
+      // A tab switch rewrites exactly these (`Overview.default_draft_path/1`
+      // returns nil once the URL names a tab) — the docks must not care.
+      assert.equal(workbenchSyncNeeded(changed, base), false, `${key} change must not sweep`);
+      assert.equal(workbenchSyncNeeded(cleared, base), false, `${key} removal must not sweep`);
+      continue;
+    }
+    assert.equal(workbenchSyncNeeded(changed, base), true, `${key} change must sweep`);
     if (base.dataset[key] !== '') {
       assert.equal(workbenchSyncNeeded(cleared, base), true, `${key} removal must sweep`);
     }
   }
+});
+
+test('the dock signature is the page identity MINUS the draft-only fields', () => {
+  // One explicit named list, derived once — no scattered conditionals.
+  assert.deepEqual(
+    Array.from(DOCK_SIGNATURE_KEYS),
+    ['workbenchNode', 'workbenchNodeName', 'workbenchProject', 'workbenchProjectPoint',
+      'workbenchPage', 'workbenchRoute', 'workbenchTask', 'workbenchSession', 'workbenchTitle',
+      'workbenchGitBranch', 'workbenchStartingCommit', 'workbenchAccentDefault',
+      'workbenchHistoryScopePending']
+  );
+  const data = cleanState().dataset;
+  // The draft fields stay available to their own consumers (`maybeOpenDefaultDraft`,
+  // the rail's chat→draft alias), just not to the dock probe.
+  assert.deepEqual(Array.from(draftSignatureInputs(data)),
+    [data.workbenchDraft, data.workbenchDraftProject, data.workbenchDefaultDraft]);
+  assert.equal(workbenchPageInputs(data).length, DOCK_SIGNATURE_KEYS.length + 3);
+  assert.equal(workbenchPageInputs(data).includes(data.workbenchDefaultDraft), true);
+  assert.equal(dockSignatureInputs(data).includes(data.workbenchDefaultDraft), false);
+  // Total: an absent snapshot (or a missing draft field) never throws, and the
+  // page/route guards keep their null "absent" reading.
+  assert.equal(Array.from(dockSignatureInputs({})).length, DOCK_SIGNATURE_KEYS.length);
+  assert.deepEqual(Array.from(draftSignatureInputs({})), ['', '', '']);
+  assert.deepEqual(Array.from(dockSignatureInputs()).slice(4, 6), [null, null]);
+});
+
+test('a snapshot whose only difference is the default draft keeps the SAME dock signature', () => {
+  const base = cleanState();
+  for (const [key, value] of [['workbenchDefaultDraft', '/assistant?wb_project=/tmp/project&wb_draft=ffff'],
+    ['workbenchDefaultDraft', undefined], ['workbenchDraft', 'ffffffffffffffffffffffff'],
+    ['workbenchDraft', undefined], ['workbenchDraftProject', '/tmp/other'], ['workbenchDraftProject', undefined]]) {
+    const next = cleanState();
+    next.dataset = {...base.dataset, [key]: value};
+    if (value === undefined) delete next.dataset[key];
+    assert.equal(syncStateSignature(next), syncStateSignature(base), `${key} is not a dock input`);
+    assert.equal(workbenchSyncNeeded(next, base), false, `${key} must not dirty the probe on its own`);
+  }
+  // Everything else still is: one non-draft field alongside it sweeps.
+  const tabSwitch = cleanState();
+  tabSwitch.dataset = {...base.dataset, workbenchTask: 'task-9', workbenchDefaultDraft: undefined};
+  delete tabSwitch.dataset.workbenchDefaultDraft;
+  assert.equal(workbenchSyncNeeded(tabSwitch, base), true);
+});
+
+test('the dock scope is node, project, History pending and the Git refresh scope only', () => {
+  const base = cleanState();
+  // A tab switch: the tab identity and every draft field move, the dock scope does not.
+  const tabSwitch = cleanState();
+  tabSwitch.dataset = {...base.dataset, workbenchTask: 'task-9', workbenchSession: 'session-9',
+    workbenchTitle: 'Another tab', workbenchPage: 'tasks', workbenchRoute: '/tasks?task=task-9',
+    workbenchDraft: 'ffffffffffffffffffffffff', workbenchDraftProject: '/tmp/other',
+    workbenchDefaultDraft: undefined};
+  delete tabSwitch.dataset.workbenchDefaultDraft;
+  assert.equal(sameDockScope(tabSwitch, base), true);
+  assert.equal(dockScopeSignature(tabSwitch), dockScopeSignature(base));
+  // Every real scope change re-decides both docks.
+  for (const [key, value] of [['workbenchNode', 'remote'], ['workbenchProject', '/tmp/other'],
+    ['workbenchProjectPoint', 'vct:///workspaces/bar'], ['workbenchHistoryScopePending', 'false']]) {
+    const changed = cleanState();
+    changed.dataset = {...base.dataset, [key]: value};
+    assert.equal(sameDockScope(changed, base), false, `${key} is dock scope`);
+  }
+  for (const [key, value] of [['scope', '/?project=%2Fother'], ['target', 'local']]) {
+    assert.equal(sameDockScope(cleanState({git: {...base.git, [key]: value}}), base), false, `git.${key} is dock scope`);
+  }
+  // The first sweep has no applied state: the scope is always "changed".
+  assert.equal(sameDockScope(base, undefined), false);
+  assert.equal(dockScopeSignature(undefined), '');
 });
 
 test('the Git pane inputs are signals — the diff tab, its label and its refresh scope', () => {
@@ -229,13 +306,148 @@ const SETTINGS = 'a[data-workbench-project-menu-action="settings"]';
 const MENU_ITEM = '[role="menuitem"]:not([hidden])';
 const fakeDocument = {activeElement: null, addEventListener() {}, removeEventListener() {}};
 const {windowMethods} = load('workbench_windows', '{windowMethods}', {sameTabClick: helpers.sameTabClick});
+const {historyMethods} = load('workbench_history', '{historyMethods}', {Event, document: fakeDocument});
 const {Workbench} = load('workbench', '{Workbench}', {
-  ...menuModule, workbenchPageInputs, sameTabClick: helpers.sameTabClick,
-  railMethods: {}, historyMethods: {}, windowMethods,
+  ...menuModule, workbenchPageInputs, dockSignatureInputs, draftSignatureInputs,
+  sameTabClick: helpers.sameTabClick,
+  railMethods: {}, historyMethods, windowMethods,
   navigationState: () => ({traverse() {}}),
   document: fakeDocument,
   window: {innerWidth: 1000, innerHeight: 800, addEventListener() {}, removeEventListener() {}},
 });
+
+// --- the right docks across a tab switch ----------------------------------
+//
+// The dock half (`workbench_history.js`) decides from the DOCK scope alone:
+// node, project, History pending and the Git refresh scope. A tab switch
+// rewrites the tab identity and the draft fields, and must leave an open dock
+// exactly as it was — its open flag, its applied panel state, its content and
+// its recorded scroll view.
+function dockPanel(id, state = 'closed') {
+  return {id, hidden: state !== 'open', inert: false, style: {}, dataset: {panelState: state},
+    contains: () => false, addEventListener() {}, removeEventListener() {}};
+}
+
+function dockHook({narrow = false, pending = false, historyOpen = true, gitOpen = false} = {}) {
+  const layout = {
+    attrs: new Set(), dataset: {},
+    hasAttribute(name) { return this.attrs.has(name); },
+    toggleAttribute(name, show) { if (show) this.attrs.add(name); else this.attrs.delete(name); },
+    dispatchEvent() {},
+  };
+  const panels = {
+    '#workbench-history': dockPanel('workbench-history', historyOpen ? 'open' : 'closed'),
+    '#workbench-git': dockPanel('workbench-git', gitOpen ? 'open' : 'closed'),
+  };
+  const content = {style: {}};
+  const applied = [], scrolls = [], inerted = [];
+  const hook = Object.assign(Object.create(Workbench), {
+    // The page marker's draft fields are present on every page and must be
+    // invisible to the dock half.
+    pageRoot: () => ({dataset: {
+      workbenchHistoryScopePending: pending ? 'true' : '',
+      workbenchDefaultDraft: '/assistant?wb_project=%2Frepo&wb_draft=1234567890abcdef12345678',
+      workbenchDraft: '1234567890abcdef12345678', workbenchDraftProject: '/repo',
+    }}),
+    el: {querySelector: selector => panels[selector] ??
+      (selector === '#workbench-history-content' ? content : null)},
+    layout,
+    layoutRoot() { return layout; },
+    media: {matches: !narrow},
+    panelHost: {apply(panel, open, animate) {
+      applied.push([panel.id, open, animate]);
+      panel.hidden = !open;
+      panel.dataset.panelState = open ? 'open' : 'closed';
+    }, destroy() {}},
+    historyScroll: {sync(args) { scrolls.push(args); }, snapshot() { return null; }},
+    syncPageInert(scroll) { inerted.push(scroll); },
+    syncPreviewPosition() {},
+    project: '/repo', node: 'local', gitDiff: undefined, previewTab: null,
+    historyOpen, gitOpen, historyDockNode: historyOpen ? 'local' : null,
+  });
+  return {hook, layout, panels, content, applied, scrolls, inerted};
+}
+
+test('a tab-only patch keeps the applied dock — only a dock-scope change may close it', () => {
+  const wide = dockHook();
+  wide.hook.syncHistoryPanel(false, {scopeChanged: false});
+  assert.equal(wide.hook.historyOpen, true, 'the dock stays open across a tab switch');
+  assert.deepEqual(wide.applied.at(0), ['workbench-history', true, false]);
+  assert.equal(wide.panels['#workbench-history'].hidden, false);
+  assert.equal(wide.panels['#workbench-history'].dataset.panelState, 'open');
+  assert.equal(wide.content.style.visibility, '', 'the content is never hidden for a draft or a tab field');
+
+  const first = wide.scrolls.at(-1);
+  wide.hook.syncHistoryPanel(false, {scopeChanged: false});
+  assert.deepEqual(wide.scrolls.at(-1), first, 'the recorded scroll view is untouched');
+  assert.equal(wide.hook.historyDockNode, 'local', 'the reserved width node is untouched');
+  assert.equal(wide.panels['#workbench-history'].dataset.panelState, 'open');
+
+  // An unknown scope in overlay mode still dismisses the drawer — but only when
+  // the scope actually changed, never as a side effect of another patch.
+  const narrow = dockHook({narrow: true, pending: true, gitOpen: true});
+  narrow.hook.syncHistoryPanel(false, {scopeChanged: false});
+  assert.deepEqual([narrow.hook.historyOpen, narrow.hook.gitOpen], [true, true]);
+  narrow.hook.syncHistoryPanel(false, {scopeChanged: true});
+  assert.deepEqual([narrow.hook.historyOpen, narrow.hook.gitOpen], [false, false]);
+
+  // A real scope change (the project went away) closes the dock.
+  const gone = dockHook();
+  gone.hook.project = '';
+  gone.hook.syncHistoryPanel(false, {scopeChanged: true});
+  assert.equal(gone.applied.at(-1)[1], false, 'an unavailable project leaves the dock closed');
+});
+
+test('the Git dock reloads only for its own content element or refresh scope', () => {
+  const label = {textContent: '', parentElement: {title: ''}};
+  const content = {dataset: {workbenchGitHead: 'main',
+    workbenchGitScope: '/?project=%2Frepo', workbenchGitTarget: 'ssh'}};
+  const pushes = [];
+  const hook = Object.assign(Object.create(Workbench), {
+    el: {querySelector: selector => selector === '#workbench-git-content' ? content :
+      selector === '#workbench-git-toggle-label' ? label : null},
+    pageRoot: () => ({querySelector: () => null}),
+    gitOpen: true,
+    pushEventTo(target, name) { pushes.push([target, name]); },
+  });
+  hook.syncGitStatus();
+  assert.deepEqual(pushes, [[content, 'git_refresh']], 'opening the dock loads it once');
+  assert.equal(label.textContent, 'Git · main');
+  // A tab switch re-labels from the same content and scope: no reload.
+  hook.syncGitStatus();
+  assert.deepEqual(pushes, [[content, 'git_refresh']], 'a tab switch never reloads the pane');
+  content.dataset.workbenchGitScope = '/?project=%2Fother';
+  hook.syncGitStatus();
+  assert.equal(pushes.length, 2, 'a real refresh-scope change still reloads it');
+  assert.equal(label.textContent, 'Git · main');
+});
+
+test('an independent section patch goes through the probe unless the preview handoff forces it', () => {
+  const calls = [];
+  const route = {id: 'routed'};
+  const hook = Object.assign(Object.create(Workbench), {
+    el: {isConnected: true},
+    pageSnapshot: () => ({element: route}),
+    pageBridge: {synced: 0, syncPage() { this.synced++; }},
+    sync(options) { calls.push(options); },
+  });
+  hook.handleSection({target: {id: 'history'}});
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].patch, true, 'the section signal is probed, never forced');
+  assert.equal(calls[0].force, false);
+  assert.equal(calls[0].page.element, route);
+
+  hook.handleSection({target: {id: 'history'}, workbenchForce: true});
+  assert.equal(calls.at(-1).force, true, 'the preview handoff timeout is the one forced repair');
+
+  hook.handleSection({target: route});
+  assert.deepEqual([hook.pageBridge.synced, calls.length], [1, 2], 'a routed-page section only syncs the bridge');
+
+  hook.el.isConnected = false;
+  hook.handleSection({target: {id: 'history'}});
+  assert.equal(calls.length, 2, 'a detached shell ignores the signal');
+});
+
 function fakeAnchor(attrs = {}, selectors = [], dataset = {}) {
   return {attrs, dataset, focused: 0, clicked: 0,
     get href() { return this.attrs.href; },

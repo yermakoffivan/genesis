@@ -63,6 +63,68 @@ defmodule EvoGit.Agent.CompletionTest do
       Process.delete(:repo_path)
     end
 
+    # WORKSPACE runs only: the commit that landed the workspace's own
+    # `CONTEXT.md` on the agent's VCT branch, plus that branch's name. Both are
+    # installed in THIS process by the scheduler's workspace dispatch step.
+    test "carries the workspace CONTEXT.md commit and VCT branch", %{
+      tmp_dir: tmp_dir,
+      base_commit: base_commit
+    } do
+      Process.put(:repo_path, tmp_dir)
+      Process.put(:workspace_context_commit, "vct123")
+      Process.put(:workspace_vct_branch, "evogit-agent-T1-A1")
+      agent_id = unique_agent_id()
+      register_agent!(agent_id, "1", 1, 1)
+
+      result = Completion.complete(agent_id, "workspace done", base_commit, base_commit: nil)
+
+      assert result.workspace_commit == "vct123"
+      assert result.workspace_branch == "evogit-agent-T1-A1"
+      # Neither fact is a member fact: the per-member map keeps its default.
+      assert result.member_commits == %{}
+
+      Process.delete(:workspace_context_commit)
+      Process.delete(:workspace_vct_branch)
+      Process.delete(:repo_path)
+    end
+
+    test "answers nil for both workspace fields on an ordinary run", %{
+      tmp_dir: tmp_dir,
+      base_commit: base_commit
+    } do
+      Process.put(:repo_path, tmp_dir)
+      # An ordinary (single-repo) run never installs those keys.
+      Process.delete(:workspace_context_commit)
+      Process.delete(:workspace_vct_branch)
+
+      result =
+        Completion.complete(unique_agent_id(), "plain done", base_commit, base_commit: nil)
+
+      assert result.workspace_commit == nil
+      assert result.workspace_branch == nil
+
+      Process.delete(:repo_path)
+    end
+
+    test "a blank or malformed workspace fact normalizes to nil", %{
+      tmp_dir: tmp_dir,
+      base_commit: base_commit
+    } do
+      Process.put(:repo_path, tmp_dir)
+      Process.put(:workspace_context_commit, "")
+      Process.put(:workspace_vct_branch, :not_a_binary)
+
+      result =
+        Completion.complete(unique_agent_id(), "garbage facts", base_commit, base_commit: nil)
+
+      assert result.workspace_commit == nil
+      assert result.workspace_branch == nil
+
+      Process.delete(:workspace_context_commit)
+      Process.delete(:workspace_vct_branch)
+      Process.delete(:repo_path)
+    end
+
     test "writes a JSON metadata note with --ref=evogit when base_commit is provided", %{
       tmp_dir: tmp_dir,
       base_commit: base_commit
@@ -357,6 +419,29 @@ defmodule EvoGit.Agent.CompletionTest do
       assert result.member_commits == %{"alpha" => alpha_head, "beta" => beta_head}
       assert result.commit_sha == alpha_head
       refute File.exists?(Path.join(view, ".git"))
+    end
+
+    test "a workspace finalize carries the workspace CONTEXT.md commit and VCT branch", %{
+      agent_id: agent_id
+    } do
+      Process.put(:workspace_context_commit, "vct123")
+      Process.put(:workspace_vct_branch, "evogit-agent-T1-A1")
+
+      state = %State{
+        agent_id: agent_id,
+        agent_module: EvoGit.Agents.Investigator,
+        depth: 0,
+        node_path: "./",
+        context: ReqLLM.Context.new([]),
+        objective: "edit the workspace context"
+      }
+
+      assert {:ok, %Result{} = result} = Builder.finalize(state, "workspace report")
+      assert result.workspace_commit == "vct123"
+      assert result.workspace_branch == "evogit-agent-T1-A1"
+
+      Process.delete(:workspace_context_commit)
+      Process.delete(:workspace_vct_branch)
     end
 
     test "workspace_report/4 reports every member and nils the unchanged one", %{

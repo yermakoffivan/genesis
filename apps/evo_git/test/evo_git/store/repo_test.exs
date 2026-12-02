@@ -7,16 +7,17 @@ defmodule EvoGit.Store.RepoTest do
 
   Pinned contracts:
 
-    * `start_dynamic/1` applies exactly the eleven shipped migration versions
-    * the resulting `tasks` table has the exact 21-column shape (names, ORDER,
+    * `start_dynamic/1` applies exactly the twelve shipped migration versions
+    * the resulting `tasks` table has the exact 22-column shape (names, ORDER,
       DDL types, notnull/pk flags) — declared in ONE step by the baseline
       migration, which never creates the retired `archive_metadata` column (only
       an adopted legacy database can still carry it, and
       `20260815000005_task_agent_archives` consumes it) — and the physical
       column order matches `TaskRow.columns/0`
-    * the six named `idx_tasks_*` indexes exist (two plain single-column
+    * the seven named `idx_tasks_*` indexes exist (two plain single-column
       indexes + the two composite `(equality column, started_at)` indexes + the
-      two covering `(equality column, ordering column, id)` indexes) and the
+      two covering `(equality column, ordering column, id)` indexes + the
+      annotation index) and the
       four redundant single-column indexes `20260815000006_prune_redundant_indexes`
       drops are GONE; `task_agent_archives`
       carries its `(task_id, depth, agent_id)` index and its composite
@@ -66,6 +67,7 @@ defmodule EvoGit.Store.RepoTest do
   @task_pause_kind_version 20_260_815_000_009
   @workspace_mounts_version 20_260_815_000_011
   @vct_links_version 20_260_815_000_012
+  @linked_workspace_point_version 20_260_815_000_013
   # Ascending, exactly as `schema_migrations` reports it: the ONE schema-creating
   # baseline, the data normalization, the two shipped index migrations (the
   # `(equality, started_at)` composites, then the covering pair), the merged
@@ -76,8 +78,8 @@ defmodule EvoGit.Store.RepoTest do
   # `tasks.pause_kind` adoption (both no-ops on a fresh database, whose baseline
   # CREATE TABLE already declares the columns), the `vct_mounts` rebuild that
   # adds the two workspace columns and makes `path` nullable, and the frozen
-  # rename `vct_mounts` → `vct_links` (version 10 is RETIRED and must never be
-  # reused).
+  # rename `vct_mounts` → `vct_links`, and the task → workspace ANNOTATION
+  # column + index (version 10 is RETIRED and must never be reused).
   @migration_versions [
     @baseline_version,
     @normalization_version,
@@ -89,7 +91,8 @@ defmodule EvoGit.Store.RepoTest do
     @session_mode_version,
     @task_pause_kind_version,
     @workspace_mounts_version,
-    @vct_links_version
+    @vct_links_version,
+    @linked_workspace_point_version
   ]
 
   # `tasks` columns RETIRED from the live table: the per-agent archive moved to
@@ -101,10 +104,12 @@ defmodule EvoGit.Store.RepoTest do
 
   # `PRAGMA table_info(tasks)` rows — [cid, name, type, notnull, dflt, pk] —
   # the FINAL physical shape: the baseline migration's CREATE TABLE declares
-  # exactly these 21 columns in this order (a fresh database never sees the
-  # retired `archive_metadata` column, so `cid` is a contiguous 0..20). Every
-  # column TEXT except `agent_count`/`lease_expires_at` (INTEGER), only `status`
-  # NOT NULL, `id` the TEXT primary key.
+  # the baseline CREATE TABLE declares 21 of these 22 columns in this order and
+  # `20260815000013_task_workspace_linkage` APPENDs the annotation column at the
+  # tail (a fresh database never sees the retired `archive_metadata` column, so
+  # `cid` is a contiguous 0..21). Every column TEXT except
+  # `agent_count`/`lease_expires_at` (INTEGER), only `status` NOT NULL, `id` the
+  # TEXT primary key.
   @task_table_info_rows [
     [0, "id", "TEXT", 0, nil, 1],
     [1, "type", "TEXT", 0, nil, 0],
@@ -126,7 +131,8 @@ defmodule EvoGit.Store.RepoTest do
     [17, "error", "TEXT", 0, nil, 0],
     [18, "session_mode", "TEXT", 0, nil, 0],
     [19, "pause_kind", "TEXT", 0, nil, 0],
-    [20, "updated_at", "TEXT", 0, nil, 0]
+    [20, "updated_at", "TEXT", 0, nil, 0],
+    [21, "linked_workspace_point", "TEXT", 0, nil, 0]
   ]
 
   # The two plain single-column indexes the baseline migration creates that
@@ -151,10 +157,15 @@ defmodule EvoGit.Store.RepoTest do
     "idx_tasks_finished_at_id"
   ]
 
-  # The FINAL `tasks` index set — exactly six named indexes.
+  # The annotation index added by `20260815000013_task_workspace_linkage` — the
+  # workspace-scoped task filter's access path.
+  @annotation_index_names ["idx_tasks_linked_workspace_point"]
+
+  # The FINAL `tasks` index set — exactly seven named indexes.
   @all_task_index_names @single_column_index_names ++
                           @composite_index_names ++
-                          @covering_index_names
+                          @covering_index_names ++
+                          @annotation_index_names
 
   # The redundant single-column indexes
   # `20260815000006_prune_redundant_indexes` drops: each one is an exact PREFIX
@@ -314,7 +325,7 @@ defmodule EvoGit.Store.RepoTest do
   # ── tasks table shape ────────────────────────────────────────────────────
 
   describe "tasks table shape" do
-    test "PRAGMA table_info returns the exact 21 rows: names in order, types, notnull/pk flags" do
+    test "PRAGMA table_info returns the exact 22 rows: names in order, types, notnull/pk flags" do
       pid = start_repo!(:shape)
 
       result = query!(pid, "PRAGMA table_info(tasks)")
@@ -322,7 +333,7 @@ defmodule EvoGit.Store.RepoTest do
       assert result.columns == ["cid", "name", "type", "notnull", "dflt_value", "pk"]
 
       rows = result.rows
-      assert length(rows) == 21
+      assert length(rows) == 22
 
       assert Enum.map(rows, fn [_cid | rest] -> rest end) ==
                Enum.map(@task_table_info_rows, fn [_cid | rest] -> rest end)
@@ -435,7 +446,7 @@ defmodule EvoGit.Store.RepoTest do
   # ── Indexes ──────────────────────────────────────────────────────────────
 
   describe "indexes" do
-    test "exactly the six final idx_tasks_* indexes exist as plain non-unique indexes" do
+    test "exactly the seven final idx_tasks_* indexes exist as plain non-unique indexes" do
       pid = start_repo!(:indexes)
 
       rows = query_rows(pid, "PRAGMA index_list(tasks)")

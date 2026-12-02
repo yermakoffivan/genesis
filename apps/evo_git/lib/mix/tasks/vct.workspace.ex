@@ -5,10 +5,12 @@ defmodule Mix.Tasks.Vct.Workspace do
   A **workspace** is the VCT's project unit: one immutable `slug`, one editable
   display `name`, an optional `description` and an ORDERED member list of at
   least one git repository. Its point is `vct:///workspaces/<slug>` — the slug
-  is pinned at creation and NEVER changes afterwards, so renaming a workspace
-  moves no point, key or directory. A workspace owns no OS path of its own: its
-  members do, and its materialized directory `<data_dir>/vct/workspaces/<slug>`
-  holds one symlink per resolved member, named after the member's stable `id`.
+  is pinned at creation and changes ONLY through `set-slug`, the repair path for
+  a workspace a boot backfill minted under a wrong slug — so renaming a
+  workspace moves no point, key or directory. A workspace owns no OS path of its
+  own: its members do, and its materialized directory
+  `<data_dir>/vct/workspaces/<slug>` holds one symlink per resolved member,
+  named after the member's stable `id`.
 
   Every command goes through `EvoGit.VCT` — the same core surface the dashboard
   and the RPC mirror use (`create_workspace/4`, `rename_workspace/2`,
@@ -27,6 +29,8 @@ defmodule Mix.Tasks.Vct.Workspace do
                                   [--description <text>] [--slug <slug>] [--data-dir <path>]
 
       mix vct.workspace rename <name-or-point> <new-name> [--data-dir <path>]
+
+      mix vct.workspace set-slug <name-or-point> <new-slug> [--data-dir <path>]
 
       mix vct.workspace add-member <name-or-point> <POINT_OR_PATH> [--data-dir <path>]
 
@@ -113,7 +117,7 @@ defmodule Mix.Tasks.Vct.Workspace do
 
   use Mix.Task
 
-  @shortdoc "Create, inspect and edit VCT workspaces (list, show, create, rename, add-member, remove-member, reorder, delete)"
+  @shortdoc "Create, inspect and edit VCT workspaces (list, show, create, rename, set-slug, add-member, remove-member, reorder, delete)"
 
   @requirements ["app.config"]
 
@@ -130,6 +134,7 @@ defmodule Mix.Tasks.Vct.Workspace do
     "show" => {1, :show},
     "create" => {1, :create},
     "rename" => {2, :rename},
+    "set-slug" => {2, :set_slug},
     "add-member" => {2, :add_member},
     "remove-member" => {2, :remove_member},
     "reorder" => {2, :reorder},
@@ -141,6 +146,7 @@ defmodule Mix.Tasks.Vct.Workspace do
     "show" => "<name-or-point>",
     "create" => "<name>",
     "rename" => "<name-or-point> <new-name>",
+    "set-slug" => "<name-or-point> <new-slug>",
     "add-member" => "<name-or-point> <POINT_OR_PATH>",
     "remove-member" => "<name-or-point> <MEMBER_ID_OR_REF>",
     "reorder" => "<name-or-point> <id,id,...>",
@@ -176,6 +182,7 @@ defmodule Mix.Tasks.Vct.Workspace do
       mix vct.workspace show <name-or-point> [--data-dir <path>]
       mix vct.workspace create <name> --member <POINT_OR_PATH> [--member <POINT_OR_PATH> ...] [--description <text>] [--slug <slug>] [--data-dir <path>]
       mix vct.workspace rename <name-or-point> <new-name> [--data-dir <path>]
+      mix vct.workspace set-slug <name-or-point> <new-slug> [--data-dir <path>]
       mix vct.workspace add-member <name-or-point> <POINT_OR_PATH> [--data-dir <path>]
       mix vct.workspace remove-member <name-or-point> <MEMBER_ID_OR_REF> [--data-dir <path>]
       mix vct.workspace reorder <name-or-point> <id,id,...> [--data-dir <path>]
@@ -231,6 +238,11 @@ defmodule Mix.Tasks.Vct.Workspace do
   defp build_spec!({:rename, key, new_name}, opts) do
     reject_create_options!("rename", opts)
     %{kind: :rename, key: key!(key), name: name!(new_name)}
+  end
+
+  defp build_spec!({:set_slug, key, new_slug}, opts) do
+    reject_create_options!("set-slug", opts)
+    %{kind: :set_slug, key: key!(key), slug: slug!(new_slug)}
   end
 
   defp build_spec!({:add_member, key, ref}, opts) do
@@ -422,6 +434,12 @@ defmodule Mix.Tasks.Vct.Workspace do
     spec.key
     |> VCT.rename_workspace(spec.name)
     |> print_mutation("rename", spec.key, data_dir)
+  end
+
+  defp execute(%{kind: :set_slug} = spec, data_dir) do
+    spec.key
+    |> VCT.change_workspace_slug(spec.slug)
+    |> print_mutation("change the slug of", spec.key, data_dir)
   end
 
   defp execute(%{kind: :add_member} = spec, data_dir) do
@@ -617,7 +635,8 @@ defmodule Mix.Tasks.Vct.Workspace do
   end
 
   defp describe_error(:no_members), do: "a workspace needs at least one member"
-  defp describe_error(:invalid_slug), do: "`--slug` must be one valid vct:/// segment"
+  defp describe_error(:invalid_slug), do: "the slug must be one valid vct:/// segment"
+  defp describe_error(:slug_taken), do: "another link already owns that slug"
 
   defp describe_error({:member_is_workspace, point}),
     do: "a workspace cannot be a member (workspaces never nest): #{point}"

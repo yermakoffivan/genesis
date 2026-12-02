@@ -15,17 +15,38 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
       `:workspace_run_fun` seam, which skips the real machinery;
     * the dispatch is the app-global `EvoGit.AgentScheduler`: a real session, ONE
       real git worktree per member inside that member's OWN repository on ONE
-      shared branch, and a real `EvoGit.Runtime.Workspace.View` directory as the
-      agent's cwd;
+      shared branch, and a REAL worktree of the VCT root repository
+      (`<data_dir>/vct`) for the agent itself;
     * the agent's completion goes through `EvoGit.Agent.Completion.Builder`, the
-      per-member auto-commit step (`WorkspaceDispatch.commit_pending_members/0`)
-      and `EvoGit.Runtime.Helpers.workspace_report/4`.
+      per-member auto-commit step (`WorkspaceDispatch.commit_pending_members/0`),
+      the workspace `CONTEXT.md` commit
+      (`WorkspaceDispatch.commit_pending_context/0`) and
+      `EvoGit.Runtime.Helpers.workspace_report/4`.
 
   The LLM is scripted through the `:agent_exchange_llm_call` app-env seam: it
   runs in the SAME exchange worker that carries the workspace process
-  dictionary, so it observes the agent's view directory and its member worktrees
-  and writes ONE file into each member worktree before answering — which is what
-  makes the per-member commit real.
+  dictionary, so it observes the agent's workspace directory (inside its own
+  VCT-root worktree) and its member worktrees and writes ONE file into each
+  member worktree before answering — which is what makes the per-member commit
+  real.
+
+  ## Where the agent works
+
+  A workspace agent's cwd is
+  `<vct_root>/.genesis/workers/worker_T<n>_A<m>/workspaces/<slug>` — a directory
+  inside a REAL git worktree of the VCT root repository, on the usual
+  task-scoped branch `evogit-agent-T<n>-A<m>`. That directory holds ONE
+  DIRECTORY SYMLINK per member, named by member `id` and pointing at that
+  member's own worktree, plus the workspace's own `CONTEXT.md` COPIED in as a
+  REGULAR file (so its commit lands on the agent's VCT branch). There is no
+  synthetic, non-git "view" directory anymore.
+
+  The VCT-root worktree is REMOVED when the session ends normally
+  (`EvoGit.Agent.Session.terminate/3` → `WorkspaceWorktree.destroy/2`) while its
+  branch survives — the branch carries the workspace `CONTEXT.md` commits. The
+  report's `vct` entry (`point`, `commit_sha`, `branch_name`) comes from the root
+  `%Result{}`'s `workspace_commit`/`workspace_branch`, i.e. no git runs in the
+  report step.
 
   Pinned for BOTH a 1-member and a 2-member workspace:
 
@@ -37,13 +58,15 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
        `.genesis/` appears untracked);
     4. the report's `repos` map has one entry per member `id`
        (`commit_sha`/`branch_name`/`base_sha`), the top-level
-       `commit_sha`/`branch_name` mirror the PRIMARY member, and the `vct`
-       context-commit entry names the workspace point;
+       `commit_sha`/`branch_name` mirror the PRIMARY member, and the `vct` entry
+       names the workspace point plus the agent's own VCT-root
+       `commit_sha`/`branch_name`;
     5. the run answers a normal `{:ok, report}` — never an error;
-    6. the agent's cwd was the view dir
-       `<data_dir>/workspace_views/<task_id>/<agent_local_id>/`, holding one
-       id-named directory symlink per member — and the runtime reclaimed the
-       task's whole view tree when the run ended (success and failure alike).
+    6. the agent's cwd was
+       `<vct_root>/.genesis/workers/worker_T<n>_A<m>/workspaces/<slug>` inside a
+       REAL VCT-root worktree, holding one id-named directory symlink per member
+       worktree plus the workspace's own `CONTEXT.md` as a regular file — and
+       that worktree was removed when the run ended while its branch survived.
 
   ## The INTERACTIVE workspace phase
 
@@ -51,7 +74,7 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
   end to end, through the task executor's OWN routing: a workspace task whose
   opts carry the STRING `session_mode: "interactive"` starts ONE live session
   instead of a one-shot run. The scripted seam runs in that session's exchange
-  worker (same view dir, one worktree per member), the session YIELDS and parks
+  worker (same VCT-root worktree, one worktree per member), the session YIELDS and parks
   in `:awaiting_input` (`AgentScheduler.SessionOpts.idle_sessions/0`), and the
   explicit `close_session/1` is what lets the phase's `await_close/2` return and
   finalize into the SAME per-member report. Because the phase forces
@@ -71,6 +94,10 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
   them with `keep_on_exit: true` and a NORMAL session exit drops the
   registration without destroying anything. An ABNORMAL exit still salvages and
   reclaims them — which the second case in this file pins directly.
+
+  The agent's OWN worktree of the VCT root repository is NOT part of that
+  deliverable: it is registered with a nil branch and removed at the normal
+  session end, while the branch it ran on survives in the VCT root.
 
   ## Why `async: false`
 
@@ -96,7 +123,6 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
   alias EvoGit.AgentScheduler.Store, as: SchedStore
   alias EvoGit.AgentScheduler.WorktreeManager
   alias EvoGit.Runtime.Workspace, as: WorkspaceRuntime
-  alias EvoGit.Runtime.Workspace.View
   alias EvoGit.TaskRegistry.RuntimeOpts
 
   @moduletag timeout: 240_000
@@ -193,11 +219,16 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
           )
         end)
 
-      # The seam ran in the session's exchange worker: the agent's cwd was its
-      # private VIEW directory of the task and it owned exactly ONE worktree per
-      # member — the writable workspace shape, carried across exchanges.
+      # The seam ran in the session's exchange worker: the agent's cwd was the
+      # `workspaces/<slug>` directory of its own VCT-root worktree and it owned
+      # exactly ONE worktree per member — the writable workspace shape, carried
+      # across exchanges.
       assert_receive {:seam, seen}, @receive_timeout
-      assert seen.view_dir == View.path(task_id, seen.local_id)
+
+      assert seen.workspace_dir ==
+               Path.join([seen.vct_worktree, "workspaces", seen.workspace_slug])
+
+      assert seen.workspace_dir_present
       assert map_size(seen.member_worktrees) == length(entry.members)
       assert seen.prompt =~ objective
 
@@ -232,8 +263,13 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
 
       assert {:ok, report} = Task.await(phase, @receive_timeout)
 
-      # The phase reclaimed the session's task-level view tree on close.
-      refute File.dir?(View.task_dir(task_id))
+      # The session removed its OWN VCT-root worktree on the normal close, while
+      # the branch it ran on survives in the VCT root (it carries the workspace
+      # `CONTEXT.md` commits). The destroy may land just after the report, so it
+      # is AWAITED (bounded) instead of read bare.
+      wait_until(fn -> not File.dir?(seen.vct_worktree) end, @receive_timeout)
+      refute File.dir?(seen.vct_worktree)
+      assert Git.branch_exists?(seen.vct_root, seen.branch_name)
 
       # --- the per-member report ---------------------------------------------
       primary_id = primary_member_id(entry)
@@ -264,9 +300,12 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
       assert report.branch_name == seen.branch_name
       assert report.result == "workspace session done"
 
-      # The VCT context commit names the workspace point.
-      assert %{point: ^point, commit_sha: vct_sha} = report.vct
-      assert is_binary(vct_sha)
+      # The `vct` entry names the workspace point plus the agent's own VCT-root
+      # commit facts, read from the root `%Result{}` (a 12-char short sha when the
+      # workspace `CONTEXT.md` committed; nothing else is ever reported).
+      assert %{point: ^point, commit_sha: vct_sha, branch_name: vct_branch} = report.vct
+      assert vct_sha == nil or (is_binary(vct_sha) and byte_size(vct_sha) == 12)
+      assert vct_branch == nil or is_binary(vct_branch)
 
       assert report.tag == nil
 
@@ -274,35 +313,6 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
       # A workspace session forces `persistent_state: false`, so this run wrote
       # NO durable agent-state row (the honest not-found answer of the store).
       assert EvoGit.AgentState.load(task_id, agent_id) == {:error, :not_found}
-    end
-  end
-
-  describe "view directory reclaim" do
-    test "a FAILED workspace run still reclaims its view directory" do
-      %{slug: slug, point: point} = workspace_fixture!("view-failure", 1)
-      task_id = "ws-view-failed-#{unique()}"
-
-      # A non-retryable provider rejection ends the run at its FIRST turn — by
-      # which point the member worktree and the agent's view directory exist.
-      Application.put_env(:evo_git, @llm_seam, fn _context,
-                                                  _tools,
-                                                  _params,
-                                                  _agent_id,
-                                                  _retries ->
-        {:error, {:llm_request_rejected, "boom"}}
-      end)
-
-      assert {:ok, admitted} = RuntimeOpts.admit_task_path(path: point, persistent_state: true)
-
-      assert {nil, runtime_opts} =
-               RuntimeOpts.build_common_runtime_opts(admitted, task_id, :evolve)
-
-      assert {:error, _reason} = WorkspaceRuntime.run("fail to improve #{slug}", runtime_opts)
-
-      # The run failed, and the phase still reclaimed the WHOLE task-level view
-      # tree — no `<data_dir>/workspace_views/<task_id>` directory is left.
-      refute File.dir?(View.task_dir(task_id))
-      refute File.dir?(View.path(task_id, 1))
     end
   end
 
@@ -405,10 +415,21 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
     # --- (6) the agent's cwd and (1) one worktree per member ----------------
     assert_receive {:seam, seen}, @receive_timeout
 
-    # The agent's cwd was its private VIEW directory of the task, never a member
-    # repository (the BEAM has no per-process OS cwd, so the exchange worker's
-    # installed `:repo_path` IS the cwd every tool call and prompt read uses).
-    assert seen.view_dir == View.path(task_id, seen.local_id)
+    # The agent's cwd was the `workspaces/<slug>` directory of its OWN worktree
+    # of the VCT root repository, never a member repository (the BEAM has no
+    # per-process OS cwd, so the exchange worker's installed `:repo_path` IS the
+    # cwd every tool call and prompt read uses).
+    assert seen.workspace_dir == Path.join([seen.vct_worktree, "workspaces", seen.workspace_slug])
+    assert is_binary(seen.workspace_slug)
+    assert seen.workspace_dir_present
+
+    # That worktree is a REAL worktree of the VCT root, at the task-scoped path
+    # the ordinary create pipeline uses (it is destroyed when the run ends, so
+    # the live-tree facts come from the seam's own observations above).
+    assert seen.vct_worktree ==
+             Path.join([seen.vct_root, ".genesis", "workers", seen.worker_name])
+
+    assert File.dir?(seen.vct_root)
 
     # Exactly ONE worktree per member, at the task-scoped path inside THAT
     # member's own repository — and nothing else under `.genesis/workers/`.
@@ -430,16 +451,22 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
       assert {:ok, _base} = Git.rev_parse(worktree_path)
     end
 
-    # During the run the view dir held ONE id-named DIRECTORY SYMLINK per
-    # member, each pointing at that member's worktree ...
-    assert seen.view_dir_present
-    assert seen.view_links == seen.member_worktrees
+    # During the run the workspace directory held ONE id-named DIRECTORY SYMLINK
+    # per member, each pointing at that member's worktree ...
+    assert seen.member_links == seen.member_worktrees
 
-    # ... and the phase RECLAIMED the whole task-level view tree once the run
-    # ended (the member worktrees and their branch are the deliverable and
-    # survive it).
-    refute File.dir?(View.task_dir(task_id))
-    refute File.dir?(seen.view_dir)
+    # ... plus the workspace's own `CONTEXT.md` as a REGULAR file (copied, never a
+    # symlink, so a later commit lands it on the agent's VCT branch). Its content
+    # is byte-identical to what the fixture wrote into the workspace directory.
+    assert is_binary(seen.context_md)
+    assert seen.context_md == "# #{slug} workspace\n"
+
+    # The session removed its OWN VCT-root worktree once the run ended (the
+    # member worktrees and their shared branch are the deliverable and survive
+    # it; so does the VCT branch carrying the workspace `CONTEXT.md` commit).
+    wait_until(fn -> not File.dir?(seen.vct_worktree) end, @receive_timeout)
+    refute File.dir?(seen.vct_worktree)
+    assert Git.branch_exists?(seen.vct_root, seen.branch_name)
 
     # The scripted call saw the REAL assembled objective (the prompt path ran).
     assert seen.prompt =~ objective
@@ -474,9 +501,12 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
     assert report.branch_name == seen.branch_name
     assert report.result == "workspace done"
 
-    # The VCT context commit names the workspace point.
-    assert %{point: ^point, commit_sha: vct_sha} = report.vct
-    assert is_binary(vct_sha)
+    # The `vct` entry names the workspace point plus the agent's own VCT-root
+    # commit facts, read from the root `%Result{}` (a 12-char short sha when the
+    # workspace `CONTEXT.md` committed; nothing else is ever reported).
+    assert %{point: ^point, commit_sha: vct_sha, branch_name: vct_branch} = report.vct
+    assert vct_sha == nil or (is_binary(vct_sha) and byte_size(vct_sha) == 12)
+    assert vct_branch == nil or is_binary(vct_branch)
 
     # (5) a normal report, not an error.
     assert is_map(report)
@@ -548,7 +578,12 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
   # member worktree, so the completion's per-member auto-commit has real work to
   # commit.
   defp observe_and_work!(test_pid, context, agent_id, task_id, entry) do
-    view_dir = Process.get(:repo_path)
+    workspace_dir = Process.get(:repo_path)
+    vct_worktree = Process.get(:vct_worktree)
+    vct_root = Process.get(:vct_root)
+    # Read defensively: the workspace facts are a STRING-keyed map, and a missing
+    # slug is REPORTED to the test rather than raised inside the seam.
+    slug = Map.get(Process.get(:workspace) || %{}, "slug")
     member_worktrees = Process.get(:member_worktrees) || %{}
 
     {:ok, agent_state} = SchedStore.get_agent_state(agent_id)
@@ -565,20 +600,26 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
       File.write!(Path.join(worktree_path, "work-#{member_id}.txt"), "work by #{member_id}\n")
     end
 
-    # What the view directory looks like DURING the run (it is reclaimed when
-    # the run ends, so this observation is the only chance to see it).
-    view_links =
+    # What the workspace directory looks like DURING the run (the worktree is
+    # removed when the run ends, so this observation is the only chance to see
+    # it): ONE id-named directory symlink per member worktree plus the
+    # workspace's own `CONTEXT.md` as a regular file.
+    member_links =
       Map.new(member_worktrees, fn {member_id, _worktree_path} ->
-        {member_id, File.read_link!(Path.join(view_dir, member_id))}
+        {member_id, File.read_link!(Path.join(workspace_dir, member_id))}
       end)
 
     send(test_pid, {
       :seam,
       %{
         agent_id: agent_id,
-        view_dir: view_dir,
-        view_dir_present: File.dir?(view_dir),
-        view_links: view_links,
+        workspace_dir: workspace_dir,
+        workspace_dir_present: File.dir?(workspace_dir),
+        workspace_slug: slug,
+        vct_worktree: vct_worktree,
+        vct_root: vct_root,
+        member_links: member_links,
+        context_md: read_context_md(workspace_dir),
         member_worktrees: member_worktrees,
         expected_worktrees: expected_worktrees,
         worker_name: worker_name,
@@ -590,6 +631,15 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
     })
 
     :ok
+  end
+
+  # The worktree's copied workspace `CONTEXT.md`, or `nil` when it is missing —
+  # a missing file is REPORTED to the test instead of raising inside the seam.
+  defp read_context_md(workspace_dir) do
+    case File.read(Path.join(workspace_dir, "CONTEXT.md")) do
+      {:ok, content} -> content
+      {:error, _reason} -> nil
+    end
   end
 
   # A plain-text completion response (the shape ReqLLM produces: the assistant

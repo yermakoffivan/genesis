@@ -2,7 +2,7 @@
 
 ## Intent
 
-Foundational domain models: **Spatial Dimension** (ContextNode — directory/file tree with CONTEXT.md contracts), **Temporal Dimension** (PhyloGraphNode — evolutionary git operations), and the **project unit** (**Workspace** — one workspace point plus its ordered member repositories, the value a workspace run is admitted on).
+Foundational domain models: **Spatial Dimension** (ContextNode — directory/file tree with CONTEXT.md contracts), **Temporal Dimension** (PhyloGraphNode — evolutionary git operations), and the **workspace unit** (**Workspace** — a named collection of member repositories where the workspace level itself is a git repository, the value a workspace run is admitted on).
 All git operations delegate to `EvoGit.Adapters.Git`.
 
 ## Routing Table
@@ -30,7 +30,7 @@ A VCT point is a namespace address, never a prompt path: its physical path (`<da
 | `hierarchy_nodes/2,3` | Full chain of ContextNodes from repo root to given path (`{:ok, nodes} \| {:error, :invalid_path}`); the chain is built syntactically and its `vct_path`s come from ONE batched `EvoGit.VCT.vct_paths_for/2` read for the WHOLE chain (never one VCT call per level), one node per path with `vct_path` alone degrading to `nil` |
 | `build_context/2,3` | Assembles full AI-ready context string by traversing hierarchy (directories only; scoped per `EvoGit.Core.ContextScope`, then YAML frontmatter stripped via `EvoGit.Skills.strip_front_matter/1` + per-stage truncation); `build_context/2` is `build_context/3` with `[]` and stays BYTE-IDENTICAL |
 
-`build_context/3` takes `opts`: `:vct_point` (`"vct:///…"` | `nil`, default `nil`) and the WORKSPACE-RUN facts `:workspace` (the plain string-keyed workspace facts map, default `nil`), `:workspace_root` (the workspace's physical directory, overriding `workspace["path"]`), `:member_worktrees` (`%{member_id => worktree_path}`, default `%{}`) and `:view_dir` (the agent's workspace view directory).
+`build_context/3` takes `opts`: `:vct_point` (`"vct:///…"` | `nil`, default `nil`) and the WORKSPACE-RUN facts `:workspace` (the plain string-keyed workspace facts map, default `nil`), `:workspace_root` (the workspace's physical directory, overriding `workspace["path"]`), `:member_worktrees` (`%{member_id => worktree_path}`, default `%{}`) and `:view_dir` (the agent's workspace DIRECTORY — its cwd, a git worktree of the VCT root repository at its `workspaces/<slug>` subdirectory).
 No `:vct_point` and no `:workspace` renders the location block BYTE-IDENTICALLY to the 2-arity form (hard requirement: message #1 of every existing prompt is unchanged); a project task WITH a point only GAINS one `VCT point: '<point>'` line after its worktree line.
 A `vct:///projects/…` point on an ordinary project task is a LOCATION fact only — one `VCT point: '<point>'` line; the worktree claim, the cwd/subagent lines and the `<context>` header/stages stay unchanged.
 The point comes from `opts` ONLY — `ContextNode` never asks the VCT server for it, so a degraded VCT costs no location line.
@@ -38,7 +38,7 @@ The point comes from `opts` ONLY — `ContextNode` never asks the VCT server for
 A WORKSPACE run (`:workspace` non-empty) makes `node_path` WORKSPACE-RELATIVE: `"./"` is the workspace itself and `"./<member-id>/src"` is inside member `<member-id>`.
 Its stages are the (optional) VCT global stage, then the WORKSPACE's own `CONTEXT.md` labelled `File: ./CONTEXT.md` and read from `:workspace_root`, then each REACHED member's chain read from ITS worktree (`File: <member-id>/CONTEXT.md`, and for a deeper node path the member's ancestor stages up to the assigned node).
 The workspace stage and a member root render `:shared` when they are ancestors (including every member root for a `"./"` agent), and the assigned node renders `:all`; each member's chain renders EXACTLY ONCE (members are addressed by id, never by symlink).
-The location block replaces the worktree line with `Current Workspace: '<point>' (not a git repository)`, keeps `Current Assigned Node: '<node_path>'`, names the view dir, and states the view path is fixed; every non-workspace line stays byte-identical.
+The location block replaces the worktree line with `Current Workspace: '<point>'`, keeps `Current Assigned Node: '<node_path>'`, adds the `Current Workspace Directory: '<dir>'` line (a git worktree of the VCT root repository; `./CONTEXT.md` tracked by it, `./<member-id>` a symlink to that member's worktree), and states the path is fixed; every non-workspace line stays byte-identical.
 
 > The agent loop calls `build_context/2` and `EvoGit.Skills.hierarchical_skill_names/2` separately — there is no combined context+skills load function. `hierarchical_skill_names/2` has live callers in the session setup path — `EvoGit.Agent.Session.Setup.build_initial_state/3` (`agent/session/setup.ex`, skill loading at agent startup) — and `agent/tools/skill/skill_list.ex`.
 
@@ -109,9 +109,9 @@ Struct: `repo`, `base_commit`, `current_commit`.
 
 `base_commit`/`current_commit`/`repo` NEVER reach prompt text: the SHAs live only in registration metadata (`spec.phylo_node`) and the summary row's `current_commit` (published by the agent's session), and are consumed by git operations + the worktree checkout (`Worktrees.create_worktree` uses `spec.phylo_node.current_commit`); `PhyloGraphNode.new/2` (`phylo_graph_node.ex:23-24`) is the only constructor and `repo` is a repo/worktree path used solely for git calls (`Git.merge_base`/`status`/`rev_parse`/`run`). No SHA is ever interpolated into prompt text.
 
-### `EvoGit.Core.Workspace` (`workspace.ex`) — the project unit of a workspace run
+### `EvoGit.Core.Workspace` (`workspace.ex`) — the workspace unit of a workspace run
 
-Struct `point` (`"vct:///workspaces/<slug>"`), `slug` (immutable last segment), `name` (editable display name), `description` (`String.t() | nil`), `path` (the materialized directory | `nil`), `members` (`[%Member{}]`, stored order); `@enforce_keys [:point, :slug, :name]`.
+Struct `point` (`"vct:///workspaces/<slug>"`), `slug` (immutable last segment), `name` (editable display name), `description` (`String.t() | nil`), `path` (the workspace's own directory inside the VCT root repository | `nil`), `members` (`[%Member{}]`, stored order); `@enforce_keys [:point, :slug, :name]`.
 Nested `%EvoGit.Core.Workspace.Member{}` (`@enforce_keys [:id, :role, :name]`): `id` (stable for the life of the membership, names the member's workspace symlink), `role` (`"primary"` for the first member, else `"member"`), `name`, `path` (absolute repository path | `nil`), `point` (the member's VCT link point | `nil`).
 
 | Function | Description |
@@ -119,6 +119,7 @@ Nested `%EvoGit.Core.Workspace.Member{}` (`@enforce_keys [:id, :role, :name]`): 
 | `from_entry/1` | `EvoGit.VCT.workspace_entry()` map (atom- or string-keyed) or an already-built `%Workspace{}` → `%Workspace{}`; a member with a `nil` path (an UNRESOLVED member) is dropped, a stored non-`"primary"`/`"member"` role is re-derived from position, a missing slug/name is derived from the point |
 | `to_map/1` | STRING-keyed map for the task opt / JSON: `"point"`, `"slug"`, `"name"`, `"description"`, `"path"`, `"members"` (each `"id"`, `"role"`, `"name"`, `"path"`, `"point"`) |
 | `from_opts/1` | `nil` / `%Workspace{}` / atom-keyed map / string-keyed map → `%Workspace{} | nil`, TOTAL — anything without a usable point is `nil`, so `nil` unambiguously means "not a workspace run" |
+| `run?/1` | the ONE "is this a workspace run" predicate: `true` ONLY when `from_opts/1` normalizes the value to a `%Workspace{}` (`nil`/`false`/`%{}`/a keyword list → `false`); `RuntimeOpts`, `Pause`, `PrevTaskRepos` and `TaskExecutor` must call it instead of private copies |
 | `primary/1` | the `"primary"` member, else the first member, else `nil` |
 | `member/2` | the member with that stable `id`, else `nil` |
 | `member_ids/1` | every member `id`, in stored order |
@@ -134,7 +135,7 @@ Admission owns the wiring: `EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1,2`
 - All git operations must go through `EvoGit.Adapters.Git` — no direct `System.cmd` or shell calls.
 - `ContextNode.build_context/2` truncates CONTEXT.md content at `context_max_bytes` (default 64 KB, resolved via `EvoGit.Config.resolve([:truncation, :context_max_bytes])`), appending `"\n... [Content Truncated] ..."`. Truncation is UTF-8-safe via `String.byte_slice/3` (works on bytes, adjusts to eliminate truncated codepoints — never splits a multi-byte char). **Any truncation site must use `String.byte_slice/3` — never raw `binary_part/3` on potentially-multibyte content** (same approach in `EvoGit.Sandbox.Helpers.truncate_output/2` and `read_truncated/3`).
 - The ONE extra-root prompt surface a run has is a workspace run's `# Workspace` section (`agent/`); nothing in this directory renders a linked-root roster.
-- `EvoGit.Core.Workspace` stays PURE and TOTAL: no filesystem/process access and no VCT server call (only the process-free `EvoGit.VCT.Table.workspace_point?/1`), and a workspace run is identified by the `:workspace` task opt alone.
+- `EvoGit.Core.Workspace` stays PURE and TOTAL: no filesystem/process access and no VCT server call (only the process-free `EvoGit.VCT.Table.workspace_point?/1`), and a workspace run is identified by the `:workspace` task opt alone (`Workspace.run?/1` is the ONE predicate every task-registry call site uses).
 - `PhyloGraphNode`: `base_commit` is immutable after creation; only `current_commit` advances.
 - All `ContextNode` paths use `"./"` convention; `hierarchy_nodes/3` rejects absolute and raw `..`-prefixed inputs (`normalize_relpath/1` raises on absolute, `load/2,3` does neither).
 - File names mirror module names (`context_node.ex` → `ContextNode`).
@@ -153,7 +154,7 @@ In-repo stages use RELATIVE paths ONLY: header is the literal `File: ./CONTEXT.m
 A stage whose selected text is absent or blank is SKIPPED (`render_stage/4` → `nil`, `List.wrap(nil)` → `[]`), so no empty fenced code block is ever emitted — blankness is judged AFTER scope selection AND after `EvoGit.Skills.strip_front_matter/1` (so a front-matter-only stage still never renders).
 `build_context/2` calls `hierarchy_nodes/2`, never `/3`, so every node it builds carries `repo_id: "primary"` — the multi-repo repo_id plays no part in prompt rendering.
 `location_info/3` is where the ABSOLUTE path appears: for a task with no `:vct_point` it emits the four original lines byte-for-byte (`Current Repository (worktree): '#{repo_path}'` interpolating the raw 2nd argument, `Current Assigned Node: '#{relative_path}'` with the raw 1st argument, then the fixed-path and isolated-worktree lines), and it renders as ONE `location_info` list of lines joined by `"\n"` so that identity holds.
-A `:vct_point` inserts ONE `VCT point: '<point>'` line after the worktree line; a WORKSPACE run goes through `workspace_location_info/4` instead, which replaces the worktree claim with a `Current Workspace: '<point>' (not a git repository)` line, then the assigned node, the `Current Workspace View: '<view_dir>'` line (member symlinks named by member id), a fixed-view-path line and view-scoped subagent wording.
+A `:vct_point` inserts ONE `VCT point: '<point>'` line after the worktree line; a WORKSPACE run goes through `workspace_location_info/4` instead, which replaces the worktree claim with a `Current Workspace: '<point>'` line, then the assigned node, the `Current Workspace Directory: '<view_dir>'` line (a git worktree of the VCT root repository; `./CONTEXT.md` tracked by it, `./<member-id>` a symlink to that member's worktree), a fixed-directory-path line and workspace-scoped subagent wording.
 No stage label and no location line ever renders a `vct:///` URL as a CONTEXT.md file path.
 So the agent's first prompt ALWAYS carries the absolute repo/worktree path; the assigned node is rendered as the caller's relative `./...` path in the success path, and a contextless tree still yields that location block (no `# Context Tree` header).
 `repo_path` at this call site = `Process.get(:repo_path)` = the agent's WORKTREE path (installed by `EvoGit.Agent.Session.Setup.bind_worktree/2` + `install_process_context/3` in `agent/session/setup.ex`, read at `agent/tool_dispatch.ex:916`), NOT the repo root.

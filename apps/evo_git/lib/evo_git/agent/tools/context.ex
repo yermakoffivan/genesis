@@ -392,9 +392,9 @@ defmodule EvoGit.Agent.Tools.Context do
   `File.mkdir_p`, so an out-of-node path creates nothing and commits nothing.
 
   A WORKSPACE agent's anchor is `Process.get(:workspace_context_root)` (the
-  workspace's physical directory, inside the VCT root repository) instead of the
-  view directory, and the commit goes through that anchor so the VCT root
-  records the workspace's own CONTEXT.md.
+  agent's own workspace directory, `workspaces/<slug>` inside its worktree of
+  the VCT root repository) instead of its `repo_path`, and the commit goes
+  through that anchor so the VCT root records the workspace's own CONTEXT.md.
   """
   def execute_write(args, repo_path, repo_root, node_path \\ nil) do
     with {:ok, dir_path} <- Shared.fetch_string_arg(args, "dir_path"),

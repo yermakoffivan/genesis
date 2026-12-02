@@ -282,7 +282,7 @@ defmodule EvoDashWeb.HomeLiveRenderTest do
     assert text(scoped, "#assistant-welcome h2") == "How can I help?"
 
     assert text(scoped, "#assistant-welcome p") ==
-             "Ask about this project, share an idea, or talk through a problem."
+             "Ask about this workspace, share an idea, or talk through a problem."
 
     # A workspace selection is the PROJECT UNIT: the current block names the
     # workspace, shows its POINT and explains that the conversation reads the
@@ -300,7 +300,7 @@ defmodule EvoDashWeb.HomeLiveRenderTest do
       )
 
     assert text(workspace, "#assistant-welcome p") ==
-             "Ask about this project, share an idea, or talk through a problem."
+             "Ask about this workspace, share an idea, or talk through a problem."
 
     assert text(workspace, "#workspace-toggle") == "Group"
     assert attr(workspace, "#workspace-toggle", "title") == ["vct:///workspaces/group"]

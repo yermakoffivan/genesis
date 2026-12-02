@@ -295,7 +295,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
            put_flash(
              socket,
              :error,
-             gettext("Failed to forget project: %{reason}", reason: inspect(reason))
+             gettext("Failed to forget workspace: %{reason}", reason: inspect(reason))
            )}
       end
     end

@@ -88,6 +88,9 @@ defmodule EvoGit.Agent.Tools.ListTasks do
     |> Enum.join("\n")
   end
 
+  # One line per task. The `project:` label is kept stable for existing
+  # consumers, but the value is the task's PROJECT REPOSITORY path — the
+  # repository the task runs in (`<system>` for a repo-less task).
   defp format_task_line(task) do
     id = Map.get(task, :id, "?")
     status = Map.get(task, :status, :unknown)

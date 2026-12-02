@@ -52,8 +52,8 @@ defmodule EvoGit.Store.BootMigrationLockTest do
   # passes to `:global.trans/2` (only the requester half is per-caller).
   @lock_name :evo_git_store_migrations
 
-  # Every shipped migration version, ascending: 1–9, 11 and 12 (version 10 is
-  # RETIRED, so no future migration may reuse it).
+  # Every shipped migration version, ascending: 1–9, 11, 12 and 13 (version 10
+  # is RETIRED, so no future migration may reuse it).
   @migration_versions [
     20_260_815_000_001,
     20_260_815_000_002,
@@ -65,7 +65,8 @@ defmodule EvoGit.Store.BootMigrationLockTest do
     20_260_815_000_008,
     20_260_815_000_009,
     20_260_815_000_011,
-    20_260_815_000_012
+    20_260_815_000_012,
+    20_260_815_000_013
   ]
 
   @migration_count length(@migration_versions)

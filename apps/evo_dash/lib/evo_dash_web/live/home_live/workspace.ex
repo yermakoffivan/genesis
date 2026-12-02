@@ -338,7 +338,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
          {:ok, projects} <- project_links(target) do
       {:ok, %{projects: projects, workspaces: workspace_entries(target)}}
     else
-      _ -> {:error, gettext("Connect to the selected node before choosing a project.")}
+      _ -> {:error, gettext("Connect to the selected node before choosing a workspace.")}
     end
   end
 
@@ -353,7 +353,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
       {:ok, selection}
     else
       {:error, :unavailable} ->
-        {:error, gettext("Connect to the selected node before choosing a project.")}
+        {:error, gettext("Connect to the selected node before choosing a workspace.")}
 
       {:error, reason} when reason in [:blank, :relative] ->
         {:error, gettext("Enter a full directory path.")}
@@ -473,7 +473,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
           selection_error(socket, kind, message)
 
         _ ->
-          selection_error(socket, kind, gettext("Could not load the project. Try again."))
+          selection_error(socket, kind, gettext("Could not load the workspace. Try again."))
       end
     else
       socket
@@ -524,7 +524,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
         assign(socket, workspace_seq: seq, workspace_loading: true, workspace_error: nil)
 
       _ ->
-        selection_error(socket, kind, gettext("Could not load the project. Try again."))
+        selection_error(socket, kind, gettext("Could not load the workspace. Try again."))
     end
   end
 

@@ -4658,7 +4658,7 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert has_element?(view, "#project-location[disabled]")
 
       view
-      |> element("#workbench-project-window button[phx-click=open]", "Select project")
+      |> element("#workbench-project-window button[phx-click=open]", "Select workspace")
       |> render_click()
 
       assert_push_event(view, "workbench_project_window_close", %{})
@@ -4704,7 +4704,7 @@ defmodule EvoDashWeb.HomeLiveTest do
 
       row = workspace_row(html, workspace.point)
       assert row =~ workspace.name
-      assert row =~ "2 projects"
+      assert row =~ "2 repositories"
       assert row =~ "missing"
       refute has_element?(view, "#workspace-ws-members-#{dom_id(workspace.point)}")
 

@@ -114,13 +114,32 @@ export const historyMethods = {
     return page?.dataset.workbenchHistoryScopePending === "true"
   },
 
+  // The one repair the cheap sync path owns: both asides are server-rendered
+  // `hidden` + `data-panel-state="closed"`, so a chrome patch can collapse a dock
+  // the hook holds open. Property reads only — never geometry, never the sweep.
+  // Over-detecting only spends one idempotent re-assert, so the availability
+  // rules stay in `syncHistoryPanel/2` alone.
+  panelMarkupReset() {
+    const open = (selector, want) => {
+      const panel = want && this.el.querySelector(selector)
+      return Boolean(panel && (panel.hidden || panel.dataset.panelState !== "open"))
+    }
+    return open("#workbench-history", this.historyOpen) ||
+      open("#workbench-git", this.gitOpen && Boolean(this.project))
+  },
+
   syncHistoryScroll() {
     const panel = this.el.querySelector("#workbench-history")
     this.historyScroll.sync({node: this.node || "", project: this.project,
       pending: this.historyScopePending(), visible: panel?.dataset.panelState === "open" && !panel.inert})
   },
 
-  syncHistoryPanel(animate = true) {
+  // `scopeChanged` is the DOCK scope probe (`dockScopeSignature/1` in
+  // `workbench.js`): only a change of node, project, History pending flag or Git
+  // refresh scope may re-decide the dock. A tab switch, a new title or a draft
+  // repaint keeps the applied state — the same open flags, the same reserved
+  // width and the same content — and only re-asserts it through the panel host.
+  syncHistoryPanel(animate = true, {scopeChanged = true} = {}) {
     const layout = this.layoutRoot()
     const panel = this.el.querySelector("#workbench-history")
     if (!panel) {
@@ -135,8 +154,9 @@ export const historyMethods = {
     const wide = this.media.matches
     const git = this.el.querySelector("#workbench-git")
     // A drawer dismissed while scope is unknown must not return on settlement.
-    if (pending && !wide) this.historyOpen = this.gitOpen = false
+    if (scopeChanged && pending && !wide) this.historyOpen = this.gitOpen = false
     const reserved = pending && wide && this.historyDockNode === node
+    // Availability is the dock's SCOPE (the project path), never a draft field.
     const available = !pending && Boolean(this.project)
     const gitOpen = Boolean(git && this.gitOpen && available && (layout === this.el || this.gitContent()))
     const open = this.historyOpen && !gitOpen && (available || reserved)

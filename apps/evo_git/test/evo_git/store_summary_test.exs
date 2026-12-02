@@ -8,7 +8,7 @@ defmodule EvoGit.StoreSummaryTest do
   alias EvoGit.TaskInfo
   alias EvoGit.TestSupport.StoreTemplate
 
-  # The exact 18 keys returned by the summary API (select_tasks_summary/0,1,2,
+  # The exact 19 keys returned by the summary API (select_tasks_summary/0,1,2,
   # select_tasks_summary_by_path/2,3,4 and select_tasks_changed_since/1,2).
   # `result` is deliberately NOT in the projection — no summary consumer reads
   # it (the dashboard's review button uses the denormalized `branch_name`
@@ -20,6 +20,8 @@ defmodule EvoGit.StoreSummaryTest do
   # so a legacy NULL row reads back as "oneshot".
   # `pause_kind` (18th key) is `:clean | :dirty | nil` — nil whenever the task
   # is not paused — decoded through the total `Codec.decode_pause_kind/1`.
+  # `linked_workspace_point` (19th key) is the RAW `vct:///workspaces/<slug>`
+  # annotation string, nil for a task the store has not linked.
   @summary_keys [
     :id,
     :status,
@@ -38,7 +40,8 @@ defmodule EvoGit.StoreSummaryTest do
     :updated_at,
     :error,
     :session_mode,
-    :pause_kind
+    :pause_kind,
+    :linked_workspace_point
   ]
 
   # `Codec.encode_task/1` emits the 20 LIVE `tasks` columns in
@@ -139,7 +142,7 @@ defmodule EvoGit.StoreSummaryTest do
   end
 
   describe "select_tasks_summary/1" do
-    test "returns maps with exactly the 18 contract keys and decoded values" do
+    test "returns maps with exactly the 19 contract keys and decoded values" do
       put_task!(
         make_task("sum-1",
           status: :completed,
@@ -174,6 +177,8 @@ defmodule EvoGit.StoreSummaryTest do
       assert summary.error == nil
       # An unpaused row carries NO pause classification (the column is NULL).
       assert summary.pause_kind == nil
+      # A task the store has not linked to a workspace carries no annotation.
+      assert summary.linked_workspace_point == nil
       assert DateTime.compare(summary.started_at, ~U[2026-06-26 07:19:44Z]) == :eq
       assert DateTime.compare(summary.finished_at, ~U[2026-06-26 08:00:00Z]) == :eq
 
@@ -353,7 +358,7 @@ defmodule EvoGit.StoreSummaryTest do
       assert Enum.map(summaries, & &1.id) |> Enum.sort() == ["nil-since-a", "nil-since-b"]
     end
 
-    test "select_tasks_changed_since/2 returns only newer rows with the 18-key projection", %{
+    test "select_tasks_changed_since/2 returns only newer rows with the 19-key projection", %{
       sqlite_path: sqlite_path
     } do
       put_task!(make_task("cs-old", status: :completed))
