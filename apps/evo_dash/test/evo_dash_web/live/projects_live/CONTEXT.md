@@ -4,7 +4,7 @@
 
 This directory contains ProjectsLive support-module unit tests and the focused mounted workspace tests.
 The broader mounted ProjectsLive integration suite lives in the parent directory's `projects_live_test.exs`.
-The unit of a project is a WORKSPACE (`vct:///workspaces/<slug>`): its point is both the draft scope and the task-admission value, its `slug` (the point's last segment) is editable through Project Settings — saving a new one MOVES the point and repoints linked tasks — its `name`/`description` are editable too, and its ORDERED members are the repositories it runs over.
+The unit of a project is a WORKSPACE (`vct:///workspaces/<slug>`): its point is both the draft scope and the task-admission value, its `slug` (the point's last segment) is editable through Workspace Settings — saving a new one MOVES the point and repoints linked tasks — its `name`/`description` are editable too, and its ORDERED members are the repositories it runs over.
 `foreign_repos` and its `writable`/`base_sha` notions are not part of this surface (`docs/workspace-model.md` §4).
 
 ## Routing Table

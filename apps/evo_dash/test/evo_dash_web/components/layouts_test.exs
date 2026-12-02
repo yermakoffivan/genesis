@@ -163,7 +163,7 @@ defmodule EvoDashWeb.LayoutsTest do
       # open-view list, so the sidebar never grows a per-workspace window list.
       assert Floki.find(row, "[data-workbench-project-windows]") == []
 
-      # Every row has a focusable link to the dedicated Project Settings page.
+      # Every row has a focusable link to the dedicated Workspace Settings page.
       assert [edit] = Floki.find(row, "a.workbench-project-edit")
       assert_project_settings_link(edit, point, nil, "patch")
       assert Floki.attribute(edit, "data-workbench-project-name") == ["my-workspace"]

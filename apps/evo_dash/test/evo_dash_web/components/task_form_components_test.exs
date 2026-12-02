@@ -778,7 +778,7 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
   # foreign-repo editor, no per-repo `writable` flag and no per-repo starting
   # commit (the retired `foreign_repos` surface; §5 keeps "no per-member
   # writability flag" as a non-goal). The roster is facts only; adding/removing
-  # repositories belongs to Project Settings, which the empty state links to.
+  # repositories belongs to Workspace Settings, which the empty state links to.
   #
   # A workspace owns no single repository to scaffold, so genesis is settled to
   # evolution before the form renders (`TaskSubmit.settle_ui_mode/2`, applied by
@@ -810,7 +810,7 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
       [panel] = Floki.find(composer, "#task-form-workspace-members")
 
       # READ-ONLY: the roster carries no form control and no event of its own —
-      # membership edits happen in Project Settings.
+      # membership edits happen in Workspace Settings.
       assert Floki.find(panel, "input, select, textarea") == []
       assert Floki.find(panel, "button[phx-click], select[phx-change]") == []
       assert Floki.find(doc, "#task-form-add-repository") == []
@@ -1314,7 +1314,7 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
     end
 
     # The Advanced options disclosure leads with the SAME right-chevron the
-    # Project Settings panel uses (see
+    # Workspace Settings panel uses (see
     # `EvoDashWeb.ProjectComponentsTest`), rotated by the `group-open:`
     # variant so the two disclosures cannot drift apart again.
     test "the Advanced options summary keeps the right-chevron group disclosure" do
@@ -1630,7 +1630,7 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
 
   # A flat `EvoGit.VCT.workspace_entry/0` fixture (atom-keyed, exactly the
   # shape `EvoGit.VCT.workspace_entries/1` returns): the point's last segment is
-  # the immutable slug.
+  # the slug (editable through the slug field).
   defp workspace_entry(opts) do
     slug = Keyword.get(opts, :slug, "phase-two")
 

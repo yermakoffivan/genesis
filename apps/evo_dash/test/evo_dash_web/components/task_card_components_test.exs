@@ -1214,9 +1214,9 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
   # utility-built elevation (`shadow-sm`, `hover:shadow-md`, `bg-base-100`) or a
   # `@focused`-driven border branch must never come back.
   # A WORKSPACE is the project unit (`docs/workspace-model.md` §1): one
-  # immutable `vct:///workspaces/<slug>` point, an editable display name and an
-  # ORDERED member list of real git repositories. A task admitted on a
-  # workspace point is a WORKSPACE RUN: it writes one worktree per member and
+  # `vct:///workspaces/<slug>` point (its slug editable), an editable display
+  # name and an ORDERED member list of real git repositories. A task admitted on
+  # a workspace point is a WORKSPACE RUN: it writes one worktree per member and
   # its result carries `repos: %{member_id => %{commit_sha, branch_name,
   # base_sha}}` (the primary member mirrored into the top-level
   # commit_sha/branch_name), plus the workspace-context `vct` commit. The card

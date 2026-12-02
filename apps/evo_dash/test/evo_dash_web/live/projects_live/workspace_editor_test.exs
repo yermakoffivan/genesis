@@ -1,6 +1,6 @@
 defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   @moduledoc """
-  Mounted coverage of the URL-owned Project Settings editor. Forms and member
+  Mounted coverage of the URL-owned Workspace Settings editor. Forms and member
   controls target the real LiveComponent; mutations run against a private VCT,
   and async results are checked against both the rendered editor and the store.
   """

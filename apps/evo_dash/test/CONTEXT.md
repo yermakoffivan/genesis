@@ -190,7 +190,7 @@ No dash test covers a paused task's agent roster or archive.
 
 ## Workspace coverage map
 
-A project IS a workspace (`docs/workspace-model.md`): one immutable `vct:///workspaces/<slug>` point, an editable `name`/`description` and an ORDERED member roster of real git repositories executed as ONE agent scope.
+A project IS a workspace (`docs/workspace-model.md`): one `vct:///workspaces/<slug>` point (its slug editable), an editable `name`/`description` and an ORDERED member roster of real git repositories executed as ONE agent scope.
 The point is BOTH the draft scope and the admission path (`EvoDashWeb.DraftScope.exec_path/1`); `DraftScope.path/1` stays OS-only and the draft/`sessionStorage` keys are unchanged.
 Registry/palette/form: the flat entry maps and the one-row-per-workspace palette in `live/projects_live/workspaces_test.exs` + `components/project_components_test.exs`, the `workspace_entries/1,2` roster read in `live/projects_live/workspace_entries_test.exs`, the member editor in `live/projects_live/workspace_editor_test.exs`, and path→workspace activation (`workspace_for_path/2` / `create_workspace/4,5` off-process through `WorkspaceEdit.resolve_open/2`) in `live/projects_live/project_flow_test.exs` + `live/projects_live_test.exs`.
 Task start: `live/projects_live/task_submit_workspace_test.exs` proves `TaskSubmit.build_opts/6` sends the workspace POINT as the admission `path` with no foreign-repo opt, settles genesis to evolve and REFUSES a workspace with zero resolved members; `live/projects_workbench_workspace_test.exs` refutes every retired foreign-repo control, and `live/projects_live/physical_path_test.exs` covers the point→physical-path read.

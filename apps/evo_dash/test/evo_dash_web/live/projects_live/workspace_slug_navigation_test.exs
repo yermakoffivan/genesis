@@ -1,6 +1,6 @@
 defmodule EvoDashWeb.ProjectsLive.WorkspaceSlugNavigationTest do
   @moduledoc """
-  A saved workspace SLUG change MOVES the point, so the routed Project Settings
+  A saved workspace SLUG change MOVES the point, so the routed Workspace Settings
   page must navigate to the NEW `vct:///workspaces/<slug>` URL (the old point no
   longer names the workspace).
 

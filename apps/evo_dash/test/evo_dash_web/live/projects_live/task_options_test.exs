@@ -78,10 +78,11 @@ defmodule EvoDashWeb.ProjectsLive.TaskOptionsTest do
     assert_persisted_mode(view, point, "evolve_simple")
   end
 
-  test "dedicated Project Settings never mounts task options, even with a stale compose flag", %{
-    conn: conn,
-    point: point
-  } do
+  test "dedicated Workspace Settings never mounts task options, even with a stale compose flag",
+       %{
+         conn: conn,
+         point: point
+       } do
     {:ok, view, _html} =
       live(conn, ~p"/projects/settings?#{%{project: point, wb_task: "1"}}")
 

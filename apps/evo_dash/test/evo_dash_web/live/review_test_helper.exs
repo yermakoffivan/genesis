@@ -5,14 +5,14 @@ defmodule EvoDashWeb.ReviewLiveTest.Helpers do
   @moduledoc """
   Shared fixtures and mount helpers for the review-page suites.
 
-  A project IS a workspace (`docs/workspace-model.md` §1): one immutable
-  `vct:///workspaces/<slug>` point over an ORDERED list of member git
-  repositories. A task admitted on a workspace point is a WORKSPACE RUN, so the
-  review page renders ONE card per member IN ROSTER ORDER — the roster is the
-  source of the entries, so a member with no changes keeps its card with a nil
-  branch and an unresolved member (nil path) keeps its card too. A LEGACY task
-  (no `:workspace` opt) carries no roster and still gets the single
-  `"primary"` entry, so it renders exactly as before.
+  A project IS a workspace (`docs/workspace-model.md` §1): one
+  `vct:///workspaces/<slug>` point (its slug editable) over an ORDERED list of
+  member git repositories. A task admitted on a workspace point is a WORKSPACE
+  RUN, so the review page renders ONE card per member IN ROSTER ORDER — the
+  roster is the source of the entries, so a member with no changes keeps its
+  card with a nil branch and an unresolved member (nil path) keeps its card too.
+  A LEGACY task (no `:workspace` opt) carries no roster and still gets the
+  single `"primary"` entry, so it renders exactly as before.
   """
 
   import ExUnit.Assertions

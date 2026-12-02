@@ -7,7 +7,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
   (else the member names joined `" · "`), and exactly two actions (Open Project
   by Path and — locally only — Create New Project). There is no separate
   "Workspaces" section, no member picker and no New-Workspace flow: member
-  editing lives ONLY in Project Settings (mounted half:
+  editing lives ONLY in Workspace Settings (mounted half:
   `workspace_editor_test.exs`).
 
   Everything here runs against in-memory entry maps and `render_component/2`,
@@ -129,7 +129,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
     end
 
     # NOTE: the retired per-member writability/read-only notion is refuted where
-    # member rows actually render — the Project Settings roster
+    # member rows actually render — the Workspace Settings roster
     # (`workspace_editor_test.exs`, "the member roster renders no per-member
     # writability or starting-commit control") — not against the palette, which
     # never rendered member flags at all (an absence there proved nothing).

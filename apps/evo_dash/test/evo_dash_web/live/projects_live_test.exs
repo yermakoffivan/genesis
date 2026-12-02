@@ -2314,7 +2314,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       wait_for_projects(view, [entry.point])
 
       # A workspace's point IS its identity; the slug inside it is editable
-      # through Project Settings, but every row carries the current point.
+      # through Workspace Settings, but every row carries the current point.
       assert is_binary(entry.point)
       assert String.starts_with?(entry.point, "vct:///workspaces/")
       assert entry.name == "Renamable identity"
@@ -3036,13 +3036,14 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute has_element?(view, "#project-settings-editor")
 
       # The PALETTE row is re-projected from the reloaded roster: new name,
-      # same (immutable) point.
+      # same point (a display-name rename never moves it; only the slug editor).
       palette = render_click(view, "open_project_palette", %{})
       row = palette_row(palette, entry.point)
       # The display NAME is re-projected: new label on the identity line.
       assert row =~ ~r{>\s*Renamed label\s*</div>}
       refute row =~ ~r{>\s*Original label\s*</div>}
-      # The POINT still encodes the creation-time slug (a slug is immutable).
+      # The POINT still encodes the slug (a display-name rename never moves it;
+      # only the explicit slug editor does).
       assert row =~ ~s(phx-value-point="#{entry.point}")
 
       # Returning to the composer on the same view shows the refreshed selection

@@ -433,7 +433,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     refute has_element?(view, "#project-settings-editor, #workspace-name-input")
   end
 
-  test "the workspace sidebar link leaves Project Settings by patching the same routed view",
+  test "the workspace sidebar link leaves Workspace Settings by patching the same routed view",
        %{conn: conn, workspace: workspace} do
     conn = get(conn, ~p"/projects/settings?#{%{project: workspace.point}}")
     document = conn |> html_response(200) |> parse!()

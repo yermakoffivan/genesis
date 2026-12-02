@@ -109,12 +109,12 @@ defmodule EvoDashWeb.TasksLiveTest do
 
   # --- workspace-run fixtures (`docs/workspace-model.md` §1/§3) --------------
 
-  # A workspace IS the project unit: one immutable `vct:///workspaces/<slug>`
-  # point, one editable display `name` and an ORDERED member list (the FIRST
-  # member is the primary). These fixtures seed a task admitted on that point —
-  # a WORKSPACE RUN — carrying the STRING-keyed `EvoGit.Core.Workspace.to_map/1`
-  # value the core persists under the `:workspace` opt (plus the same point
-  # under `:workspace_point`/`:vct_point`).
+  # A workspace IS the project unit: one `vct:///workspaces/<slug>` point (its
+  # slug editable), one editable display `name` and an ORDERED member list (the
+  # FIRST member is the primary). These fixtures seed a task admitted on that
+  # point — a WORKSPACE RUN — carrying the STRING-keyed
+  # `EvoGit.Core.Workspace.to_map/1` value the core persists under the
+  # `:workspace` opt (plus the same point under `:workspace_point`/`:vct_point`).
   @workspace_slug "demo"
   @workspace_point "vct:///workspaces/demo"
   @workspace_name "Demo workspace"

@@ -575,7 +575,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
   end
 
   # The palette's one search implementation matches the workspace display name,
-  # the immutable slug, the point, the description and every member's name/path
+  # the editable slug, the point, the description and every member's name/path
   # — never only a repository path — and is total over odd input.
   describe "filter_projects/2" do
     test "matches the name, slug, point, description and member name/path case-insensitively" do
