@@ -2,10 +2,10 @@ defmodule EvoDashWeb.WorkspaceFacts do
   @moduledoc """
   Pure, TOTAL readers for the WORKSPACE facts a task row carries.
 
-  A workspace is the project unit (`docs/workspace-model.md` §1): one immutable
-  `vct:///workspaces/<slug>` point, an editable display name and an ORDERED
-  member list of real git repositories. A task admitted on a workspace point is
-  a WORKSPACE RUN: its opts carry `:workspace` (the
+  A workspace is the project unit (`docs/workspace-model.md` §1): one
+  `vct:///workspaces/<slug>` point whose slug is editable, an editable display
+  name and an ORDERED member list of real git repositories. A task admitted on a
+  workspace point is a WORKSPACE RUN: its opts carry `:workspace` (the
   `%EvoGit.Core.Workspace{}` / STRING-keyed `EvoGit.Core.Workspace.to_map/1`
   value, i.e. `"point"`, `"slug"`, `"name"`, `"path"`, `"members"`) plus
   `:workspace_point` / `:vct_point`, and its result carries

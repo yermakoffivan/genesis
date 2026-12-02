@@ -241,14 +241,14 @@ defmodule EvoGit.Agent.ContextBuilderTest do
     end
 
     # The WRITABLE workspace-run shape: `repo_less: false` plus the
-    # provisioning facts every run agent carries (its view dir and its
+    # provisioning facts every run agent carries (its workspace dir and its
     # per-member worktrees).
     defp workspace_run_state(extra \\ %{}) do
       Map.merge(
         %{
           workspace: workspace_facts(),
           repo_less: false,
-          workspace_view: "/data/workspace_views/t1/a1",
+          workspace_dir: "/data/workspace_dirs/t1/a1",
           member_worktrees: %{"genesis" => "/Source/genesis/.genesis/workers/w1"}
         },
         extra
@@ -308,7 +308,8 @@ defmodule EvoGit.Agent.ContextBuilderTest do
 
     test "a READ-ONLY repo-less workspace session renders the read-only variant" do
       # The shape `SessionOpts.build_workspace_repo_less_spec/6` builds: the
-      # workspace facts, `repo_less: true`, and NO view dir / member worktrees.
+      # workspace facts, `repo_less: true`, and NO workspace dir / member
+      # worktrees.
       section =
         ContextBuilder.build_workspace_section(%{
           workspace: workspace_facts(),
@@ -340,15 +341,15 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       refute section =~ "workspace-relative"
     end
 
-    test "an absent view dir / member worktrees also selects the read-only variant" do
+    test "an absent workspace dir / member worktrees also selects the read-only variant" do
       # `:repo_less` is the authoritative flag; a state with the workspace facts
       # but none of the provisioning fields is the same read-only shape.
       run = workspace_run_state()
 
       for state <- [
-            Map.drop(run, [:workspace_view]),
+            Map.drop(run, [:workspace_dir]),
             Map.drop(run, [:member_worktrees]),
-            Map.merge(run, %{workspace_view: nil}),
+            Map.merge(run, %{workspace_dir: nil}),
             Map.merge(run, %{member_worktrees: nil})
           ] do
         section = ContextBuilder.build_workspace_section(state)
@@ -370,7 +371,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
           repo_less: false,
           vct_point: "vct:///workspaces/acme",
           workspace: %{workspace_facts() | "path" => workspace_root},
-          workspace_view: workspace_dir,
+          workspace_dir: workspace_dir,
           member_worktrees: %{},
           repo_notes: nil,
           quality_level: nil,
@@ -406,7 +407,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
           repo_less: true,
           vct_point: "vct:///workspaces/acme",
           workspace: %{workspace_facts() | "path" => workspace_root},
-          workspace_view: nil,
+          workspace_dir: nil,
           member_worktrees: %{},
           repo_notes: nil,
           quality_level: nil,

@@ -60,7 +60,7 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   end
 
   @doc """
-  Pushes current task form state to the browser, except on Project Settings.
+  Pushes current task form state to the browser, except on Workspace Settings.
   """
   def maybe_persist_state(%{assigns: %{live_action: :settings}} = socket), do: socket
 
@@ -100,7 +100,7 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   dashboard state, preserving the DOM-owned prompt and any pending restore.
   Do not send this through `persist_state`, whose browser handler replaces the
   whole stored object. An empty canonical map is an explicit Auto selection.
-  Project Settings does not write task drafts.
+  Workspace Settings does not write task drafts.
   """
   def maybe_persist_model_selection(%{assigns: %{live_action: :settings}} = socket), do: socket
 

@@ -8,8 +8,8 @@ The LiveView orchestrates the surfaces, while `EvoDashWeb.WorkspaceSettingsCompo
 ## Routing Table
 | Module | Responsibility |
 |---|---|
-| `workspace.ex` | Total workspace entry readers, primary member, member ordering and validation, error copy |
-| `workspace_edit.ex` | Off-process workspace open and write API used by `ProjectFlow` and `WorkspaceSettingsComponent` |
+| `workspace.ex` | Total workspace entry readers, primary member, member ordering, slug reading/validation (`slug/1`, `valid_slug?/1`) and error copy |
+| `workspace_edit.ex` | Off-process workspace open and write API used by `ProjectFlow` and `WorkspaceSettingsComponent`, including the slug-moving `save_details_with_slug/6` |
 | `project_flow.ex` | Normalize paths, open a workspace, scope and retire pending requests, activate a selection, and produce selection URLs |
 | `palette.ex` | Palette mode, selection arithmetic and key handling |
 | `overview.ex` | Overview component, workspace identity and scope, Settings and Assistant URLs, recent-task and git loader |
@@ -32,7 +32,10 @@ The LiveView orchestrates the surfaces, while `EvoDashWeb.WorkspaceSettingsCompo
 ## API Surface
 ### Selection and settings
 `Workspace.entry/2` normalizes the page entry to `%{slug, name, description, point, path, members, missing, nested}`; the first stored member is primary and unresolved refs stay in `missing`/`nested`.
-The slug is immutable, the name and description are editable, and views use `Workspace.display_name/2` for fallback text.
+The name, description and slug are editable, and views use `Workspace.display_name/2` for fallback text.
+`Workspace.slug/1` is the point's last segment (an entry map or a bare point; nil/non-binary/blank → nil) and `Workspace.valid_slug?/1` is the ONE slug rule: one canonical VCT segment, trimmed, no `/` or `\`, no whitespace, not `.`/`..`, no control characters.
+The display name never moves the point; a slug change moves it only through `WorkspaceEdit.save_details_with_slug/6` → `NodeContext.change_workspace_slug/3` (name/description are saved first against the CURRENT point, and an unchanged slug answers that result).
+The slug rules apply to a slug the user actually CHANGES only: a missing draft or a trimmed value equal to the current slug is never validated, so a legacy workspace whose slug carries spaces (creation derives the slug from the display name) stays editable; a real change is validated before any write.
 `ProjectFlow.open_workspace/2` checks the loaded roster; `request_open/3` handles an OS path or project point through a supervised `WorkspaceEdit.resolve_open/2` call.
 `WorkspaceEdit.resolve_open/2` finds the owning workspace before linking a repository or creating a workspace; it returns `{:ok, entry}` or `{:error, reason}`, never a socket.
 `ProjectFlow.activate/2` assigns the workspace point, display identity and settled task mode without reading the primary member's config.
@@ -45,6 +48,7 @@ The editor owns details drafts, ordered member mutations, the member picker and 
 For a save on the still-selected workspace and usable node, `Info` sends `{:vct_updated, node}` to the current LiveView mailbox so the refresh does not depend on a remote broadcast reaching this dashboard.
 `LiveHooks.WorkbenchPage` handles that message first, forwarding to the checked shell binding and refreshing the routed GitHub owner; `Info` only reloads its scoped roster off-process.
 The roster supplies overview name, description and members; its refresh also updates the copied active display name without reactivating the selection or touching editor or composer drafts.
+A save that moved the point answers as a slug change, so the editor clears its drafts and sends `{{:workspace_settings_saved, :slug_changed}, node, new_point}`: the HOST sets the visible `put_flash(:info, gettext("Workspace slug changed."))` and then navigates to `/projects/settings?project=<new_point>[&node=<id>]` for a usable node (the old point no longer names the workspace), and ignores an unusable one.
 `RemoteView.task_configuration/1` renders per-run Task Options only; neither the editor nor a workspace settings disclosure flag belongs to the composer.
 
 ### Navigation, restore and async ownership
@@ -77,9 +81,8 @@ The overview loader is off-process and derives recent rows from the workspace's 
 Native composer attachment picker replies use stable picker IDs, not per-open generations; a dialog reply after returning from Settings cannot be identified if a new pick reuses its ID.
 The right dock's two identities come from `Overview.workbench_project/1` and `Overview.git_project/1`, which read the SELECTION only (never the tab, the composer or the draft): the workspace POINT scopes History and the top-bar label, while Git takes the PRIMARY member's OS checkout, so a workspace offers both controls on every tab (overview, new task, settings) and neither ever receives a `vct:` value.
 The dock's availability is recomputed client-side from routed-page metadata (`data-workbench-project`/`data-workbench-git-project` in the `Workbench` page snapshot, `syncHistoryPanel`'s `available = !pending && Boolean(this.project)`); those scalars are identical on every tab of a selection, so a tab switch never changes the dock's scope.
-No UI or API renames a workspace slug: the only in-product way to a different slug is "Forget workspace" (`delete_workspace`) followed by re-opening a path whose basename sanitizes to the desired segment.
 <!-- genesis:local -->
 ## Test Strategy
 Page and support suites live in `apps/evo_dash/test/evo_dash_web/live/` and its `projects_live/` subtree; see that test context for seams, store fixtures and waiting helpers.
 Overview coverage exercises link generation, selection and no-members states; workspace editor scenarios exercise the dedicated route and its save-to-chrome refresh independently of Task Options.
-Use stale-result tests for path resolution across route boundaries, pending remote targets and launch acknowledgement ownership; draft isolation tests should cover both same-project and different-project Settings navigation.
+Use stale-result tests for path resolution across route boundaries, pending remote targets and launch acknowledgement ownership; draft isolation tests should cover both same-workspace and different-workspace Settings navigation.

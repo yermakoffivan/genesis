@@ -823,21 +823,21 @@ defmodule EvoGit.TaskCommitGraphTest do
     %Workspace.Member{id: id, role: role, name: name, path: path, point: point}
   end
 
-  # A workspace with its OWN materialized view directory (a real, NON-git
-  # directory standing in for `<data_dir>/vct/workspaces/demo`) and the given
-  # members in stored order.
+  # A workspace with its OWN materialized directory (a real, NON-git directory
+  # standing in for `<data_dir>/vct/workspaces/demo`) and the given members in
+  # stored order.
   defp workspace!(members) do
-    view =
+    workspace_path =
       Path.join(System.tmp_dir!(), "evogit_member_view_#{System.unique_integer([:positive])}")
 
-    File.mkdir_p!(view)
-    on_exit(fn -> File.rm_rf!(view) end)
+    File.mkdir_p!(workspace_path)
+    on_exit(fn -> File.rm_rf!(workspace_path) end)
 
     %Workspace{
       point: @workspace_point,
       slug: "demo",
       name: "Demo Workspace",
-      path: view,
+      path: workspace_path,
       members: members
     }
   end

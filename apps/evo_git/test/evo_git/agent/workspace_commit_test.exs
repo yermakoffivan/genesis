@@ -191,7 +191,7 @@ defmodule EvoGit.Agent.WorkspaceCommitTest do
   end
 
   # Installs the process-dictionary facts a workspace agent's process carries:
-  # its cwd is the VIEW directory, never a member repository.
+  # its cwd is the WORKSPACE directory, never a member repository.
   defp install!(view, %Workspace{} = workspace, member_worktrees) do
     Process.put(:repo_path, view)
     Process.put(:workspace, Workspace.to_map(workspace))

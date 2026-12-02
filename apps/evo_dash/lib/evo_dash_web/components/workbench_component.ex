@@ -1,6 +1,6 @@
 defmodule EvoDashWeb.WorkbenchComponent do
   @moduledoc """
-  Recent-WORKSPACE shortcuts (`mode: :projects`) and the project history panel
+  Recent-WORKSPACE shortcuts (`mode: :projects`) and the History panel
   (`mode: :history`) around the existing dashboard pages.
 
   The sidebar lists at most five recently opened WORKSPACES as ONE flat

@@ -1,7 +1,7 @@
 # PageLoad — Async Page-Load Contract
 
 ## Intent
-`EvoDashWeb.TasksLive.PageLoad` (`tasks_live/page_load.ex`) is the Tasks page's ONLY page-load path: ONE supervised `EvoDash.TaskSupervisor` task loads one page of the 18-key task SUMMARY projection plus the distinct project paths and the node's idle interactive sessions, then reports `{:tasks_page_loaded, seq, node, result}` to the LiveView.
+`EvoDashWeb.TasksLive.PageLoad` (`tasks_live/page_load.ex`) is the Tasks page's ONLY page-load path: ONE supervised `EvoDash.TaskSupervisor` task loads one page of the 19-key task SUMMARY projection plus the distinct project paths and the node's idle interactive sessions, then reports `{:tasks_page_loaded, seq, node, result}` to the LiveView.
 It also owns the filter vocabulary and the single post-load choke point that turns loaded rows into the displayed list.
 The LiveView never fetches a page inline: a store or cross-node read can take seconds or EXIT the caller, so every load runs off-process inside `EvoDash.SafeCall.run/1`.
 
@@ -41,4 +41,4 @@ The LiveView never fetches a page inline: a store or cross-node read can take se
 - Never fetch a page inline in the LiveView and never bypass `start/3`: every page load (connected mount, `push_patch`, filter/search/toggle, `retry_load`, post-mutation reload, debounced PubSub reload) goes through it.
 - Keep the load connected-gated; the disconnected static render assigns `:tasks_loading, true` instead of spawning.
 - Keep `:page_load_seq` and `:page_load_scope` the module's only stale-guard writes; the sidebar's `:tasks_load_seq` and `TaskDetail`'s `:task_detail_seq` are independent counters.
-- Rows must stay the 18-key summary projection; heavy `result`/`usage`/`logs`/`archive` blobs never ride a page load.
+- Rows must stay the 19-key summary projection; heavy `result`/`usage`/`logs`/`archive` blobs never ride a page load.

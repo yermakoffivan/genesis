@@ -4,7 +4,7 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   for remote projects.
 
   Task Options (archive, persist agent state, Starting Node for evolve mode,
-  build system) are per-run choices. Project Settings live on a separate page.
+  build system) are per-run choices. Workspace Settings lives on a separate page.
   """
   use EvoDashWeb, :html
 

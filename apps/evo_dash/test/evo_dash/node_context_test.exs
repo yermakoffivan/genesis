@@ -1,4 +1,4 @@
-# Three modules live in this file so the bulk of the suite can run in the ASYNC
+# Four modules live in this file so the bulk of the suite can run in the ASYNC
 # phase:
 #
 #   * `EvoDash.NodeContextTest` (`async: true`) — every describe that never
@@ -16,6 +16,9 @@
 #     the interactive-session passthroughs, which drive a REAL
 #     `EvoGit.Agent.Session` off the app-global scheduler. Its forcing globals
 #     are listed in its own header comment.
+#   * `EvoDash.NodeContextWorkspaceSlugTest` (`async: false`, at the end of the
+#     file) — the `change_workspace_slug/2,3` seam, whose forcing global is the
+#     app-env runner `:workspace_slug_runner` (snapshot-restored per test).
 #
 # The split itself stays: ExUnit parallelises across MODULES, never within one,
 # so each async module runs on its own runner instead of one.
@@ -202,15 +205,18 @@ defmodule EvoDash.NodeContextTest do
     # `EvoGit.RemoteNode` → `RemoteAPI` → `EvoGit.TaskRegistry` → `EvoGit.Store`,
     # so they are served by the run-wide store with real rows. Each test pins
     # its own unique `project_path`, which keeps every count assertion exact.
-    # The exact summary projection: 18 keys, all of them scalar/lite. The 17th
+    # The exact summary projection: 19 keys, all of them scalar/lite. The 17th
     # (`session_mode`) is the task's driver mode — `"oneshot"` / `"interactive"`
     # — decoded by the core through `Codec.decode_session_mode/1`; the 18th
     # (`pause_kind`) is `:clean | :dirty | nil` — the paused task's resumability
-    # class, decoded by the core through `Codec.decode_pause_kind/1`.
+    # class, decoded by the core through `Codec.decode_pause_kind/1`; the 19th
+    # (`linked_workspace_point`) is the store-owned task→workspace annotation
+    # (`vct:///workspaces/<slug>` | nil) passed through RAW — it is NOT a task
+    # fact and never reaches `%EvoGit.TaskInfo{}`.
     @summary_keys ~w(
       id status review_status started_at finished_at type project_path opts
       branch_name model_id agent_count base_sha commit_sha lease_expires_at
-      updated_at error session_mode pause_kind
+      updated_at error session_mode pause_kind linked_workspace_point
     )a
     test "list_tasks_page/2 returns summary rows + the filtered total (no heavy blobs)" do
       project_path = unique_project_path()
@@ -224,7 +230,7 @@ defmodule EvoDash.NodeContextTest do
       assert row.project_path == project_path
       # A task that is not paused carries no pause class at all.
       assert row.pause_kind == nil
-      # The 18-key projection: heavy blobs are never part of a summary row.
+      # The 19-key projection: heavy blobs are never part of a summary row.
       assert Enum.sort(Map.keys(row)) == Enum.sort(@summary_keys)
       refute Map.has_key?(row, :result)
       refute Map.has_key?(row, :usage)
@@ -1423,7 +1429,7 @@ defmodule EvoDash.NodeContextVctTest do
       on_exit(fn -> EvoGit.VCT.forget(workspace.point) end)
 
       # A workspace is the PROJECT unit: kind "workspace", no OS path of its
-      # own, and an immutable slug that IS the (alphanumeric) name.
+      # own, and a slug that starts AS the (alphanumeric) name (editable later).
       assert workspace.kind == "workspace"
       assert workspace.path == nil
       assert workspace.name == name
@@ -2745,4 +2751,138 @@ defmodule EvoDash.NodeContextSessionTest do
 
     :ok
   end
+end
+
+# `async: false` — the forcing global is the app-env seam
+# `:workspace_slug_runner`, which `EvoDash.NodeContext.workspace_slug_runner/0`
+# reads with `Application.get_env/2` on EVERY call, so a concurrently running
+# module would observe this module's stub.
+# Every test installs its OWN stub here and the seam is snapshot-restored in
+# `on_exit` (DELETED when it was unset), so no peer test inherits it and the
+# production default — `EvoGit.RemoteNode.change_workspace_slug/3`, the core
+# twin landing in a parallel workstream — is never reached from this file.
+defmodule EvoDash.NodeContextWorkspaceSlugTest do
+  use EvoDashWeb.ConnCase, async: false
+
+  setup do
+    # `fetch_env/2` rather than `get_env/2`: "unset" must stay distinguishable
+    # from a stubbed `nil`, so the teardown can DELETE instead of writing nil.
+    previous = Application.fetch_env(:evo_dash, :workspace_slug_runner)
+    on_exit(fn -> restore_seam(previous) end)
+    :ok
+  end
+
+  describe "change_workspace_slug/2,3 (app-env runner seam)" do
+    test "the node-first form forwards the EXACT (node, key, new_slug) args and returns the seam's entry untouched" do
+      test_pid = self()
+
+      # A reference exists only inside this term, so structural equality with it
+      # proves the VERY SAME value came back — never a rebuilt or re-wrapped map.
+      entry = %{
+        point: "vct:///workspaces/slug_repair",
+        name: "Slug repair",
+        description: nil,
+        members: [%{id: "primary", path: "/tmp/slug_repair"}],
+        identity: make_ref()
+      }
+
+      install_runner(fn node_arg, key_arg, new_slug_arg ->
+        send(test_pid, {:slug_runner, node_arg, key_arg, new_slug_arg})
+        {:ok, entry}
+      end)
+
+      assert {:ok, result} =
+               EvoDash.NodeContext.change_workspace_slug(node(), "slug_repair", "renamed")
+
+      assert result === entry
+
+      assert_receive {:slug_runner, runner_node, runner_key, runner_slug}
+      assert runner_node == node()
+      assert runner_key == "slug_repair"
+      assert runner_slug == "renamed"
+
+      # The delegation has NO local/remote branching: a foreign viewed node is
+      # handed to the seam verbatim too (the stub keeps the RPC machinery out).
+      assert {:ok, ^entry} =
+               EvoDash.NodeContext.change_workspace_slug(
+                 :"genesis_remote@127.0.0.1",
+                 "slug_repair",
+                 "renamed"
+               )
+
+      assert_receive {:slug_runner, :"genesis_remote@127.0.0.1", "slug_repair", "renamed"}
+    end
+
+    test "every error shape is passed through verbatim (no mapping, no swallowing)" do
+      for reason <- [:slug_taken, :invalid_slug, :not_a_workspace, :not_found, :reserved_point] do
+        install_runner(fn _node, _key, _slug -> {:error, reason} end)
+
+        assert EvoDash.NodeContext.change_workspace_slug(node(), "key", "new-segment") ==
+                 {:error, reason}
+      end
+
+      # A failed RPC's envelope keeps its own shape: the core pair is NOT
+      # flattened to a bare reason.
+      rpc_failure = {:error, {:erpc, :noconnection}}
+      install_runner(fn _node, _key, _slug -> rpc_failure end)
+
+      assert ^rpc_failure =
+               EvoDash.NodeContext.change_workspace_slug(node(), "key", "new-segment")
+    end
+
+    test "the local /2 form passes node() as the first argument and shares the /3 contract" do
+      test_pid = self()
+      entry = %{point: "vct:///workspaces/local_form", name: "Local form", identity: make_ref()}
+
+      install_runner(fn node_arg, key_arg, new_slug_arg ->
+        send(test_pid, {:local_runner, node_arg, key_arg, new_slug_arg})
+        {:ok, entry}
+      end)
+
+      assert {:ok, result} =
+               EvoDash.NodeContext.change_workspace_slug("local_form", "local_form_renamed")
+
+      assert result === entry
+      assert_receive {:local_runner, runner_node, "local_form", "local_form_renamed"}
+      assert runner_node == node()
+    end
+
+    test "the seam is resolved per call (no compile-time capture, no cached fun)" do
+      test_pid = self()
+
+      install_runner(fn _node, _key, _slug ->
+        send(test_pid, :first_runner_ran)
+        {:ok, %{runner: :first}}
+      end)
+
+      assert EvoDash.NodeContext.change_workspace_slug(node(), "key", "segment") ==
+               {:ok, %{runner: :first}}
+
+      assert_receive :first_runner_ran
+
+      # A DIFFERENT fun for the very same arguments: the next call must use it.
+      install_runner(fn _node, _key, _slug ->
+        send(test_pid, :second_runner_ran)
+        {:error, :slug_taken}
+      end)
+
+      assert EvoDash.NodeContext.change_workspace_slug(node(), "key", "segment") ==
+               {:error, :slug_taken}
+
+      assert_receive :second_runner_ran
+      # The replaced fun is gone: a cached fun would have answered again.
+      refute_received :first_runner_ran
+    end
+  end
+
+  # The seam fun is read from app env at CALL time by
+  # `EvoDash.NodeContext.workspace_slug_runner/0`.
+  defp install_runner(fun) when is_function(fun, 3) do
+    Application.put_env(:evo_dash, :workspace_slug_runner, fun)
+  end
+
+  # Restore the seam exactly: delete it when this test found it unset, so the
+  # production default (`EvoGit.RemoteNode.change_workspace_slug/3`) is back.
+  defp restore_seam(:error), do: Application.delete_env(:evo_dash, :workspace_slug_runner)
+  defp restore_seam({:ok, fun}), do: Application.put_env(:evo_dash, :workspace_slug_runner, fun)
 end

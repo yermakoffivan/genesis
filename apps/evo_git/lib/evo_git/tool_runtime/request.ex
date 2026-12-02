@@ -27,7 +27,7 @@ defmodule EvoGit.ToolRuntime.Request do
     * `:role` — the ROLE-GUARD inputs `EvoGit.Agent.Tools.execute/5` consults
       (`:repo_less`, `:repo_id`, `:vct_point`) plus the
       WORKSPACE-run facts (`:workspace`,
-      `:workspace_view` = the agent's workspace directory
+      `:workspace_dir` = the agent's workspace directory
       (`<vct worktree>/workspaces/<slug>`) inside its git worktree of the VCT
       root repository, holding one directory symlink per member id plus the
       workspace `CONTEXT.md`; `:member_worktrees`, `:workspace_context_root`,
@@ -56,7 +56,7 @@ defmodule EvoGit.ToolRuntime.Request do
           repo_id: String.t() | nil,
           vct_point: String.t() | nil,
           workspace: map() | nil,
-          workspace_view: String.t() | nil,
+          workspace_dir: String.t() | nil,
           member_worktrees: %{optional(String.t()) => String.t()},
           workspace_context_root: String.t() | nil,
           workspace_primary_worktree: String.t() | nil,
@@ -86,7 +86,7 @@ defmodule EvoGit.ToolRuntime.Request do
   `EvoGit.Agent.DelegationHints.max_tool_timeout/0`, `:delegation_level` to
   `:high` (the `EvoGit.Agent` behaviour default) and `:role` to
   `%{repo_less: false, repo_id: nil, vct_point: nil}`
-  plus the absent workspace facts (`workspace: nil`, `workspace_view: nil`,
+  plus the absent workspace facts (`workspace: nil`, `workspace_dir: nil`,
   `member_worktrees: %{}`, `workspace_context_root: nil`,
   `workspace_primary_worktree: nil`, `workspace_point: nil`).
   Every other field defaults to `nil`.
@@ -116,7 +116,7 @@ defmodule EvoGit.ToolRuntime.Request do
       repo_id: Map.get(role, :repo_id),
       vct_point: normalize_path(Map.get(role, :vct_point)),
       workspace: normalize_workspace(Map.get(role, :workspace)),
-      workspace_view: normalize_path(Map.get(role, :workspace_view)),
+      workspace_dir: normalize_path(Map.get(role, :workspace_dir)),
       member_worktrees: normalize_member_worktrees(Map.get(role, :member_worktrees)),
       workspace_context_root: normalize_path(Map.get(role, :workspace_context_root)),
       workspace_primary_worktree: normalize_path(Map.get(role, :workspace_primary_worktree)),
@@ -132,7 +132,7 @@ defmodule EvoGit.ToolRuntime.Request do
       repo_id: nil,
       vct_point: nil,
       workspace: nil,
-      workspace_view: nil,
+      workspace_dir: nil,
       member_worktrees: %{},
       workspace_context_root: nil,
       workspace_primary_worktree: nil,

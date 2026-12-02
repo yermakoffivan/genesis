@@ -44,7 +44,7 @@ There is deliberately no no-backfill assertion, because a re-run after the store
 
 ## Constraints
 Versions 1 through 9, 11 and 12 are frozen immutable boot migrations and must not be rewritten or renumbered; version 13 is the newest and is append-only history from now on.
-Migration version 20260815000010 is retired and must not be reused (it was a historical-identity reconciliation migration, removed; ordinary upgrades run 1–9, 11, 12 and 13 in order).
+Migration version 20260815000010 is retired and must not be reused (it was a historical-identity reconciliation migration, removed; ordinary upgrades run 1–9, 11–13 in order).
 Any future migration must use a unique module name and a version strictly above 20260815000013.
 The historical name `vct_mounts` may only appear in the frozen 7 and 11; no migration after 12 may create, rebuild or read that name.
 No migration other than 7/11/12 touches `vct*`/`workspace*` objects; 2 only probe-guards `projects.last_opened_at` before 7 drops the table.

@@ -1,6 +1,6 @@
 defmodule EvoDashWeb.WorkspaceSettingsComponent do
   @moduledoc """
-  The editor on the dedicated project settings page (`id="project-settings-editor"`).
+  The editor on the dedicated Workspace Settings page (`id="project-settings-editor"`).
 
   The parent supplies the workspace point and node context via assigns. The
   component owns the drafts, member roster, primary repository facts, and
@@ -8,7 +8,10 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
   replies cannot update a different editor scope.
 
   With `notify={tag}`, a successful mutation sends `{tag, node, point}` to
-  the hosting LiveView so it can refresh its project navigation.
+  the hosting LiveView so it can refresh its project navigation. A save that
+  MOVES the workspace's point (a slug change) answers
+  `{{tag, :slug_changed}, node, new_point}` instead — this component never
+  builds router URLs, so the host owns the navigation to the new point.
   """
   use EvoDashWeb, :live_component
 
@@ -44,6 +47,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
   }
   @editor_state Map.merge(@editor_facts, %{
                   name_input: nil,
+                  slug_input: nil,
                   description_input: nil,
                   member_input: "",
                   saving: nil,
@@ -166,6 +170,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
           target={@myself}
           workspace={@workspace}
           workspace_name_input={@name_input}
+          workspace_slug_input={@slug_input}
           workspace_description_input={@description_input}
           workspace_member_input={@member_input}
           workspace_saving={@saving}
@@ -193,22 +198,44 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
 
   def handle_event("workspace_details_input", %{"name" => name} = params, socket)
       when editable?(socket.assigns) and is_binary(name) do
+    # The slug key is captured only when the form carries it (a partial change
+    # payload tolerates its absence and keeps the stored slug).
     {:noreply,
-     assign(socket, name_input: name, description_input: Map.get(params, "description"))}
+     assign(socket,
+       name_input: name,
+       slug_input: Map.get(params, "slug"),
+       description_input: Map.get(params, "description")
+     )}
   end
 
   def handle_event("save_workspace_details", _params, socket) when editable?(socket.assigns) do
-    %{point: point, workspace: entry, name_input: name, description_input: description} =
-      socket.assigns
+    %{
+      point: point,
+      workspace: entry,
+      name_input: name,
+      description_input: description,
+      slug_input: slug_input
+    } = socket.assigns
 
     current = Workspace.display_name(entry, point)
+    current_slug = Workspace.slug(entry)
     name = name || current
     description = description || text_of(Map.get(entry, :description))
+    # An untouched slug draft keeps the workspace's current slug.
+    slug = slug_input || current_slug
 
-    {:noreply,
-     spawn_save(socket, :details, fn node ->
-       WorkspaceEdit.save_details(node, point, name, description, current)
-     end)}
+    # The slug rules apply to a CHANGE only: an untouched draft is spawned
+    # without pre-validation, so a legacy spaced slug stays editable.
+    if slug_changed?(slug, current_slug) and not Workspace.valid_slug?(slug) do
+      # Never spawn a save the core would refuse: report the localized slug
+      # rule immediately and keep every draft.
+      {:noreply, put_error(socket, Workspace.error_message(:invalid_slug))}
+    else
+      {:noreply,
+       spawn_save(socket, :details, fn node ->
+         WorkspaceEdit.save_details_with_slug(node, point, name, description, current, slug)
+       end)}
+    end
   end
 
   def handle_event("workspace_member_input", %{"member" => value}, socket)
@@ -314,12 +341,26 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
 
   defp finish_async(:load, _failure, socket), do: load_failed(socket, :vct_unavailable)
 
-  defp finish_async(:save, {:ok, {action, {:ok, {:ok, _entry}}}}, socket) do
-    socket
-    |> assign(:saving, nil)
-    |> after_saved(action)
-    |> start_load()
-    |> maybe_notify()
+  defp finish_async(:save, {:ok, {action, {:ok, {:ok, entry}}}}, socket) do
+    point = socket.assigns.point
+
+    case entry do
+      # A slug change MOVES the point: the page navigates to the new one and
+      # remounts this editor, so no reload here (the old point no longer exists).
+      # The success flash is set by the HOST, on the page the user lands on.
+      %{point: new_point} when action == :details and new_point != point ->
+        socket
+        |> assign(:saving, nil)
+        |> after_saved(:details)
+        |> notify_slug_changed(new_point)
+
+      _entry ->
+        socket
+        |> assign(:saving, nil)
+        |> after_saved(action)
+        |> start_load()
+        |> maybe_notify()
+    end
   end
 
   defp finish_async(:save, {:ok, {_action, {:ok, {:error, reason}}}}, socket) do
@@ -455,13 +496,29 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
   end
 
   defp after_saved(socket, :add_member), do: assign(socket, :member_input, "")
-  defp after_saved(socket, :details), do: assign(socket, name_input: nil, description_input: nil)
+
+  defp after_saved(socket, :details),
+    do: assign(socket, name_input: nil, slug_input: nil, description_input: nil)
+
   defp after_saved(socket, _action), do: socket
 
   defp maybe_notify(socket) do
     case socket.assigns.notify do
       tag when is_atom(tag) and not is_nil(tag) ->
         send(self(), {tag, socket.assigns.node, socket.assigns.point})
+        socket
+
+      _ ->
+        socket
+    end
+  end
+
+  # The host owns navigation: tell it the point MOVED so it can route to the
+  # new one (this component never builds a router URL itself).
+  defp notify_slug_changed(socket, new_point) do
+    case socket.assigns.notify do
+      tag when is_atom(tag) and not is_nil(tag) ->
+        send(self(), {{tag, :slug_changed}, socket.assigns.node, new_point})
         socket
 
       _ ->
@@ -481,6 +538,17 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
 
   defp text_of(value) when is_binary(value), do: value
   defp text_of(_value), do: ""
+
+  # True only when `slug` asks for a DIFFERENT slug than `current`: a blank or
+  # trimmed-equal draft is untouched and never validated.
+  defp slug_changed?(slug, current) when is_binary(slug) do
+    case String.trim(slug) do
+      "" -> false
+      trimmed -> trimmed != current
+    end
+  end
+
+  defp slug_changed?(_slug, _current), do: false
 
   defp platform do
     case :os.type() do

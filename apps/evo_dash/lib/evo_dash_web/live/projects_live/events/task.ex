@@ -37,7 +37,7 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
   # the workspace's physical directory) — never a substituted member path.
   # A selection with no execution path cannot compose anything, so the neutral
   # line asks for a project instead of patching the URL.
-  # Ignore queued clicks from the overview after navigating to Project Settings.
+  # Ignore queued clicks from the overview after navigating to Workspace Settings.
   def handle("compose_task", _params, %{assigns: %{live_action: :settings}} = socket),
     do: {:noreply, socket}
 

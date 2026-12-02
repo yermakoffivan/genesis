@@ -3,22 +3,23 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
   Pins the EXECUTION seams of a WRITABLE WORKSPACE run in `agent_scheduler`
   (`docs/workspace-model.md` §3):
 
-    * `%EvoGit.AgentSpec{workspace, workspace_view}` — promoted from the
-      `:workspace` / `:workspace_view` opts, `nil` for every ordinary spec;
+    * `%EvoGit.AgentSpec{workspace, workspace_dir}` — promoted from the
+      `:workspace` / `:workspace_dir` opts, `nil` for every ordinary spec;
     * `EvoGit.AgentScheduler.SpawnFacts.build_dispatch_ctx/6` — a workspace spec
-      appends the STRING-keyed workspace map, its private view directory, its
-      `member_id => worktree_path` map and the primary member's worktree;
+      appends the STRING-keyed workspace map, its private workspace directory,
+      its `member_id => worktree_path` map and the primary member's worktree;
     * `EvoGit.AgentScheduler.Dispatch.resume_plan/5` — short-circuits to the plain
       first-attempt plan (no durable restore, no git call, no base);
     * `EvoGit.AgentScheduler.Dispatch.resolve_agent_repo_root/2` — a workspace
       spec resolves to the workspace's PHYSICAL directory (one level above the
       members), never to a member's repo root;
     * `EvoGit.AgentScheduler.WorkspaceDispatch.put_facts/4` — the member
-      worktrees, the view directory and the primary member's worktree a
+      worktrees, the workspace directory and the primary member's worktree a
       workspace dispatch records on `%SchedMeta{}`;
     * `commit_pending_members/0` / `Dispatch.commit_pending_in_worktree/0` — the
       auto-commit fallback commits EVERY changed member repository (never the
-      view directory), and a non-workspace run keeps its single-worktree path;
+      workspace directory), and a non-workspace run keeps its single-worktree
+      path;
     * `commit_pending_context/0` — the workspace's OWN `CONTEXT.md` committed on
       the agent's branch in its worktree of the VCT root repository (only that
       file, `:not_workspace` for a plain process, and ONE warning plus `:ok` on
@@ -113,20 +114,20 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
       task_number: 7,
       task_id: "workspace-task",
       member_worktrees: Keyword.get(extra, :member_worktrees, %{}),
-      workspace_view: Keyword.get(extra, :workspace_view)
+      workspace_dir: Keyword.get(extra, :workspace_dir)
     }
   end
 
   describe "EvoGit.AgentSpec workspace facts" do
     test "default to nil, and a :workspace opt is promoted to the struct" do
       assert plain_spec().workspace == nil
-      assert plain_spec().workspace_view == nil
+      assert plain_spec().workspace_dir == nil
 
-      spec = workspace_spec(workspace_view: "/tmp/view")
+      spec = workspace_spec(workspace_dir: "/tmp/view")
       assert %Workspace{} = spec.workspace
       assert spec.workspace.point == @point
       assert Workspace.member_ids(spec.workspace) == ["alpha", "beta"]
-      assert spec.workspace_view == "/tmp/view"
+      assert spec.workspace_dir == "/tmp/view"
       # The opt stays readable for the dispatch seam that accepts either channel.
       assert Workspace.from_opts(Keyword.get(spec.opts, :workspace)).point == @point
     end
@@ -142,11 +143,11 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
   end
 
   describe "SpawnFacts.build_dispatch_ctx/6 for a workspace run" do
-    test "appends the workspace map, view dir, member worktrees and primary worktree" do
+    test "appends the workspace map, workspace dir, member worktrees and primary worktree" do
       spec = workspace_spec()
       member_worktrees = WorkspaceWorktrees.paths(workspace(), meta(spec), 3)
       view = planned_view(meta(spec), workspace(), 3)
-      meta = meta(spec, member_worktrees: member_worktrees, workspace_view: view)
+      meta = meta(spec, member_worktrees: member_worktrees, workspace_dir: view)
       plan = Dispatch.resume_plan(meta.id, spec, meta, @physical_dir, 0)
 
       ctx =
@@ -161,7 +162,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
 
       # The STRING-keyed map is what the prompt/context and tool layers read.
       assert Keyword.get(ctx, :workspace) == workspace_map()
-      assert Keyword.get(ctx, :workspace_view) == view
+      assert Keyword.get(ctx, :workspace_dir) == view
       assert Keyword.get(ctx, :member_worktrees) == member_worktrees
 
       assert Keyword.get(ctx, :member_worktrees) == %{
@@ -198,7 +199,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
           "/tmp/repo/.genesis/workers/worker_T7_A3"
         )
 
-      for key <- [:workspace, :workspace_view, :member_worktrees, :workspace_primary_worktree] do
+      for key <- [:workspace, :workspace_dir, :member_worktrees, :workspace_primary_worktree] do
         refute Keyword.has_key?(ctx, key),
                "expected #{inspect(key)} to be ABSENT for an ordinary single-repo agent"
       end
@@ -286,7 +287,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
                "beta" => "/home/user/repos/beta/.genesis/workers/worker_T7_A3"
              }
 
-      assert recorded.workspace_view == view
+      assert recorded.workspace_dir == view
       # `worktree` names the PRIMARY member's worktree, and is what a dispatch
       # persists for the single-repo consumers.
       assert worktree == "/home/user/repos/alpha/.genesis/workers/worker_T7_A3"
@@ -305,7 +306,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
 
       assert {recorded, _worktree} = WorkspaceDispatch.put_facts(meta, spec, 3, "/unused")
 
-      assert recorded.workspace_view == planned
+      assert recorded.workspace_dir == planned
       assert WorkspaceDispatch.view_path(recorded, 3) == planned
 
       # Recording the fact runs NO I/O: the worktree (and its `workspaces/`
@@ -330,7 +331,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
                WorkspaceDispatch.put_facts(meta, spec, 3, ordinary_worktree)
 
       assert meta.member_worktrees == %{}
-      assert meta.workspace_view == nil
+      assert meta.workspace_dir == nil
     end
   end
 
@@ -378,7 +379,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
 
   describe "WorkspaceDispatch.commit_pending_context/0" do
     test "answers :not_workspace for a plain process carrying no workspace facts" do
-      # No `:workspace`, no `:workspace_context_root`, no `:workspace_view`.
+      # No `:workspace`, no `:workspace_context_root`, no `:workspace_dir`.
       assert WorkspaceDispatch.commit_pending_context() == :not_workspace
       refute Process.get(:workspace_context_commit)
       refute Process.get(:workspace_vct_branch)

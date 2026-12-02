@@ -487,7 +487,7 @@ defmodule EvoGit.ToolRuntime.Executor do
   # shells, `run_with_partial/7` background reads and skill scripts alike — gets
   # the member-worktree write grant instead of an ordinary dispatch.
   #
-  # `:workspace_view` is the agent's workspace directory
+  # `:workspace_dir` is the agent's workspace directory
   # (`<vct worktree>/workspaces/<slug>`) inside its git worktree of the VCT root
   # repository: one directory symlink per member id plus the workspace
   # `CONTEXT.md`. It is re-installed verbatim so a tool task's `cwd` and the
@@ -496,7 +496,7 @@ defmodule EvoGit.ToolRuntime.Executor do
     role = if is_map(role), do: role, else: %{}
 
     put_present(:workspace, Map.get(role, :workspace))
-    put_present(:workspace_view, Map.get(role, :workspace_view))
+    put_present(:workspace_dir, Map.get(role, :workspace_dir))
     put_present(:workspace_context_root, Map.get(role, :workspace_context_root))
     put_present(:workspace_primary_worktree, Map.get(role, :workspace_primary_worktree))
     put_present(:workspace_point, Map.get(role, :workspace_point))

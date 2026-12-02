@@ -26,7 +26,7 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
     member repository of a workspace run (`%{}` for an ordinary single-repo
     agent). The names are the member `id`s, i.e. the symlink names inside the
     agent's `workspaces/<slug>` directory.
-  - `workspace_view` — the PLANNED
+  - `workspace_dir` — the PLANNED
     `<vct_root>/.genesis/workers/<worker>/workspaces/<slug>` directory a
     workspace run's agent sits in (one directory symlink per member), or `nil`
     for an ordinary run.
@@ -126,7 +126,7 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
     status: :pending,
     worktree: nil,
     member_worktrees: %{},
-    workspace_view: nil,
+    workspace_dir: nil,
     session_pid: nil,
     mode: :oneshot,
     phase: nil,
@@ -147,7 +147,7 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
           status: status(),
           worktree: String.t() | nil,
           member_worktrees: %{optional(String.t()) => String.t()},
-          workspace_view: String.t() | nil,
+          workspace_dir: String.t() | nil,
           session_pid: pid() | nil,
           mode: mode(),
           phase: phase(),

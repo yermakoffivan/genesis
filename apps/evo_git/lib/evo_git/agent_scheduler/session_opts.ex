@@ -74,7 +74,8 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     At dispatch each agent of the run gets its OWN git worktree of the VCT root
     repository, and its cwd becomes that worktree's `workspaces/<slug>`
     directory (one directory symlink per reached member plus the workspace's own
-    `CONTEXT.md`) — there is no non-git view directory anymore.
+    `CONTEXT.md`), so the workspace directory lives inside the agent's own
+    VCT-root worktree.
     The writable shape carries `:workspace` (the STRING-keyed map),
     `:workspace_point` and `:vct_point` (both the canonical point), and
     `:persistent_state` is FORCED `false`: a workspace run owns one worktree per
@@ -435,7 +436,7 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       |> spec_opts(mode)
       |> delete_option(:repo_less)
       |> delete_option(:member_worktrees)
-      |> delete_option(:workspace_view)
+      |> delete_option(:workspace_dir)
       |> put_workspace_facts(workspace)
       |> put_workspace_bases(opts)
       |> Keyword.put(:persistent_state, false)
@@ -464,7 +465,7 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       |> delete_option(:repo_id)
       |> Keyword.put(:repo_id, "primary")
       |> delete_option(:member_worktrees)
-      |> delete_option(:workspace_view)
+      |> delete_option(:workspace_dir)
       |> put_workspace_facts(workspace)
 
     {:ok,

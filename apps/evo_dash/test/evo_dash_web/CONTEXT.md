@@ -41,12 +41,22 @@ Coverage is deliberately split so no suite duplicates another:
 | `:awaiting_input` badge/dot/tint families and cross-status distinctness (plus the `:pausing` amber and `:paused` info families, distinct from every other status) | `helpers_test.exs` |
 | Card reply box + Close session (only for an idle session), Cancel range `[:pending, :running, :awaiting_input]`, Force kill range `[:running, :awaiting_input, :cancelling, :pausing, :paused]`, Pause `[:running, :pausing]` hidden for `session_mode: "interactive"` (absent → offered) / Resume `:paused` ungated, with `action_busy` and the clean/dirty paused explainer | `components/task_card_components_test.exs` |
 | Sidebar "Sessions" group (interactive rows, violet dot, never "Other") | `components/layouts_test.exs` |
-| Tasks page: server-side `session_mode` filter (rows AND total, whitelist, clear), `:awaiting_input`/`:pausing`/`:paused` status filter, reply/close flows, the pause modal → `:running → :pausing` transition, resume → `:running`, per-reason pause/resume flashes, the 18-key summary pin | `live/tasks_live_test.exs` |
+| Tasks page: server-side `session_mode` filter (rows AND total, whitelist, clear), `:awaiting_input`/`:pausing`/`:paused` status filter, reply/close flows, the pause modal → `:running → :pausing` transition, resume → `:running`, per-reason pause/resume flashes, the 19-key summary pin | `live/tasks_live_test.exs` |
 | `/server/status` busy set = `[:running, :pending, :finalizing, :cancelling, :pausing]` atom-exactly (`:paused`/`:awaiting_input` excluded) | `controllers/server_status_controller_test.exs` |
 | Update wind-down closes idle sessions via `close_session`, drops a stuck session after the grace polls, never force-kills one | `live/system_live_test.exs` (`SystemLiveSyncTest`) |
 | Sidebar active list admits `:pausing`/`:paused` (`partition_active_tasks/1` + the live/active partition, only `:pausing` pulses) | `live_hooks/node_aware_test.exs` + `components/layouts_test.exs` |
 | Update gate busy set = `[:running, :pending, :cancelling, :finalizing, :pausing]`: a draining pause blocks/participates, a paused task neither blocks nor is waited on | `live/system_live_test.exs` (`SystemLiveSyncTest`) |
-| `NodeContext.pause_task/2` / `resume_task/2` verbatim delegations + the 18-key summary projection (`pause_kind` 18th) | `evo_dash/node_context_test.exs` |
+| `NodeContext.pause_task/2` / `resume_task/2` verbatim delegations + the 19-key summary projection (`pause_kind` 18th, `linked_workspace_point` 19th) | `evo_dash/node_context_test.exs` |
+
+## Workspace slug editing coverage
+
+A workspace's slug is the last segment of its `vct:///workspaces/<slug>` point and the store row's primary key, so a saved slug change MOVES the point; Settings navigates the host page to the new one instead of reloading the old.
+`Workspace.slug/1` is TOTAL and non-sanitizing (the raw last segment; nil for nil/non-binary/blank), and `Workspace.valid_slug?/1` accepts one canonical segment (no `/`, `\`, whitespace, control chars, or `.`/`..`).
+`components/project_components_test.exs` pins the rendered `#workspace-slug-input[name=slug]`, its draft override, and the point row's "changes the slug updates this VCT point and the tasks linked to it" copy (the old permanence claim is gone).
+`live/projects_live/workspaces_test.exs` pins `slug/1` and `valid_slug?/1` directly.
+`components/workspace_settings_component_test.exs` (sync) owns the seam-backed editor flows: a valid slug change calls the `:workspace_slug_runner` app-env seam with `(node, old_point, new_slug)` and announces `{{:workspace_settings_saved, :slug_changed}, node, new_point}` with no plain notify and no error rendered (the success flash and the navigation belong to the host page), a taken slug renders "That slug is already in use." with no navigation, an invalid slug is refused before any RPC, and a name-only change still sends the plain notify.
+`live/projects_live/workspace_slug_navigation_test.exs` (sync) proves the routed page live-navigates to `/projects/settings?project=<new point>`, that the redirect carries the `"Workspace slug changed."` flash, and that following it renders that flash on the destination page.
+The seam is installed with `Application.put_env/3` in a sync module only and restored from its previous value in `on_exit`.
 
 ## Notes for Agents
 

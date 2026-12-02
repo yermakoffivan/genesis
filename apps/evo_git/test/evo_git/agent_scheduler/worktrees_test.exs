@@ -1380,7 +1380,7 @@ defmodule EvoGit.AgentScheduler.WorktreesTest do
   # A `vct:///workspaces/<slug>` task is a WRITABLE multi-repo run
   # (`docs/workspace-model.md` §3): every member repository gets its own
   # ordinary worktree on ONE branch name shared across the members, the agent's
-  # cwd is a separate VIEW directory, and the manager entry tracks EVERY member
+  # cwd is a separate WORKSPACE directory, and the manager entry tracks EVERY member
   # worktree with the PRIMARY one mirrored into the pre-workspace scalar keys.
   # The old read-only virtual-node guards are gone: a workspace run DOES own
   # worktrees (one per member) and never runs git in a member's own copy.

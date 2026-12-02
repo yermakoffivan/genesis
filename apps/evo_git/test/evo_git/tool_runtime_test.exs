@@ -451,7 +451,7 @@ defmodule EvoGit.ToolRuntimeTest do
           vct_point: point,
           workspace_point: point,
           workspace: workspace,
-          workspace_view: "/nonexistent/vct/workspaces/demo",
+          workspace_dir: "/nonexistent/vct/workspaces/demo",
           member_worktrees: %{"alpha" => "/nonexistent/workers/alpha"}
         }
       )
@@ -563,7 +563,7 @@ defmodule EvoGit.ToolRuntimeTest do
         request(agent_id, task_id,
           role: %{
             workspace: workspace_map(point, ["alpha", "beta"]),
-            workspace_view: workspace_dir,
+            workspace_dir: workspace_dir,
             workspace_context_root: workspace_dir,
             member_worktrees: %{
               "alpha" => "/nonexistent/workers/alpha",
@@ -915,7 +915,7 @@ defmodule EvoGit.ToolRuntimeTest do
   defp sandbox_dispatch_tool do
     fn _args, _repo_path, _repo_root, _node_path ->
       cwd =
-        case Process.get(:workspace_view) do
+        case Process.get(:workspace_dir) do
           view when is_binary(view) and view != "" -> view
           _absent -> @repo_path
         end

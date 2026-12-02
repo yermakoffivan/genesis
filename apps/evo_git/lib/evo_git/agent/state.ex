@@ -59,7 +59,7 @@ defmodule EvoGit.Agent.State do
   `agent_id`, `agent_module`, `task_id`, `depth`, `parent_id`, `node_path`,
   `context_node`, `repo_id`, `repo_root`, `repo_less`,
   `vct_point`, `workspace` (the string-keyed facts of a WRITABLE WORKSPACE run),
-  `workspace_view` (its cwd, the VCT-root worktree's `workspaces/<slug>`
+  `workspace_dir` (its cwd, the VCT-root worktree's `workspaces/<slug>`
   directory), `member_worktrees` (`member_id => worktree_path`),
   `custom_agent_id`,
   `mode`, `archive`, `persistent_state`, `worktree`, plus the durable run facts
@@ -203,7 +203,7 @@ defmodule EvoGit.Agent.State do
     # `workspaces/<slug>` directory), and the `member_id => worktree_path` map
     # of its own member worktrees.
     workspace: nil,
-    workspace_view: nil,
+    workspace_dir: nil,
     member_worktrees: %{},
     custom_agent_id: nil,
     mode: :oneshot,
@@ -281,7 +281,7 @@ defmodule EvoGit.Agent.State do
           repo_less: boolean(),
           vct_point: String.t() | nil,
           workspace: map() | nil,
-          workspace_view: String.t() | nil,
+          workspace_dir: String.t() | nil,
           member_worktrees: %{optional(String.t()) => String.t()},
           custom_agent_id: String.t() | nil,
           mode: mode(),

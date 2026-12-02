@@ -1,6 +1,6 @@
 defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   @moduledoc """
-  Mounted coverage of the URL-owned Project Settings editor. Forms and member
+  Mounted coverage of the URL-owned Workspace Settings editor. Forms and member
   controls target the real LiveComponent; mutations run against a private VCT,
   and async results are checked against both the rendered editor and the store.
   """
@@ -538,7 +538,9 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
         if opts[:path_refs?], do: Map.put(ref, "path", link.path), else: ref
       end) ++ Keyword.get(opts, :extra_refs, [])
 
-    name = "Editor #{System.unique_integer([:positive])}"
+    # The display name doubles as the workspace SLUG in this core, so it must be
+    # a valid one-segment value (the slug rule refuses whitespace).
+    name = "editor-" <> Integer.to_string(System.unique_integer([:positive]))
     assert {:ok, workspace} = VCT.create_workspace(name, nil, refs, [])
     {workspace.point, links}
   end

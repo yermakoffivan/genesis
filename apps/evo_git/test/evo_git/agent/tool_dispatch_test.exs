@@ -1043,7 +1043,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
 
           send(
             test_pid,
-            {:role_facts, members, Process.get(:workspace_point), Process.get(:workspace_view),
+            {:role_facts, members, Process.get(:workspace_point), Process.get(:workspace_dir),
              Process.get(:workspace_primary_worktree)}
           )
 
@@ -1069,7 +1069,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
       # OWNED `%State{}` passed as `role_state` is the only carrier (a spawned
       # tool task inherits no process dictionary at all).
       Process.delete(:workspace)
-      Process.delete(:workspace_view)
+      Process.delete(:workspace_dir)
       Process.delete(:workspace_point)
       Process.delete(:member_worktrees)
       Process.delete(:workspace_primary_worktree)
@@ -1081,7 +1081,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
         node_path: "./",
         context: ReqLLM.Context.new(),
         workspace: workspace,
-        workspace_view: view_dir,
+        workspace_dir: view_dir,
         member_worktrees: %{"alpha" => member_worktree, "beta" => "/nonexistent/beta-worktree"}
       }
 
@@ -1101,7 +1101,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
         Process.delete(:repo_path)
         Process.delete(:genesis_repo_root)
         Process.delete(:workspace)
-        Process.delete(:workspace_view)
+        Process.delete(:workspace_dir)
         Process.delete(:workspace_point)
         Process.delete(:member_worktrees)
         Process.delete(:workspace_primary_worktree)
@@ -1113,7 +1113,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
   # sync_current_commit_after_tools/1 workspace short-circuit
   # ---------------------------------------------------------------------------
   describe "sync_current_commit_after_tools/1 for a workspace agent" do
-    test "never commits at the view root and records the primary member's HEAD" do
+    test "never commits in the workspace directory and records the primary member's HEAD" do
       support =
         Path.join(
           System.tmp_dir!(),
@@ -1136,8 +1136,9 @@ defmodule EvoGit.Agent.ToolDispatchTest do
 
       Process.delete(:repo_less)
       Process.delete(:evogit_current_commit)
-      # The VIEW directory is NOT a git repository — the sync must never run a
-      # `rev-parse` there (that would raise, or worse answer a parent repo).
+      # The WORKSPACE directory is NOT a git repository here — the sync must
+      # never run a `rev-parse` there (that would raise, or worse answer a parent
+      # repo).
       Process.put(:repo_path, view_dir)
       Process.put(:workspace, workspace_map("vct:///workspaces/demo", ["alpha"]))
       Process.put(:member_worktrees, %{"alpha" => member})
@@ -1150,7 +1151,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
         node_path: "./",
         context: ReqLLM.Context.new(),
         workspace: workspace_map("vct:///workspaces/demo", ["alpha"]),
-        workspace_view: view_dir,
+        workspace_dir: view_dir,
         member_worktrees: %{"alpha" => member}
       }
 
@@ -1162,7 +1163,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
         assert {:ok, ^head} = EvoGit.Adapters.Git.rev_parse(member)
         assert {:ok, status} = EvoGit.Adapters.Git.run(["status", "--porcelain"], member)
         assert status =~ "dirty.txt"
-        # Nothing was created at the view root.
+        # Nothing was created in the workspace directory.
         refute File.exists?(Path.join(view_dir, ".git"))
       after
         Process.delete(:evogit_current_commit)

@@ -18,8 +18,8 @@ defmodule EvoGit.Agent.Session.WorkspaceInstall do
       regular file.
 
   The run's cwd is that `workspaces/<slug>` directory inside a REAL git
-  worktree of the VCT root repository; there is no synthetic, non-git "view"
-  directory anymore.
+  worktree of the VCT root repository; there is no synthetic, non-git
+  workspace directory anymore.
 
   ## Install order
 
@@ -206,7 +206,7 @@ defmodule EvoGit.Agent.Session.WorkspaceInstall do
     Process.put(:repo_path, facts.workspace_dir)
     Process.put(:genesis_repo_root, facts.vct_root)
     Process.put(:workspace, workspace_map)
-    Process.put(:workspace_view, facts.workspace_dir)
+    Process.put(:workspace_dir, facts.workspace_dir)
     Process.put(:workspace_context_root, facts.workspace_dir)
     Process.put(:member_worktrees, created)
     Process.put(:workspace_primary_worktree, primary_member_worktree(workspace_map, created))

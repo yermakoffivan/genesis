@@ -20,7 +20,7 @@ Stateful LiveComponents own their own event targets and scoped async work, inclu
 
 ### Modules
 
-Modules whose whole contract is a child file: `ProjectComponents` (palette, project settings) → `project_components/CONTEXT.md`; `SettingsComponents` → `settings_components/CONTEXT.md`; `ReviewComponents` (incl. `page_tabs/1` and `archive_review_section/1`) → `review_components/CONTEXT.md`; `TaskCardComponents.task_card/1` → `task_card_components/CONTEXT.md`; `AgentsComponents.CommitGraphView` → `agents_components/CONTEXT.md`; `WorkbenchActiveTasks` and `WorkbenchComponent` → §Workbench chrome below.
+Modules whose whole contract is a child file: `ProjectComponents` (palette, workspace settings) → `project_components/CONTEXT.md`; `SettingsComponents` → `settings_components/CONTEXT.md`; `ReviewComponents` (incl. `page_tabs/1` and `archive_review_section/1`) → `review_components/CONTEXT.md`; `TaskCardComponents.task_card/1` → `task_card_components/CONTEXT.md`; `AgentsComponents.CommitGraphView` → `agents_components/CONTEXT.md`; `WorkbenchActiveTasks` and `WorkbenchComponent` → §Workbench chrome below.
 
 | Module | File | Contract |
 |--------|------|----------|
@@ -51,6 +51,8 @@ A change to the assigned node/point scope starts an off-process load when the sc
 The editor serializes saves with one in-flight `saving` marker.
 The local-only `pick_member_directory` event uses the configured `:directory_picker_module` and a supervised off-process worker whose partial update matches the current picker request.
 A successful mutation with `notify={:workspace_settings_saved}` sends `{:workspace_settings_saved, node, point}` to the page so it can refresh project navigation.
+The details form also edits the workspace SLUG (`slug_input`, seeded from the entry and sent to `WorkspaceEdit.save_details_with_slug/6`); the slug rules apply to a CHANGED slug only — an untouched draft (equal to the entry's current slug) is never validated, so a legacy spaced slug stays editable — and an invalid CHANGE is refused in the component with the localized `ProjectsLive.Workspace.error_message(:invalid_slug)` line and no save is spawned.
+A save that MOVED the point (slug changed) clears the drafts and sends `{{:workspace_settings_saved, :slug_changed}, node, new_point}` — no reload, no plain notify and no local flash — because the component never builds router URLs and the host owns both the success flash and the navigation to the new point.
 The application's Settings window is a separate shell-owned iframe surface, not this editor.
 
 ### Templates, usage, flashes, theme
@@ -180,7 +182,7 @@ Wording is `gettext`-wrapped with a zh_CN anchor comment wherever a meaning need
 `Layouts.workbench_chrome/1`'s Active Tasks sections and the Tasks page are fed by summary maps from `EvoGit.TaskRegistry.list_tasks_summary/1` (`layouts.ex` declares no `@tasks` attr; the dashboard renders no main task list); interactive sessions (`session_mode == "interactive"`, read as `Map.get(task, :session_mode, "oneshot")`) appear in NEITHER sidebar task section — the always-present Conversations block is their one list.
 `task_card/1` never fetches anything itself: the owning LiveView loads the heavy payload per expanded card into a separate `detail` (and its `archive` envelope) and owns the `retry_task_detail` / `load_task_archive` / `load_more_task_archive` / `load_task_archive_agent_result` events; Review is the only page that still loads full `%TaskInfo{}` structs.
 Card chrome is the CSS-owned surface system (`assets/css/surfaces.css`): the wrapper is `task-card` + `data-variant` (default `flat` = a LIST ROW — canvas fill, hairline border, no shadow, no accent bar; `raised` is the opt-in card treatment) + `data-selected={@focused}`, the accent bar is `task-card-accent`, the live status badge is `task-card-status`, and every nested detail/options panel is `task-card-panel`; markup carries NO shadow/depth utility, and the status tint `task_card_tint/1` writes a semantic FILL + border wash only.
-The 18-key summary map, the `detail`/`archive` envelope, field-access rules, detail/error/archive states, per-member `repos` rendering, Review-button candidacy and the field-usage audit → `task_card_components/CONTEXT.md`; the summary-map field list itself → `../evo_dash_web/CONTEXT.md`.
+The 19-key summary map, the `detail`/`archive` envelope, field-access rules, detail/error/archive states, per-member `repos` rendering, Review-button candidacy and the field-usage audit → `task_card_components/CONTEXT.md`; the summary-map field list itself → `../evo_dash_web/CONTEXT.md`.
 
 ## Archive result presentation invariants
 

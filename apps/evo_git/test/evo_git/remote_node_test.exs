@@ -29,6 +29,13 @@ defmodule EvoGit.RemoteNodeTest do
   alias EvoGit.Adapters.Git
   alias EvoGit.RemoteNode
   alias EvoGit.TaskInfo
+  alias EvoGit.VCT
+
+  # The workspace RPC twins are exercised against the SAME isolated
+  # `EvoGit.Store` + `EvoGit.VCT` stack the VCT suites use. The local path runs
+  # in THIS process, so the `:evogit_vct_server` seam binds both RPC layers to
+  # the test's own stack instead of the app-global singletons.
+  import EvoGit.VCTTest.Helpers
 
   # A node name that definitely does not exist on this machine.
   # On a non-distributed local node (:nonode@nohost), :erpc.call to any foreign
@@ -427,6 +434,68 @@ defmodule EvoGit.RemoteNodeTest do
       assert %TaskInfo{} = result = RemoteNode.get_task(node(), id)
       assert result.base_sha == "base123"
       assert result.commit_sha == "commit456"
+    end
+  end
+
+  describe "change_workspace_slug/3" do
+    @describetag :tmp_dir
+
+    test "local path changes ONLY the slug and repoints the workspace", %{tmp_dir: tmp} do
+      start_stack(tmp)
+      a = dir!(Path.join(tmp, "app-a"))
+      assert {:ok, app_a} = EvoGit.AgentScheduler.RemoteAPI.link_project(a, nil)
+
+      assert {:ok, workspace} =
+               EvoGit.AgentScheduler.RemoteAPI.create_workspace("Frontend", "Web apps", [
+                 %{"point" => app_a.point}
+               ])
+
+      assert {:ok, changed} =
+               RemoteNode.change_workspace_slug(node(), workspace.point, "frontend-repo")
+
+      # A workspace entry is FLAT: the point (and its last segment, the slug)
+      # is the ONLY moved fact.
+      assert changed.point == "vct:///workspaces/frontend-repo"
+      assert changed.slug == "frontend-repo"
+      assert changed.name == workspace.name
+      assert changed.description == workspace.description
+      assert Enum.map(changed.members, & &1.id) == ["app-a"]
+      assert Enum.map(changed.members, & &1.role) == ["primary"]
+      assert Enum.map(changed.members, & &1.point) == [app_a.point]
+
+      # The link table is authoritative: the OLD point no longer resolves and
+      # the NEW one is the only listed workspace, with recency preserved.
+      assert [listed] = RemoteNode.workspaces(node())
+      assert listed.point == changed.point
+      assert listed.name == workspace.name
+      assert listed.last_opened_at == workspace.last_opened_at
+
+      assert {:ok, resolution} = VCT.workspace_members(changed.point)
+      assert resolution.workspace.point == changed.point
+      assert Enum.map(resolution.members, & &1.path) == [a]
+    end
+
+    test "local path passes the error vocabulary through", %{tmp_dir: tmp} do
+      start_stack(tmp)
+      a = dir!(Path.join(tmp, "app-a"))
+
+      assert {:ok, workspace} =
+               EvoGit.AgentScheduler.RemoteAPI.create_workspace("Group", nil, [
+                 %{"path" => a}
+               ])
+
+      # An unknown key is never a workspace.
+      assert {:error, :not_found} =
+               RemoteNode.change_workspace_slug(node(), "vct:///workspaces/ghost", "ghost-2")
+
+      # The slug must be ONE canonical `vct:///` segment.
+      assert {:error, :invalid_slug} =
+               RemoteNode.change_workspace_slug(node(), workspace.point, "not/a/slug")
+    end
+
+    test "surfaces the RPC failure when the remote node is unreachable" do
+      assert {:error, {_kind, _reason}} =
+               RemoteNode.change_workspace_slug(@fake_remote, "Group", "group-repo")
     end
   end
 

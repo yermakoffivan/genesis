@@ -2,11 +2,12 @@ defmodule EvoDashWeb.TaskCardComponents.Workspace do
   @moduledoc """
   WORKSPACE presentation for the task card.
 
-  A workspace IS the project unit (`docs/workspace-model.md` §1): one immutable
-  `vct:///workspaces/<slug>` point, one editable display name and an ORDERED
-  member list of real git repositories. A task admitted on a workspace point is
-  a WORKSPACE RUN — a MULTI-REPO task that writes one worktree per member, is
-  never pausable and is never a read-only node with zero repositories.
+  A workspace IS the project unit (`docs/workspace-model.md` §1): one
+  `vct:///workspaces/<slug>` point (an editable slug), one editable display
+  name and an ORDERED member list of real git repositories. A task admitted on a
+  workspace point is a WORKSPACE RUN — a MULTI-REPO task that writes one
+  worktree per member, is never pausable and is never a read-only node with
+  zero repositories.
 
   The card therefore shows the facts the run really owns:
 

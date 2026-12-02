@@ -281,14 +281,15 @@ defmodule EvoGit.AgentScheduler.DispatchTest do
   end
 
   describe "commit_pending_in_worktree/0 with a WORKSPACE run" do
-    test "commits every tracked member worktree and never the view directory" do
+    test "commits every tracked member worktree and never the workspace directory" do
       member = dirty_repo!("evogit_workspace_member_commit")
-      view = dirty_repo!("evogit_workspace_view_commit")
+      workspace_dir = dirty_repo!("evogit_workspace_dir_commit")
 
       Process.put(:member_worktrees, %{"alpha" => member})
-      # The VIEW directory is not a git repository and must never be committed:
-      # `:repo_path` points there (a non-workspace fallback would commit it).
-      Process.put(:repo_path, view)
+      # The workspace directory is never committed, even though this fixture IS
+      # a git repository: `:repo_path` points there (a non-workspace fallback
+      # would commit it).
+      Process.put(:repo_path, workspace_dir)
 
       try do
         assert Dispatch.commit_pending_in_worktree() == :ok
@@ -303,8 +304,8 @@ defmodule EvoGit.AgentScheduler.DispatchTest do
       assert {:ok, ^sha} = Git.rev_parse(member)
       assert {:ok, ""} = Git.status(member)
 
-      # The view directory was left untouched — git never runs there.
-      assert {:ok, status} = Git.status(view)
+      # The workspace directory was left untouched — git never runs there.
+      assert {:ok, status} = Git.status(workspace_dir)
       assert status =~ "a.txt"
     end
   end

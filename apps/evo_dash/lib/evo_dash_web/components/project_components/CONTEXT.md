@@ -1,8 +1,8 @@
-# Project Components (palette, project settings, workspace readers)
+# Project Components (palette, Workspace Settings body, workspace readers)
 
 ## Intent
 
-The Projects page's picker and settings surfaces: ONE command palette over the workspace roster, the project-settings body that edits one workspace, and the pure readers that make a flat workspace entry safe to render.
+The Projects page's picker and settings surfaces: ONE command palette over the workspace roster, the Workspace Settings body that edits one workspace, and the pure readers that make a flat workspace entry safe to render.
 Every module here is presentational — the hosting LiveView (or `EvoDashWeb.WorkspaceSettingsComponent`, which reuses the same body markup) owns the state, the mode assign and every `handle_event/3` these components fire.
 
 ## Routing Table
@@ -29,13 +29,13 @@ Public re-exports: `filter_projects/2`, `project_settings_body/1`.
 ### `ProjectSettings` — the workspace editor
 
 - `body/1` (`project_settings_body/1` through the façade) renders one stack of always-expanded, labelled page panels with no modal, disclosure, or page heading of its own.
-- `#project-workspace-details`: `phx-change="workspace_details_input"` + `phx-submit="save_workspace_details"` over the editable display name and description beside the permanent `vct:///workspaces/<slug>` point.
+- `#project-workspace-details`: `phx-change="workspace_details_input"` + `phx-submit="save_workspace_details"` over the editable display name, the editable slug (`#workspace-slug-input`, `name="slug"`, seeded from `workspace_slug_input` and falling back to the entry's own slug, disabled while the workspace is missing or a save is in flight) and the description; the slug composes the read-only `vct:///workspaces/<slug>` point rendered beside them.
 - `#project-workspace-members`: the ORDERED member list (first = primary) with `move_workspace_member` (up/down) and `remove_workspace_member` (`phx-value-member-id`) controls, plus an add form (`workspace_member_input` + `phx-submit="add_workspace_member"`) whose value is a repository path or member point.
 - `body/1`'s optional `target` attr is the event-routing seam: nil renders NO `phx-target` at all, so every event stays page-owned (`ProjectsLive`), while a `%Phoenix.LiveComponent.CID{}` (`@myself`) stamps `phx-target` on `#workspace-details-form`, `#workspace-member-add`, `#workspace-member-browse`, both `move_workspace_member` buttons, the `remove_workspace_member` button and the dev-command `run_command` buttons, routing them to that LiveComponent.
 - `#workspace-member-browse` renders only for local workspaces and uses `phx-click="pick_member_directory"` with `phx-target={@target}` so `WorkspaceSettingsComponent` owns the picker and fills `#workspace-member-input` without submitting the form.
 - The Browse button retains `data-picker-id="workspace_member"` and `phx-value-picker-id="workspace_member"`, but must not use the palette's `DirectoryPicker` hook because that would also push `directory_pick` to the parent LiveView.
 - An unloaded roster renders the disabled "Loading workspace…" state instead of raising; every attribute carries a safe default.
-- The permanent point renders in the `[data-workspace-point]` row of `#project-workspace-details`; there is no separate read-only identity row.
+- The point renders read-only in the `[data-workspace-point]` row of `#project-workspace-details`, under a note that changing the slug updates the point and the tasks linked to it; there is no separate read-only identity row, and the slug is edited only through that input (never a second point field).
 - `#project-primary-repo-config` shows `genesis.toml` status, the project root and the optional worktree init script for the PRIMARY repository.
 - `#project-dev-commands` appears only when commands are configured for the PRIMARY repository and lists them in sorted order (`run_command` + `phx-value-command`).
 - There is no foreign-repository editor, no `writable` flag and no per-repo `base_sha` input.

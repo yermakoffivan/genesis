@@ -107,7 +107,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchGitTest do
     assert shell = find_live_child(view, "workbench-shell")
 
     # Apart from tab navigation, the shell header offers exactly History and
-    # local Git. GitHub Issues is not a top-bar control, nor is Recent Projects.
+    # local Git. GitHub Issues is not a top-bar control, nor is Recent workspaces.
     topbar =
       shell
       |> render()

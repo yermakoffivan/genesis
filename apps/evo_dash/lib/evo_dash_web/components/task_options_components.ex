@@ -24,10 +24,10 @@ defmodule EvoDashWeb.TaskOptionsComponents do
       <h2 id="task-options-title" class="mb-4 text-lg font-semibold">
         {gettext("Task Options")}
       </h2>
-      <%!-- zh_CN: “Project Settings” 是配置项目级选项的折叠区名称。 --%>
+      <%!-- zh_CN: “Workspace Settings”（工作区设置）是该设置页面的名称。 --%>
       <p class="workbench-task-options-description text-sm text-base-content/70">
         {gettext(
-          "These options apply to this run. Use Project Settings for shared configuration and repositories."
+          "These options apply to this run. Use Workspace Settings for shared configuration and repositories."
         )}
       </p>
       <div class="workbench-task-options-fields mt-3 grid grid-cols-1 items-start gap-3 sm:grid-cols-2 lg:grid-cols-3">

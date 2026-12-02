@@ -762,13 +762,15 @@ defmodule EvoDash.NodeContext do
   Delegates to `EvoGit.RemoteNode.list_tasks_page/2`. Returns
   `%{rows: [map()], total: non_neg_integer()}`, degrading to
   `%{rows: [], total: 0}` if the store/remote call fails.
-  This is the summary projection: each row carries the 18 summary keys only
+  This is the summary projection: each row carries the 19 summary keys only
   (`id`, `status`, `review_status`, `started_at`, `finished_at`, `type`,
   `project_path`, `opts`, `branch_name`, `model_id`, `agent_count`, `base_sha`,
   `commit_sha`, `lease_expires_at`, `updated_at`, `error`, `session_mode`,
-  `pause_kind`) — the heavy blobs
+  `pause_kind`, `linked_workspace_point`) — the heavy blobs
   (`result`, `usage`, `logs`, `archive_metadata`) are never transferred, unlike
   `list_tasks_paginated/2` which returns full `%EvoGit.TaskInfo{}` rows.
+  `linked_workspace_point` is the store-owned task→workspace annotation TEXT
+  (or nil) and never reaches `%EvoGit.TaskInfo{}`.
   `opts` accepts `:limit` (default 25, capped at 50), `:offset` and the filter
   keys `:status`, `:project_path`, `:review_status`, `:session_mode`,
   `:search` — every one of them a SQL predicate, so `total` is the FILTERED
@@ -1009,7 +1011,9 @@ defmodule EvoDash.NodeContext do
   defp normalize_old_link(other), do: other
 
   @doc """
-  Forgets one project link on the given node.
+  Forgets one project/workspace link on the given node; the dashboard's Forget
+  action is the WORKSPACE one, deleting that link row and leaving member
+  repositories and their own links untouched.
 
   Delegates to `EvoGit.RemoteNode.forget_project/2`. `key` is a VCT point (e.g.
   `vct:///projects/foo`) or an absolute OS path; forgetting works on the local
@@ -1226,7 +1230,8 @@ defmodule EvoDash.NodeContext do
   name).
 
   Delegates to `EvoGit.RemoteNode.rename_workspace/3`. Display-name only: the
-  immutable point, members and storage keys are untouched.
+  point, members and storage keys are untouched (the slug moves only through
+  `change_workspace_slug/2,3`).
   Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
   (`:not_found`, `:not_a_workspace`, `:invalid_point`, `:invalid_name`,
   `:vct_unavailable`), or a failed RPC's `{:error, {kind, reason}}`.
@@ -1251,6 +1256,37 @@ defmodule EvoDash.NodeContext do
       EvoGit.RemoteNode.set_workspace_description(node, key, description)
     end)
   end
+
+  @doc """
+  Changes the slug of a workspace on the given node — the last segment of its
+  `vct:///workspaces/<slug>` point and the row's primary key.
+
+  Delegates to `EvoGit.RemoteNode.change_workspace_slug/3` through the
+  `:workspace_slug_runner` seam (a 3-arity `(node, key, new_slug)` fun,
+  resolved at CALL time and defaulting to `default_workspace_slug_runner/3`).
+  `key` is the current workspace point or bare name and `new_slug` is ONE path
+  segment: the point's last segment is rewritten while the core preserves the
+  display `name`, `description` and members, and persisted task references to
+  the old point are repointed best-effort (the link table is authoritative).
+  The same slug is a no-op.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:not_found`, `:not_a_workspace`, `:reserved_point`, `:invalid_slug`,
+  `:slug_taken`, `:store_unavailable`, `:vct_unavailable`), or a failed RPC's
+  `{:error, {kind, reason}}`.
+  """
+  @spec change_workspace_slug(node(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, term()}
+  def change_workspace_slug(node, key, new_slug) do
+    EvoDash.VCTScope.scoped(fn -> workspace_slug_runner().(node, key, new_slug) end)
+  end
+
+  @doc """
+  Changes the slug of a workspace on THIS node (same contract as
+  `change_workspace_slug/3`).
+  """
+  @spec change_workspace_slug(term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, term()}
+  def change_workspace_slug(key, new_slug), do: change_workspace_slug(node(), key, new_slug)
 
   @doc """
   Adds one member ref to a workspace on the given node (`opts[:position]`
@@ -2160,6 +2196,19 @@ defmodule EvoDash.NodeContext do
   defp vct_rpc do
     Process.get(:node_context_vct_rpc) ||
       Application.get_env(:evo_dash, :node_context_vct_rpc, &EvoGit.RemoteNode.call_remote/4)
+  end
+
+  # Resolved on EVERY call so a test may install a workspace-slug runner with
+  # `Application.put_env(:evo_dash, :workspace_slug_runner, fun)` before it.
+  defp workspace_slug_runner do
+    Application.get_env(:evo_dash, :workspace_slug_runner) ||
+      (&default_workspace_slug_runner/3)
+  end
+
+  # The production runner — ONE definition shared by the seam default and the
+  # documented contract.
+  defp default_workspace_slug_runner(node, key, new_slug) do
+    EvoGit.RemoteNode.change_workspace_slug(node, key, new_slug)
   end
 
   # Compares the viewed node with THIS BEAM. The parameter is named `target`

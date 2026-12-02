@@ -510,11 +510,11 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
 
       assert activated.assigns.active_project_path == "/abs/path"
 
-      # The selection name is derived from the value's last segment (the
-      # sanitized slug), and a raw path still carries neither a point nor a
-      # path fact of its own.
+      # The selection name is the value's raw last segment (no sanitizing: the
+      # slug rule refuses a value that is not one canonical segment), and a raw
+      # path still carries neither a point nor a path fact of its own.
       assert activated.assigns.active_project == %{
-               name: "abs-path",
+               name: "path",
                point: nil,
                path: nil
              }
@@ -634,7 +634,8 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowWorkspaceTest do
 
       assert [%{path: ^path, role: "primary"} | _rest] = entry.members
 
-      # The point is the immutable selection value, never the member path.
+      # The point is the workspace's stable selection identity, never the
+      # member path (only the explicit slug editor changes it).
       assert entry.point == "vct:///workspaces/#{entry.slug}"
     end
 
@@ -695,8 +696,9 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowWorkspaceTest do
 
       assert {:ok, entry} = WorkspaceEdit.resolve_open(node(), path)
 
-      # The point is the workspace's own immutable identity; the name defaults
-      # to the repository's directory name.
+      # The point is the workspace's own stable selection identity (repointed
+      # only by the explicit slug editor); the name defaults to the
+      # repository's directory name.
       assert entry.point == "vct:///workspaces/#{name}"
       assert entry.slug == name
       assert entry.name == name

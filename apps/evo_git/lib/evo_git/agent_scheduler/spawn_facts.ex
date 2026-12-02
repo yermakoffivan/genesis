@@ -242,7 +242,7 @@ defmodule EvoGit.AgentScheduler.SpawnFacts do
 
   # A WORKSPACE run carries its own facts into the dispatch ctx: the
   # STRING-keyed workspace map (the prompt/context and the tool layer read that
-  # spelling), the agent's private view directory, its `member_id =>
+  # spelling), the agent's private workspace directory, its `member_id =>
   # worktree_path` map and the primary member's worktree. EVERY other spec's ctx
   # is returned unchanged, so an ordinary agent's dispatch ctx is byte-identical.
   defp append_workspace_ctx(ctx, meta) do
@@ -256,7 +256,7 @@ defmodule EvoGit.AgentScheduler.SpawnFacts do
         ctx ++
           [
             workspace: EvoGit.Core.Workspace.to_map(workspace),
-            workspace_view: Map.get(meta, :workspace_view) || workspace_view(meta),
+            workspace_dir: Map.get(meta, :workspace_dir) || workspace_dir(meta),
             member_worktrees: member_worktrees,
             workspace_primary_worktree: primary_member_worktree(workspace, member_worktrees)
           ]
@@ -275,12 +275,12 @@ defmodule EvoGit.AgentScheduler.SpawnFacts do
 
   defp workspace_facts(_spec), do: nil
 
-  # The spec's own view directory, when the meta row does not carry one (a
+  # The spec's own workspace directory, when the meta row does not carry one (a
   # hand-built ctx in a unit test).
-  defp workspace_view(%SchedMeta{spec: %AgentSpec{workspace_view: view}}) when is_binary(view),
+  defp workspace_dir(%SchedMeta{spec: %AgentSpec{workspace_dir: view}}) when is_binary(view),
     do: view
 
-  defp workspace_view(_meta), do: nil
+  defp workspace_dir(_meta), do: nil
 
   defp member_worktrees(meta) do
     case Map.get(meta, :member_worktrees) do

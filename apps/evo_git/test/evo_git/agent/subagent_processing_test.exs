@@ -791,7 +791,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       on_exit(fn -> Process.delete(:repo_path) end)
       state = workspace_state(view, %{"alpha" => alpha, "beta" => beta})
 
-      # `"./"` reaches EVERY member: the child is born at the VIEW directory
+      # `"./"` reaches EVERY member: the child is born at the WORKSPACE directory
       # (the only directory holding one entry per member).
       all = spec_for(state, "./")
       assert %AgentSpec{} = all
@@ -1022,7 +1022,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
 
     # The process-dictionary fact a WORKSPACE run's agent process carries into
-    # the collection path: its cwd is the VIEW directory (never a repository).
+    # the collection path: its cwd is the WORKSPACE directory (never a repository).
     # The collection step records the merged member HEADs on this same process.
     defp install_workspace_process!(view) do
       Process.put(:repo_path, view)
@@ -1030,7 +1030,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       on_exit(fn ->
         for key <- [
               :repo_path,
-              :workspace_view,
+              :workspace_dir,
               :workspace,
               :member_worktrees,
               :workspace_primary_worktree,
@@ -1082,7 +1082,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
     end
 
     # A WORKSPACE parent state: its own (already restricted) member facts, the
-    # members' worktrees and its private view directory.
+    # members' worktrees and its private workspace directory.
     defp workspace_state(view, member_worktrees) do
       %State{
         agent_id: 9_950_000 + :erlang.unique_integer([:positive]),
@@ -1093,7 +1093,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         repo_id: "primary",
         vct_point: @workspace_point,
         workspace: workspace_facts(view, member_worktrees),
-        workspace_view: view,
+        workspace_dir: view,
         member_worktrees: member_worktrees
       }
     end

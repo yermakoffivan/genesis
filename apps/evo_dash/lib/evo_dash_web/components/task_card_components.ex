@@ -29,10 +29,11 @@ defmodule EvoDashWeb.TaskCardComponents do
 
   ## Card inputs — summary map + lazily-fetched detail
 
-  `task_card/1` is fed the lightweight 18-key task SUMMARY map
+  `task_card/1` is fed the lightweight 19-key task SUMMARY map
   (`id, status, review_status, started_at, finished_at, type, project_path,
   opts, branch_name, model_id, agent_count, base_sha, commit_sha,
-  lease_expires_at, updated_at, error, session_mode, pause_kind`).
+  lease_expires_at, updated_at, error, session_mode, pause_kind,
+  linked_workspace_point`).
   `session_mode` is the root agent's driver mode (`"oneshot"` |
   `"interactive"`); hand-built maps may lack it, so read it defensively
   (default `"oneshot"`). `pause_kind` is `:clean` (every agent proved it

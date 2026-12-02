@@ -712,7 +712,7 @@ defmodule EvoGit.RemoteNode do
   On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.select_tasks_page/1`
   directly. On a remote node, routes the call through `:erpc` via
   `call_remote/4`. The heavy JSON blobs (`result`, `logs`, `usage`) are never
-  transferred — each row is the 16-key summary projection — and the per-agent
+  transferred — each row is the 19-key summary projection — and the per-agent
   archive lives in its own table (see `list_task_archives/3`).
 
   Returns `%{rows: [map()], total: non_neg_integer}`; `%{rows: [], total: 0}`
@@ -1736,6 +1736,38 @@ defmodule EvoGit.RemoteNode do
       EvoGit.AgentScheduler.RemoteAPI.rename_workspace(key, name)
     else
       case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :rename_workspace, [key, name]) do
+        {:ok, {:ok, entry}} -> {:ok, entry}
+        {:ok, {:error, reason}} -> {:error, reason}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  @doc """
+  Changes a workspace's slug on the given node (`key` is a workspace point or
+  bare name; `new_slug` is ONE canonical `vct:///` segment).
+  Changes ONLY the slug — the point's LAST SEGMENT and therefore the row's
+  primary key — while `name`, `description`, `members` and `last_opened_at` are
+  preserved verbatim; persisted task references are repointed at the new point
+  (best effort) and the same slug is a NO-OP.
+  On the local node, calls
+  `EvoGit.AgentScheduler.RemoteAPI.change_workspace_slug/2` directly. On a
+  remote node, routes the call through `:erpc` via `call_remote/4`.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:not_found`, `:not_a_workspace`, `:reserved_point`, `:invalid_slug`,
+  `:slug_taken`, `:store_unavailable`, `:vct_unavailable`), or a failed RPC's
+  `{:error, {kind, reason}}`.
+  """
+  @spec change_workspace_slug(node_ref(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, error_reason()}
+  def change_workspace_slug(node, key, new_slug) do
+    if node == node() do
+      EvoGit.AgentScheduler.RemoteAPI.change_workspace_slug(key, new_slug)
+    else
+      case call_remote(node, EvoGit.AgentScheduler.RemoteAPI, :change_workspace_slug, [
+             key,
+             new_slug
+           ]) do
         {:ok, {:ok, entry}} -> {:ok, entry}
         {:ok, {:error, reason}} -> {:error, reason}
         {:error, _reason} = error -> error

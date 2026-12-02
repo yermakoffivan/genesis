@@ -323,7 +323,7 @@ defmodule EvoGit.VCT do
   - a WORKSPACE point is a WORKSPACE RUN (`workspace?: true`): `:path` is the
     workspace's physical directory inside the VCT root (one symlink per member
     plus the workspace's own `CONTEXT.md`), and each of the run's agents works
-    in its own private VIEW directory above its own member worktrees;
+    in its own private WORKSPACE directory above its own member worktrees;
   - every other link (project, reserved system link) runs in the OS path it
     binds (`workspace?: false`);
   - `:path` is best effort — the tree is reconciled (best effort, total) before

@@ -227,7 +227,7 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
       refute Floki.text(box) =~ "project"
 
       # Both entry points keep the workspace point and selected node, without
-      # carrying any task composer parameters into Project Settings.
+      # carrying any task composer parameters into Workspace Settings.
       params = %{"project" => point, "node" => node_id}
       assert_settings_link(doc, "#overview-project-settings", "Workspace Settings", params)
 

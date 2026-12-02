@@ -410,14 +410,14 @@ defmodule EvoGit.AgentScheduler.Dispatch do
 
     # A WORKSPACE run's durable facts are its MEMBER worktrees (`paths/3`
     # computes the task-scoped path inside every member repository, in member
-    # order) and its private view directory. They are persisted BEFORE the
-    # session starts, so cancel/cleanup and a crash-restart rebuild find them,
-    # and `worktree` names the PRIMARY member's worktree (the single-repo
-    # consumers' value).
+    # order) and its private workspace directory (the agent's cwd inside its
+    # VCT-root worktree). They are persisted BEFORE the session starts, so
+    # cancel/cleanup and a crash-restart rebuild find them, and `worktree` names
+    # the PRIMARY member's worktree (the single-repo consumers' value).
     #
     # A READ-ONLY project-scoped Assistant session owns NEITHER: it carries no
-    # member worktree and no view directory, so its `%SchedMeta{}` row keeps
-    # `member_worktrees: %{}` and `workspace_view: nil`. Recording computed
+    # member worktree and no workspace directory, so its `%SchedMeta{}` row
+    # keeps `member_worktrees: %{}` and `workspace_dir: nil`. Recording computed
     # worktree paths there would hand the tool layer a writable scope the
     # session must not have.
     {meta, sched_worktree} =
@@ -592,12 +592,12 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     if Process.get(:repo_less) == true do
       :ok
     else
-      # A WRITABLE WORKSPACE run has no git repository of its own: its cwd is a
-      # VIEW directory of member symlinks, so the funnel commits EVERY member
-      # worktree this agent tracks, one repository at a time, then the
+      # A WRITABLE WORKSPACE run has no git repository of its own: its cwd is
+      # the WORKSPACE directory of member symlinks, so the funnel commits EVERY
+      # member worktree this agent tracks, one repository at a time, then the
       # workspace's OWN `CONTEXT.md` on the agent's branch in its worktree of the
-      # VCT root repository; git is NEVER run in the view directory. Every other
-      # agent keeps its single-worktree behaviour byte-identically.
+      # VCT root repository; git is NEVER run in the workspace directory. Every
+      # other agent keeps its single-worktree behaviour byte-identically.
       case WorkspaceDispatch.commit_pending_members() do
         :ok ->
           WorkspaceDispatch.commit_pending_context()

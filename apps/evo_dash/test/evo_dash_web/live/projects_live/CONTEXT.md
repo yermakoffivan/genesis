@@ -4,7 +4,7 @@
 
 This directory contains ProjectsLive support-module unit tests and the focused mounted workspace tests.
 The broader mounted ProjectsLive integration suite lives in the parent directory's `projects_live_test.exs`.
-The unit of a project is a WORKSPACE (`vct:///workspaces/<slug>`): its point is both the draft scope and the task-admission value, its `slug` is immutable while `name`/`description` are editable, and its ORDERED members are the repositories it runs over.
+The unit of a project is a WORKSPACE (`vct:///workspaces/<slug>`): its point is both the draft scope and the task-admission value, its `slug` (the point's last segment) is editable through Workspace Settings — saving a new one MOVES the point and repoints linked tasks — its `name`/`description` are editable too, and its ORDERED members are the repositories it runs over.
 `foreign_repos` and its `writable`/`base_sha` notions are not part of this surface (`docs/workspace-model.md` §4).
 
 ## Routing Table
@@ -29,6 +29,7 @@ This directory has no child subdirectories.
   Explicit `node=local` edits only the selected entry, and switching to an unresolved node hides the local editor and discards its draft rather than falling back to the local registry.
   Patching back to Overview shows the refreshed project facts without the editor, its unsaved draft, or its error.
   Mutations run off-process inside the component, so `await_settled/3` waits for `saving: nil`, `loading: false`, and the expected workspace before tests assert persisted state through `NodeContext.workspace_entries/1`.
+- `workspace_slug_navigation_test.exs` (1, sync) mounts `/projects/settings` and drives a SLUG change through the `:workspace_slug_runner` app-env seam (installed with `Application.put_env/3` and restored in `on_exit`, never from an async module), asserting ProjectsLive live-navigates to `/projects/settings?project=vct:///workspaces/<new>` and that the old point is gone from that URL.
 - `overview_test.exs` (8, async) covers the point-safe `Overview.load/2` plus its pure point-model companions (`scope/1`, `member_options/1`, `workspace_slug/1`, `missing_refs/1`): an OS path reads its git snapshot and recent tasks as two independent `EvoDash.SafeCall.run/1` boundaries, while a VCT workspace POINT resolves its physical directory INSIDE that same boundary purely to read recent tasks and reports NO git identity, and a non-binary/blank path reads nothing.
   An `overview/1` describe pins the member list and launch gating: every unresolved member renders its stored refs as honest `[data-overview-missing]` rows plus `#overview-no-members` (carrying the canonical `Workspace.launch_error_message(:no_resolved_members)` sentence), and `button#overview-new-task` is disabled.
   A mixed roster keeps New Task enabled, and a fully resolved workspace renders neither the empty state nor its Add a repository link.

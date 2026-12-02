@@ -3,7 +3,7 @@
 ## Intent
 
 The task card's data contract plus the helper families extracted from `task_card_components.ex`.
-`EvoDashWeb.TaskCardComponents.task_card/1` renders from an 18-key task SUMMARY map and an optional lazily-fetched `detail`, and delegates the result/option/repo/workspace/archive/error rendering to the modules here, re-exported through `defdelegate`s on the parent module — call sites always use `EvoDashWeb.TaskCardComponents.<fun>`.
+`EvoDashWeb.TaskCardComponents.task_card/1` renders from a 19-key task SUMMARY map and an optional lazily-fetched `detail`, and delegates the result/option/repo/workspace/archive/error rendering to the modules here, re-exported through `defdelegate`s on the parent module — call sites always use `EvoDashWeb.TaskCardComponents.<fun>`.
 Every fact about a WORKSPACE run comes from the shared, total `EvoDashWeb.WorkspaceFacts` reader (parent node), never from an ad-hoc opts/map shape read.
 
 ## Routing Table
@@ -23,7 +23,7 @@ The Tasks page renders `task_card/1` from the same summary maps and fetches the 
 
 ### The summary-map contract
 
-Plain maps with `EvoGit.Store.Operations.Summaries`' 18 keys: `id, status, review_status, started_at, finished_at, type, project_path, opts, branch_name, model_id, agent_count, base_sha, commit_sha, lease_expires_at, updated_at, error, session_mode, pause_kind`. `session_mode` is the persisted string `"oneshot" | "interactive"` (NULL decodes to `"oneshot"`); older or hand-built summary maps may omit it, so every read is `Map.get(task, :session_mode, "oneshot")`. `pause_kind` is the `:clean | :dirty | nil` pause provenance (18th key), also read defensively (`Map.get/2`) for legacy rows. `opts` is a decoded keyword list; `error` is the lenient atom-keyed failure record (nil unless `:failed`); `updated_at` is a raw ISO string. EXCLUDED: `result`, `logs`, `usage`, `archive_metadata` (and other TaskInfo fields such as `ref`).
+Plain maps with `EvoGit.Store.Operations.Summaries`' 19 keys: `id, status, review_status, started_at, finished_at, type, project_path, opts, branch_name, model_id, agent_count, base_sha, commit_sha, lease_expires_at, updated_at, error, session_mode, pause_kind, linked_workspace_point`. `session_mode` is the persisted string `"oneshot" | "interactive"` (NULL decodes to `"oneshot"`); older or hand-built summary maps may omit it, so every read is `Map.get(task, :session_mode, "oneshot")`. `pause_kind` is the `:clean | :dirty | nil` pause provenance (18th key; the 19th, `linked_workspace_point`, is a store-owned annotation no card reader consumes), also read defensively (`Map.get/2`) for legacy rows. `opts` is a decoded keyword list; `error` is the lenient atom-keyed failure record (nil unless `:failed`); `updated_at` is a raw ISO string. EXCLUDED: `result`, `logs`, `usage`, `archive_metadata` (and other TaskInfo fields such as `ref`).
 
 ### Interactive sessions (`:awaiting_input`) — reply box + close action
 

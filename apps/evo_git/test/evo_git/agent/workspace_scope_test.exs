@@ -87,7 +87,7 @@ defmodule EvoGit.Agent.WorkspaceScopeTest do
                WorkspaceScope.member_node(["alpha"], "./src", %{}, "/view")
     end
 
-    test "multiple members stay at the parent's view directory" do
+    test "multiple members stay at the parent's workspace directory" do
       assert {:ok, nil, "/view", "./alpha/src"} =
                WorkspaceScope.member_node(["alpha", "beta"], "./alpha/src", %{}, "/view")
     end
@@ -115,7 +115,7 @@ defmodule EvoGit.Agent.WorkspaceScopeTest do
                {:ok, "./beta/lib"}
     end
 
-    test "an absolute request inside the view directory keeps the workspace-relative path" do
+    test "an absolute request inside the workspace directory keeps the workspace-relative path" do
       assert WorkspaceScope.request_path(workspace(), "/view/docs/x.md", "/view", %{}) ==
                {:ok, "./docs/x.md"}
     end

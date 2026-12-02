@@ -1,12 +1,13 @@
 # Coverage for the REVIEW page of a WORKSPACE RUN — the project unit of the
 # workspace-as-project model (`docs/workspace-model.md` §1/§3).
 #
-# A project IS a workspace: one immutable `vct:///workspaces/<slug>` point over
-# an ORDERED member roster of real git repositories. A task admitted on that
+# A project IS a workspace: one `vct:///workspaces/<slug>` point over an
+# ORDERED member roster of real git repositories. A task admitted on that
 # point is a WORKSPACE RUN, so the review page renders ONE CARD PER MEMBER IN
 # ROSTER ORDER: an unchanged member keeps its card ("no changes") and a member
 # whose repository no longer resolves keeps its entry too — the roster, not the
-# result's `repos` map, is the source of the entries.
+# result's `repos` map, is the source of the entries. The point's slug is
+# editable (a saved slug change moves the point).
 #
 # Merge/reject are PER MEMBER (against real repositories), while the task-level
 # actions (Create PR / Extract Skills / auto-resolve / follow-up) are
