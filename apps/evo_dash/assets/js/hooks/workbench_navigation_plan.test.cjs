@@ -1,6 +1,9 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {helpers, url, taskKey, DRAFT, OVERVIEW, timers} = require('./workbench_test_support.cjs');
+const {load, store, url, taskKey, DRAFT, OVERVIEW, timers} = require('./workbench_test_support.cjs');
+const settingsRoutes = load('workbench_tabs', '{PROJECT_SETTINGS_PATH, settingsRoute}');
+const helpers = load('workbench_navigation', '{routeTab, historyKey, defaultDraftHref, navigationState, navigationKind}',
+  {...store, ...settingsRoutes});
 
 const TASKS = '/tasks?node=remote&status=running&task=task-1';
 const AGENTS = '/agents?node=remote&task=task-1&agent=agent-3#tree';
@@ -32,6 +35,98 @@ test('focused Agents requires matching page, node and decoded task; global Agent
   assert.equal(helpers.routeTab(url('/agents?node=local&task=one%2Btwo'), local, false).id, 'one+two');
   assert.equal(helpers.routeTab(url('/agents?node=remote&agent=agent-3'), data, false), undefined);
   assert.equal(helpers.routeTab(url('/agents?node=remote&agent=agent-3'), {...data, workbenchTask: ''}, false), null);
+});
+
+test('project settings confirm the exact browser route against scoped page metadata', () => {
+  const point = 'vct:///projects/repo + tools=ready';
+  const href = `/projects/settings?node=remote&project=${encodeURIComponent(point)}&panel=rules#rule-3`;
+  const route = href.split('#')[0];
+  const data = {
+    workbenchPage: 'project_settings', workbenchProject: point, workbenchNode: 'remote',
+    workbenchRoute: route, workbenchTitle: 'Project settings',
+    workbenchTask: 'old-task', workbenchSession: 'old-session', workbenchDraft: 'old-draft',
+  };
+  const view = helpers.routeTab(url(href), data, true);
+  assert.deepEqual({...view}, {kind: 'settings', id: '', node: 'remote', projectScope: point, href, title: 'Project settings'});
+  const alias = {...data, workbenchProject: '/resolved/path', workbenchProjectPoint: point, workbenchPage: 'project-settings'};
+  assert.equal(helpers.routeTab(url(href), alias, false).projectScope, point);
+  assert.equal(helpers.routeTab(url(href), {...data, workbenchRoute: undefined}, false).href, href);
+  assert.equal(helpers.routeTab(url(route + '#rule-4'), data, false).href, route + '#rule-4', 'hash is browser-only');
+
+  for (const overrides of [
+    {workbenchPage: 'dashboard', workbenchRoute: undefined},
+    {workbenchProject: '', workbenchProjectPoint: 'other'},
+    {workbenchProject: 'other'},
+    {workbenchNode: ''},
+    {workbenchRoute: route.replace('node=remote&', '') + '&node=remote'},
+    {workbenchRoute: route + '#rule-3'},
+    {workbenchRoute: 'https://example.test' + route},
+  ]) {
+    assert.equal(helpers.routeTab(url(href), {...data, ...overrides}, false), undefined, JSON.stringify(overrides));
+  }
+  assert.equal(helpers.routeTab(url('/settings?project=repo'), {workbenchPage: 'settings'}, false), null);
+  assert.equal(helpers.routeTab(url(OVERVIEW), {...data, workbenchRoute: undefined}, false), undefined);
+});
+
+test('settings require a usable URL identity, with an omitted node identifying local', () => {
+  const data = {workbenchPage: 'project_settings', workbenchProject: 'repo', workbenchNode: ''};
+  const local = '/projects/settings?project=repo';
+  assert.equal(helpers.routeTab(url(local), data, false).node, '');
+  assert.equal(helpers.routeTab(url(local + '&node=local'), data, false).node, '');
+  for (const href of [
+    '/projects/settings', local + '&project=repo', local + '&node=remote', local + '&node=local&node=local',
+    '/projects/settings?project=%ZZ', '/projects/settings?project=vct:///workspaces/pair',
+  ]) {
+    assert.equal(helpers.routeTab(url(href), data, false), undefined, href);
+  }
+  assert.equal(helpers.routeTab(url('/projects/settings?project=vct:///workspaces/pair'),
+    {...data, workbenchProject: 'vct:///workspaces/pair'}, false), undefined, 'even a matching workspace cannot own it');
+});
+
+test('only navigation within the Projects root uses a LiveView patch', () => {
+  const settings = '/projects/settings?node=remote&project=%2Frepo#config';
+  for (const [from, page] of [['/', 'dashboard'], [OVERVIEW, 'dashboard'], [settings, 'project_settings']]) {
+    for (const to of ['/', '/projects?project=%2Fother&wb_task=1', settings]) {
+      assert.equal(helpers.navigationKind(url(from), to, page), 'patch', `${from} → ${to}`);
+    }
+    for (const to of [TASKS, AGENTS, COMMIT, DRAFT, '/settings', '/dashboard']) {
+      assert.equal(helpers.navigationKind(from, to, page), 'redirect', `${from} → ${to}`);
+      assert.equal(helpers.navigationKind(to, from), 'redirect', `${to} → ${from}`);
+    }
+  }
+  assert.equal(helpers.navigationKind(settings, OVERVIEW), 'patch');
+  assert.equal(helpers.navigationKind(settings, OVERVIEW, 'tasks'), 'redirect', 'an outgoing non-Projects layout cannot patch');
+  assert.equal(helpers.navigationKind(TASKS, '/tasks?task=task-2'), 'redirect');
+  assert.equal(helpers.navigationKind(DRAFT, '/assistant?session=s1'), 'redirect');
+  assert.equal(helpers.navigationKind(url(settings), 'https://evil.test/projects'), 'redirect');
+  assert.equal(helpers.navigationKind(url(settings), 'http://['), 'redirect');
+});
+
+test('generated rail and overflow links update their LiveView mode as the source root changes', () => {
+  const href = '/projects/settings?node=remote&project=repo#config';
+  const location = {href: url(OVERVIEW).href};
+  const element = () => ({dataset: {}, classList: {toggle() {}}, setAttribute() {}, contains: () => false,
+    querySelector: () => null, append(...children) { this.children = children; },
+    replaceChildren(...children) { this.children = children; }});
+  const rail = element(), overflow = element();
+  const anchors = () => [rail.children[0].children[0], overflow.children[0]];
+  const {railMethods} = load('workbench_rail', '{railMethods}', {...store, ...helpers, location,
+    document: {createElement: element}});
+  const context = {
+    el: {dataset: {}, querySelector: selector => selector === '#workbench-tabs' ? rail : overflow},
+    railActiveKey: () => null, railTabs: () => [{key: 'settings', kind: 'settings', href, title: 'Project settings'}],
+    syncTabOverflow() {}, syncTabRailHints() {}, paintPending() {},
+  };
+  for (const [from, mode] of [[OVERVIEW, 'patch'], [TASKS, 'redirect'], [href, 'patch']]) {
+    location.href = url(from).href;
+    railMethods.renderTabs.call(context);
+    railMethods.renderOverflowTabs.call(context);
+    for (const anchor of anchors()) {
+      assert.equal(anchor.href, href);
+      assert.equal(anchor.dataset.phxLink, mode);
+      assert.equal(anchor.dataset.phxLinkState, 'push');
+    }
+  }
 });
 
 test('the only default is the exact server-supplied scoped draft on an empty ready overview', () => {
