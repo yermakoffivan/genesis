@@ -8,7 +8,7 @@ import {link, railMethods, TAB_KEY} from "./workbench_rail"
 import {historyMethods} from "./workbench_history"
 import {defaultDraftHref, exactHref, historyKey, navigationKind, navigationState, sameTabClick} from "./workbench_navigation"
 import {itemIndexFor, menuTarget, nextIndex, placeMenu} from "./workbench_menu"
-import {createWorkbenchPageBridge, readWorkbenchPage, workbenchPageInputs} from "./workbench_page"
+import {createWorkbenchPageBridge, dockSignatureInputs, draftSignatureInputs, readWorkbenchPage} from "./workbench_page"
 
 const ACCENT_KEY = "genesis-workbench.accent"
 const SIDEBAR_WIDTHS_KEY = "genesis-workbench.sidebar-widths"
@@ -143,10 +143,14 @@ function probeListShape(list) {
     probeText(list.head), probeText(list.tail)]
 }
 
-// Everything `sync()` reads, as one comparable string: the layout dataset, the
-// Git pane's own inputs (the diff title that creates the diff tab, the branch
-// label, the scope `syncGitStatus` refreshes on), the sidebar flags
-// `syncEmptyState` reads, the JS-written re-render marker, and the list shapes.
+// Everything `sync()` reads, as one comparable string: the page fields that
+// decide the docks' scope (the DRAFT-only ones are excluded by
+// `dockSignatureInputs/1` — `Overview.default_draft_path/1` returns nil as soon
+// as the URL names a tab, so a tab switch rewrites them without touching the
+// project, the node or the Git pane), the Git pane's own inputs (the diff title
+// that creates the diff tab, the branch label, the scope `syncGitStatus`
+// refreshes on), the sidebar flags `syncEmptyState` reads, the JS-written
+// re-render marker, and the list shapes.
 // THE RESET MARKER: `applyAccent` writes `data-accent-color` on this element (the
 // server renders the accent too, so the two differ exactly when localStorage
 // carries an override) and `renderTabs` writes `data-signature` on the rail,
@@ -159,13 +163,36 @@ function syncStateSignature(state) {
   const git = state.git || {}
   const lists = Array.isArray(state.lists) ? state.lists : []
   return JSON.stringify([
-    workbenchPageInputs(data),
+    dockSignatureInputs(data),
     probeText(git.diff), probeText(git.head), probeText(git.scope),
     probeText(git.target),
     probeText(state.projectsLoading), probeText(state.historyEmpty),
     probeText(state.accent), probeText(state.tabsMarked),
     lists.map(probeListShape),
   ])
+}
+
+// The DOCK's own scope: the node, the project (path and point), the History
+// scope-resolution flag and the Git pane's refresh scope. ONLY these inputs may
+// reset an open right dock — its open flags, its reserved width, its applied
+// panel state, its content and the recorded History scroll offset. The tab
+// identity (task, session, title, page) and every draft field are deliberately
+// absent: a tab switch changes them without touching the dock's scope.
+function dockScopeSignature(state) {
+  if (!state) return ""
+  const data = state.dataset || {}
+  const git = state.git || {}
+  return JSON.stringify([
+    probeText(data.workbenchNode), probeText(data.workbenchProject),
+    probeText(data.workbenchProjectPoint), probeText(data.workbenchHistoryScopePending),
+    probeText(git.scope), probeText(git.target),
+  ])
+}
+
+// A tab switch, a new title or a draft repaint keeps the dock scope: the sweep
+// then REPAIRS the shell without re-deciding the right docks.
+function sameDockScope(state, applied) {
+  return dockScopeSignature(state) === dockScopeSignature(applied)
 }
 
 // The planner `updated()` uses. `applied` is the state recorded at the end of the
@@ -192,6 +219,22 @@ const Workbench = {
     // Do not search the shell for a missing routed owner. The layout fallback
     // is only for a legacy embedded page (including pre-split fixture DOM).
     return page.element || (this.layoutRoot() === this.el ? this.el : null)
+  },
+
+  // Every `workbench:section` signal (the `WorkbenchSection` hook on the Recent
+  // projects, History, composer and Git sections, the Git diff portal's removal,
+  // and the project-preview handoff timeout) converges here. Independent
+  // sections patch their own LiveView, so they go through the SAME probe as
+  // `updated()`: an unchanged dock scope, node, project, Git pane and list shape
+  // takes the cheap repair path and never re-runs the shell sweep. Only the
+  // project-preview handoff (`workbenchForce`, which ends on its own timer with
+  // no section patch to observe) forces the whole sweep — its overlay and the
+  // center's `inert` derive from `previewTab`.
+  handleSection(event) {
+    if (!this.el.isConnected) return
+    const page = this.pageSnapshot()
+    if (event.target === page.element) this.pageBridge.syncPage()
+    else this.sync({patch: true, page, force: Boolean(event.workbenchForce)})
   },
 
   mounted() {
@@ -314,14 +357,9 @@ const Workbench = {
       }
     }
     this.onNavigation = () => { if (this.el.isConnected) this.sync() }
-    this.onSection = ({target}) => {
-      if (!this.el.isConnected) return
-      const page = this.pageSnapshot()
-      if (target === page.element) this.pageBridge.syncPage()
-      // Independent sections and the preview timeout still force repairs (e.g.
-      // a server reset of panel state) even when the probe reads the same values.
-      else this.sync({page})
-    }
+    // An arrow so `this` stays the hook: the listener is called with the layout as
+    // its `this`.
+    this.onSection = event => this.handleSection(event)
     this.onStorage = event => {
       if (event.key === ACCENT_KEY) applyAccent(this.layout, this.pageRoot())
       if (event.key === SIDEBAR_WIDTHS_KEY && !this.sidebarDrag) {
@@ -419,7 +457,7 @@ const Workbench = {
     if (!document.body.hasAttribute("data-workbench-project-switching")) projectPreview.release()
   },
 
-  sync({patch = false, page = this.pageSnapshot()} = {}) {
+  sync({patch = false, force = false, page = this.pageSnapshot()} = {}) {
     const {data, element} = page
     const owner = this.pageRoot(page)
     if (element !== this.pageElement) {
@@ -433,15 +471,26 @@ const Workbench = {
     // Restore them before probing or letting the panels, rail or preview measure.
     const widthChanged = this.syncSidebarWidths()
     const gitContent = this.gitContent(owner)
-    if (patch && gitContent === (this.syncedGitContent ?? null) &&
-        !workbenchSyncNeeded(this.syncState(data, owner, gitContent), this.appliedSyncState)) {
+    const state = this.syncState(data, owner, gitContent)
+    // A replacement of the Git pane's own element, a changed probe input or a
+    // forced repair is the ONLY reason to spend the shell sweep.
+    const dirty = force || gitContent !== (this.syncedGitContent ?? null) ||
+      workbenchSyncNeeded(state, this.appliedSyncState)
+    if (patch && !dirty) {
+      // The cheap path still repairs what a patch can reset — the dock markup
+      // (`hidden` + `data-panel-state`), its recorded scroll and the routed
+      // scroller's `inert` — without re-deciding any of them. The dock half reads
+      // the dock scope only, so the applied open flags survive; a clean patch
+      // reads two properties and spends no geometry.
       if (this.historyScopePending(owner)) this.syncHistoryPanel()
       else {
+        if (this.panelMarkupReset()) this.syncHistoryPanel(false)
         this.syncHistoryScroll()
         this.syncPageInert(page.scroll)
       }
       this.syncTabOverflow({onlyIfReplaced: !widthChanged})
       this.paintHistoryPending()
+      this.syncDraftInputs(data)
       return
     }
     applyAccent(this.layoutRoot(), owner)
@@ -459,7 +508,10 @@ const Workbench = {
     this.captureTab(data)
     this.previewTab = projectPreview.sync(this.layoutRoot(), this.currentTab, owner)
     // Seed the dock before measuring the rail; on mount there is no entrance.
-    this.syncHistoryPanel(this.panelReady)
+    // A sweep whose DOCK scope did not change (a tab switch, a new title, a draft
+    // repaint) repairs the dock markup through the panel host instead of
+    // resetting the open flags, the reserved width or the scroll offset.
+    this.syncHistoryPanel(this.panelReady, {scopeChanged: !sameDockScope(state, this.appliedSyncState)})
     this.panelReady = true
     if (!this.renderTabs()) this.syncTabOverflow()
     this.renderHistory()
@@ -469,7 +521,25 @@ const Workbench = {
     this.positionCreateMenu()
     // The probe's baseline, taken once every marker of this sweep is in place.
     this.appliedSyncState = this.syncState(data, owner, gitContent)
+    this.appliedDraftInputs = JSON.stringify(draftSignatureInputs(data))
     this.settleActivation()
+    this.maybeOpenDefaultDraft(data)
+  },
+
+  // The three draft-only page fields (see `dockSignatureInputs/1`) never dirty
+  // the shell sweep, but they still drive their own consumers: the rail aliases
+  // a chat tab to its draft id (`captureTab`) and the server-provided default
+  // draft may open once. Compared on their own, so a draft-only patch — which is
+  // what every tab switch produces — costs exactly those repairs.
+  syncDraftInputs(data = this.pageSnapshot().data) {
+    const draft = JSON.stringify(draftSignatureInputs(data))
+    if (draft === this.appliedDraftInputs) return
+    if (this.appliedDraftInputs !== undefined) {
+      this.captureTab(data)
+      this.renderTabs()
+      this.renderHistory()
+    }
+    this.appliedDraftInputs = draft
     this.maybeOpenDefaultDraft(data)
   },
 
@@ -853,7 +923,13 @@ const Workbench = {
     const page = this.pageRoot()
     projectPreview.remember(layout, current, page)
     projectPreview.show(layout, tab, () => {
-      if (layout.isConnected) layout.dispatchEvent(new Event("workbench:section"))
+      // The handoff ends on its own timer, with no section patch to observe, so
+      // this is the ONE section signal that must force the whole sweep: the
+      // overlay and the center's `inert` are derived from `previewTab`.
+      if (!layout.isConnected) return
+      const forced = new Event("workbench:section")
+      forced.workbenchForce = true
+      layout.dispatchEvent(forced)
     }, page)
     this.previewTab = projectPreview.sync(layout, this.currentTab, page)
     this.renderTabs()
