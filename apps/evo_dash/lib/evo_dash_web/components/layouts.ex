@@ -1,68 +1,87 @@
 defmodule EvoDashWeb.Layouts do
   @moduledoc """
-  This module holds layouts and related functionality
-  used by your application.
+  The dashboard document layouts, workbench chrome and routed page frames.
   """
 
   # zh_CN: EvoX Genesis → "天演 · 启元" (天演 · 啟元)
 
   use EvoDashWeb, :html
 
-  alias EvoDashWeb.WorkbenchContextTitle
+  alias EvoDashWeb.{DraftScope, WorkbenchComponent, WorkbenchContextTitle}
+  alias EvoDashWeb.WorkbenchShell.Scope
   import EvoDashWeb.WorkbenchTabRail, only: [tab_rail: 1]
   import EvoDashWeb.WorkbenchSettingsWindow, only: [settings_window: 1]
 
-  # Embed all files in layouts/* within this module.
-  # The default root.html.heex file contains the HTML
-  # skeleton of your application, namely HTML headers
-  # and other static content.
   embed_templates("layouts/*")
 
-  @doc """
-  Renders your app layout.
-  """
+  @doc "The root layout for routed workbench pages."
+  def workbench_root(assigns) do
+    # Phoenix.Controller passes a plain assigns map to the root layout.
+    assigns = Map.put_new(assigns, :__changed__, nil)
+    root(assign(assigns, :inner_content, workbench_root_frame(assigns)))
+  end
+
+  defp workbench_root_frame(assigns) do
+    assigns =
+      assign(assigns,
+        desktop?: EvoDash.UpdateStatus.desktop?(),
+        shell_session: %{
+          "locale" => Gettext.get_locale(EvoDashWeb.Gettext),
+          "route_scope" => Scope.rendered()
+        }
+      )
+
+    ~H"""
+    <div
+      class="flex h-dvh overflow-hidden flex-col bg-base-200 transition-colors duration-300"
+      id="app-layout"
+      data-desktop={if @desktop?, do: "true"}
+      data-workbench-new-task={gettext("New task")}
+      data-workbench-new-chat={gettext("New conversation")}
+      data-workbench-close={gettext("Close tab")}
+      data-workbench-keep-open={gettext("Keep this tab open")}
+      data-workbench-next-tab={gettext("Next tab (Alt+Right)")}
+      data-workbench-prev-tab={gettext("Previous tab (Alt+Left)")}
+      data-workbench-chats={gettext("Conversations")}
+    >
+      <%!-- LiveViewTest.ClientProxy v1.2.15 picks the first LiveView in DOM order,
+           not data-phx-main. Keep the routed root first; assets own the visual order. --%>
+      <div id="workbench-page-host" class="contents">{@inner_content}</div>
+      <%!-- The independent shell sets its stable root id in mount; the :id
+           render option only applies to nested views. --%>
+      {live_render(@conn, EvoDashWeb.WorkbenchShell,
+        session: @shell_session,
+        container: {:div, class: "flex flex-1 flex-col min-h-0 min-w-0"}
+      )}
+    </div>
+    """
+  end
+
+  @doc "Renders the page-owned app frame, or a standalone window or onboarding frame."
   attr(:flash, :map, required: true, doc: "the map of flash messages")
-
-  attr(:current_page, :atom,
-    default: nil,
-    doc: "the current page atom (:dashboard, :agents, :assistant) for active nav highlighting"
-  )
-
+  attr(:current_page, :atom, default: nil)
   attr(:config_status, :map, default: nil)
-
-  attr(:simple_nav, :boolean,
-    default: false,
-    doc: "when true, renders the page without the workbench navigation"
-  )
-
+  attr(:simple_nav, :boolean, default: false, doc: "renders without the workbench navigation")
   attr(:current_node, :any, default: nil)
   attr(:current_node_id, :string, default: nil)
   attr(:current_node_name, :string, default: "Local")
   attr(:remote_targets, :list, default: [])
   attr(:connection_statuses, :map, default: %{})
-
   attr(:workbench_window, :boolean, default: false)
   attr(:workbench_project, :string, default: nil)
 
   attr(:active_project_path, :string,
     default: nil,
-    doc:
-      "the active project/workspace selection (a workspace point for a workspace); the top bar resolves the GitHub upstream from its primary member repository"
+    doc: "the active project/workspace selection used by the GitHub owner"
   )
 
   attr(:workbench_launch, :map,
     default: %{},
-    doc:
-      "the page's LaunchOptions picker bundle (model selection + selected agent/quality) forwarded to the GitHub fix path; empty on pages without a task form"
+    doc: "the page's LaunchOptions picker bundle forwarded to the GitHub fix flow"
   )
 
   attr(:workbench_history_scope_pending?, :boolean, default: false)
-
-  attr(:workbench_context_name, :string,
-    default: nil,
-    doc: "display name of the current project or workspace"
-  )
-
+  attr(:workbench_context_name, :string, default: nil)
   attr(:workbench_title, :string, default: nil)
   attr(:workbench_task, :string, default: nil)
   attr(:workbench_draft, :string, default: nil)
@@ -82,78 +101,18 @@ defmodule EvoDashWeb.Layouts do
   attr(:workbench_git_project, :string, default: nil)
   attr(:workbench_git_branch, :string, default: nil)
   attr(:workbench_starting_commit, :string, default: nil)
-
   attr(:running_tasks, :list, default: [])
   attr(:pending_tasks, :list, default: [])
-
-  attr(:current_session_id, :any,
-    default: nil,
-    doc:
-      "the session id of the Assistant conversation the page is showing (nil on every other page); " <>
-        "renders that row as current in the sidebar Conversations list"
-  )
-
-  attr(:session_list, :any,
-    default: [],
-    doc:
-      "the sidebar Conversations rows (seeded by EvoDashWeb.LiveHooks.NodeAware and rendered by " <>
-        "EvoDashWeb.HomeLive.SessionList.session_list/1)"
-  )
-
-  attr(:session_list_loading, :boolean,
-    default: false,
-    doc: "whether a Conversations load is in flight (renders the sidebar loading line)"
-  )
-
-  attr(:session_list_error, :any,
-    default: nil,
-    doc:
-      "the last Conversations load error (renders the sidebar alert); nil when the last load succeeded"
-  )
-
-  attr(:desktop_quit_confirm, :boolean,
-    default: false,
-    doc:
-      "when true, renders the desktop tray quit confirmation dialog (seeded by EvoDashWeb.LiveHooks.DesktopQuit)"
-  )
-
-  attr(:update_status, :map,
-    default: nil,
-    doc:
-      "the EvoDash.UpdateStatus state map (seeded by EvoDashWeb.LiveHooks.UpdateStatus); " <>
-        "drives the notification dot on the System sidebar item when the phase is :available or :ready"
-  )
-
-  attr(:guide, :map,
-    default: nil,
-    doc:
-      "the active Genesis Guide panel payload (seeded by EvoDashWeb.LiveHooks.Guide from the core guide_user tool broadcasts); " <>
-        "renders the floating guide panel when present"
-  )
-
-  attr(:accent_color, :string,
-    default: "blue",
-    doc:
-      "the user-configured accent color name (seeded by EvoDashWeb.LiveHooks.Appearance from " <>
-        "EvoGit.Config.resolve([:appearance, :accent_color])); set as data-accent-color on #app-layout " <>
-        "so the app.css [data-accent-color] override rules retarget --color-primary/--color-accent for the shell"
-  )
-
-  attr(:desktop?, :boolean,
-    default: false,
-    doc:
-      "true only inside the Tauri desktop shell (seeded by EvoDashWeb.LiveHooks.UpdateStatus); " <>
-        "renders the custom window title bar and absorbs the sidebar brand row into it"
-  )
-
-  attr(:os, :atom,
-    default: :unknown,
-    doc:
-      "the host OS from EvoGit.Platform.os/0 (:linux | :macos | :windows | :unknown); " <>
-        "the title bar renders window controls on every OS except macOS (an :unknown OS counts as windowed, so the " <>
-        "strip is never control-less) and macOS reserves the native traffic-light inset instead"
-  )
-
+  attr(:current_session_id, :any, default: nil)
+  attr(:session_list, :any, default: [])
+  attr(:session_list_loading, :boolean, default: false)
+  attr(:session_list_error, :any, default: nil)
+  attr(:desktop_quit_confirm, :boolean, default: false)
+  attr(:update_status, :map, default: nil)
+  attr(:guide, :map, default: nil)
+  attr(:accent_color, :string, default: "blue")
+  attr(:desktop?, :boolean, default: false)
+  attr(:os, :atom, default: :unknown)
   slot(:inner_block, required: true)
 
   def app(%{workbench_window: true} = assigns) do
@@ -172,17 +131,7 @@ defmodule EvoDashWeb.Layouts do
     """
   end
 
-  def app(assigns) do
-    target =
-      EvoDashWeb.WorkbenchComponent.target(assigns.current_node_id, assigns.connection_statuses)
-
-    assigns =
-      assign(assigns,
-        workbench_target: target,
-        workbench_context_title: WorkbenchContextTitle.label(assigns, target),
-        workbench_git_available?: is_binary(assigns.workbench_git_project) and not is_nil(target)
-      )
-
+  def app(%{simple_nav: true} = assigns) do
     ~H"""
     <div
       class="flex h-dvh overflow-hidden flex-col bg-base-200 transition-colors duration-300"
@@ -190,7 +139,48 @@ defmodule EvoDashWeb.Layouts do
       data-desktop={if @desktop?, do: "true"}
       data-accent-color={@accent_color}
       data-workbench-accent-default={@accent_color}
-      phx-hook={unless @simple_nav, do: "Workbench"}
+    >
+      <EvoDashWeb.DesktopTitlebar.titlebar
+        :if={@desktop?}
+        os={@os}
+        current_node_id={@current_node_id}
+      />
+      <div id="shell-row" class="flex flex-1 min-h-0 min-w-0">
+        <div class="workbench-main">
+          <div class="workbench-center">
+            <div class="workbench-content-stack">
+              <.page_content>{render_slot(@inner_block)}</.page_content>
+            </div>
+          </div>
+        </div>
+      </div>
+      <.configuration_warning
+        :if={@config_status && not @config_status.ok?}
+        config_status={@config_status}
+        current_node_id={@current_node_id}
+      />
+      <.page_feedback
+        flash={@flash}
+        desktop_quit_confirm={@desktop_quit_confirm}
+        guide={@guide}
+        current_node_id={@current_node_id}
+      />
+    </div>
+    """
+  end
+
+  def app(assigns) do
+    assigns =
+      assigns
+      |> assign_workbench_target()
+      |> assign(:workbench_shell_scope, Scope.token(assigns))
+
+    ~H"""
+    <div
+      id="workbench-page"
+      class="flex flex-1 flex-col min-h-0 min-w-0"
+      data-accent-color={@accent_color}
+      data-workbench-accent-default={@accent_color}
       data-workbench-node={@current_node_id || ""}
       data-workbench-node-name={if @current_node_id, do: @current_node_name, else: gettext("Local")}
       data-workbench-project={@workbench_project || ""}
@@ -204,380 +194,26 @@ defmodule EvoDashWeb.Layouts do
       data-workbench-default-draft={@workbench_default_draft}
       data-workbench-git-branch={@workbench_git_branch}
       data-workbench-starting-commit={@workbench_starting_commit}
-      data-workbench-new-task={gettext("New task")}
-      data-workbench-new-chat={gettext("New conversation")}
-      data-workbench-close={gettext("Close tab")}
-      data-workbench-keep-open={gettext("Keep this tab open")}
-      data-workbench-next-tab={gettext("Next tab (Alt+Right)")}
-      data-workbench-prev-tab={gettext("Previous tab (Alt+Left)")}
-      data-workbench-chats={gettext("Conversations")}
+      data-workbench-shell-scope={@workbench_shell_scope}
     >
-      <%!-- Desktop-only layer-0 chrome: the custom window title bar rendered
-           INSIDE the Tauri shell. The shell keeps its native OS decorations
-           until the strip's hook requests frameless chrome
-           (`set_custom_titlebar {active: true}`), so a strip that never mounts
-           leaves the native title bar in place; macOS keeps its overlay title
-           bar. It is the first row of the #app-layout flex column, so the strip
-           and the shell row below it share the viewport height without any
-           position: fixed. --%>
-      <EvoDashWeb.DesktopTitlebar.titlebar
-        :if={@desktop?}
-        os={@os}
-        current_node_id={@current_node_id}
-      />
+      <.page_content>{render_slot(@inner_block)}</.page_content>
 
-      <%!-- The shell row holds the sidebar and the main workbench area as
-           siblings: `workbench.css` relies on `#sidebar + #workbench-left-resize`
-           and `#sidebar ~ .workbench-main`. --%>
-      <div id="shell-row" class="flex flex-1 min-h-0 min-w-0">
-        <%!-- Mobile hamburger button (visible on < lg screens) --%>
-        <div
-          :if={!@simple_nav}
-          id="sidebar-mobile-toggle-wrap"
-          class="lg:hidden fixed top-0 left-0 z-50 p-1.5"
-        >
-          <button
-            id="sidebar-mobile-toggle"
-            type="button"
-            aria-controls="sidebar"
-            aria-expanded="false"
-            class="grid size-11 place-items-center rounded-lg bg-base-200 border border-base-300 text-base-content/70 hover:text-base-content transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-standalone"
-            aria-label={gettext("Toggle navigation")}
-          >
-            <.icon name="hero-bars-3" class="size-5" />
-          </button>
-        </div>
-
-        <%!-- Mobile overlay (hidden by default, JS-controlled) --%>
-        <div
-          :if={!@simple_nav}
-          id="sidebar-overlay"
-          class="fixed inset-0 z-40 bg-black/35 opacity-0 pointer-events-none transition-opacity duration-200 motion-reduce:transition-none lg:hidden"
-          aria-hidden="true"
-        >
-        </div>
-
-        <%!-- Sidebar
-        NOTE: `overflow-visible!` (important) is deliberate defense-in-depth so
-        the sidebar's overflowing <details> dropdown panels (SSH node selector
-        w-72 = 288px, language, theme) are never clipped at the sidebar edge
-        (w-60 = 240px expanded / w-16 = 64px collapsed). The !important
-        modifier pins overflow to visible regardless of any other class
-        changes. The SidebarCollapse hook (assets/js/hooks/sidebar_collapse.js)
-        keeps overflow visible in BOTH collapsed and expanded states, so the
-        pin protects the same invariant independently of hook class changes. The sidebar is a z-50 stacking context above the main
-        content (z-0), so overflowing menus paint above the main body. The
-        node selector lives in the sidebar's bottom bar, leftmost, with its
-        dropdown opening upward. --%>
-        <aside
-          :if={!@simple_nav}
-          id="sidebar"
-          data-sidebar-collapsed="false"
-          phx-hook="SidebarCollapse"
-          class="fixed lg:relative z-50 h-dvh lg:h-full flex flex-col bg-base-200 border-r border-base-300 shadow-sm lg:shadow-none transition-[translate,width] duration-200 ease-out motion-reduce:transition-none w-60 -translate-x-full lg:translate-x-0 overflow-visible!"
-        >
-          <%!-- Branding — in desktop mode the window title bar carries the brand,
-             so the sidebar keeps only the mobile drawer's close control (whose
-             id the SidebarCollapse hook focuses and delegates clicks to). --%>
-          <%= if @desktop? do %>
-            <div class="flex items-center justify-end px-4 py-2 shrink-0 lg:hidden">
-              <.sidebar_mobile_close />
-            </div>
-          <% else %>
-            <div class="flex items-center justify-between gap-2 h-14 px-4 shrink-0">
-              <EvoDashWeb.DesktopTitlebar.brand
-                current_node_id={@current_node_id}
-                class="h-6 w-auto"
-                label_class="text-base sidebar-label"
-              />
-              <.sidebar_mobile_close />
-            </div>
-          <% end %>
-
-          <%!-- Navigation Links --%>
-          <nav class="workbench-sidebar-nav flex-1 px-2 py-2 overflow-y-auto">
-            <%!-- Active Tasks — a first-class section, never nested in a
-             disclosure, so a running task stays reachable from every sidebar
-             page. --%>
-            <EvoDashWeb.WorkbenchActiveTasks.active_tasks
-              running_tasks={@running_tasks}
-              pending_tasks={@pending_tasks}
-              current_node_id={@current_node_id}
-            />
-            <.sidebar_nav_link
-              navigate={with_node_param(~p"/assistant", @current_node_id)}
-              current={@current_page == :assistant}
-              icon="hero-sparkles"
-            >{WorkbenchContextTitle.page_label(:assistant)}</.sidebar_nav_link>
-            <.live_component
-              module={EvoDashWeb.WorkbenchComponent}
-              id="workbench-projects"
-              mode={:projects}
-              patch_links={@current_page == :dashboard}
-              node_id={@current_node_id}
-              targets={@remote_targets}
-              statuses={@connection_statuses}
-              project={@workbench_project}
-            />
-            <div class="workbench-sidebar-utilities">
-              <%!-- The four destinations are always visible: four rows do not earn
-               a disclosure, and a collapsed disclosure would hide the only route
-               to Tasks/Processes/System. The label hides in the collapsed rail
-               (`.sidebar-label`), the icons stay. --%>
-              <.sidebar_nav_link
-                navigate={with_node_param(~p"/agents", @current_node_id)}
-                current={@current_page == :agents}
-                icon="hero-server"
-              >{WorkbenchContextTitle.page_label(:agents)}</.sidebar_nav_link>
-              <.sidebar_nav_link
-                navigate={with_node_param(~p"/tasks", @current_node_id)}
-                current={@current_page == :tasks}
-                icon="hero-clipboard-document-list"
-              >{WorkbenchContextTitle.page_label(:tasks)}</.sidebar_nav_link>
-              <.sidebar_nav_link
-                navigate={with_node_param(current_page(:processes), @current_node_id)}
-                current={@current_page == :processes}
-                icon="hero-cpu-chip"
-                data_nav="processes"
-              ><span class="sidebar-label">{WorkbenchContextTitle.page_label(:processes)}</span></.sidebar_nav_link>
-              <.sidebar_nav_link
-                navigate={with_node_param(~p"/system", @current_node_id)}
-                current={@current_page == :system}
-                icon="hero-server-stack"
-                notification={update_status_notification(@update_status)}
-              >{WorkbenchContextTitle.page_label(:system)}</.sidebar_nav_link>
-              <%!-- `motion-disclosure` + the DisclosureMotion hook smooth BOTH
-               directions: a native <details> snaps open and shut, and the hook
-               only defers the `open` removal so motion.css can play the exit.
-               `group` exists solely for the summary caret's `group-open:`
-               rotation (motion.css has no rule for it, and the global
-               reduced-motion backstop already neutralizes the transition).
-               The id is required by LiveView on any element carrying phx-hook. --%>
-              <details
-                id="workbench-conversations"
-                class="workbench-tools motion-disclosure group"
-                phx-hook="DisclosureMotion"
-                open={@current_page == :assistant}
-              >
-                <summary class="workbench-row">
-                  <.icon name="hero-chat-bubble-left-right" class="size-5 shrink-0" />
-                  <span class="sidebar-label text-sm font-medium">{gettext("Conversations")}</span>
-                  <.icon
-                    name="hero-chevron-right"
-                    class="ml-auto size-3.5 shrink-0 text-base-content/50 transition-transform duration-[var(--motion-base)] ease-[var(--motion-ease-out)] group-open:rotate-90"
-                  />
-                </summary>
-                {EvoDashWeb.HomeLive.SessionList.session_list(assigns)}
-              </details>
-            </div>
-          </nav>
-
-          <div class="px-3 py-3 border-t border-base-300 shrink-0">
-            <div data-sidebar-bottom-bar class="flex items-center justify-between gap-1">
-              <div data-sidebar-bottom-group class="flex items-center gap-1">
-                <button
-                  type="button"
-                  id="workbench-settings"
-                  class="workbench-row workbench-settings-button"
-                  data-workbench-settings={~p"/settings/window"}
-                  aria-label={gettext("Settings")}
-                  title={gettext("Settings")}
-                >
-                  <.icon name="hero-cog-6-tooth" class="size-5 shrink-0" />
-                  <span class="sidebar-label text-sm font-medium">{gettext("Settings")}</span>
-                  <span
-                    :if={@config_status && !@config_status.ok?}
-                    class="workbench-settings-indicator"
-                    title={gettext("Missing Configuration")}
-                    aria-label={gettext("Missing Configuration")}
-                  ></span>
-                </button>
-              </div>
-              <div data-sidebar-bottom-group class="flex items-center gap-1">
-                <button
-                  id="sidebar-collapse-toggle"
-                  class="p-1.5 rounded-lg text-base-content/70 hover:text-base-content hover:bg-base-300 transition-colors hidden lg:flex focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-standalone"
-                  title={gettext("Collapse sidebar")}
-                >
-                  <.icon name="hero-chevron-double-left" class="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          </div>
-        </aside>
-        <div
-          :if={!@simple_nav}
-          id="workbench-left-resize"
-          class="workbench-resizer"
-          data-workbench-resize="left"
-          role="separator"
-          tabindex="0"
-          aria-orientation="vertical"
-          aria-controls="sidebar"
-          aria-label={gettext("Resize project sidebar")}
-        >
-        </div>
-
-        <div class="workbench-main">
-          <div class="workbench-center">
-            <header :if={!@simple_nav} class="workbench-top">
-              <.tab_rail
-                context_title={@workbench_context_title}
-                project={@workbench_project}
-                target={@workbench_target}
-                node_id={@current_node_id}
-                new_conversation?={@workbench_new_conversation?}
-              />
-              <button
-                :if={@workbench_git_available?}
-                id="workbench-git-toggle"
-                type="button"
-                class="workbench-icon-button workbench-git-toggle"
-                aria-controls="workbench-git"
-                aria-expanded="false"
-                title={gettext("Project Git")}
-                aria-label={gettext("Project Git")}
-              >
-                <.icon name="hero-code-bracket" class="size-4 shrink-0" />
-                <span id="workbench-git-toggle-label" phx-update="ignore">Git</span>
-                <.icon name="hero-chevron-down" class="size-3 shrink-0" />
-              </button>
-              <button
-                :if={@workbench_project || @workbench_history_scope_pending?}
-                id="workbench-history-toggle"
-                type="button"
-                class="workbench-icon-button"
-                aria-controls="workbench-history"
-                aria-expanded="false"
-                title={gettext("Project history")}
-                aria-label={gettext("Project history")}
-              >
-                <.icon name="hero-clock" class="size-5" />
-              </button>
-              <.live_component
-                module={EvoDashWeb.WorkbenchTopBar}
-                id="workbench-top-actions"
-                project={@workbench_project}
-                active_project_path={@active_project_path}
-                node_id={@current_node_id}
-                current_node={@workbench_target}
-                targets={@remote_targets}
-                statuses={@connection_statuses}
-                git_project={@workbench_git_project}
-                launch={@workbench_launch}
-              />
-            </header>
-            <%!-- Main Content Area --%>
-            <div class="workbench-content-stack">
-              <div id="main-scroll" class="flex-1 flex flex-col overflow-auto min-w-0 z-0 bg-base-100">
-                <%!-- The DesktopQuit hook wrapper listens for the Tauri shell's
-             "quit-requested" tray event on every page: hooks only mount on
-             elements inside the LiveView root DOM, and this wrapper is part of
-             the shared app layout, so it is re-established on every navigation. --%>
-                <div
-                  id="desktop-quit-hook"
-                  phx-hook="DesktopQuit"
-                  class="flex-1 flex flex-col min-w-0 min-h-0"
-                >
-                  <main
-                    id="main-content"
-                    class="flex-1 min-h-0 px-4 sm:px-5 lg:px-6 pt-4 pb-4 w-full bg-base-100"
-                  >
-                    {render_slot(@inner_block)}
-                  </main>
-                </div>
-                <%!-- The UpdateStatus hook wrapper bridges the Tauri updater to the
-             server (startup + periodic checks, phx:update_* event listeners).
-             Hooks only mount on elements inside the LiveView root DOM, and
-             this wrapper is part of the shared app layout, so it is
-             re-established on every page navigation. A no-op outside the
-             Tauri desktop shell. --%>
-                <div id="update-status-hook" phx-hook="UpdateStatus" />
-                <%!-- The Guide hook wrapper bridges the core guide_user tool broadcasts
-             to the floating Genesis Guide panel. Hooks only mount on elements
-             inside the LiveView root DOM, and this wrapper is part of the
-             shared app layout, so it is re-established on every page
-             navigation. --%>
-                <div id="guide-hook" phx-hook="Guide" />
-              </div>
-              <div :if={!@simple_nav && @workbench_git_available?} id="workbench-git-diff-host" />
-            </div>
-          </div>
-
-          <button
-            :if={!@simple_nav}
-            id="workbench-history-overlay"
-            type="button"
-            tabindex="-1"
-            aria-hidden="true"
-            hidden
-          ></button>
-          <div
-            :if={!@simple_nav}
-            id="workbench-right-resize"
-            class="workbench-resizer"
-            data-workbench-resize="right"
-            role="separator"
-            tabindex="0"
-            aria-orientation="vertical"
-            aria-controls="workbench-history workbench-git"
-            aria-label={gettext("Resize right sidebar")}
-            hidden
-          >
-          </div>
-          <aside
-            :if={!@simple_nav}
-            id="workbench-history"
-            class="workbench-history"
-            aria-label={gettext("Project history")}
-            data-panel-state="closed"
-            hidden
-          >
-            <div class="workbench-section-heading">
-              <div class="text-sm font-semibold">{gettext("Project history")}</div>
-              <div class="flex items-center gap-1">
-                <button
-                  type="button"
-                  data-workbench-close-history
-                  class="workbench-icon-button"
-                  aria-label={gettext("Close history")}
-                >
-                  <.icon name="hero-x-mark" class="size-4" />
-                </button>
-              </div>
-            </div>
-            <.live_component
-              module={EvoDashWeb.WorkbenchComponent}
-              id="workbench-history-content"
-              mode={:history}
-              node_id={@current_node_id}
-              target={@workbench_target}
-              project={@workbench_project}
-              scope_pending?={@workbench_history_scope_pending?}
-            />
-          </aside>
-          <aside
-            :if={!@simple_nav && @workbench_git_project}
-            id="workbench-git"
-            class="workbench-history workbench-git"
-            aria-label={gettext("Project Git")}
-            data-panel-state="closed"
-            hidden
-          >
-            <.live_component
-              module={EvoDashWeb.ProjectGit}
-              id="workbench-git-content"
-              node_id={@current_node_id}
-              target={@workbench_target}
-              project={@workbench_git_project}
-              server={workbench_git_server(assigns)}
-            />
-          </aside>
-        </div>
-      </div>
-
+      <%!-- One routed owner supplies the Git pane and Issues dialog. The
+           independent chrome only provides their portal destination. --%>
       <.live_component
-        :if={!@simple_nav}
+        module={EvoDashWeb.WorkbenchGitHubOwner}
+        id="workbench-github-owner-adapter"
+        project={@workbench_project}
+        active_project_path={@active_project_path}
+        node_id={@current_node_id}
+        current_node={@workbench_target}
+        targets={@remote_targets}
+        statuses={@connection_statuses}
+        git_project={@workbench_git_project}
+        scope_pending?={@workbench_history_scope_pending?}
+        launch={@workbench_launch}
+      />
+      <.live_component
         module={EvoDashWeb.ProjectWindow}
         id="workbench-project-window-component"
         assistant_project_context={@assistant_project_context}
@@ -585,150 +221,202 @@ defmodule EvoDashWeb.Layouts do
         targets={@remote_targets}
         statuses={@connection_statuses}
       />
-      <.live_component
-        :if={!@simple_nav}
-        module={EvoDashWeb.WorkspaceSettingsComponent}
-        id="workspace-settings-dialog"
-        dialog?={true}
-        node={@current_node}
-        node_id={@current_node_id}
+      <.page_feedback
+        flash={@flash}
+        desktop_quit_confirm={@desktop_quit_confirm}
+        guide={@guide}
+        current_node_id={@current_node_id}
       />
-
-      <.settings_window simple_nav={@simple_nav} />
-
-      <%!-- Onboarding configuration warning. The workbench uses the settings indicator. --%>
-      <%= if @config_status && not @config_status.ok? do %>
-        <div
-          hidden={!@simple_nav}
-          class="fixed bottom-4 right-4 z-40 w-[calc(100%-2rem)] max-w-sm animate-fade-in-up"
-        >
-          <div class="bg-base-100 text-warning rounded-lg shadow-sm border border-warning/30 p-4">
-            <div class="flex items-start gap-3">
-              <.icon
-                name="hero-exclamation-triangle"
-                class="size-5 shrink-0 mt-0.5"
-              />
-              <div class="flex-1 min-w-0">
-                <p class="font-semibold text-sm">{gettext("Missing Configuration")}</p>
-                <ul class="mt-1 space-y-0.5">
-                  <%= for line <- EvoDashWeb.ConfigIssues.lines(@config_status) do %>
-                    <li class="text-xs break-words">{line}</li>
-                  <% end %>
-                </ul>
-                <.link
-                  navigate={with_node_param(~p"/settings", @current_node_id)}
-                  data-workbench-settings={if !@simple_nav, do: ~p"/settings/window"}
-                  class="text-xs font-medium underline mt-2 inline-block hover:opacity-80"
-                >{gettext("Configure now →")}</.link>
-              </div>
-              <button
-                class="p-1 rounded-md hover:bg-warning/20 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-standalone"
-                aria-label={gettext("Close")}
-                onclick="this.closest('.fixed').remove()"
-              >
-                <.icon name="hero-x-mark" class="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-        </div>
-      <% end %>
-
-      <%!-- Desktop tray quit confirm dialog — driven by the DesktopQuit
-           on-mount hook (EvoDashWeb.LiveHooks.DesktopQuit) from the Tauri
-           shell's tray "Quit Genesis" item. Rendered in the app layout so it
-           can appear on ANY page (including Welcome/WelcomeComplete). --%>
-      <%= if @desktop_quit_confirm do %>
-        <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div class="fixed inset-0 bg-black/50 backdrop-blur-sm" phx-click="desktop_quit_cancelled">
-          </div>
-          <div class="relative bg-base-100 rounded-xl shadow-2xl border border-base-300 max-w-lg w-full p-5 sm:p-6">
-            <div class="flex items-center gap-3 mb-4">
-              <.icon name="hero-exclamation-triangle" class="size-5 text-error" />
-              <h3 class="text-lg font-semibold">{gettext("Quit Genesis?")}</h3>
-            </div>
-
-            <p class="text-sm text-error/80 font-semibold mb-5 leading-relaxed">
-              {gettext("This will shut down Genesis. Running tasks will be interrupted.")}
-            </p>
-
-            <div class="flex justify-end gap-3 pt-2">
-              <button
-                type="button"
-                class="btn btn-ghost rounded-md px-6"
-                phx-click="desktop_quit_cancelled"
-              >
-                {gettext("Cancel")}
-              </button>
-              <button
-                type="button"
-                id="desktop-quit-confirm-btn"
-                class="btn btn-error rounded-md px-6 gap-2"
-                phx-hook="DesktopQuitConfirm"
-              >
-                <.icon name="hero-power" class="size-4.5" />
-                {gettext("Quit")}
-              </button>
-            </div>
-          </div>
-        </div>
-      <% end %>
-
-      <%!-- Floating "Genesis Guide" panel — driven by the Guide on-mount hook
-           (EvoDashWeb.LiveHooks.Guide) from the core guide_user tool
-           broadcasts of a running reflect task. Rendered in the shared app
-           layout so it can appear on ANY page. Top-right (fixed top-4 right-4
-           z-50) so it never overlaps the config-warning banner
-           (fixed bottom-4 right-4 z-40). Not auto-dismissed on navigation —
-           the guide continues across pages (retention handled by the hook's
-           session + the JS highlight re-apply). --%>
-      <%= if @guide do %>
-        <div
-          id="guide-panel"
-          class="fixed top-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] bg-base-100 border border-base-300 rounded-xl shadow-lg p-4"
-        >
-          <div class="flex items-center gap-2 mb-2">
-            <.icon name="hero-sparkles" class="w-4 h-4 text-primary-standalone shrink-0" />
-            <%!-- 自省智能体向导 — 由运行中的 reflect 任务推送的引导提示 --%>
-            <h3 class="text-sm font-semibold flex-1 min-w-0">{gettext("Genesis Guide")}</h3>
-            <%= if @guide.dismissible do %>
-              <%!-- 关闭向导提示 --%>
-              <button
-                type="button"
-                class="p-1 rounded-md hover:bg-base-200 transition-colors shrink-0"
-                phx-click="guide_dismissed"
-                aria-label={gettext("Dismiss guide")}
-              >
-                <.icon name="hero-x-mark" class="w-4 h-4" />
-              </button>
-            <% end %>
-          </div>
-          <p class="text-sm text-base-content/70 leading-relaxed">{@guide.message}</p>
-          <%= if is_binary(@guide.page) do %>
-            <div class="mt-3">
-              <.link
-                navigate={with_node_param(@guide.page, @current_node_id)}
-                class="btn btn-primary btn-sm"
-              >
-                <%!-- 跳转到引导指向的页面 --%>
-                {gettext("Go")}
-              </.link>
-            </div>
-          <% end %>
-        </div>
-      <% end %>
-
-      <.flash_group flash={@flash} />
     </div>
     """
   end
 
-  defp workbench_git_server(%{current_node_id: nil}), do: gettext("Local")
+  @doc "Renders the persistent workbench chrome from the shell's projected page assigns."
+  attr(:current_page, :atom, default: nil)
+  attr(:current_node_id, :string, default: nil)
+  attr(:remote_targets, :list, default: [])
+  attr(:connection_statuses, :map, default: %{})
+  attr(:current_session_id, :any, default: nil)
+  attr(:session_list, :any, default: [])
+  attr(:session_list_loading, :boolean, default: false)
+  attr(:session_list_error, :any, default: nil)
+  attr(:running_tasks, :list, default: [])
+  attr(:pending_tasks, :list, default: [])
+  attr(:config_status, :map, default: nil)
+  attr(:update_status, :map, default: nil)
+  attr(:desktop?, :boolean, default: false)
+  attr(:os, :atom, default: :unknown)
+  attr(:workbench_project, :string, default: nil)
+  attr(:workbench_git_project, :string, default: nil)
+  attr(:workbench_context_name, :string, default: nil)
+  attr(:workbench_task, :string, default: nil)
+  attr(:workbench_history_scope_pending?, :boolean, default: false)
+  attr(:workbench_new_conversation?, :boolean, default: true)
 
-  defp workbench_git_server(assigns) do
-    case Enum.find(assigns.remote_targets, &(&1.id == assigns.current_node_id)) do
-      nil -> assigns.current_node_id
-      target -> target.name
-    end
+  def workbench_chrome(assigns) do
+    assigns = assign_workbench_target(assigns)
+
+    assigns
+    |> assign(
+      workbench_context_title: WorkbenchContextTitle.label(assigns, assigns.workbench_target),
+      workbench_git_available?:
+        not is_nil(assigns.workbench_target) and
+          not is_nil(DraftScope.path(assigns.workbench_git_project))
+    )
+    |> chrome_frame()
+  end
+
+  defp assign_workbench_target(assigns) do
+    assign(
+      assigns,
+      :workbench_target,
+      WorkbenchComponent.target(assigns.current_node_id, assigns.connection_statuses)
+    )
+  end
+
+  slot(:inner_block, required: true)
+
+  defp page_content(assigns) do
+    ~H"""
+    <div id="main-scroll" class="flex-1 flex flex-col overflow-auto min-w-0 z-0 bg-base-100">
+      <%!-- The routed page owns the tray, updater and guide events. --%>
+      <div id="desktop-quit-hook" phx-hook="DesktopQuit" class="flex-1 flex flex-col min-w-0 min-h-0">
+        <main
+          id="main-content"
+          class="flex-1 min-h-0 px-4 sm:px-5 lg:px-6 pt-4 pb-4 w-full bg-base-100"
+        >
+          {render_slot(@inner_block)}
+        </main>
+      </div>
+      <div id="update-status-hook" phx-hook="UpdateStatus" />
+      <div id="guide-hook" phx-hook="Guide" />
+    </div>
+    """
+  end
+
+  attr(:config_status, :map, required: true)
+  attr(:current_node_id, :string, required: true)
+
+  defp configuration_warning(assigns) do
+    ~H"""
+    <div class="fixed bottom-4 right-4 z-40 w-[calc(100%-2rem)] max-w-sm animate-fade-in-up">
+      <div class="bg-base-100 text-warning rounded-lg shadow-sm border border-warning/30 p-4">
+        <div class="flex items-start gap-3">
+          <.icon name="hero-exclamation-triangle" class="size-5 shrink-0 mt-0.5" />
+          <div class="flex-1 min-w-0">
+            <p class="font-semibold text-sm">{gettext("Missing Configuration")}</p>
+            <ul class="mt-1 space-y-0.5">
+              <%= for line <- EvoDashWeb.ConfigIssues.lines(@config_status) do %>
+                <li class="text-xs break-words">{line}</li>
+              <% end %>
+            </ul>
+            <.link
+              navigate={with_node_param(~p"/settings", @current_node_id)}
+              class="text-xs font-medium underline mt-2 inline-block hover:opacity-80"
+            >{gettext("Configure now →")}</.link>
+          </div>
+          <button
+            class="p-1 rounded-md hover:bg-warning/20 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-standalone"
+            aria-label={gettext("Close")}
+            onclick="this.closest('.fixed').remove()"
+          >
+            <.icon name="hero-x-mark" class="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </div>
+    """
+  end
+
+  attr(:flash, :map, required: true)
+  attr(:desktop_quit_confirm, :boolean, required: true)
+  attr(:guide, :map, required: true)
+  attr(:current_node_id, :string, required: true)
+
+  defp page_feedback(assigns) do
+    ~H"""
+    <%!-- Desktop tray quit confirm dialog — driven by the DesktopQuit
+         on-mount hook (EvoDashWeb.LiveHooks.DesktopQuit) from the Tauri
+         shell's tray "Quit Genesis" item. Rendered in the app layout so it
+         can appear on ANY page (including Welcome/WelcomeComplete). --%>
+    <%= if @desktop_quit_confirm do %>
+      <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="fixed inset-0 bg-black/50 backdrop-blur-sm" phx-click="desktop_quit_cancelled">
+        </div>
+        <div class="relative bg-base-100 rounded-xl shadow-2xl border border-base-300 max-w-lg w-full p-5 sm:p-6">
+          <div class="flex items-center gap-3 mb-4">
+            <.icon name="hero-exclamation-triangle" class="size-5 text-error" />
+            <h3 class="text-lg font-semibold">{gettext("Quit Genesis?")}</h3>
+          </div>
+
+          <p class="text-sm text-error/80 font-semibold mb-5 leading-relaxed">
+            {gettext("This will shut down Genesis. Running tasks will be interrupted.")}
+          </p>
+
+          <div class="flex justify-end gap-3 pt-2">
+            <button
+              type="button"
+              class="btn btn-ghost rounded-md px-6"
+              phx-click="desktop_quit_cancelled"
+            >
+              {gettext("Cancel")}
+            </button>
+            <button
+              type="button"
+              id="desktop-quit-confirm-btn"
+              class="btn btn-error rounded-md px-6 gap-2"
+              phx-hook="DesktopQuitConfirm"
+            >
+              <.icon name="hero-power" class="size-4.5" />
+              {gettext("Quit")}
+            </button>
+          </div>
+        </div>
+      </div>
+    <% end %>
+
+    <%!-- Floating "Genesis Guide" panel — driven by the Guide on-mount hook
+         (EvoDashWeb.LiveHooks.Guide) from the core guide_user tool broadcasts.
+         Not auto-dismissed on navigation (retention handled by the hook's
+         session + the JS highlight re-apply). --%>
+    <%= if @guide do %>
+      <div
+        id="guide-panel"
+        class="fixed top-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] bg-base-100 border border-base-300 rounded-xl shadow-lg p-4"
+      >
+        <div class="flex items-center gap-2 mb-2">
+          <.icon name="hero-sparkles" class="w-4 h-4 text-primary-standalone shrink-0" />
+          <%!-- 自省智能体向导 — 由运行中的 reflect 任务推送的引导提示 --%>
+          <h3 class="text-sm font-semibold flex-1 min-w-0">{gettext("Genesis Guide")}</h3>
+          <%= if @guide.dismissible do %>
+            <%!-- 关闭向导提示 --%>
+            <button
+              type="button"
+              class="p-1 rounded-md hover:bg-base-200 transition-colors shrink-0"
+              phx-click="guide_dismissed"
+              aria-label={gettext("Dismiss guide")}
+            >
+              <.icon name="hero-x-mark" class="w-4 h-4" />
+            </button>
+          <% end %>
+        </div>
+        <p class="text-sm text-base-content/70 leading-relaxed">{@guide.message}</p>
+        <%= if is_binary(@guide.page) do %>
+          <div class="mt-3">
+            <.link
+              navigate={with_node_param(@guide.page, @current_node_id)}
+              class="btn btn-primary btn-sm"
+            >
+              <%!-- 跳转到引导指向的页面 --%>
+              {gettext("Go")}
+            </.link>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <.flash_group flash={@flash} />
+    """
   end
 
   # The sidebar drawer's close control. It must stay INSIDE <aside id="sidebar">
@@ -807,12 +495,11 @@ defmodule EvoDashWeb.Layouts do
   defp update_status_notification(%{phase: phase}) when phase in [:available, :ready], do: phase
   defp update_status_notification(_), do: nil
 
-  # Compact theme toggle for sidebar bottom bar — a single button with a dropdown
-  # containing the three theme options: system, light, dark.
   @doc """
   Maps current page atom to its route path.
   """
   def current_page(:dashboard), do: "/projects"
+  def current_page(:project_settings), do: "/projects/settings"
   def current_page(:phx_dashboard), do: "/dashboard"
   def current_page(:agents), do: "/agents"
   def current_page(:tasks), do: "/tasks"
@@ -880,7 +567,7 @@ defmodule EvoDashWeb.Layouts do
         [[data-theme-mode=dark]_&]:translate-x-[4.5rem]" />
 
       <button
-        class="relative z-10 p-2 w-9 h-8 flex items-center justify-center rounded-full text-base-content/70 hover:text-base-content transition-colors"
+        class="relative z-10 p-2 w-9 h-8 flex items-center justify-center rounded-full text-base-content/70 hover:bg-base-300 transition-colors"
         phx-click={JS.dispatch("phx:set-theme")}
         data-phx-theme="system"
         title={gettext("System theme")}

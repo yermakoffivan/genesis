@@ -56,10 +56,9 @@ export function itemIndexFor(key, count) {
 
 // The identity a project row hands to the section menu. A row's workspace POINT
 // is the identity and its project path is only the legacy alias, so a row that
-// predates points resolves BOTH fields to the same value instead of leaving the
-// settings push with an empty scope. `workbenchNode` is what the row link
-// carries; the menu's own copy spells it `workbenchProjectNode`, so the same
-// resolver round-trips either dataset.
+// predates points uses its project path for both fields. `workbenchNode` is what
+// the row link carries; the menu's own copy spells it `workbenchProjectNode`,
+// so the same resolver round-trips either dataset.
 export function menuTarget(data = {}) {
   const source = data || {}
   const project = source.workbenchProject || source.workbenchProjectPoint || ""

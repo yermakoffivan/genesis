@@ -42,6 +42,11 @@ function keysToEvict(windows, keep, limit = MAX_WINDOWS) {
 
 const windows = new Map()
 const scope = ({node, projectPath}) => JSON.stringify([node, projectPath])
+const matchesProject = (page, tab) => {
+  const data = page?.dataset
+  return data && (data.workbenchNode || "") === (tab.node || "") &&
+    (data.workbenchProject === tab.projectPath || data.workbenchProjectPoint === tab.projectPath)
+}
 
 let overlay
 let stylesReady = false
@@ -127,11 +132,11 @@ export const projectPreview = {
     stylesReady = false
   },
 
-  remember(layout, tab) {
-    if (pending || !tab?.projectPath) return
-    const scroll = layout?.querySelector?.("#main-scroll")
+  remember(layout, tab, page = layout) {
+    if (pending || !tab?.projectPath || !matchesProject(page, tab)) return
+    const scroll = page?.querySelector?.("#main-scroll")
     const content = scroll?.querySelector("#main-content")
-    if (!content || layout.dataset.workbenchProject !== tab.projectPath) return
+    if (!content) return
 
     previewHost()
     const frame = document.createElement("div")
@@ -150,14 +155,14 @@ export const projectPreview = {
     store(scope(tab), {key: tab.key, frame, surface, top: scroll.scrollTop})
   },
 
-  show(layout, tab, onTimeout) {
+  show(layout, tab, onTimeout, page = layout) {
     clear()
     if (!tab || !stylesReady) return
     const key = scope(tab)
     // A hit whose stored tab differs is a STALE entry (the same project under a
     // new tab key): it is left for `forget()`/eviction, never re-inserted.
     const saved = windows.get(key)
-    const scroll = layout?.querySelector?.("#main-scroll")
+    const scroll = page?.querySelector?.("#main-scroll")
     if (saved?.key !== tab.key || !scroll) return
     const entry = touch(windows, key) || saved
 
@@ -173,19 +178,19 @@ export const projectPreview = {
     }, 2000)}
   },
 
-  sync(layout, currentTab) {
+  sync(layout, currentTab, page = layout) {
     if (!pending) return null
     const {tab} = pending
-    if (currentTab === tab.key && layout?.dataset?.workbenchProject === tab.projectPath) {
+    if (currentTab === tab.key && matchesProject(page, tab)) {
       clear()
       return null
     }
-    this.reposition(layout)
+    this.reposition(layout, page)
     return tab
   },
 
-  reposition(layout) {
-    const scroll = pending && layout?.querySelector?.("#main-scroll")
+  reposition(layout, page = layout) {
+    const scroll = pending && page?.querySelector?.("#main-scroll")
     if (scroll) position(scroll)
   },
 

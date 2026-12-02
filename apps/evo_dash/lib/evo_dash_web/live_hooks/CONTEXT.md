@@ -6,11 +6,23 @@ Phoenix LiveView on-mount hooks registered globally by the `live_view/0` macro i
 Six hooks — `SetLocale`, `NodeAware`, `Appearance`, `DesktopQuit`, `UpdateStatus`, `Guide` — apply to ALL LiveViews (including Welcome/WelcomeComplete) automatically; no per-LiveView opt-in.
 `NodeAware` also owns the shared app-layout sidebar's data loads — the Active Tasks lists and the Conversations (Genesis Assistant session) list.
 
+`WorkbenchPage` is registered separately by the workbench live session, not by the global macro.
+
 ## Routing Table
 
-None — leaf directory (six module files: `set_locale.ex`, `node_aware.ex`, `appearance.ex`, `desktop_quit.ex`, `update_status.ex`, `guide.ex`).
+None — leaf directory.
 
 ## API Surface
+
+### `EvoDashWeb.LiveHooks.WorkbenchPage` (`workbench_page.ex`)
+
+The hook initializes the page's scope with its mount transport; on connected workbench pages it projects existing sidebar assigns to the shell without changing page assigns or starting loaders.
+The live-session on-mount hook attaches before the view's global hooks; parameter hooks run before the page's `handle_params/3`, and WorkbenchPage checks scope after the resulting page/layout render.
+The subscription must carry a binding for the same transport and the current rendered scope; a same-transport scope mismatch returns `{:workbench_shell_scope_rejected, binding}` to the shell.
+An accepted binding receives an immediate projection, then only changed projections while its saved scope is current; a render with stale scope drops that binding until a fresh handshake.
+An atom-node `{:vct_updated, node}` broadcast refreshes the page's `WorkbenchGitHubOwner` only when `NodeAware.event_from_current_node?/2` matches.
+Independently of the page's node, the hook sends `{:workbench_shell_registry_refresh, binding, node}` to the shell for a current binding because the registry can show multiple connected hosts; the shell filters by the hosts it displays.
+`ProjectsLive` keeps its own `"vct"` subscription and receives the broadcast for its page-owned registry data; other workbench pages subscribe once at connected mount and consume the broadcast in the hook.
 
 ### `EvoDashWeb.LiveHooks.SetLocale` (`set_locale.ex`)
 

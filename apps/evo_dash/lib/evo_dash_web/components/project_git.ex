@@ -24,6 +24,8 @@ defmodule EvoDashWeb.ProjectGit do
        target: nil,
        node_id: nil,
        project: nil,
+       scope_pending?: false,
+       github_status: nil,
        scope: nil,
        file_limit: @file_limit,
        shown_files: %{},
@@ -48,14 +50,19 @@ defmodule EvoDashWeb.ProjectGit do
 
   @impl true
   def update(assigns, socket) do
-    previous_status = socket.assigns[:github_status]
-    # A `send_update/2` is a PARTIAL map: compute the scope from the merged
-    # socket assigns, never from the raw map, so a status-only update resolves
-    # the SAME scope as the last full render and `changed?` stays false.
-    socket = assign(socket, assigns)
+    status = Map.fetch(assigns, :github_status)
+    socket = assign(socket, Map.delete(assigns, :github_status))
     project_scope = {socket.assigns.target, socket.assigns.node_id, socket.assigns.project}
     changed? = not match?({^project_scope, _}, socket.assigns.scope)
-    socket = assign_github_status(socket, changed?, previous_status)
+
+    # The owner supplies the status with the other pane inputs. Explicit nil
+    # clears it, and a scope change without a status must never keep the old one.
+    socket =
+      case status do
+        {:ok, status} -> assign(socket, :github_status, status)
+        :error when changed? -> assign(socket, :github_status, nil)
+        :error -> socket
+      end
 
     socket =
       if changed? do
@@ -82,38 +89,10 @@ defmodule EvoDashWeb.ProjectGit do
     {:ok, socket}
   end
 
-  # The GitHub upstream status is owned by `EvoDashWeb.WorkbenchGitHub`: this
-  # component only paints what it is handed. An incoming status wins; a project
-  # scope change seeds the new scope from the sidebar cache (never carrying the
-  # previous project's status across); otherwise the last known status is kept so
-  # a nil-ish later `send_update` does not blank the pane.
-  defp assign_github_status(socket, changed?, previous_status) do
-    incoming = socket.assigns[:github_status]
-
-    status =
-      cond do
-        is_map(incoming) -> incoming
-        changed? -> cached_github_status(socket)
-        true -> previous_status
-      end
-
-    assign(socket, github_status: status)
-  end
-
-  # The sidebar cache stores `{{node_id, project}, status}`; only a cache entry
-  # stored for THIS node/project may seed the pane.
-  defp cached_github_status(socket) do
-    case EvoDash.WorkbenchSidebarCache.get(socket, :github_status) do
-      {{node_id, project}, status}
-      when node_id == socket.assigns.node_id and project == socket.assigns.project ->
-        status
-
-      _ ->
-        nil
-    end
-  end
-
   @impl true
+  def handle_event(_event, _params, %{assigns: %{scope_pending?: true}} = socket),
+    do: {:noreply, socket}
+
   def handle_event("git_refresh", _, socket), do: {:noreply, refresh(socket)}
 
   def handle_event("git_section", %{"section" => section}, socket)
@@ -250,6 +229,13 @@ defmodule EvoDashWeb.ProjectGit do
       do: {:noreply, socket |> assign(busy: nil, branch: nil) |> refresh()}
 
   def handle_async(
+        {:start_task, scope, _branch},
+        _result,
+        %{assigns: %{scope: scope, scope_pending?: true}} = socket
+      ),
+      do: {:noreply, assign(socket, busy: nil)}
+
+  def handle_async(
         {:start_task, scope, branch},
         {:ok, {:ok, commit}},
         %{assigns: %{scope: scope}} = socket
@@ -310,6 +296,8 @@ defmodule EvoDashWeb.ProjectGit do
 
   defp load_history(socket, mode \\ :initial)
 
+  defp load_history(%{assigns: %{scope_pending?: true}} = socket, _mode), do: socket
+
   defp load_history(
          %{
            assigns: %{
@@ -360,9 +348,9 @@ defmodule EvoDashWeb.ProjectGit do
   end
 
   defp load_head(socket) do
-    %{target: target, project: project, scope: scope} = socket.assigns
+    %{target: target, project: project, scope: scope, scope_pending?: pending?} = socket.assigns
 
-    if connected?(socket) and target != nil and is_binary(project) do
+    if connected?(socket) and not pending? and target != nil and is_binary(project) do
       start_async(socket, {:head, scope}, fn -> Git.head(target, project) end)
     else
       socket
@@ -372,6 +360,7 @@ defmodule EvoDashWeb.ProjectGit do
   defp refresh(
          %{
            assigns: %{
+             scope_pending?: false,
              busy: nil,
              target: target,
              project: project,
@@ -529,6 +518,14 @@ defmodule EvoDashWeb.ProjectGit do
   end
 
   @impl true
+  def render(%{scope_pending?: true} = assigns) do
+    # Keep the component state, but do not expose the previous checkout's DOM
+    # or let the chrome's refresh hook find it before the new scope is known.
+    ~H"""
+    <div id={"#{@id}-pending"} hidden></div>
+    """
+  end
+
   def render(assigns) do
     ~H"""
     <section

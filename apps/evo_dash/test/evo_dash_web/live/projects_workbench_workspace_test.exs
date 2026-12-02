@@ -3,9 +3,9 @@
 # A workspace IS the project unit: `?project=vct:///workspaces/<slug>` is the
 # selection, its point is the task/session admission value and its member
 # repositories are the execution scope, so the workbench renders the WORKSPACE
-# overview (`data-overview-kind="workspace"`) with no OS path, no Git/History
-# pane of its own and NO per-member writable / base-sha control (members are
-# writable as a whole).
+# overview (`data-overview-kind="workspace"`) with no OS path or Git pane,
+# a point-scoped History dock and NO per-member writable / base-sha control
+# (members are writable as a whole).
 #
 # The registry is isolated per test (`EvoDash.Test.IsolatedVCT.isolate!/1`
 # designates a private `EvoGit.VCT` over a private store through
@@ -102,7 +102,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
   test "the mounted workspace overview presents the workspace itself",
        %{conn: conn, workspace: workspace} do
-    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
+    {:ok, view, html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
 
     # The workspace kind renders from the selection itself; the RESOLVED roster
     # (`projects`) lands in a later frame (the async node-aware batch), so the
@@ -138,26 +138,30 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
     refute has_element?(view, "#overview-no-members")
 
-    # A workspace run is a WRITABLE multi-repo run: no read-only virtual-node
-    # machinery survives, and the page owns no GIT pane for the point (a Git
-    # pane needs a real checkout, and a workspace selection hands it none — no
-    # member path is ever substituted). The HISTORY pane IS keyed by the
-    # workspace point (the workbench is keyed by the point, not by an OS path)
-    # and it renders CLOSED: the rail's toggle advertises the collapsed state
-    # while the panel, its overlay and its resizer stay hidden until the client
-    # opens them (open/close is JS+CSS only).
-    refute has_element?(view, "#virtual-node-read-only-note")
-    refute has_element?(view, "[data-virtual-node-point]")
-    refute has_element?(view, "#workbench-git-toggle")
+    # Page-owned Git never portals a member checkout for a workspace. The
+    # disconnected document already seeds the independent shell's closed dock.
+    refute has_element?(view, "#virtual-node-read-only-note, [data-virtual-node-point]")
+    refute has_element?(view, "#workbench-git-portal")
+    document = parse!(html)
+    assert [] = Floki.find(document, "#workbench-shell #workbench-git-toggle")
 
-    assert has_element?(view, "#workbench-history-toggle[aria-expanded=\"false\"]")
-    assert has_element?(view, "#workbench-history[data-panel-state=\"closed\"][hidden]")
-    assert has_element?(view, "#workbench-history-overlay[hidden]")
-    assert has_element?(view, "#workbench-right-resize[hidden]")
+    assert [_] =
+             Floki.find(
+               document,
+               "#workbench-shell #workbench-history-toggle[aria-expanded=false]"
+             )
 
-    # The layout publishes the workspace POINT as the workbench scope (an OS
-    # path only when a real project is selected).
-    assert has_element?(view, "#app-layout[data-workbench-project=\"#{workspace.point}\"]")
+    assert [_] =
+             Floki.find(
+               document,
+               "#workbench-shell #workbench-history[data-panel-state=closed][hidden]"
+             )
+
+    assert [_] = Floki.find(document, "#workbench-shell #workbench-history-overlay[hidden]")
+    assert [_] = Floki.find(document, "#workbench-shell #workbench-right-resize[hidden]")
+
+    # The routed frame publishes the workspace POINT, not an OS path.
+    assert has_element?(view, "#workbench-page[data-workbench-project=\"#{workspace.point}\"]")
 
     # The scoped Assistant draft keeps the workspace identity.
     chat = "#workbench-project-overview a#overview-chat-assistant[href]"
@@ -191,8 +195,9 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     # The composer is the workspace-level composer: the member roster rides in
     # the task form (read-only), not in a virtual-node notice.
     assert has_element?(view, "#task-form-workspace-members")
-    assert has_element?(view, "#project-workspace-members")
-    assert has_element?(view, "#workbench-task-settings")
+    assert has_element?(view, "#task-options-title")
+    refute has_element?(view, "#project-settings-editor, #workbench-task-settings")
+    refute has_element?(view, "#workspace-details-form, #workspace-settings-dialog")
 
     html = render(view)
     # Members are writable as a whole: no per-member writable flag or base SHA.
@@ -226,15 +231,11 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
     slug = Path.basename(workspace.point)
 
-    assert has_element?(
-             view,
-             ".workbench-tab-rail > .workbench-context-title[title=\"#{slug}\"]",
-             slug
-           )
+    shell = mount_shell(conn, view)
+    assert has_element?(shell, rail_title(slug), slug)
 
-    # The layout publishes that same POINT as the workbench scope (`""` when
-    # nothing is selected); the pre-refactor layout published an OS path here.
-    assert has_element?(view, "#app-layout[data-workbench-project=\"#{workspace.point}\"]")
+    # The routed frame publishes the same POINT as the workbench scope.
+    assert has_element?(view, "#workbench-page[data-workbench-project=\"#{workspace.point}\"]")
 
     # The page's draft scope still carries the workspace point.
     assert has_element?(view, "[data-task-draft-scope=\"#{workspace.point}\"]")
@@ -250,113 +251,78 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     refute has_element?(view, "#task-form")
   end
 
-  test "a rename refreshes the tab title and the selection name, never the point",
+  test "settings links patch the same workbench and a rename refreshes its name, not its point",
        %{conn: conn, workspace: workspace} do
-    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
-
-    # The RESOLVED roster (`projects`, the async node-aware batch) is the
-    # page's display-name source for both the overview rows and the tab rail,
-    # so the member rows are the deterministic "roster applied" witness.
-    wait_for(view, fn ->
-      has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]") and
-        length(Floki.find(parse!(render(view)), "li[data-overview-member]")) == 2
-    end)
-
-    before_path = assigns(view)[:active_project_path]
-    assert before_path == workspace.point
-    # The selection's IDENTITY is the point; its display label is derived from
-    # the roster (`Workspace.display_name/2`), so the pre-rename name is not
-    # pinned here — a deep-linked activation frame may legitimately still carry
-    # the slug until a roster reload refreshes it.
-    assert assigns(view)[:active_project].point == workspace.point
-
-    assert has_element?(
-             view,
-             ~s(.workbench-tab-rail > .workbench-context-title[title="#{workspace.name}"])
-           )
-
-    # A name that does not contain the old one, so the row assertions below
-    # cannot pass on a stale projection.
-    renamed = "Renamed workspace #{System.unique_integer([:positive])}"
-    refute assigns(view)[:active_project].name == renamed
-
-    # The Project Settings disclosure carries the ONE inline
-    # `EvoDashWeb.WorkspaceSettingsComponent`, and it lives in the task
-    # composer, so open the composer the way the URL does (`wb_task=1`): a
-    # PATCH on the SAME LiveView, never a remount.
+    overview = ~p"/projects?#{%{project: workspace.point}}"
+    {:ok, view, _html} = live(conn, overview)
     mounted_pid = view.pid
 
-    render_patch(view, ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}")
-    assert_patch(view, ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}")
-
-    # The component keeps no editor state in the page: it loads its OWN state
-    # for the point OFF-PROCESS, so the ENABLED name input is the deterministic
-    # "editor loaded" witness (it renders `disabled` behind "Loading project…"
-    # until the load answer lands).
     wait_for(view, fn ->
-      has_element?(view, "#workspace-settings-inline #workspace-details-form") and
-        has_element?(view, "#workspace-settings-inline #workspace-name-input:not([disabled])")
+      has_element?(view, "#overview-title", workspace.name)
     end)
 
-    # The REAL editor events (the inline component's own `phx-change` /
-    # `phx-submit`, `phx-target`ed at `#workspace-settings-inline`): the submit
-    # acts on the draft the change seeded, and the save runs OFF-PROCESS. On
-    # success the component sends its bare `notify` (`{:workspace_settings_saved,
-    # node, point}`) to this LiveView, whose handler refreshes the page chrome
-    # and runs the off-process roster reload that re-derives the display name.
-    form = element(view, "#workspace-settings-inline #workspace-details-form")
-    params = %{"name" => renamed, "description" => "renamed from the workbench editor"}
+    shell = mount_shell(conn, view)
+    assert has_element?(shell, rail_title(workspace.name))
+    assert assigns(view).active_project_path == workspace.point
+
+    overview_settings = "#workbench-project-overview a#overview-project-settings"
+
+    sidebar_edit =
+      ~s(#workbench-projects a.workbench-project-edit[data-workbench-project-point="#{workspace.point}"])
+
+    sidebar_project =
+      ~s(#workbench-projects a.workbench-project-link[data-workbench-project-point="#{workspace.point}"])
+
+    assert_settings_patch(view, view, overview_settings, workspace.point)
+    assert_settings_editor(view, workspace.point, workspace.name)
+
+    # Submit through the rendered LiveComponent form; the async save must
+    # refresh the selection and sidebar on this socket, not on the next mount.
+    renamed = "Renamed workspace #{System.unique_integer([:positive])}"
+    form = element(view, "#project-settings-editor #workspace-details-form")
+    params = %{"name" => renamed, "description" => "Renamed from Project Settings"}
 
     render_change(form, params)
     render_submit(form, params)
 
-    # The selection NAME is refreshed the moment the save result lands (it is
-    # what the composer top bar renders), not on the next activation.
-    wait_for(view, fn -> assigns(view)[:active_project].name == renamed end)
+    wait_for(view, fn -> match?(%{name: ^renamed}, assigns(view).active_project) end)
+    assert assigns(view).active_project_path == workspace.point
+    assert Process.alive?(mounted_pid)
 
-    # ... and the tab rail's server-owned context title follows the reloaded
-    # roster (the workspace point is the shelf's scope, never a member path).
-    wait_for(view, fn ->
-      has_element?(view, ~s(.workbench-tab-rail > .workbench-context-title[title="#{renamed}"]))
-    end)
-
-    refute has_element?(
-             view,
-             ~s(.workbench-tab-rail > .workbench-context-title[title="#{workspace.name}"])
-           )
-
-    # No remount and no page reload: the notify refreshes the SAME LiveView
-    # process (a reload would re-mount the page and replace this socket).
-    assert view.pid == mounted_pid
-
-    # The slug-derived POINT (and so `active_project_path` and the draft
-    # scope) is the immutable identity: byte-identical before and after.
-    assert assigns(view)[:active_project_path] == before_path
-
-    # Back on the overview surface (another PATCH on the same LiveView): the
-    # rendered selection still IS this workspace, by point.
-    render_patch(view, ~p"/projects?#{%{project: workspace.point}}")
-    assert_patch(view, ~p"/projects?#{%{project: workspace.point}}")
+    # Return through the routed page and verify the detached recents projection
+    # separately. LiveViewTest cannot click one live root's patch link in the
+    # other; the test below pins the link out of Settings independently.
+    render_patch(view, overview)
+    assert_patch(view, overview)
 
     wait_for(view, fn ->
-      has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]")
+      has_element?(view, "#overview-title", renamed) and
+        has_element?(view, "[data-overview-description]", params["description"])
     end)
+
+    renamed_shell = mount_shell(conn, view)
+    assert has_element?(renamed_shell, rail_title(renamed))
+    assert has_element?(renamed_shell, sidebar_project, renamed)
 
     assert has_element?(
              view,
-             "#workbench-project-overview[data-overview-kind=workspace] [data-overview-point]",
+             "#workbench-project-overview [data-overview-point]",
              workspace.point
            )
 
-    # The persisted registry fact: renamed, same point.
+    refute has_element?(view, "#project-settings-editor, #workspace-details-form")
+    refute has_element?(renamed_shell, rail_title(workspace.name))
+
+    assert_settings_patch(view, renamed_shell, sidebar_edit, workspace.point)
+    assert_settings_editor(view, workspace.point, renamed)
+    assert Process.alive?(mounted_pid)
+
+    # Check the saved registry row and the palette projection at the same point.
     entries = EvoDash.NodeContext.workspace_entries(node())
+    assert Enum.any?(entries, &(&1.point == workspace.point and &1.name == renamed))
 
-    assert Enum.any?(entries, fn entry ->
-             Map.get(entry, :point) == workspace.point and Map.get(entry, :name) == renamed
-           end)
-
-    # The palette row is re-projected from the reloaded roster too: the new
-    # display name over the SAME `phx-value-point` selection value.
+    render_patch(view, overview)
+    assert_patch(view, overview)
     palette = render_click(view, "open_project_palette", %{})
 
     [row] =
@@ -365,6 +331,104 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     assert Floki.text(row) =~ renamed
     refute Floki.text(row) =~ workspace.name
   end
+
+  test "the Settings deep link opens the workspace editor and leaves no editor in New Task",
+       %{conn: conn, workspace: workspace} do
+    settings = "/projects/settings?" <> URI.encode_query(project: workspace.point)
+    {:ok, view, _html} = live(conn, settings)
+    assert_settings_editor(view, workspace.point, workspace.name)
+
+    composer = ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}"
+    render_patch(view, composer)
+    assert_patch(view, composer)
+
+    wait_for(view, fn -> has_element?(view, "#workbench-task-composer #task-form") end)
+    assert has_element?(view, ~s([data-task-draft-scope="#{workspace.point}"]))
+    refute has_element?(view, "#project-settings-editor, #workspace-name-input")
+  end
+
+  test "the workspace sidebar link leaves Project Settings by patching the same routed view",
+       %{conn: conn, workspace: workspace} do
+    conn = get(conn, ~p"/projects/settings?#{%{project: workspace.point}}")
+    document = conn |> html_response(200) |> parse!()
+    row = ~s(a.workbench-project-link[data-workbench-project-point="#{workspace.point}"])
+    assert [link] = Floki.find(document, "#workbench-shell #workbench-projects #{row}")
+    assert [href] = Floki.attribute(link, "href")
+    assert %URI{path: "/projects", query: query, fragment: nil} = URI.parse(href)
+    assert URI.decode_query(query) == %{"project" => workspace.point}
+
+    # LiveViewTest attaches to the routed root, not the sibling shell. Exercise
+    # the URL emitted by the shipped shell on that already-mounted page.
+    {:ok, view, _html} = live(conn)
+    assert view.module == EvoDashWeb.ProjectsLive
+    assert_settings_editor(view, workspace.point, workspace.name)
+    assert assigns(view).live_action == :settings
+
+    render_patch(view, href)
+    assert_patch(view, href)
+
+    wait_for(view, fn ->
+      has_element?(view, "#workbench-project-overview [data-overview-point]", workspace.point)
+    end)
+
+    refute has_element?(view, "#project-settings-editor")
+    assert %{live_action: :index, active_project_path: point} = assigns(view)
+    assert point == workspace.point
+
+    # A successful routed patch is not proof that clicking the sidebar link
+    # would preserve the page; the shell must also advertise a patch.
+    assert Floki.attribute(link, "data-phx-link") == ["patch"]
+    assert Floki.attribute(link, "data-phx-link-state") == ["push"]
+  end
+
+  defp assert_settings_patch(page, owner, selector, point) do
+    selector = selector <> "[data-phx-link=patch][data-phx-link-state=push]"
+    assert has_element?(owner, selector)
+    link = element(owner, selector)
+    [href] = link |> render() |> parse!() |> Floki.attribute("href")
+
+    assert %URI{path: "/projects/settings", query: query, fragment: nil} = URI.parse(href)
+    assert URI.decode_query(query) == %{"project" => point}
+
+    if owner == page, do: render_click(link), else: render_patch(page, href)
+    assert_patch(page, href)
+  end
+
+  defp mount_shell(conn, view) do
+    [token] =
+      view
+      |> render()
+      |> parse!()
+      |> Floki.attribute("#workbench-page", "data-workbench-shell-scope")
+
+    %{socket: %{transport_pid: transport}} = :sys.get_state(view.pid, async_wait_budget_ms())
+
+    assert {:ok, owner, _revision, scope} =
+             EvoDashWeb.WorkbenchShell.Scope.verify(token, transport)
+
+    assert owner == view.pid
+
+    {:ok, shell, _html} =
+      live_isolated(conn, EvoDashWeb.WorkbenchShell, session: %{"route_scope" => scope})
+
+    render_async(shell, async_wait_budget_ms())
+    shell
+  end
+
+  defp assert_settings_editor(view, point, name) do
+    wait_for(view, fn ->
+      has_element?(
+        view,
+        ~s|#project-settings-editor #workspace-name-input[value="#{name}"]:not([disabled])|
+      )
+    end)
+
+    assert has_element?(view, ~s(#workbench-page[data-workbench-project="#{point}"]))
+    assert has_element?(view, ~s(#project-settings-editor [data-workspace-point="#{point}"]))
+    refute has_element?(view, "#workbench-project-overview, #workbench-task-composer")
+  end
+
+  defp rail_title(name), do: ~s(.workbench-tab-rail > .workbench-context-title[title="#{name}"])
 
   # Floki 0.38 only searches PARSED trees (`Floki.find/2` on a binary answers
   # `[]`), so every rendered-markup read goes through `parse!/1` first.

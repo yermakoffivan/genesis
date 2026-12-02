@@ -2,15 +2,14 @@ defmodule EvoDashWeb.ProjectsLive.Commands do
   @moduledoc """
   Project-config-defined shell commands for `EvoDashWeb.ProjectsLive`.
 
-  The command REGISTRY itself is parsed by the core
-  (`EvoGit.ProjectConfig.commands/1`, surfaced through
-  `EvoDashWeb.ProjectsLive.Project.load_project_config/1`); this module only
-  owns the lookups plus the OS-branch execution that the page's
-  `"run_command"` event delegates to a supervised task.
+  The workspace editor loads the command registry through
+  `EvoDashWeb.ProjectsLive.Project.load_project_config/3`. This module owns
+  command lookup and OS-specific execution for the editor's supervised
+  `"run_command"` task.
   """
 
   @doc """
-  Resolves a command name against the page's loaded command map.
+  Resolves a command name against the editor's loaded command map.
 
   Returns the command string, or nil when the name is unknown (or the loaded
   registry is not a map, e.g. before a genesis.toml was read).

@@ -4,7 +4,6 @@ defmodule EvoDashWeb.WorkbenchComposerTest do
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
   alias EvoDashWeb.HomeLive.Composer
-  alias EvoDashWeb.ProjectsLive.RemoteView
   alias EvoDashWeb.TaskFormComponents
 
   @surface ".workbench-composer-surface"
@@ -123,12 +122,10 @@ defmodule EvoDashWeb.WorkbenchComposerTest do
 
   test "New Task options keep routine and advanced controls associated with the separate task form" do
     dom =
-      render(&RemoteView.task_configuration/1,
-        active_project_path: "/example",
-        inline: true,
-        task_mode: "evolve_simple",
-        task_starting_commit: "release/next",
-        task_archive: true
+      render(&TaskFormComponents.task_options_tab/1,
+        mode: "evolve_simple",
+        starting_commit: "release/next",
+        archive: true
       )
 
     assert [options] = Floki.find(dom, @options)
@@ -144,8 +141,7 @@ defmodule EvoDashWeb.WorkbenchComposerTest do
                "details#task-advanced-options[open] input[name=starting_commit][form=task-form][value='release/next']"
              )
 
-    assert Floki.find(dom, "#{@options} form, #workbench-task-settings #{@options}, #{@surface}") ==
-             []
+    assert Floki.find(dom, "#{@options} form, #{@surface}") == []
   end
 
   defp composer_regions(dom, kind) do

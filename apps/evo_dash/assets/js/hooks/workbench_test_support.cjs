@@ -7,13 +7,13 @@ function load(file, exports, globals = {}) {
   const text = readFileSync(`${__dirname}/${file}.js`, 'utf8')
     .replace(/^import [\s\S]*? from "[^"\n]+"\n/gm, '')
     .replace(/^export \{[^}]+\}\n/gm, '')
-    .replace(/^export default \w+\n/gm, '')
+    .replace(/^export default \w+;?\n/gm, '')
     .replace(/^export (?=const |function )/gm, '');
   return vm.runInNewContext(`${text}\n;(${exports});`, {URL, URLSearchParams, ...globals});
 }
 
-const store = load('workbench_tabs', '{TAB_BASE_URL, safeHref, sameScope, tabKey, tabGroup, restore, openTab, tabsForProject, alwaysPinned, pinTab, closeTab, cycleTab}');
-const helpers = load('workbench_navigation', '{routeTab, exactHref, historyKey, defaultDraftHref, navigationState, sameTabClick}', store);
+const store = load('workbench_tabs', '{TAB_BASE_URL, PROJECT_SETTINGS_PATH, isProjectPoint, settingsRoute, safeHref, sameScope, tabKey, tabGroup, restore, openTab, tabsForProject, alwaysPinned, pinTab, closeTab, cycleTab}');
+const helpers = load('workbench_navigation', '{routeTab, confirmedProjectMapping, exactHref, historyKey, defaultDraftHref, navigationKind, navigationState, sameTabClick}', store);
 const url = path => new URL(path, 'https://example.test');
 const taskKey = (id, node = '') => store.tabKey(node, '', 'task', id);
 const DRAFT = '/assistant?wb_project=%2Frepo&wb_draft=1234567890abcdef12345678';

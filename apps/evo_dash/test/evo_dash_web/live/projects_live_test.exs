@@ -821,10 +821,7 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # "spawn: Could not cd to <tmp_dir>" line. These tests assert nothing
   # GitHub-related, so the stub is pure noise elimination.
   #
-  # Called per-test/per-helper at the EXPOSED activation sites only (the
-  # GitHub-issue-integration describe stubs its own seams via
-  # put_github_seams/1 and must not be clobbered; an empty tmp_dir
-  # auto-detects genesis_new, which never checks). Conflict-free: the stub goes
+  # Called per test/helper at the activation sites that need it. The stub goes
   # through `EvoDash.Test.Seam.put/2`, so it is resolved by THIS test's page and
   # load tasks only — a concurrently mounted page owns its own seam resolution
   # and the assertion surface is unchanged either way (an :error status renders
@@ -1205,68 +1202,7 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
     render(view)
   end
 
-  def put_github_seams(overrides) do
-    defaults = [
-      {:github_runner, fn _node, _path -> {:error, :no_github_upstream} end},
-      {:github_issues_runner, fn _node, _path, _opts -> {:ok, []} end},
-      {:github_issue_markdown_runner,
-       fn _node, _path, _number ->
-         {:error, :gh_not_available}
-       end}
-    ]
-
-    seams = Keyword.merge(defaults, overrides)
-    EvoDash.Test.Seam.put_all(seams)
-    :ok
-  end
-
-  def ok_upstream_runner do
-    fn _node, _path ->
-      {:ok,
-       %{
-         owner: "acme",
-         repo: "widgets",
-         gh_available: true,
-         url: "https://github.com/acme/widgets"
-       }}
-    end
-  end
-
-  # Opens `path` through the project palette (open-path mode) — the same
-  # flow as the "opening a project" tests. Activating a project with a
-  # non-genesis_new mode spawns the async GitHub-upstream check.
-  #
-  # Driven as ONE `open_project` event: that is the exact handler the
-  # open-path form submits to, and its render already carries the
-  # post-`push_patch` (activated) DOM. The two palette-opening clicks only
-  # exist to reach the form, and nothing here asserts on them.
-  #
-  # The activation lands on the PROJECT OVERVIEW, so the helper also steps into
-  # the composer (`enter_composer/1`) and keeps returning the view.
-  #
-  # The same two turns spawn the page's async batch, so the chrome and the
-  # batch-seeded assigns (`projects`, `custom_agents`, the picker bundle) settle
-  # only a frame later: wait for them here (`await_async_loads/1`) instead of
-  # making every caller remember to.
-  def open_project(view, path) do
-    point = open_workspace_point!(view, path)
-    render_click(view, "open_workspace", %{"point" => point})
-    _ = enter_composer(view)
-    await_async_loads(view)
-
-    view
-  end
-
-  # Makes `tmp_dir` an evolve_simple project (a CONTEXT.md file) so the
-  # GitHub-upstream check is spawned — genesis_new projects never check.
-  def make_evolve_project(tmp_dir) do
-    File.write!(Path.join(tmp_dir, "CONTEXT.md"), "# Test project\n")
-  end
-
-  # Polls the LiveView socket assigns until `predicate/1` is truthy. The
-  # GitHub runners run in supervised Tasks and report back via self-messages
-  # handled by handle_info, so polling the assigns (with a generous budget)
-  # is the deterministic way to wait for an async result.
+  # Polls the LiveView socket assigns until an async result satisfies `predicate/1`.
   def wait_until(view, predicate, timeout_ms \\ @async_wait_budget_ms) do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
 
@@ -1276,7 +1212,7 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
           :ok
 
         System.monotonic_time(:millisecond) >= deadline ->
-          flunk("Timed out waiting for async GitHub state — assigns: #{inspect(assigns(view))}")
+          flunk("Timed out waiting for async state — assigns: #{inspect(assigns(view))}")
 
         true ->
           Process.sleep(2)
@@ -1291,10 +1227,8 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   #
   # Only the ASYNC `task_submit` launch bumps `:task_launch_seq`, so
   # `await_task_launch/2` would time out on a path that never spawns one: the
-  # unconfigured-project guard refuses the submit BEFORE the spawn, and the
-  # GitHub-issue fix starts its task inside the `{:github_fix_result, ...}`
-  # continuation. Those tests await the effect the server actually produces —
-  # the flash it pushes — instead of a launch seq it never sets.
+  # unconfigured-project guard refuses the submit BEFORE the spawn and pushes
+  # a flash instead of setting a launch seq.
   def wait_for_flash(view, kind, text) do
     selector = "#flash-#{kind}"
     wait_assigns(view, fn _assigns -> has_element?(view, selector, text) end)
@@ -1387,137 +1321,6 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
 
     assert task.model_id == nil
   end
-
-  # Bounded poll on the RENDERED DOM (`predicate` runs the caller's own
-  # `has_element?/2` checks) returning the fresh `render/1` that satisfied it.
-  #
-  # The page keeps NO GitHub assigns any more: `EvoDashWeb.WorkbenchGitHub` — the
-  # one owner of dashboard GitHub state, mounted from the workbench top bar on
-  # every page — publishes its status as DOM only (`#workbench-github-button`
-  # with the `owner/repo` label, `#github-issues-modal`). Every GitHub wait below
-  # is therefore a poll on that rendered surface, never on assigns.
-  def wait_for_github_dom(view, predicate, timeout_ms \\ @async_wait_budget_ms) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-
-    poll = fn poll ->
-      html = render(view)
-
-      cond do
-        predicate.() ->
-          html
-
-        System.monotonic_time(:millisecond) >= deadline ->
-          flunk(
-            "Timed out waiting for the rendered GitHub surface — " <>
-              github_dom_diagnostics(view) <> "HTML:\n" <> html
-          )
-
-        true ->
-          Process.sleep(2)
-          poll.(poll)
-      end
-    end
-
-    poll.(poll)
-  end
-
-  # Timeout diagnostics for `wait_for_github_dom/3`, called ONLY after the DOM
-  # wait already failed. The owner renders NOTHING until the top bar's
-  # `detection_path` resolves, so a bare HTML dump cannot say which half of the
-  # chain stalled: an owner with `github_status: nil, detect_key: nil` never
-  # STARTED its check (the top bar handed it no path), while a `:checking`
-  # owner whose request never lands means the result was dropped.
-  defp github_dom_diagnostics(view) do
-    {components, _, _} = :sys.get_state(view.pid, @assigns_timeout_ms).components
-
-    owner =
-      Enum.find_value(components, fn {_cid, {module, _id, assigns, _p, _pr}} ->
-        module == EvoDashWeb.WorkbenchGitHub &&
-          Map.take(assigns, [:github_status, :detect_key, :detection_path, :identity])
-      end)
-
-    topbar =
-      Enum.find_value(components, fn {_cid, {module, _id, assigns, _p, _pr}} ->
-        module == EvoDashWeb.WorkbenchTopBar &&
-          Map.take(assigns, [:result, :seq, :selection, :identity, :pending])
-      end)
-
-    "github owner=#{inspect(owner)} topbar=#{inspect(topbar)}\n"
-  catch
-    # Diagnostics must never mask the real assertion: a dead/unresponsive page
-    # degrades to a note instead of raising over the timeout.
-    :exit, reason -> "github component state unavailable: #{inspect(reason)}\n"
-  end
-
-  # Waits for the owner's GitHub entry point and returns the fresh render: the
-  # button exists only once upstream detection resolved to a usable repository.
-  def await_github_button(view) do
-    wait_for_github_dom(view, fn -> has_element?(view, "#workbench-github-button") end)
-  end
-
-  # Waits for the owner's upstream check to SETTLE (terminal `:ok` or `:error`)
-  # and returns a fresh render. A failed / unresolvable check renders NOTHING, so
-  # "the check finished" has no DOM to poll: the settle signal is the owner
-  # component's own status slot. This only WAITS — every assertion stays on the
-  # rendered DOM (the button's absence, no modal, no flash).
-  def await_github_check(view, timeout_ms \\ @async_wait_budget_ms) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-
-    poll = fn poll ->
-      html = render(view)
-      settled? = match?(%{state: state} when state in [:ok, :error], github_owner_status(view))
-
-      cond do
-        settled? ->
-          html
-
-        System.monotonic_time(:millisecond) >= deadline ->
-          flunk("Timed out waiting for the GitHub owner to settle — HTML:\n#{html}")
-
-        true ->
-          Process.sleep(2)
-          poll.(poll)
-      end
-    end
-
-    poll.(poll)
-  end
-
-  # Waits for the issues MODAL's fetched list (the loading spinner is gone: the
-  # list or its empty/error state is rendered) and returns the fresh render.
-  def await_github_issues(view) do
-    wait_for_github_dom(view, fn ->
-      has_element?(view, "#github-issues-modal") and
-        not has_element?(view, "#github-issues-modal .loading.loading-spinner")
-    end)
-  end
-
-  # The owner component's status map (`nil` before its check resolves). Read from
-  # LiveView's component state because the page carries no `:github_status`
-  # assign: the owner publishes its state as DOM and only that DOM is asserted on.
-  defp github_owner_status(view) do
-    {components, _, _} = :sys.get_state(view.pid, @assigns_timeout_ms).components
-
-    Enum.find_value(components, fn {_cid, {module, _id, component_assigns, _private, _prints}} ->
-      if module == EvoDashWeb.WorkbenchGitHub,
-        do: Map.get(component_assigns, :github_status)
-    end)
-  end
-
-  # The upstream answer `EvoDash.NodeContext.github_upstream/2` returns for a
-  # repository with a resolvable GitHub remote (the `:github_runner` seam's
-  # success shape).
-  def github_upstream_result(overrides \\ %{}) do
-    Map.merge(
-      %{
-        owner: "acme",
-        repo: "widgets",
-        gh_available: true,
-        url: "https://github.com/acme/widgets"
-      },
-      overrides
-    )
-  end
 end
 
 defmodule EvoDashWeb.ProjectsLiveTest do
@@ -1564,7 +1367,10 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       render_async(view, async_wait_budget())
 
       assert has_element?(view, "#workbench-idle [data-workbench-idle-projects]", "No projects")
-      assert has_element?(view, "#workbench-new-project[data-workbench-attention=true]")
+
+      assert [_] =
+               Floki.find(Floki.parse_document!(html), "#workbench-shell #workbench-new-project")
+
       refute has_element?(view, "#project-omnibox")
       refute has_element?(view, "#task-form")
       refute html =~ "New to Genesis? Start with an example"
@@ -1590,13 +1396,28 @@ defmodule EvoDashWeb.ProjectsLiveTest do
         refute html =~ "chat-form"
         refute html =~ "project-omnibox"
 
-        render_async(view, async_wait_budget())
-        assert has_element?(view, "#workbench-new-project[data-workbench-attention=true]")
-        refute has_element?(view, "#workbench-projects [data-workbench-project-row]")
-        refute has_element?(view, "#workbench-project-search")
-        refute has_element?(view, ".workbench-location")
-        assert has_element?(view, "#workbench-create [data-workbench-project-window=create]")
+        document = Floki.parse_document!(html)
+        assert [_] = Floki.find(document, "#app-layout > #workbench-page-host #workbench-page")
+        assert [_] = Floki.find(document, "#app-layout > #workbench-shell #workbench-projects")
+        assert [] = Floki.find(document, "#workbench-page #workbench-projects")
+        assert [] = Floki.find(document, "#workbench-shell [data-workbench-project-row]")
+        assert [] = Floki.find(document, "#workbench-project-search, .workbench-location")
+
+        assert [_] =
+                 Floki.find(
+                   document,
+                   "#workbench-shell #workbench-create [data-workbench-project-window=create]"
+                 )
+
+        assert has_element?(
+                 view,
+                 "#workbench-page[data-workbench-node=''][data-workbench-project='']"
+               )
       end
+
+      shell = mount_recents(conn)
+      assert has_element?(shell, "#workbench-new-project[data-workbench-attention=true]")
+      refute has_element?(shell, "#workbench-projects [data-workbench-project-row]")
     end
 
     test "a project row carries its location and the create actions sit in the recents header", %{
@@ -1605,9 +1426,9 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     } do
       entry = seed_project(tmp_dir, "Workbench project")
       {:ok, view, _html} = mount_project(conn, tmp_dir, %{wb_home: "1"})
-      render_async(view, async_wait_budget())
-      # The recent-project sidebar can render before Projects confirms the scope.
+      await_async_loads(view)
       wait_for_projects(view, [entry.point])
+      shell = mount_recents(conn, entry.point)
 
       # The recents list ships WORKSPACE rows: ONE row per workspace (never per
       # repository), identified by the workspace POINT rather than an OS
@@ -1617,13 +1438,13 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # workspace's stored display name, exactly what `seed_project/2` seeded it
       # with.
       assert has_element?(
-               view,
+               shell,
                "#workbench-projects [data-workbench-project='#{entry.point}'][data-workbench-project-point='#{entry.point}'][data-workbench-project-name='#{entry.name}']"
              )
 
-      assert has_element?(view, "#workbench-projects .workbench-project-server", "Local")
-      refute has_element?(view, "#workbench-projects [data-workbench-new-task]")
-      refute has_element?(view, "#workbench-projects [data-workbench-new-conversation]")
+      assert has_element?(shell, "#workbench-projects .workbench-project-server", "Local")
+      refute has_element?(shell, "#workbench-projects [data-workbench-new-task]")
+      refute has_element?(shell, "#workbench-projects [data-workbench-new-conversation]")
 
       # The create actions now live in the workbench-projects component — the
       # recents header's action row — not in the tab rail's plus menu: the same
@@ -1633,22 +1454,22 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       actions = "#workbench-projects .workbench-project-actions"
 
       assert has_element?(
-               view,
+               shell,
                "#{actions} #workbench-new-project[data-workbench-project-window='create'][title='Create New Project']"
              )
 
       assert has_element?(
-               view,
+               shell,
                "#{actions} #workbench-open-directory[data-workbench-project-window='open'][title='Open Existing Project']"
              )
 
-      refute has_element?(view, "#{actions} [data-workbench-new-task]")
-      refute has_element?(view, "#{actions} [data-workbench-new-conversation]")
+      refute has_element?(shell, "#{actions} [data-workbench-new-task]")
+      refute has_element?(shell, "#{actions} [data-workbench-new-conversation]")
       # The rail's plus menu is keyed by the SAME workspace point now, so it
       # offers the task entry points INSTEAD of a second copy of the project
       # window's Create/Open actions.
-      assert has_element?(view, "#workbench-create [data-workbench-new-task]", "New task")
-      refute has_element?(view, "#workbench-create [data-workbench-project-window]")
+      assert has_element?(shell, "#workbench-create [data-workbench-new-task]", "New task")
+      refute has_element?(shell, "#workbench-create [data-workbench-project-window]")
 
       # TWO identities, never mixed: the shell's `data-workbench-project` scope
       # is the workspace POINT (the workbench is keyed by it end to end), while
@@ -1657,10 +1478,10 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # `workbench_git_project` is nil and the pane itself is absent. Those
       # panel contracts stay pinned by the workbench suites, which mount them
       # against a real repository.
-      assert has_element?(view, "#app-layout[data-workbench-project='#{entry.point}']")
+      assert has_element?(view, "#workbench-page[data-workbench-project='#{entry.point}']")
       assert has_element?(view, "#dashboard-root[data-project='#{entry.point}']")
-      assert has_element?(view, "#workbench-history-toggle")
-      refute has_element?(view, "#workbench-git-toggle")
+      assert has_element?(shell, "#workbench-history-toggle")
+      refute has_element?(shell, "#workbench-git-toggle")
       refute has_element?(view, "#workbench-git-content[data-workbench-git-scope]")
       refute has_element?(view, "#dashboard-root[data-workbench-compose=true]")
 
@@ -1676,8 +1497,20 @@ defmodule EvoDashWeb.ProjectsLiveTest do
              )
 
       refute has_element?(view, "#task-form")
-      refute has_element?(view, "#app-layout[data-workbench-default-draft]")
+      refute has_element?(view, "#workbench-page[data-workbench-default-draft]")
     end
+  end
+
+  # LiveViewTest connects the routed root; recents load in their own sibling.
+  defp mount_recents(conn, point \\ nil) do
+    {:ok, shell, _html} =
+      live_isolated(conn, EvoDashWeb.WorkbenchShell,
+        session: %{"route_scope" => %{current_page: :dashboard, workbench_project: point}}
+      )
+
+    render_async(shell, async_wait_budget())
+    assert has_element?(shell, "#workbench-projects[data-workbench-projects-loading=false]")
+    shell
   end
 
   describe "opening a project" do
@@ -1754,15 +1587,18 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ ~s(phx-value-point="#{entry.point}")
     end
 
-    # Settings are in the composer. Target the test's own project explicitly:
-    # a bare mount may auto-activate another async test's VCT project and close
-    # the palette. The rendered open-path form is exercised separately above.
-    test "project settings panel shows config status", %{conn: conn, tmp_dir: tmp_dir} do
-      {:ok, view, _html} = mount_project(conn, tmp_dir, %{wb_task: "1"})
+    test "Project Settings reports when the primary repository has no genesis.toml", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      entry = seed_project(tmp_dir, "Config status project")
+      {:ok, view, _html} = live(conn, ~p"/projects/settings?#{%{project: entry.point}}")
+      await_async_loads(view)
+      render_async(view, async_wait_budget())
 
       assert has_element?(
                view,
-               "details#workbench-task-settings p",
+               "#project-settings-editor #project-primary-repo-config",
                "No genesis.toml — using global defaults"
              )
     end
@@ -1815,7 +1651,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       assert html =~ Path.basename(tmp_dir)
       assert has_element?(view, "#task-form #task-launch-button")
-      assert has_element?(view, "details#workbench-task-settings > summary", "Project Settings")
     end
 
     # A LOCAL `?project=<absolute path>` is only a TRANSIENT selection: the
@@ -2162,8 +1997,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       options =
         "#workbench-task-composer section#task-options[aria-labelledby=task-options-title]"
 
-      settings = "details#workbench-task-settings"
-
       # The mode settle consults the SELECTED WORKSPACE ENTRY
       # (`TaskSubmit.settle_ui_mode/3`), so the roster must have landed before
       # the click — otherwise the entry is nil and the click would settle for
@@ -2213,13 +2046,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       assert has_element?(
                view,
-               "#{settings}:not([open]) > summary#workbench-task-settings-title",
+               "#workbench-task-composer a#task-project-settings[data-phx-link=patch]",
                "Project Settings"
              )
 
-      refute has_element?(view, "#{settings} [form=task-form]")
-      refute has_element?(view, "#task-form [aria-controls=workbench-task-settings]")
-      refute has_element?(view, "dialog#workbench-task-settings")
+      refute has_element?(view, "#workbench-task-settings, #project-settings-editor")
       refute has_element?(view, "#task-form dialog")
     end
   end
@@ -2358,19 +2189,22 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     {:ok, view, _html} = live(conn, ~p"/projects?#{params}")
     await_async_loads(view)
 
-    # The unknown `?node=` value stays the viewed target id (it never silently
-    # becomes the local node), but it cannot resolve anything: the raw path is
-    # only RECORDED as the pending selection — `active_project.point` is nil and
-    # no repository is activated — while the remote gate blocks any resolution
-    # from starting (`remote_project_loading` stays nil), so nothing here
-    # patches the URL to a workspace point.
+    # The unknown id and requested path stay in the route, not the active
+    # selection. The unresolved target must never activate through local VCT.
     assert assigns(view)[:current_node_id] == target
-    assert assigns(view)[:active_project_path] == tmp_dir
-    assert assigns(view)[:active_project][:point] == nil
+    assert assigns(view)[:workbench_reconnect_params]["project"] == tmp_dir
+    assert assigns(view)[:active_project_path] == nil
+    assert assigns(view)[:active_project] == nil
     assert assigns(view)[:remote_project_loading] == nil
-    refute has_element?(view, "#workbench-task-composer")
-    refute has_element?(view, "#workbench-git-toggle")
-    refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == tmp_dir))
+
+    assert has_element?(
+             view,
+             ~s(#workbench-page[data-workbench-node="#{target}"][data-workbench-project=""])
+           )
+
+    refute_patched(view)
+    refute has_element?(view, "#workbench-task-composer, #workbench-git-portal")
+    assert {:error, _} = EvoGit.VCT.resolve(tmp_dir)
   end
 
   describe "project palette" do
@@ -2640,14 +2474,14 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ entry.name
 
       # The shell carries this workspace identity as its project SCOPE — the
-      # POINT, never an OS path — on `#app-layout[data-workbench-project]` (the
+      # POINT, never an OS path — on `#workbench-page[data-workbench-project]` (the
       # top bar and the whole workbench key off it) and on its
       # `#dashboard-root[data-project]` mirror. ONE element each, the
       # single-occurrence pin the retired `[data-workspace-point]` block held.
       assert [_] =
                html
                |> Floki.parse_fragment!()
-               |> Floki.find(~s(#app-layout[data-workbench-project="#{entry.point}"]))
+               |> Floki.find(~s(#workbench-page[data-workbench-project="#{entry.point}"]))
 
       assert [_] =
                html
@@ -3169,37 +3003,36 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project!(view, path)
 
-      # The composer top bar renders the ACTIVE PROJECT's cached name.
-      assert render(view) =~ "Original label"
-      refute render(view) =~ "Renamed label"
+      composer_label = ~s(#workbench-task-composer header p[title="#{entry.point}"])
+      assert has_element?(view, composer_label, "Original label · Local")
+      refute has_element?(view, composer_label, "Renamed label · Local")
 
-      # Rename through the REAL inline editor: the composer's Project Settings
-      # disclosure now hosts ONE `WorkspaceSettingsComponent`
-      # (`#workspace-settings-inline`) whose body is the shared workspace form,
-      # so the inputs + save are driven ON THE COMPONENT, exactly as a user
-      # types (change) and submits. The component's `save_details` runs the
-      # rename OFF-PROCESS and its `{:workspace_settings_saved, node, point}`
-      # notify makes the page reload the authoritative VCT roster (there is no
-      # page-wide reload).
-      form = element(view, "#workspace-settings-inline #workspace-details-form")
+      settings = ~p"/projects/settings?#{%{project: entry.point}}"
+      render_patch(view, settings)
+      assert_patch(view, settings)
+      render_async(view, async_wait_budget())
 
-      render_change(form, %{
-        "name" => "Renamed label",
-        "description" => "renamed description"
-      })
-
-      render_submit(form)
+      form = element(view, "#project-settings-editor #workspace-details-form")
+      params = %{"name" => "Renamed label", "description" => "renamed description"}
+      render_change(form, params)
+      render_submit(form, params)
 
       wait_assigns(view, fn assigns ->
-        Enum.any?(assigns[:projects] || [], fn e ->
-          Map.get(e, :point) == entry.point and Map.get(e, :name) == "Renamed label"
-        end)
+        match?(%{name: "Renamed label"}, assigns[:active_project]) and
+          Enum.any?(assigns[:projects] || [], fn e ->
+            Map.get(e, :point) == entry.point and Map.get(e, :name) == "Renamed label"
+          end)
       end)
 
       # The registry fact really changed.
       assert {:ok, renamed} = EvoDash.NodeContext.workspace_for_path(node(), path)
       assert renamed.name == "Renamed label"
       assert renamed.point == entry.point
+
+      composer = ~p"/projects?#{%{project: entry.point, wb_task: "1"}}"
+      render_patch(view, composer)
+      assert_patch(view, composer)
+      refute has_element?(view, "#project-settings-editor")
 
       # The PALETTE row is re-projected from the reloaded roster: new name,
       # same (immutable) point.
@@ -3211,13 +3044,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # The POINT still encodes the creation-time slug (a slug is immutable).
       assert row =~ ~s(phx-value-point="#{entry.point}")
 
-      # The rename continuation also refreshes the SELECTION's display name, so
-      # the composer top bar follows without a re-activation or a remount. The
-      # point (the selection identity) is untouched.
+      # Returning to the composer on the same view shows the refreshed selection
+      # name without changing its identity.
       render_click(view, "close_project_palette", %{})
-      top_bar = render(view)
-      assert top_bar =~ "Renamed label · Local"
-      refute top_bar =~ "Original label · Local"
+      assert has_element?(view, composer_label, "Renamed label · Local")
+      refute has_element?(view, composer_label, "Original label · Local")
       assert assigns(view)[:active_project].name == "Renamed label"
       assert assigns(view)[:active_project].point == entry.point
       assert assigns(view)[:active_project_path] == entry.point
@@ -3647,7 +3478,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ "Connecting to Test Target"
       refute html =~ ~s(id="prompt")
       refute html =~ "task-launch-button"
-      refute html =~ "Recent Projects"
+      refute has_element?(view, "#workbench-project-overview")
     end
 
     test "connected remote without a selected project shows the workbench empty state", %{
@@ -3679,10 +3510,17 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # Remote palette: Open by Path yes, Create New Project hidden. The
       # per-row Forget action renders on LOCAL and REMOTE nodes alike, so with
       # an unreachable remote node (empty project list) there is simply no row.
+      chrome = Floki.parse_document!(html)
+      assert [_] = Floki.find(chrome, "#workbench-shell #workbench-new-project")
+
+      assert has_element?(
+               view,
+               ~s(#workbench-page[data-workbench-node="#{id}"][data-workbench-project=""])
+             )
+
       html = render_click(view, "open_project_palette", %{})
       assert html =~ "Open Project by Path"
       refute has_element?(view, "button[phx-click=palette_mode][phx-value-mode=new_project]")
-      assert has_element?(view, "#workbench-new-project")
       refute html =~ ~s(phx-click="forget_project")
     end
 
@@ -3769,7 +3607,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # No local project data / task form leaks into the error state
       refute html =~ ~s(id="prompt")
       refute html =~ "task-launch-button"
-      refute html =~ "Recent Projects"
+      refute has_element?(view, "#workbench-project-overview")
 
       # Retry calls the (fake) connection manager and deliberately ignores the
       # result — no crash, error state stays rendered.
@@ -3827,12 +3665,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
 
-      refute has_element?(view, "#workbench-projects [data-workbench-node='#{id}']")
-
       render_hook(with_target(view, "#workbench-project-window-component"), "prepare", %{
         "mode" => "open"
       })
 
+      assert has_element?(view, ~s(#project-location-form option[value="#{id}"]), "Test Target")
       render_change(element(view, "#project-location-form"), %{"location" => id})
       render_click(element(view, "#workbench-project-window [phx-click=connect_location]"))
 
@@ -5772,478 +5609,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     end
   end
 
-  describe "GitHub issue integration" do
-    # All three async GitHub runners (resolved from application env at spawn
-    # time by EvoDashWeb.ProjectsLive.GitHub) are stubbed for every test in
-    # this block so the real gh/git adapters are NEVER reachable — a project
-    # activation without a stubbed :github_runner would shell out to git/gh.
-    # Individual tests override the runners they exercise via
-    # put_github_seams/1.
-
-    setup do
-      clear_projects()
-
-      put_github_seams([])
-
-      :ok
-    end
-
-    test "hides the GitHub button when the upstream check fails", %{conn: conn, tmp_dir: tmp_dir} do
-      make_evolve_project(tmp_dir)
-      test_pid = self()
-
-      # A failing check: the owner publishes the failure as ABSENCE, so the
-      # runner reports back to the test (proving the check DISPATCHED) before the
-      # assertions look at the DOM.
-      put_github_seams(
-        github_runner: fn _node, path ->
-          send(test_pid, {:github_detected, path})
-          {:error, :no_github_upstream}
-        end
-      )
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-
-      assert_receive {:github_detected, _path}, async_wait_budget()
-      html = await_github_check(view)
-
-      # The status resolved to :error — no GitHub button, no owner/repo text, no
-      # modal and no error flash (absence is the state).
-      refute has_element?(view, "#workbench-github-button")
-      refute has_element?(view, "#github-issues-modal")
-      refute html =~ "acme/widgets"
-      refute html =~ "Could not load GitHub issues"
-    end
-
-    test "hides the GitHub button when gh is unavailable", %{conn: conn, tmp_dir: tmp_dir} do
-      make_evolve_project(tmp_dir)
-
-      # A resolved upstream with gh_available: false (exactly what the runner
-      # answers when the gh CLI is missing) is treated as :error. The seam must
-      # be installed BEFORE the activation that spawns the check — the owner
-      # resolves it at spawn time.
-      put_github_seams(
-        github_runner: fn _node, _path ->
-          {:ok, github_upstream_result(%{gh_available: false})}
-        end
-      )
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-
-      html = await_github_check(view)
-
-      refute has_element?(view, "#workbench-github-button")
-      refute has_element?(view, "#github-issues-modal")
-      refute html =~ "acme/widgets"
-    end
-
-    test "a workspace selection carries the resolved upstream but renders no Git pane to show it",
-         %{
-           conn: conn,
-           tmp_dir: tmp_dir
-         } do
-      make_evolve_project(tmp_dir)
-      put_github_seams(github_runner: ok_upstream_runner())
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-
-      await_github_button(view)
-
-      html = render(view)
-      # The entry point is the ONE global owner mounted in the workbench top bar
-      # (`EvoDashWeb.WorkbenchGitHub` inside `header.workbench-top`) — present on
-      # every page, and carrying the resolved `owner/repo` the Git pane's footer
-      # used to render. The page itself keeps NO GitHub state.
-      assert has_element?(view, "#workbench-github-owner #workbench-github-button")
-      assert has_element?(view, "#workbench-github-button.workbench-icon-button")
-      assert has_element?(view, "#workbench-github-button .workbench-github-repo", "acme/widgets")
-      assert has_element?(view, "#workbench-github-button svg")
-      # The ONE `open_github_issues` control is the owner's own button: neither
-      # the retired task-form toolbar button nor a Git pane footer carries it.
-      assert [issues_control] =
-               Floki.find(html |> Floki.parse_fragment!(), "[phx-click=open_github_issues]")
-
-      assert Floki.attribute(issues_control, "id") == ["workbench-github-button"]
-      # A workspace POINT owns no checkout, so the projects shell renders no
-      # Source Control pane at all: the GitHub affordance lives in the top bar,
-      # not in a Git pane footer, and `workbench_git_project` stays nil.
-      assert Floki.find(html |> Floki.parse_fragment!(), "#workbench-git") == []
-      refute has_element?(view, "#workbench-git-content")
-      refute has_element?(view, "#workbench-git-content[data-workbench-git-scope]")
-      refute has_element?(view, "#workbench-git-toggle")
-    end
-
-    test "opens the issues modal and renders the issue list", %{conn: conn, tmp_dir: tmp_dir} do
-      make_evolve_project(tmp_dir)
-
-      put_github_seams(
-        github_runner: ok_upstream_runner(),
-        github_issues_runner: fn _node, _path, _opts ->
-          {:ok,
-           [
-             %{
-               number: 42,
-               title: "Fix the thing",
-               state: "open",
-               labels: ["bug"],
-               url: "https://github.com/acme/widgets/issues/42",
-               author: "octocat",
-               created_at: "2026-08-01T10:00:00Z"
-             }
-           ]}
-        end
-      )
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-      await_github_button(view)
-
-      # Clicking the RENDERED entry point opens the modal (the owner's own
-      # `open_github_issues` handler).
-      html = view |> element("#workbench-github-button") |> render_click()
-
-      # The modal opens immediately (loading state) while the list is fetched.
-      assert html =~ "github-issues-modal"
-
-      html = await_github_issues(view)
-
-      # Issue number, title, state badge, label badge, author + created date,
-      # and the external GitHub link.
-      assert html =~ "#42"
-      assert html =~ "Fix the thing"
-      assert html =~ ~r/class="badge badge-sm shrink-0 badge-success">\s*Open\s*<\/span>/s
-      assert html =~ ~s(class="badge badge-outline badge-xs">bug</span>)
-      assert html =~ "https://github.com/acme/widgets/issues/42"
-      assert html =~ "octocat"
-      assert html =~ "2026-08-01"
-      # State filter buttons (open/closed/all) render alongside the list.
-      assert has_element?(view, "#github-issues-modal button[phx-value-state='open']", "Open")
-      assert has_element?(view, "#github-issues-modal button[phx-value-state='closed']", "Closed")
-      assert has_element?(view, "#github-issues-modal button[phx-value-state='all']", "All")
-    end
-
-    test "surfaces the gh CLI error message in the modal", %{conn: conn, tmp_dir: tmp_dir} do
-      make_evolve_project(tmp_dir)
-
-      put_github_seams(
-        github_runner: ok_upstream_runner(),
-        github_issues_runner: fn _node, _path, _opts ->
-          {:error, {:gh, 1, "gh auth login required"}}
-        end
-      )
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-      await_github_button(view)
-
-      view |> element("#workbench-github-button") |> render_click()
-
-      html = await_github_issues(view)
-
-      assert html =~ "github-issues-modal"
-      assert html =~ "gh auth login required"
-    end
-
-    test "shows the empty state when there are no open issues", %{conn: conn, tmp_dir: tmp_dir} do
-      make_evolve_project(tmp_dir)
-
-      put_github_seams(github_runner: ok_upstream_runner())
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-      await_github_button(view)
-
-      view |> element("#workbench-github-button") |> render_click()
-
-      html = await_github_issues(view)
-
-      assert html =~ "No open issues"
-    end
-
-    test "filtering re-fetches the issue list with the new state", %{conn: conn, tmp_dir: tmp_dir} do
-      make_evolve_project(tmp_dir)
-
-      test_pid = self()
-
-      put_github_seams(
-        github_runner: ok_upstream_runner(),
-        github_issues_runner: fn _node, _path, opts ->
-          state = Keyword.get(opts, :state)
-          send(test_pid, {:issues_runner_opts, opts})
-
-          {:ok,
-           [
-             %{
-               number: 1,
-               title: "Issue for #{state}",
-               state: "open",
-               labels: [],
-               url: "https://github.com/acme/widgets/issues/1",
-               author: "",
-               created_at: "2026-01-01T00:00:00Z"
-             }
-           ]}
-        end
-      )
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-      await_github_button(view)
-
-      view |> element("#workbench-github-button") |> render_click()
-      html = await_github_issues(view)
-
-      # The default filter is "open" — the runner receives it as an opt.
-      assert_receive {:issues_runner_opts, [state: "open"]}
-      assert html =~ "Issue for open"
-
-      # The modal's OWN filter button re-fetches with the new state.
-      view
-      |> element("#github-issues-modal button[phx-value-state='closed']")
-      |> render_click()
-
-      html =
-        wait_for_github_dom(view, fn ->
-          has_element?(view, "#github-issues-modal", "Issue for closed")
-        end)
-
-      assert_receive {:issues_runner_opts, [state: "closed"]}, async_wait_budget()
-
-      assert html =~ "Issue for closed"
-      refute html =~ "Issue for open"
-    end
-
-    test "Fix failure surfaces the error inline and keeps the modal open", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      make_evolve_project(tmp_dir)
-
-      # A gh-level failure: `error_message/1` shows the CLI's own trimmed
-      # output, so the asserted text is the REAL reason, never a generic one.
-      reason = {:gh, 1, "HTTP 401: Bad credentials"}
-
-      put_github_seams(
-        github_runner: ok_upstream_runner(),
-        github_issues_runner: fn _node, _path, _opts ->
-          {:ok,
-           [
-             %{
-               number: 7,
-               title: "Broken issue",
-               state: "open",
-               labels: [],
-               url: "https://github.com/acme/widgets/issues/7",
-               author: "",
-               created_at: "2026-01-01T00:00:00Z"
-             }
-           ]}
-        end,
-        github_issue_markdown_runner: fn _node, _path, _number -> {:error, reason} end
-      )
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-      await_github_button(view)
-
-      view |> element("#workbench-github-button") |> render_click()
-      await_github_issues(view)
-
-      view
-      |> element("#github-issues-modal button[phx-value-number='7']")
-      |> render_click()
-
-      # The refusal is rendered by the modal's owner as an inline alert INSIDE
-      # the modal — a component-owned assign, never a page flash.
-      html =
-        wait_for_github_dom(view, fn ->
-          has_element?(view, "#github-issues-modal #github-fix-error[role='alert']")
-        end)
-
-      assert has_element?(
-               view,
-               "#github-issues-modal #github-fix-error[role='alert']",
-               "HTTP 401: Bad credentials"
-             )
-
-      assert EvoDashWeb.GitHubComponents.error_message(reason) == "HTTP 401: Bad credentials"
-      # The real reason is surfaced, not the generic message.
-      refute html =~ "Could not load GitHub issues"
-      # The modal stays open so the user can retry.
-      assert has_element?(view, "#github-issues-modal")
-    end
-
-    # The GitHub upstream identity is the SELECTION (a workspace's point), never
-    # the repository path the answer names: the owner dispatches its check in the
-    # selected workspace's PRIMARY MEMBER path while it guards the answer by its
-    # own request scope, so the page's own answer lands by itself and a previous
-    # selection's answer can never survive a switch.
-    test "a workspace's upstream result names the primary member path and IS applied by its scope",
-         %{conn: conn, tmp_dir: tmp_dir} do
-      test_pid = self()
-      make_evolve_project(tmp_dir)
-
-      other_dir = tmp_dir <> "-other"
-      File.mkdir_p!(other_dir)
-      make_evolve_project(other_dir)
-      on_exit(fn -> File.rm_rf(other_dir) end)
-
-      issues = [
-        %{
-          number: 7,
-          title: "Broken issue",
-          state: "open",
-          labels: [],
-          url: "https://github.com/acme/widgets/issues/7",
-          author: "",
-          created_at: "2026-01-01T00:00:00Z"
-        }
-      ]
-
-      put_github_seams(
-        github_runner: fn _node, path ->
-          send(test_pid, {:github_detected, path})
-
-          # The second workspace's check is HELD in flight: the switch's own
-          # reset (and never a stale `:ok` from the first workspace) is what the
-          # test observes while it is pending.
-          if path == other_dir do
-            send(test_pid, {:github_check_blocked, self()})
-
-            receive do
-              {:release_github_check, :ok} -> {:error, :no_github_upstream}
-            end
-          else
-            {:ok, github_upstream_result()}
-          end
-        end,
-        github_issues_runner: fn _node, path, _opts ->
-          send(test_pid, {:issues_runner_path, path})
-          {:ok, issues}
-        end
-      )
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-
-      # Opening the path registered its workspace; its PRIMARY MEMBER is the
-      # repository directory every gh call must run in (the workspace point is
-      # the selection identity, not a checkout).
-      assert {:ok, mounted_entry} = EvoDash.NodeContext.workspace_for_path(node(), tmp_dir)
-      member_path = EvoDashWeb.ProjectsLive.Workspace.primary_path(mounted_entry)
-      assert member_path == tmp_dir
-
-      # (a) The check dispatched for the PRIMARY MEMBER path, never the point.
-      assert_receive {:github_detected, ^member_path}, async_wait_budget()
-      refute member_path =~ "vct:"
-
-      # (b) That very answer IS applied by its scope: the owner renders the entry
-      # point with the resolved owner/repo.
-      await_github_button(view)
-      assert has_element?(view, "#workbench-github-button .workbench-github-repo", "acme/widgets")
-
-      # (d) The issue fetch follows the same identity: it runs in the PRIMARY
-      # MEMBER's directory, never in the workspace point.
-      view |> element("#workbench-github-button") |> render_click()
-
-      assert_receive {:issues_runner_path, ^member_path}, async_wait_budget()
-      refute member_path =~ "vct://"
-
-      html = await_github_issues(view)
-      assert html =~ "Broken issue"
-
-      # (c) A result belonging to a DIFFERENT selection is not carried over: the
-      # switch drops the first workspace's `:ok`, so while the second workspace's
-      # check is still in flight NO GitHub button (and no stale owner/repo) is
-      # rendered.
-      other_point = open_workspace_point!(view, other_dir)
-      render_click(view, "open_workspace", %{"point" => other_point})
-      await_async_loads(view)
-
-      assert_receive {:github_detected, ^other_dir}, async_wait_budget()
-      assert_receive {:github_check_blocked, blocked_check}, async_wait_budget()
-
-      html = render(view)
-      refute has_element?(view, "#workbench-github-button")
-      refute html =~ "acme/widgets"
-
-      send(blocked_check, {:release_github_check, :ok})
-      html = await_github_check(view)
-
-      refute has_element?(view, "#workbench-github-button")
-      refute html =~ "acme/widgets"
-    end
-
-    # A workspace project's GitHub upstream is detected in its PRIMARY MEMBER
-    # repository — an OS path. A `vct:` point is the selection identity, never a
-    # checkout, so it must never reach the `gh` seam.
-    test "a workspace's GitHub button comes from its primary member's OS path",
-         %{conn: conn, tmp_dir: tmp_dir} do
-      test_pid = self()
-      make_evolve_project(tmp_dir)
-
-      put_github_seams(
-        github_runner: fn _node, path ->
-          send(test_pid, {:github_detected, path})
-          {:ok, github_upstream_result()}
-        end
-      )
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-
-      assert {:ok, entry} = EvoDash.NodeContext.workspace_for_path(node(), tmp_dir)
-      primary_path = EvoDashWeb.ProjectsLive.Workspace.primary_path(entry)
-      assert primary_path == tmp_dir
-      assert entry.point != primary_path
-
-      # The seam RECEIVES the primary member's OS path.
-      assert_receive {:github_detected, ^primary_path}, async_wait_budget()
-      refute primary_path =~ "vct:"
-
-      # ... and the resolved upstream renders the entry point with owner/repo.
-      await_github_button(view)
-      assert has_element?(view, "#workbench-github-button .workbench-github-repo", "acme/widgets")
-    end
-
-    # The DEFAULT seam answers `{:error, :no_github_upstream}` — a workspace whose
-    # primary member has no GitHub remote. Absence is the state: the owner
-    # renders no affordance and no error/flash.
-    test "a workspace whose primary member has no GitHub remote renders no affordance",
-         %{conn: conn, tmp_dir: tmp_dir} do
-      make_evolve_project(tmp_dir)
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-
-      html = await_github_check(view)
-
-      refute has_element?(view, "#workbench-github-button")
-      refute has_element?(view, "#github-issues-modal")
-      refute html =~ "acme/widgets"
-      refute html =~ "Could not load GitHub issues"
-      refute has_element?(view, "#flash-error")
-    end
-
-    # A plain REPOSITORY project (the selection IS an OS path, not a workspace
-    # point) keeps today's behaviour: detection runs in that path and the
-    # resolved upstream renders the same entry point.
-    test "a plain repository project keeps the GitHub button on a resolved upstream",
-         %{conn: conn, tmp_dir: tmp_dir} do
-      make_evolve_project(tmp_dir)
-      put_github_seams(github_runner: ok_upstream_runner())
-
-      {:ok, view, _html} = live(conn, "/projects?" <> URI.encode_query(%{"project" => tmp_dir}))
-      await_async_loads(view)
-
-      await_github_button(view)
-      assert has_element?(view, "#workbench-github-button .workbench-github-repo", "acme/widgets")
-    end
-  end
-
   # Speed ↔ quality capsule control — the 3-step control on the task form's
   # bottom toolbar (#mode-speed-capsule, component-side markup contract is
   # covered in task_form_components_test.exs). Projectslive owns the assign
@@ -6549,7 +5914,13 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       # disables the composer entry point and points at Add a repository in the
       # empty state instead.
       assert has_element?(view, "button#overview-new-task[disabled]")
-      assert has_element?(view, "button#overview-add-repository", "Add a repository")
+
+      assert has_element?(
+               view,
+               "a#overview-add-repository[data-phx-link=patch]",
+               "Add a repository"
+             )
+
       # The POINT is still an execution path, so the composer remains reachable
       # by driving the server event directly (a disabled DOM button cannot
       # patch on its own).
@@ -6566,22 +5937,26 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert has_element?(view, "#task-launch-button[disabled]")
       refute has_element?(view, "#workbench-project-overview")
 
-      # The empty-state CTA flips the PAGE-owned disclosure state, and the
-      # disclosure now FOLLOWS that assign (it used to ignore `open` entirely).
-      assert has_element?(view, "button#task-form-add-repository", "Add a repository")
-      refute has_element?(view, "details#workbench-task-settings[open]")
+      # The composer CTA opens Settings for the same empty workspace; the
+      # editor replaces the composer instead of opening an inline disclosure.
+      view |> element("button#task-form-add-repository", "Add a repository") |> render_click()
+      assert_patch(view, ~p"/projects/settings?#{%{project: workspace.point}}")
+      render_async(view, async_wait_budget())
 
-      view |> element("button#task-form-add-repository") |> render_click()
+      assert has_element?(
+               view,
+               "#project-settings-editor [data-workspace-point]",
+               workspace.point
+             )
 
-      assert assigns(view)[:show_project_settings] == true
-      assert has_element?(view, "details#workbench-task-settings[open]")
+      refute has_element?(view, "#workbench-task-composer, #workbench-task-settings")
 
-      # An unrelated re-render while the panel is open keeps it open: the page
-      # state (synced from the summary click/CTA) owns `open`, not a one-shot
-      # DOM flip.
-      view |> element("#task-options #persist-agent-state-toggle") |> render_click()
-      assert has_element?(view, "details#workbench-task-settings[open]")
-      assert assigns(view)[:compose_task?] == true
+      # Returning to the composer still leaves the launch boundary blocked.
+      composer = ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}"
+      render_patch(view, composer)
+      assert_patch(view, composer)
+      await_async_loads(view)
+      assert has_element?(view, "#task-launch-button[disabled]")
       # The capsule renders every mode stop (the retired client-side
       # virtual-node disable + `#mode-capsule-virtual-node-hint` no longer
       # exist); evolve is the settled default and the SERVER settles a forged
@@ -8162,141 +7537,6 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
       task = EvoGit.TaskRegistry.get_task(task_id)
 
       assert_task_model_selection(task, spec)
-    end
-  end
-
-  describe "GitHub issue integration" do
-    setup do
-      clear_projects()
-
-      put_github_seams([])
-
-      :ok
-    end
-
-    test "Fix persists the exact locked model spec, or omits all model options for Auto", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      write_provider_profile_config()
-      point_registry_at_test_config!()
-      :ok = EvoGit.CustomAgents.save_model_selection_script(~s("account-a"))
-      EvoGit.CustomAgents.reload()
-      make_evolve_project(tmp_dir)
-
-      # Seed an EMPTY (initialized, zero-commit) git repo so the spawned
-      # wrapper dies BEFORE any agent dispatch, by design: ensure_repo
-      # short-circuits on the pre-existing .git directory (no git init/add/
-      # commit ports, no repo mutation), then resolve_starting_commit fails
-      # on the unborn HEAD (rev-parse HEAD errors) — Evolution returns the
-      # error before node-path validation and run_mode, so no LLM is ever
-      # reachable (which matters because the scheduler's model profiles come
-      # from the boot-time ambient config, not the per-test config-dir
-      # isolation). The fix flow builds its opts WITHOUT a node_path (it is
-      # not a task-form param), so "./" validation would always pass — the
-      # unborn-HEAD lever is what keeps this launch LLM-safe.
-      {_, 0} = System.cmd("git", ["init", tmp_dir], stderr_to_stdout: true)
-
-      markdown =
-        "# GitHub Issue #42: Fix the thing\n" <>
-          "URL: https://github.com/acme/widgets/issues/42 | State: open | Labels: bug\n\n" <>
-          "Body text"
-
-      put_github_seams(
-        github_runner: ok_upstream_runner(),
-        github_issues_runner: fn _node, _path, _opts ->
-          {:ok,
-           [
-             %{
-               number: 42,
-               title: "Fix the thing",
-               state: "open",
-               labels: ["bug"],
-               url: "https://github.com/acme/widgets/issues/42",
-               author: "octocat",
-               created_at: "2026-08-01T10:00:00Z"
-             }
-           ]}
-        end,
-        github_issue_markdown_runner: fn _node, _path, 42 -> {:ok, markdown} end
-      )
-
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      await_async_loads(view)
-      open_project(view, tmp_dir)
-      await_async_loads(view)
-      await_github_button(view)
-
-      spec = %{
-        "provider_profile_id" => "account-a",
-        "model" => "claude-opus-5",
-        "reasoning_effort" => "low"
-      }
-
-      # `WorkbenchGitHub.start_fix_task/3` closes the modal, flashes the "task
-      # started" notice AND `push_navigate`s to the started task in ONE event
-      # (`workbench_github.ex`), so the outcome of a fix never lands on the view
-      # that dispatched it: the flash arrives with the redirect and the client
-      # lands on the task's own page. Every iteration therefore reads the
-      # redirect and re-mounts at its destination instead of continuing on the
-      # dispatching view.
-      selection_point = assigns(view)[:active_project_path]
-      destination = "/projects?" <> URI.encode_query(project: selection_point, wb_task: "1")
-
-      _view =
-        Enum.reduce([spec, %{}], view, fn selection, view ->
-          if selection == %{} do
-            render_change(view, "select_provider_profile", %{"provider_profile_id" => ""})
-          else
-            render_change(view, "select_provider_profile", %{"provider_profile_id" => "account-a"})
-
-            render_change(view, "select_model", %{"model" => "claude-opus-5"})
-            render_change(view, "select_reasoning_effort", %{"reasoning_effort" => "0"})
-          end
-
-          assert assigns(view)[:selected_model_spec] == selection
-          view |> element("#workbench-github-button") |> render_click()
-          await_github_issues(view)
-
-          view
-          |> element("#github-issues-modal button[phx-value-number='42']")
-          |> render_click()
-
-          # The markdown fetch is async; once it answers, the fix starts and the
-          # owner navigates away. `assert_redirect/3` is the bounded await (the
-          # same 30 s budget as every other async wait here) and returns the
-          # flash carried by the redirect.
-          flash = assert_redirect(view, destination, async_wait_budget())
-          html = flash["info"]
-          assert html =~ "task started with ID:"
-
-          id = cleanup_launched_task(html)
-          task = EvoGit.TaskRegistry.get_task(id)
-          assert task.type == :evolve
-
-          # The fix task runs on the SELECTION (the workspace point) and the
-          # core's admission rewrites it to the workspace's PHYSICAL directory;
-          # the point itself never survives into the stored opts.
-          assert {:ok, physical} = EvoGit.VCT.physical_path(selection_point)
-          assert task.opts[:path] == physical
-          refute task.opts[:path] == selection_point
-          assert task.opts[:mode] == "simple"
-          assert task.opts[:objective] == "Fix Fix the thing\n\n" <> markdown
-
-          if selection == %{} do
-            assert_task_auto_selection(task)
-          else
-            assert_task_model_selection(task, selection)
-          end
-
-          # Follow the navigation the fix just pushed: the next selection is made
-          # on the page the client lands on, and the modal is gone with it.
-          {:ok, next_view, _html} = live(conn, destination)
-          await_async_loads(next_view)
-          await_github_button(next_view)
-          refute has_element?(next_view, "#github-issues-modal")
-          next_view
-        end)
     end
   end
 

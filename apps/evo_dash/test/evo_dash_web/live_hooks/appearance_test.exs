@@ -37,14 +37,13 @@ defmodule EvoDashWeb.LiveHooks.AppearanceTest do
   #    comment) seeds @accent_color == "blue" via assign_new when no assign
   #    exists (cold cache), preserves a pre-existing assign, and attaches the
   #    :handle_params/:handle_info interceptors.
-  # 3. LiveView integration on pages that render through Layouts.app (the
-  #    #app-layout shell div): the initial connected render carries
-  #    data-accent-color; a NON-default local accent ("teal") from the user
+  # 3. LiveView integration on pages that render through Layouts.app: the
+  #    #workbench-page carrier has data-accent-color on the initial connected
+  #    render; a NON-default local accent ("teal") from the user
   #    config is visible SYNCHRONOUSLY on that initial render (local resolution
   #    happens in the attached :handle_params interceptor — no async flush
-  #    needed); a fresh empty config yields the schema default "blue". Mounting
-  #    /welcome AND /system proves the hook is registered on every LiveView
-  #    (the `live_view/0` macro registers it after NodeAware).
+  #    needed); a fresh empty config yields the schema default "blue".
+  #    /welcome and /system both render the routed accent.
   # 4. Remote-node accent caching (the accent-flash fix): a page viewing a
   #    node renders ONLY that node's accent from the first paint. The
   #    EvoDash.AccentCache hub (keyed by connection-target id alone, nil =
@@ -70,7 +69,7 @@ defmodule EvoDashWeb.LiveHooks.AppearanceTest do
   #
   # The per-test dir is still REQUIRED by the tests that WRITE config (a shared
   # run-wide dir would make them order-dependent):
-  #   * "connected render — data-accent-color on #app-layout (local node)" —
+  #   * "connected render — data-accent-color on #workbench-page (local node)" —
   #     seed_config/1 writes `<temp dir>/genesis/config.toml` with
   #     `accent_color = "teal"`; its sibling "fresh (empty) user config" test
   #     asserts the schema default "blue" and would see that teal file.
@@ -202,7 +201,7 @@ defmodule EvoDashWeb.LiveHooks.AppearanceTest do
     end
   end
 
-  describe "connected render — data-accent-color on #app-layout (local node)" do
+  describe "connected render — data-accent-color on #workbench-page (local node)" do
     # Seeds config.toml with the given TOML body BEFORE mounting. The file-level
     # setup has already activated a per-process config-dir override
     # (`EvoDash.Test.ConfigDir.isolate!/1` → `<temp dir>/genesis`), so
@@ -223,19 +222,11 @@ defmodule EvoDashWeb.LiveHooks.AppearanceTest do
       end)
     end
 
-    # Extracts the data-accent-color attribute value from the #app-layout shell
-    # div (the Layouts.app markup), or [] when the attribute/element is absent.
-    # Floki.find operates on a parsed tree, not a raw html binary — the
-    # parse_document!/1 step mirrors the component-test `parse/1` idiom.
-    defp accent_on_layout(html) do
-      html
-      |> Floki.parse_document!()
-      |> Floki.find("#app-layout")
-      |> List.first()
-      |> then(fn
-        nil -> []
-        layout_div -> Floki.attribute(layout_div, "data-accent-color")
-      end)
+    # The detached chrome is outside the routed LiveView. Pin the rendered
+    # accent on the page frame that receives the hook's assign.
+    defp accent_on_page(html) do
+      assert [page] = html |> Floki.parse_document!() |> Floki.find("#workbench-page")
+      Floki.attribute(page, "data-accent-color")
     end
 
     # Phoenix.LiveViewTest does not export assigns/1 — same local helper idiom
@@ -243,15 +234,12 @@ defmodule EvoDashWeb.LiveHooks.AppearanceTest do
     defp assigns(view),
       do: :sys.get_state(view.pid, @async_wait_budget_ms).socket.assigns
 
-    test "the app shell carries data-accent-color on the initial connected render", %{
+    test "the routed page carries data-accent-color on the initial connected render", %{
       conn: conn
     } do
       {:ok, _view, html} = live(conn, ~p"/welcome")
 
-      # /welcome renders through Layouts.app, so the #app-layout shell div is
-      # present and — with the empty isolated config — carries the schema
-      # default accent.
-      assert accent_on_layout(html) == ["blue"]
+      assert accent_on_page(html) == ["blue"]
     end
 
     test "a non-default local accent (teal) is visible synchronously on the initial render",
@@ -263,7 +251,7 @@ defmodule EvoDashWeb.LiveHooks.AppearanceTest do
 
       {:ok, view, html} = live(conn, ~p"/welcome")
 
-      assert accent_on_layout(html) == ["teal"]
+      assert accent_on_page(html) == ["teal"]
       assert assigns(view).accent_color == "teal"
     end
 
@@ -271,12 +259,10 @@ defmodule EvoDashWeb.LiveHooks.AppearanceTest do
          %{conn: conn} do
       # No config.toml is written in this test (the isolated config dir is
       # empty).
-      # /system is a different LiveView than /welcome — proving the hook is
-      # registered GLOBALLY (every live_view/0 mount) and the default flows
-      # through Layouts.app unchanged.
+      # /system must also render the default accent on its routed page frame.
       {:ok, _view, html} = live(conn, ~p"/system")
 
-      assert accent_on_layout(html) == ["blue"]
+      assert accent_on_page(html) == ["blue"]
     end
   end
 
@@ -312,9 +298,12 @@ defmodule EvoDashWeb.LiveHooks.AppearanceTest do
 
       EvoDash.AccentCache.put(target_id, "purple")
 
-      {:ok, view, html} = live(conn, ~p"/welcome?node=#{target_id}")
+      conn = get(conn, ~p"/welcome?node=#{target_id}")
+      assert accent_on_page(html_response(conn, 200)) == ["purple"]
 
-      assert accent_on_layout(html) == ["purple"]
+      {:ok, view, html} = live(conn)
+
+      assert accent_on_page(html) == ["purple"]
       assert assigns(view).accent_color == "purple"
 
       # The connected-mount async fetch (if it has landed) was a no-op — the
@@ -423,7 +412,7 @@ defmodule EvoDashWeb.LiveHooks.AppearanceTest do
 
       {:ok, view, html} = live(conn, ~p"/welcome?node=#{target_id}")
 
-      assert accent_on_layout(html) == ["orange"]
+      assert accent_on_page(html) == ["orange"]
       assert assigns(view).accent_color == "orange"
 
       # Pending targets never spawn an async fetch (no remote node yet) — the
@@ -441,7 +430,7 @@ defmodule EvoDashWeb.LiveHooks.AppearanceTest do
       # local accent is the best available value.
       {:ok, view, html} = live(conn, ~p"/welcome?node=#{target_id}")
 
-      assert accent_on_layout(html) == ["teal"]
+      assert accent_on_page(html) == ["teal"]
       assert assigns(view).accent_color == "teal"
       assert Map.get(assigns(view), :accent_fetch_seq, 0) == 0
     end

@@ -8,6 +8,8 @@
      (`#app-layout[data-desktop="true"]`); a browser render keeps 0 so every
      chrome-anchored offset below resolves to its unchanged value. */
   --shell-titlebar-h: 0px;
+  --workbench-frame-gutter: calc(var(--page-gutter) / 2);
+  --workbench-frame-line: 1px;
   /* The rails' own interaction tones. The FILLS come from the shared surface
      vocabulary (`surfaces.css`: `--surface-shell`, `--surface-rail`,
      `--surface-hover`, `--surface-selected`); these stay as the local names the
@@ -140,10 +142,12 @@
 
 /* The tab rail and page stack share a center column. Inherit one fill on
    New Task, but use the normal canvas as long as a Git diff covers the draft. */
-.workbench-center:has(> .workbench-content-stack > #main-scroll #workbench-task-composer):not(:has(#workbench-git-diff)) {
+.workbench-center:has(> .workbench-content-stack > #main-scroll #workbench-task-composer):not(:has(#workbench-git-diff)),
+#app-layout:has(> #workbench-page-host #workbench-task-composer):not(:has(#workbench-git-diff)) {
   --workbench-canvas: color-mix(in oklab, var(--surface-canvas) 45%, var(--surface-shell));
 }
-[data-theme="dark"] .workbench-center:has(> .workbench-content-stack > #main-scroll #workbench-task-composer):not(:has(#workbench-git-diff)) {
+[data-theme="dark"] .workbench-center:has(> .workbench-content-stack > #main-scroll #workbench-task-composer):not(:has(#workbench-git-diff)),
+[data-theme="dark"] #app-layout:has(> #workbench-page-host #workbench-task-composer):not(:has(#workbench-git-diff)) {
   --workbench-canvas: var(--color-base-100);
 }
 
@@ -159,14 +163,95 @@
    portal share one inset canvas without changing their height chain. The one
    pixel overlap lets the committed tab cover the canvas hairline. */
 .workbench-top + .workbench-content-stack {
-  margin-inline: calc(var(--page-gutter) / 2);
-  margin-block-start: -1px;
-  margin-block-end: calc(var(--page-gutter) / 2);
-  border: 1px solid var(--border-hairline);
+  margin-inline: var(--workbench-frame-gutter);
+  margin-block-start: calc(-1 * var(--workbench-frame-line));
+  margin-block-end: var(--workbench-frame-gutter);
+  border: var(--workbench-frame-line) solid var(--border-hairline);
   border-radius: var(--radius-box);
   background: var(--workbench-canvas, var(--surface-canvas));
 }
 .workbench-top + .workbench-content-stack > * { border-radius: inherit; }
+
+/* Independent LiveViews share the shell's tracks, not DOM ownership. Subgrid
+   keeps the chrome boxes measurable and does not trap fixed overlays or z-index. */
+#app-layout:has(> #workbench-page-host) {
+  display: grid;
+  grid-template-columns: [sidebar] auto [left-resize] auto [canvas] minmax(0, 1fr)
+    [right-resize] auto [history] auto [git] auto [edge];
+  grid-template-rows: [titlebar] var(--shell-titlebar-h) [topbar] var(--shell-topbar-h)
+    [page] minmax(0, 1fr) [bottom];
+}
+/* Older WebView2/Chromium can run the shared grid (:has) without subgrid.
+   Drop only the structural boxes, preserving their DOM and inert behavior.
+   The measurable center still spans both rows and lays out its own flex column. */
+@supports not (grid-template-columns: subgrid) {
+  #workbench-shell,
+  #workbench-shell > #workbench-chrome,
+  #workbench-shell #shell-row,
+  #workbench-shell .workbench-main { display: contents; }
+  #workbench-shell .workbench-center { display: flex; }
+}
+@supports (grid-template-columns: subgrid) {
+  #workbench-shell,
+  #workbench-shell > #workbench-chrome,
+  #workbench-shell #shell-row,
+  #workbench-shell .workbench-main,
+  #workbench-shell .workbench-center {
+    display: grid;
+    grid-template: subgrid / subgrid;
+  }
+}
+
+#workbench-shell,
+#workbench-shell > #workbench-chrome { grid-area: titlebar / sidebar / bottom / edge; }
+#workbench-chrome > #desktop-titlebar { grid-area: titlebar / sidebar / topbar / edge; }
+#workbench-chrome > #shell-row { grid-area: topbar / sidebar / bottom / edge; }
+#workbench-chrome #sidebar { grid-area: topbar / sidebar / bottom / left-resize; }
+#workbench-chrome #workbench-left-resize { grid-area: topbar / left-resize / bottom / canvas; }
+#workbench-chrome .workbench-main { grid-area: topbar / canvas / bottom / edge; }
+#workbench-chrome .workbench-center { grid-area: topbar / canvas / bottom / right-resize; }
+#workbench-chrome .workbench-top { grid-area: topbar / canvas / page / right-resize; }
+#workbench-chrome #workbench-right-resize { grid-area: topbar / right-resize / bottom / history; }
+#workbench-chrome #workbench-history { grid-area: topbar / history / bottom / git; }
+#workbench-chrome #workbench-git { grid-area: topbar / git / bottom / edge; }
+#workbench-chrome .workbench-content-stack,
+#workbench-page-host { grid-area: page / canvas / bottom / right-resize; }
+
+#workbench-chrome .workbench-resizer { width: .5rem; }
+
+/* The frame's -1px top overlap and hairline cancel. Match the remaining inset
+   on the page-host side; the scroller paints above the shell's empty slot. */
+#workbench-page-host {
+  margin-inline: calc(var(--workbench-frame-gutter) + var(--workbench-frame-line));
+  margin-block-end: calc(var(--workbench-frame-gutter) + var(--workbench-frame-line));
+}
+#workbench-page-host,
+#workbench-page-host > [data-phx-main] {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+#workbench-page > #main-scroll {
+  border-radius: var(--radius-box);
+  /* A diff replaces the canvas immediately, even under the motion backstop. */
+  transition-property: none;
+}
+#app-layout:has(> #workbench-shell #workbench-git-diff) #workbench-page > #main-scroll {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* The nonmodal guide clears the z-50 chrome but stays below the right drawer
+   at the same layer (51): the drawer follows the routed page in DOM order. */
+#workbench-page > #guide-panel { z-index: 51; }
+
+/* Fixed div dialogs must clear the z-51 drawer, but stay below the z-60
+   flash group. Issues may be owned by either the routed page or the shell. */
+#app-layout div#github-issues-modal { z-index: 52; }
+#app-layout #workbench-page > .fixed:has(#desktop-quit-confirm-btn) { z-index: 53; }
+
 #workbench-project-preview {
   position: fixed;
   z-index: 10;
@@ -222,9 +307,8 @@
   .workbench-resizer::after { transition: none; }
 }
 
-/* The top bar and framed canvas share the same side gutter. The rail can
-   shrink without squeezing its fixed-size create/overflow controls, and the
-   utility cluster at the inline end is the bar's LAST child. */
+/* The top bar and framed canvas share the same side gutter. The rail shrinks
+   without squeezing the Create, tab overflow, Git or History controls. */
 .workbench-top {
   display: flex;
   align-items: center;
@@ -459,11 +543,8 @@
   background: var(--workbench-selected);
   color: var(--color-primary-standalone);
 }
-/* A rail menu is an OVERLAY: raised surface + the shared `--elev-2` elevation.
-   The top-bar recent-projects menu reuses this ONE surface rule and only
-   retargets its anchoring below. */
-.workbench-create-menu,
-.workbench-top-menu {
+/* The Create and tab-overflow menus share this raised surface and elevation. */
+.workbench-create-menu {
   position: absolute;
   z-index: 39;
   inset-block-start: calc(100% + .35rem);
@@ -478,78 +559,6 @@
   box-shadow: var(--elev-2);
 }
 .workbench-create-menu > .workbench-row { min-height: var(--row-h-sm); cursor: pointer; }
-
-/* === Top-bar utility cluster ===
-   The LAST children of `.workbench-top`, after the create, history and Git
-   controls: the recent-projects disclosure and the GitHub integration button.
-   The rail above shrinks (`flex: 1 1 auto`), so this cluster keeps its
-   intrinsic width and is pushed to the inline end, and the bar can never grow
-   past its container. */
-.workbench-top-actions {
-  display: flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: .25rem;
-  min-width: 0;
-  margin-left: auto;
-}
-
-/* The recent-projects disclosure is a native `details` whose summary IS an
-   `.workbench-icon-button`: only the marker and the open state need styling. */
-.workbench-recent { position: relative; }
-.workbench-recent > summary { list-style: none; cursor: pointer; }
-.workbench-recent > summary::-webkit-details-marker { display: none; }
-.workbench-recent[open] > summary {
-  background: var(--workbench-selected);
-  color: var(--color-primary-standalone);
-}
-
-/* Right-anchored: the panel hangs off the cluster's inline end, so it never
-   widens the bar and never wraps back over the rail. Its z-index sits above
-   the canvas/pane ladder (1–15) and the create menu (39), below the mobile
-   drawer (50/51). */
-.workbench-top-menu {
-  position: absolute;
-  z-index: 40;
-  inset-block-start: calc(100% + .25rem);
-  inset-inline-start: auto;
-  inset-inline-end: 0;
-  transform: none;
-  min-width: 16rem;
-  max-width: min(22rem, calc(100vw - 2rem));
-}
-/* One workspace per row: the name takes the free space, the `owner/repo`
-   sub-label keeps its cap and ellipsizes. `.workbench-row` supplies padding,
-   height and radius. */
-.workbench-top-menu-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: .5rem;
-  min-width: 0;
-}
-.workbench-top-menu-item[aria-current="page"] {
-  background: var(--workbench-selected);
-  color: var(--color-primary-standalone);
-  font-weight: 600;
-}
-.workbench-top-menu-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.workbench-top-menu-repo {
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 8rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--workbench-text-muted);
-  font-family: ui-monospace, monospace;
-  font-size: var(--text-2xs);
-}
 
 .workbench-sidebar-nav {
   display: flex;
@@ -671,35 +680,9 @@
 }
 .workbench-icon-button[aria-expanded="true"] { background: var(--workbench-selected); color: var(--color-primary-standalone); }
 
-/* The GitHub control is the ONE icon button that grows to carry text: same
-   height and rounding as its neighbours, an auto-width inline-flex box so the
-   glyph and `owner/repo` read as a single control. Declared beside the base
-   icon-button rule it overrides. */
-.workbench-github-owner {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-.workbench-github-button {
-  display: inline-flex;
-  align-items: center;
-  gap: .35rem;
-  width: auto;
-  max-width: 100%;
-  height: var(--control-h-sm);
-  padding-inline: .45rem;
-}
-.workbench-github-repo {
-  max-width: 12rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: ui-monospace, monospace;
-  font-size: var(--text-2xs);
-}
-
 .workbench-history {
-  flex: 0 0 var(--workbench-right-width, 21rem);
+  --workbench-dock-width: var(--workbench-right-width, 21rem);
+  flex: 0 0 var(--workbench-dock-width);
   min-width: 0;
   /* The panel NEVER scrolls: it is a flex column and only the LIST does (the
      id rules right below), so the heading, project label, search and filters
@@ -756,9 +739,16 @@
   .workbench-history[data-panel-state="closed"],
   .workbench-history[data-panel-state="closing"] {
     flex-basis: 0;
+    width: 0;
     padding-inline: 0;
     padding-block: 0;
     border-inline-start-width: 0;
+  }
+  /* With independent roots, the shared grid follows the asides' width, not
+     their flex basis. Preserve the same state machine and transition timing. */
+  :where(#workbench-chrome) .workbench-history {
+    width: var(--workbench-dock-width);
+    transition-property: transform, opacity, width, padding, border-inline-start-width;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1210,10 +1200,7 @@
     padding-inline-start: calc(var(--shell-topbar-h) + .05rem);
     gap: .4rem;
   }
-  .workbench-top + .workbench-content-stack {
-    margin-inline: calc(var(--page-gutter) / 4);
-    margin-block-end: calc(var(--page-gutter) / 4);
-  }
+  #app-layout { --workbench-frame-gutter: calc(var(--page-gutter) / 4); }
 }
 @media (max-width: 480px) {
   .workbench-tab-rail {
@@ -1565,11 +1552,6 @@
 @media (max-width: 1279.98px) {
   .workbench-git-toggle { min-block-size: var(--touch-target); }
   .workbench-git-file, .workbench-git-branch { min-block-size: var(--touch-target); }
-  /* The cluster degrades to a pair of icon-only targets before the rail runs
-     out of room: the `owner/repo` text goes first, and the GitHub button
-     collapses back to the square icon target it shares with its neighbours. */
-  .workbench-github-button .workbench-github-repo { display: none; }
-  .workbench-github-button { width: var(--control-h-sm); padding-inline: 0; }
 }
 @media (pointer: coarse) {
   .workbench-tabs > .workbench-tab {
@@ -1586,14 +1568,7 @@
     visibility: visible;
   }
   .workbench-top .workbench-icon-button,
-  .workbench-history .workbench-icon-button {
-    min-inline-size: var(--touch-target);
-    min-block-size: var(--touch-target);
-  }
-  /* The top-bar utility cluster and the Source-Control footer issues row are
-     finger targets too. */
-  .workbench-top-actions .workbench-icon-button,
-  .workbench-top-menu-item,
+  .workbench-history .workbench-icon-button,
   .workbench-git-github-issues {
     min-inline-size: var(--touch-target);
     min-block-size: var(--touch-target);

@@ -1,12 +1,13 @@
 import {projectPreview} from "./workbench_project_preview"
-import {closeAnimated} from "./disclosure_motion.js"
+import {windowMethods, forwardSettingsEscape} from "./workbench_windows"
 import {createPanelHost} from "./workbench_panel_dom"
 import {initialPanelState, PANEL_OPEN} from "./workbench_panel"
 import {closeTab as closeTabIn, restore as restoreTabs, safeHref as safeHrefBase, sameScope} from "./workbench_tabs"
 import {link, railMethods, TAB_KEY} from "./workbench_rail"
 import {historyMethods} from "./workbench_history"
-import {defaultDraftHref, exactHref, historyKey, navigationState, sameTabClick} from "./workbench_navigation"
+import {defaultDraftHref, exactHref, historyKey, navigationKind, navigationState, sameTabClick} from "./workbench_navigation"
 import {itemIndexFor, menuTarget, nextIndex, placeMenu} from "./workbench_menu"
+import {createWorkbenchPageBridge, readWorkbenchPage, workbenchPageInputs} from "./workbench_page"
 
 const ACCENT_KEY = "genesis-workbench.accent"
 const SIDEBAR_WIDTHS_KEY = "genesis-workbench.sidebar-widths"
@@ -19,10 +20,26 @@ const SIDEBAR_WIDTHS = {
 const CENTER_MIN_WIDTH = 480
 // The project shortcut context menu keeps this gap to every viewport edge.
 const PROJECT_MENU_MARGIN = 8
-const PROJECT_MENU_ITEM = '[role="menuitem"]'
+const PROJECT_MENU_ITEM = '[role="menuitem"]:not([hidden])'
+const PROJECT_MENU_SETTINGS = 'a[data-workbench-project-menu-action="settings"]'
 let projectSidebarScrollTop = 0
-function applyAccent(el) {
-  el.dataset.accentColor = read(localStorage, ACCENT_KEY, "") || el.dataset.workbenchAccentDefault
+
+function copyProjectSettingsLink(row, menu) {
+  const source = row.querySelector("a.workbench-project-edit[href], a[data-workbench-project-window='settings'][href]")
+  const settings = menu.querySelector(PROJECT_MENU_SETTINGS)
+  if (!settings) return
+  settings.hidden = !source
+  for (const name of ["href", "data-phx-link", "data-phx-link-state"]) {
+    const value = source?.getAttribute(name)
+    if (value == null) settings.removeAttribute(name)
+    else settings.setAttribute(name, value)
+  }
+}
+function applyAccent(el, page = el) {
+  const accent = read(localStorage, ACCENT_KEY, "") || page?.dataset.workbenchAccentDefault || el.dataset.workbenchAccentDefault
+  if (!accent) return
+  if (el.dataset.accentColor !== accent) el.dataset.accentColor = accent
+  if (page && page.dataset.accentColor !== accent) page.dataset.accentColor = accent
 }
 const WIDE = "(min-width: 1280px)"
 const route = (path, node, params = {}) => {
@@ -106,18 +123,7 @@ const safeHref = value => safeHrefBase(value, location.origin)
 // `querySelectorAll`, no geometry) with the state recorded after the last sweep.
 // Everything here is DOM-free (hooks/workbench.test.cjs slices this block).
 
-// The dataset fields `captureTab()` derives the current tab from — its key, href
-// and title. A navigation changing ANY of them must sweep: the rail, the per-row
-// current markers and the preview handoff all follow the current tab.
-const SYNC_DATASET_KEYS = [
-  "workbenchNode", "workbenchProject", "workbenchTask", "workbenchSession",
-  "workbenchDraft", "workbenchDraftProject", "workbenchPage", "workbenchTitle",
-  "workbenchDefaultDraft", "workbenchGitBranch", "workbenchStartingCommit", "workbenchNodeName",
-  "workbenchHistoryScopePending",
-]
-
-// One normalised string per input: `undefined`, `null` and a missing field read
-// the same, so no probe result depends on key order or `dataset` vs a literal.
+// `undefined`, `null` and a missing field read the same, so no probe result depends on key order or `dataset` vs a literal.
 function probeText(value) {
   return value === undefined || value === null ? "" : String(value)
 }
@@ -152,7 +158,7 @@ function syncStateSignature(state) {
   const git = state.git || {}
   const lists = Array.isArray(state.lists) ? state.lists : []
   return JSON.stringify([
-    SYNC_DATASET_KEYS.map(key => probeText(data[key])),
+    workbenchPageInputs(data),
     probeText(git.diff), probeText(git.head), probeText(git.scope),
     probeText(git.target),
     probeText(state.projectsLoading), probeText(state.historyEmpty),
@@ -175,8 +181,20 @@ function workbenchSyncNeeded(state, applied) {
 const Workbench = {
   ...railMethods,
   ...historyMethods,
+  ...windowMethods,
+
+  layoutRoot() { return this.layout || this.el },
+
+  pageSnapshot() { return readWorkbenchPage(this.layoutRoot()) },
+
+  pageRoot(page = this.pageSnapshot()) {
+    // Do not search the shell for a missing routed owner. The layout fallback
+    // is only for a legacy embedded page (including pre-split fixture DOM).
+    return page.element || (this.layoutRoot() === this.el ? this.el : null)
+  },
 
   mounted() {
+    this.layout = this.el.closest?.("#app-layout") || this.el
     // The persisted list is untrusted input the store normalises and re-keys.
     this.navigation = navigation
     this.mountHistory(mountedWorkbench)
@@ -201,12 +219,15 @@ const Workbench = {
     this.sidebarDrag = null
     // Collapse and dock transitions can resize the rail after synchronous sync.
     this.railObserver = typeof ResizeObserver === "function"
-      ? new ResizeObserver(() => this.syncTabOverflow()) : null
+      ? new ResizeObserver(() => {
+        this.syncTabOverflow()
+        this.syncPreviewPosition()
+      }) : null
     this.onViewportResize = () => {
       this.closeProjectMenu()
       this.sidebarViewportWidth = window.innerWidth
       this.syncSidebarWidths()
-      projectPreview.reposition(this.el)
+      this.syncPreviewPosition()
       this.positionCreateMenu()
       this.syncHistoryScroll()
       this.syncTabOverflow()
@@ -266,15 +287,7 @@ const Workbench = {
       if (this.projectMenuKey(event)) return
       if (this.resizeSidebarWithKey(event)) return
       if (this.cycleTabWithKey(event)) return
-      if (event.key === "Enter" && event.target.closest(".project-palette-overlay")) {
-        const action = this.el.querySelector(".project-palette-item[data-selected='true'][data-workbench-project-window]")
-        if (action) {
-          event.preventDefault()
-          event.stopPropagation()
-          this.openProjectWindow(action)
-          return
-        }
-      }
+      if (this.openPaletteWindow(event)) return
       if (event.key !== "Escape" || event.defaultPrevented) return
       const overflow = event.target.closest("#workbench-tabs-overflow[open]")
       if (overflow) {
@@ -288,8 +301,8 @@ const Workbench = {
         create.open = false
         create.querySelector("summary")?.focus()
         event.preventDefault()
-      } else if (this.gitDiff && !this.el.hasAttribute("data-workbench-history-drawer-open") &&
-          !event.target.closest("dialog[open]")) {
+      } else if (this.gitDiff && !this.layout.hasAttribute("data-workbench-history-drawer-open") &&
+          !this.layout.hasAttribute("data-workbench-sidebar-drawer-open") && !event.target.closest("dialog[open]")) {
         this.closeGitDiff()
         event.preventDefault()
       } else if (this.project && (this.gitOpen || this.historyOpen && !this.media.matches) &&
@@ -300,8 +313,16 @@ const Workbench = {
       }
     }
     this.onNavigation = () => { if (this.el.isConnected) this.sync() }
+    this.onSection = ({target}) => {
+      if (!this.el.isConnected) return
+      const page = this.pageSnapshot()
+      if (target === page.element) this.pageBridge.syncPage()
+      // Independent sections and the preview timeout still force repairs (e.g.
+      // a server reset of panel state) even when the probe reads the same values.
+      else this.sync({page})
+    }
     this.onStorage = event => {
-      if (event.key === ACCENT_KEY) applyAccent(this.el)
+      if (event.key === ACCENT_KEY) applyAccent(this.layout, this.pageRoot())
       if (event.key === SIDEBAR_WIDTHS_KEY && !this.sidebarDrag) {
         this.sidebarWidths = read(localStorage, SIDEBAR_WIDTHS_KEY, {})
         if (this.syncSidebarWidths()) this.syncTabOverflow()
@@ -313,34 +334,11 @@ const Workbench = {
     }
     this.projectSidebarNav?.addEventListener("scroll", this.onProjectSidebarScroll)
 
-    this.settingsWindow = this.el.querySelector("#workbench-settings-window")
-    this.settingsFrame = this.el.querySelector("#workbench-settings-frame")
-    this.onWindowMessage = event => {
-      if (event.origin === location.origin && event.source === this.settingsFrame?.contentWindow &&
-          event.data === "genesis:close-settings-window") this.closeWindow(this.settingsWindow)
-    }
-    this.onSettingsClose = () => {
-      this.settingsFrame?.removeAttribute("src")
-      // Every close edge (the close button, a backdrop click, Escape and the
-      // iframe's postMessage) releases the <dialog> through closeAnimated -> its
-      // own close(), so this ONE listener sees them all. A config save made here
-      // is the only edge that also covers a REMOTE target (whose write never
-      // reaches this BEAM's config PubSub), so the Projects task page re-runs its
-      // model load — gated on `[data-task-draft-scope]`, the marker only that
-      // page renders, so the event can never land as an unhandled one.
-      if (this.el.querySelector("[data-task-draft-scope]")) {
-        this.pushEvent("retry_model_selection", {})
-      }
-    }
-    this.settingsWindow?.addEventListener("close", this.onSettingsClose)
-    this.handleEvent("workbench_project_window_close", () => {
-      this.closeWindow(this.el.querySelector("#workbench-project-window"))
-    })
-    window.addEventListener("message", this.onWindowMessage)
-    this.el.addEventListener("click", this.onClick)
+    this.mountWindows()
+    this.layout.addEventListener("click", this.onClick)
     this.el.addEventListener("mousedown", this.onTabMouseDown)
     this.el.addEventListener("auxclick", this.onTabAuxClick)
-    this.el.addEventListener("pointerdown", this.onPointerDown)
+    this.layout.addEventListener("pointerdown", this.onPointerDown)
     this.el.addEventListener("pointermove", this.onPointerMove)
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) this.el.addEventListener(type, this.onPointerEnd)
     this.el.addEventListener("toggle", this.onCreateToggle, true)
@@ -352,21 +350,32 @@ const Workbench = {
     document.addEventListener("pointerdown", this.onProjectMenuOutside)
     document.addEventListener("click", this.onProjectMenuOutside)
     window.addEventListener("scroll", this.onProjectMenuScroll, true)
-    this.el.addEventListener("workbench:section", this.onNavigation)
-    this.el.addEventListener("keydown", this.onKey)
+    this.onSidebarDrawer = () => this.syncPageInert()
+    this.layout.addEventListener("workbench:sidebar-drawer", this.onSidebarDrawer)
+    this.layout.addEventListener("workbench:section", this.onSection)
+    this.layout.addEventListener("keydown", this.onKey)
     this.media.addEventListener("change", this.onResize)
     window.addEventListener("storage", this.onStorage)
-    // Undefined until the sweep records it, so the probe reports "dirty" here.
     this.appliedSyncState = undefined
-    this.sync()
+    this.pageBridge = createWorkbenchPageBridge({
+      layout: this.layout,
+      onChange: page => { if (this.el.isConnected) this.sync({patch: true, page}) },
+      sendScope: token => this.pushEvent("workbench_scope", {token}),
+    })
+    this.pageBridge.syncPage()
+    if (!this.appliedSyncState) this.sync()
     if (this.projectSidebarNav) this.projectSidebarNav.scrollTop = projectSidebarScrollTop
   },
 
   updated() {
     this.sync({patch: true})
+    this.syncPreviewPosition()
   },
 
+  reconnected() { this.pageBridge.reconnected() },
+
   disconnected() {
+    this.pageBridge?.disconnected()
     if (mountedWorkbench === this) navigation.disconnect()
     this.paintPending()
   },
@@ -375,12 +384,12 @@ const Workbench = {
     this.paintHistoryPending(null)
     this.destroyHistory(mountedWorkbench === this)
     this.projectSidebarNav?.removeEventListener("scroll", this.onProjectSidebarScroll)
-    this.settingsWindow?.removeEventListener("close", this.onSettingsClose)
-    window.removeEventListener("message", this.onWindowMessage)
-    this.el.removeEventListener("click", this.onClick)
+    this.pageBridge.destroy()
+    this.destroyWindows()
+    this.layout.removeEventListener("click", this.onClick)
     this.el.removeEventListener("mousedown", this.onTabMouseDown)
     this.el.removeEventListener("auxclick", this.onTabAuxClick)
-    this.el.removeEventListener("pointerdown", this.onPointerDown)
+    this.layout.removeEventListener("pointerdown", this.onPointerDown)
     this.el.removeEventListener("pointermove", this.onPointerMove)
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) this.el.removeEventListener(type, this.onPointerEnd)
     this.el.removeEventListener("toggle", this.onCreateToggle, true)
@@ -390,10 +399,14 @@ const Workbench = {
     document.removeEventListener("pointerdown", this.onProjectMenuOutside)
     document.removeEventListener("click", this.onProjectMenuOutside)
     window.removeEventListener("scroll", this.onProjectMenuScroll, true)
-    this.el.removeEventListener("workbench:section", this.onNavigation)
-    this.el.removeEventListener("keydown", this.onKey)
+    this.layout.removeEventListener("workbench:sidebar-drawer", this.onSidebarDrawer)
+    this.layout.removeEventListener("workbench:section", this.onSection)
+    this.layout.removeEventListener("keydown", this.onKey)
     this.media.removeEventListener("change", this.onResize)
-    if (mountedWorkbench === this) mountedWorkbench = null
+    if (mountedWorkbench === this) {
+      this.setHistoryDrawer(false, null)
+      mountedWorkbench = null
+    }
     window.removeEventListener("storage", this.onStorage)
     this.railObserver?.disconnect()
     this.panelHost.destroy()
@@ -405,30 +418,45 @@ const Workbench = {
     if (!document.body.hasAttribute("data-workbench-project-switching")) projectPreview.release()
   },
 
-  sync({patch = false} = {}) {
+  sync({patch = false, page = this.pageSnapshot()} = {}) {
+    const {data, element} = page
+    const owner = this.pageRoot(page)
+    if (element !== this.pageElement) {
+      // The persistent shell must not return focus into an outgoing route.
+      this.afterGitDiff = null
+      this.focusGitDiff = false
+      this.pressedBackdrop = null
+      this.pageElement = element
+    }
     // A morph can reset widths/ARIA without changing any of the sweep inputs.
     // Restore them before probing or letting the panels, rail or preview measure.
     const widthChanged = this.syncSidebarWidths()
-    if (patch && !workbenchSyncNeeded(this.syncState(), this.appliedSyncState)) {
-      if (this.el.dataset.workbenchHistoryScopePending === "true") this.syncHistoryPanel()
-      else this.syncHistoryScroll()
+    const gitContent = this.gitContent(owner)
+    if (patch && gitContent === (this.syncedGitContent ?? null) &&
+        !workbenchSyncNeeded(this.syncState(data, owner, gitContent), this.appliedSyncState)) {
+      if (this.historyScopePending(owner)) this.syncHistoryPanel()
+      else {
+        this.syncHistoryScroll()
+        this.syncPageInert(page.scroll)
+      }
       this.syncTabOverflow({onlyIfReplaced: !widthChanged})
       this.paintHistoryPending()
       return
     }
-    applyAccent(this.el)
-    const data = this.el.dataset
-    this.node = data.workbenchNode
-    this.project = data.workbenchProject
-    this.gitDiff = this.el.querySelector("#workbench-git-content")?.dataset.workbenchGitDiff
+    applyAccent(this.layoutRoot(), owner)
+    this.node = data.workbenchNode || ""
+    this.project = data.workbenchProject || ""
+    this.syncedGitContent = gitContent
+    this.gitDiff = gitContent?.dataset.workbenchGitDiff
     this.rows = Array.from(this.el.querySelectorAll("[data-workbench-item]"))
     const locations = this.el.querySelectorAll("[data-workbench-project][href]")
     const projectLink = Array.from(locations).find(anchor =>
-      anchor.dataset.workbenchNode === this.node && anchor.dataset.workbenchProject === this.project)
+      anchor.dataset.workbenchNode === this.node &&
+      (anchor.dataset.workbenchProjectPoint || anchor.dataset.workbenchProject) === (data.workbenchProjectPoint || this.project))
     this.projectLabel = projectLink?.dataset.workbenchProjectName
     this.projectName = this.projectLabel || this.project.split(/[\\/]/).filter(Boolean).at(-1)
-    this.captureTab()
-    this.previewTab = projectPreview.sync(this.el, this.currentTab)
+    this.captureTab(data)
+    this.previewTab = projectPreview.sync(this.layoutRoot(), this.currentTab, owner)
     // Seed the dock before measuring the rail; on mount there is no entrance.
     this.syncHistoryPanel(this.panelReady)
     this.panelReady = true
@@ -439,19 +467,16 @@ const Workbench = {
     this.syncGitDiffFocus()
     this.positionCreateMenu()
     // The probe's baseline, taken once every marker of this sweep is in place.
-    this.appliedSyncState = this.syncState()
+    this.appliedSyncState = this.syncState(data, owner, gitContent)
     this.settleActivation()
-    this.maybeOpenDefaultDraft()
+    this.maybeOpenDefaultDraft(data)
   },
 
   // The probe inputs for `updated()` (pure block above): property reads only —
   // one `querySelector` per marker family, and child count + head/tail per list.
-  syncState() {
+  syncState(data, page, gitContent) {
     const el = this.el
-    const data = el.dataset || {}
-    const dataset = {}
-    for (const key of SYNC_DATASET_KEYS) dataset[key] = data[key]
-    const git = el.querySelector("#workbench-git-content")?.dataset || {}
+    const git = gitContent?.dataset || {}
     const side = el.querySelector("#workbench-projects")?.dataset || {}
     const history = el.querySelector("#workbench-history-content")
     const lists = []
@@ -479,14 +504,14 @@ const Workbench = {
       })
     }
     return {
-      dataset,
+      dataset: data,
       git: {
         diff: git.workbenchGitDiff, head: git.workbenchGitHead,
         scope: git.workbenchGitScope, target: git.workbenchGitTarget,
       },
       projectsLoading: side.workbenchProjectsLoading,
       historyEmpty: history?.dataset.workbenchHistoryEmpty,
-      accent: data.accentColor,
+      accent: JSON.stringify([this.layoutRoot().dataset.accentColor, page?.dataset.accentColor]),
       tabsMarked: el.querySelector("#workbench-tabs")?.dataset.signature,
       lists,
     }
@@ -527,9 +552,13 @@ const Workbench = {
     return Math.max(limits.min, Math.min(max, Math.round(width)))
   },
 
+  syncPreviewPosition() {
+    if (this.previewTab) projectPreview.reposition(this.layoutRoot(), this.pageRoot())
+  },
+
   syncSidebarWidths() {
     let changed = false
-    const {style, dataset} = this.el
+    const {style, dataset} = this.layoutRoot()
     if (this.sidebarDrag && dataset.workbenchResizing !== this.sidebarDrag.side) {
       dataset.workbenchResizing = this.sidebarDrag.side
     }
@@ -547,11 +576,12 @@ const Workbench = {
         if (handle.getAttribute(name) !== value) handle.setAttribute(name, value)
       }
     }
+    if (changed) this.syncPreviewPosition()
     return changed
   },
 
   sidebarDirection(side) {
-    const rtl = getComputedStyle(this.el).direction === "rtl"
+    const rtl = getComputedStyle(this.layoutRoot()).direction === "rtl"
     return (side === "left") !== rtl ? 1 : -1
   },
 
@@ -566,7 +596,7 @@ const Workbench = {
       pointer: event.pointerId, side, origin: event.clientX,
       ...this.sidebarBounds()[side], direction: this.sidebarDirection(side),
     }
-    this.el.dataset.workbenchResizing = side
+    this.layoutRoot().dataset.workbenchResizing = side
   },
 
   moveSidebarResize(event) {
@@ -579,7 +609,7 @@ const Workbench = {
   endSidebarResize(event) {
     if (this.sidebarDrag?.pointer !== event.pointerId) return
     this.sidebarDrag = null
-    delete this.el.dataset.workbenchResizing
+    delete this.layoutRoot().dataset.workbenchResizing
     write(localStorage, SIDEBAR_WIDTHS_KEY, this.sidebarWidths)
   },
 
@@ -604,7 +634,7 @@ const Workbench = {
   },
 
   syncEmptyState() {
-    const idle = this.el.querySelector("#workbench-idle")
+    const idle = this.pageRoot()?.querySelector("#workbench-idle")
     const sidebar = this.el.querySelector("#workbench-projects")
     if (idle && sidebar) {
       const hasProject = Boolean(this.project || sidebar.querySelector("[data-workbench-project-row]"))
@@ -624,14 +654,24 @@ const Workbench = {
     this.historyOpen = open
     if (this.media.matches) write(sessionStorage, HISTORY_KEY, open)
     this.syncHistoryPanel()
-    if (focus) this.el.querySelector(open ? "[data-workbench-close-history]" : "#workbench-history-toggle")?.focus()
+    if (focus) {
+      if (open) this.el.querySelector("[data-workbench-close-history]")?.focus()
+      else this.focusAfterRightDrawer(this.el.querySelector("#workbench-history-toggle"))
+    }
+  },
+
+  gitContent(page = this.pageRoot()) {
+    // A portal's DOM sits under chrome but its component belongs to the page.
+    // Never push to outgoing teleported content after the owner was removed.
+    if (!page || (this.layoutRoot() !== this.el && !page.querySelector("#workbench-git-portal"))) return null
+    return this.el.querySelector("#workbench-git-content") || null
   },
 
   syncGitStatus() {
-    const content = this.el.querySelector("#workbench-git-content")
+    const content = this.gitContent()
     const label = this.el.querySelector("#workbench-git-toggle-label")
     if (!content || !label) {
-      this.gitLoadedScope = null
+      this.gitLoadedContent = this.gitLoadedScope = null
       return
     }
     const branch = content.dataset.workbenchGitHead
@@ -639,7 +679,8 @@ const Workbench = {
     label.textContent = title
     label.parentElement.title = title
     const scope = JSON.stringify([content.dataset.workbenchGitScope, content.dataset.workbenchGitTarget])
-    if (this.gitOpen && this.gitLoadedScope !== scope) {
+    if (this.gitOpen && (this.gitLoadedContent !== content || this.gitLoadedScope !== scope)) {
+      this.gitLoadedContent = content
       this.gitLoadedScope = scope
       this.pushEventTo(content, "git_refresh", {})
     }
@@ -651,22 +692,45 @@ const Workbench = {
     if (this.media.matches) write(sessionStorage, GIT_KEY, open)
     this.syncHistoryPanel()
     this.syncGitStatus()
-    if (focus) this.el.querySelector(open ? "[data-workbench-close-git]" : "#workbench-git-toggle")?.focus()
+    if (focus) {
+      if (open) this.el.querySelector("[data-workbench-close-git]")?.focus()
+      else this.focusAfterRightDrawer(this.el.querySelector("#workbench-git-toggle"))
+    }
   },
 
   closeGitDiff(restoreFocus) {
-    this.afterGitDiff = restoreFocus || (() => {
-      const control = this.el.querySelector("#workbench-tabs .is-current .workbench-tab-link") ||
-        this.el.querySelector("#workbench-git-toggle")
-      control?.focus({preventScroll: true})
-    })
-    this.pushEventTo("#workbench-git-content", "git_close_diff", {})
+    const page = this.pageRoot()
+    const content = this.gitContent(page)
+    if (!content) return
+    const href = location.href
+    this.afterGitDiff = () => {
+      if (!this.el.isConnected || this.pageRoot() !== page || location.href !== href) return
+      if (restoreFocus) restoreFocus()
+      else {
+        const control = this.el.querySelector("#workbench-tabs .is-current .workbench-tab-link") ||
+          this.el.querySelector("#workbench-git-toggle")
+        control?.focus({preventScroll: true})
+      }
+    }
+    this.pushEventTo(content, "git_close_diff", {})
+  },
+
+  syncPageInert(scroll = this.pageSnapshot().scroll) {
+    if (this.pageScroll !== scroll) {
+      if (this.pageScroll?.inert) this.pageScroll.inert = false
+      this.pageScroll = scroll
+    }
+    if (!scroll) return
+    // The routed scroll area is a sibling of chrome, not its descendant.
+    // Reconcile every blocker together so dismissing one cannot undo another.
+    const inert = Boolean(this.gitDiff || this.previewTab) ||
+      this.layout.hasAttribute("data-workbench-sidebar-drawer-open") ||
+      this.layout.hasAttribute("data-workbench-history-drawer-open")
+    if (Boolean(scroll.inert) !== inert) scroll.inert = inert
   },
 
   syncGitDiffFocus() {
     const title = this.el.querySelector("#workbench-git-diff-title")
-    const content = this.el.querySelector("#main-scroll")
-    if (content) content.inert = Boolean(this.gitDiff)
     if (!this.gitDiff && this.afterGitDiff) {
       const restore = this.afterGitDiff
       this.afterGitDiff = null
@@ -676,45 +740,6 @@ const Workbench = {
       this.focusGitDiff = false
       title.focus({preventScroll: true})
     }
-  },
-
-  openProjectWindow(trigger) {
-    const mode = trigger.dataset.workbenchProjectWindow
-    // Settings opens its OWN window through the workspace settings dialog, so it
-    // returns before the project window's create/select handling (and its omnibox
-    // close) can run. Closing stays on the shared close-window path.
-    if (mode === "settings") {
-      const settings = this.el.querySelector("#workbench-project-settings-window")
-      this.pushEventTo("#workspace-settings-dialog", "prepare",
-        {mode: "settings", point: trigger.dataset.workbenchProjectPoint},
-        () => {
-          if (settings?.isConnected && !settings.open) settings.showModal()
-        })
-      return
-    }
-    const dialog = this.el.querySelector("#workbench-project-window")
-    this.pushEventTo("#workbench-project-window-component", "prepare",
-      {mode},
-      () => {
-        if (!dialog?.isConnected || dialog.open) return
-        if (trigger.closest("#project-omnibox")) this.pushEvent("close_project_palette", {})
-        if (mode === "select") {
-          this.el.querySelector("#workspace-toggle")?.focus({preventScroll: true})
-          this.pushEvent("workspace_close", {})
-        }
-        dialog.showModal()
-      })
-  },
-
-  // The workbench windows (`#workbench-project-window`, `#workbench-settings-window`,
-  // `#workbench-task-settings`) are plain <dialog class="workbench-window">s with
-  // no native exit animation. The shared helper plays the CSS exit gated on
-  // data-window-state="closing" (assets/css/motion.css) and only then releases the
-  // window — through its own close(), so the existing "close" listeners (the
-  // settings-frame reset) still fire, and synchronously under reduced motion.
-  closeWindow(dialog) {
-    if (!dialog) return
-    closeAnimated(dialog, {panel: dialog, attr: "data-window-state"})
   },
 
   // THE project shortcut context menu is server-rendered ONCE inside the project
@@ -734,8 +759,7 @@ const Workbench = {
     this.openProjectMenu(row, {x: event.clientX, y: event.clientY})
   },
 
-  // Opening copies the row LINK's identity onto the menu element, so the settings
-  // push and the "open" item read one resolved scope instead of re-deriving it.
+  // Copy the row identity and its exact server-rendered destinations.
   openProjectMenu(row, {x, y}) {
     const menu = this.projectMenu()
     const link = row?.querySelector("a.workbench-project-link")
@@ -752,6 +776,7 @@ const Workbench = {
     // row's own anchor still does the navigating (see activateProjectMenuItem).
     menu.querySelector('[data-workbench-project-menu-action="open"]')
       ?.setAttribute("href", link.getAttribute("href") || "#")
+    copyProjectSettingsLink(row, menu)
     menu.hidden = false
     const rect = menu.getBoundingClientRect?.() || {}
     const {left, top} = placeMenu({
@@ -772,24 +797,6 @@ const Workbench = {
     const row = this.menuRow
     this.menuRow = null
     if (restoreFocus) row?.querySelector("a.workbench-project-link")?.focus({preventScroll: true})
-  },
-
-  // Resolve one menu item. The menu's own default was already dropped by the
-  // caller, so the row's anchor is the ONE navigation for "open".
-  activateProjectMenuItem(action) {
-    const menu = this.projectMenu()
-    if (action === "settings") {
-      // A DOMStringMap is copied field by field through the menu resolver (no
-      // reliance on spread support), and the point falls back to the project for
-      // an older row.
-      this.openProjectWindow({
-        dataset: Object.assign(menuTarget(menu?.dataset), {workbenchProjectWindow: "settings"}),
-        closest: () => null,
-      })
-    } else if (action === "open") {
-      this.menuRow?.querySelector("a.workbench-project-link")?.click()
-    }
-    this.closeProjectMenu()
   },
 
   // One keyboard entry point, called FIRST from `onKey`: an open menu owns the
@@ -825,7 +832,7 @@ const Workbench = {
     let index = itemIndexFor(event.key, items.length)
     if (event.key === "ArrowDown") index = nextIndex(current, items.length, 1)
     else if (event.key === "ArrowUp") index = nextIndex(current, items.length, -1)
-    // Enter and Space are never intercepted: they activate the real button/anchor.
+    // Leave activation keys to the focused link.
     if (index < 0) return false
     event.preventDefault()
     items[index].focus()
@@ -841,12 +848,13 @@ const Workbench = {
     const projectChanges = !tab || !sameScope(tab, {node: this.node, projectPath: this.project})
     if (!projectChanges && !this.previewTab) return
 
-    projectPreview.remember(this.el, current)
-    projectPreview.show(this.el, tab, () => {
-      const layout = document.getElementById("app-layout")
-      layout?.dispatchEvent(new Event("workbench:section"))
-    })
-    this.previewTab = projectPreview.sync(this.el, this.currentTab)
+    const layout = this.layoutRoot()
+    const page = this.pageRoot()
+    projectPreview.remember(layout, current, page)
+    projectPreview.show(layout, tab, () => {
+      if (layout.isConnected) layout.dispatchEvent(new Event("workbench:section"))
+    }, page)
+    this.previewTab = projectPreview.sync(layout, this.currentTab, page)
     this.renderTabs()
     this.syncHistoryPanel()
   },
@@ -856,9 +864,16 @@ const Workbench = {
     // never also reach the project shortcut / tab handling underneath it.
     const menuItem = event.target.closest?.("[data-workbench-project-menu-action]")
     if (menuItem) {
-      event.preventDefault()
-      event.stopPropagation()
-      this.activateProjectMenuItem(menuItem.dataset.workbenchProjectMenuAction)
+      if (!sameTabClick(event, menuItem)) return
+      if (menuItem.matches(PROJECT_MENU_SETTINGS)) {
+        // Leave the real anchor's action to the browser/LiveView.
+        this.closeProjectMenu()
+      } else if (menuItem.dataset.workbenchProjectMenuAction === "open") {
+        event.preventDefault()
+        event.stopPropagation()
+        this.menuRow?.querySelector("a.workbench-project-link")?.click()
+        this.closeProjectMenu()
+      }
       return
     }
     if (event.target === this.pressedBackdrop) {
@@ -901,8 +916,8 @@ const Workbench = {
       this.setGit(false)
     }
     if (trigger.matches("a.workbench-project-link") && sameTabClick(event, trigger)) {
-      const {workbenchNode, workbenchProject} = trigger.dataset
-      const tabs = this.tabsForProject(workbenchNode, workbenchProject)
+      const {workbenchNode, workbenchProject, workbenchProjectPoint} = trigger.dataset
+      const tabs = this.tabsForProject(workbenchNode, workbenchProjectPoint || workbenchProject, this.visibleProjectMapping())
       const active = tabs.find(tab => tab.active) || tabs.at(-1)
       // A legacy conversation can be open without its server-side project.
       // Let an explicit project click open that project's home in this case.
@@ -925,13 +940,13 @@ const Workbench = {
       this.navigate(route("/assistant", this.node, {wb_project: this.project, wb_draft: id()}))
       return
     }
-    if ("workbenchNewTask" in trigger.dataset && this.el.dataset.workbenchPage === "dashboard") {
-      const prompt = this.el.querySelector("#prompt")
+    if ("workbenchNewTask" in trigger.dataset && this.pageSnapshot().data.workbenchPage === "dashboard") {
+      const prompt = this.pageRoot()?.querySelector("#prompt")
       if (prompt) {
         event.preventDefault()
         if (this.gitDiff) {
           event.stopPropagation()
-          this.closeGitDiff(() => prompt.focus())
+          this.closeGitDiff(() => { if (prompt.isConnected) prompt.focus() })
         } else {
           prompt.focus()
         }
@@ -953,33 +968,21 @@ const Workbench = {
     }
     if ("workbenchCloseHistory" in trigger.dataset) this.setHistory(false, true)
     if ("workbenchCloseGit" in trigger.dataset) this.setGit(false, true)
-    if (trigger.dataset.workbenchSettings && this.settingsWindow && !this.settingsWindow.open &&
-        !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-      event.preventDefault()
-      this.settingsFrame.src = trigger.dataset.workbenchSettings
-      this.settingsWindow.showModal()
-    }
-    if (trigger.dataset.workbenchProjectWindow) {
-      event.preventDefault()
-      event.stopPropagation()
-      this.openProjectWindow(trigger)
-    }
-    if ("workbenchTaskSettings" in trigger.dataset) {
-      const dialog = this.el.querySelector("#workbench-task-settings")
-      if (dialog && !dialog.open) dialog.showModal()
-    }
+    if ("workbenchSettings" in trigger.dataset) this.openSettingsWindow(event, trigger)
+    if (this.handleProjectWindow(event, trigger)) return
     if ("workbenchCloseWindow" in trigger.dataset) this.closeWindow(trigger.closest("dialog"))
     if ("workbenchCloseTab" in trigger.dataset) this.closeTab(trigger.dataset.workbenchCloseTab, event.detail === 0)
   },
 
   closeTab(key, restoreFocus) {
     // The store decides everything about a close, including where attention goes.
-    const {tabs, closed, focus} = closeTabIn(this.tabs, key)
+    const {tabs, closed, focus} = closeTabIn(this.tabs, key, this.visibleProjectMapping())
     if (!closed) return
     navigation.cancelPending(key)
     projectPreview.forget(closed)
     if (closed.kind === "draft") {
-      this.pushEventTo("#workbench-projects", "discard_assistant_draft", {id: closed.id})
+      const projects = this.el.querySelector("#workbench-projects")
+      if (projects) this.pushEventTo(projects, "discard_assistant_draft", {id: closed.id})
     }
     this.tabs = tabs
     this.persistTabs()
@@ -1030,10 +1033,10 @@ const Workbench = {
     })
   },
 
-  maybeOpenDefaultDraft() {
+  maybeOpenDefaultDraft(data = this.pageSnapshot().data) {
     if (!this.routeConfirmed || this.currentTab || this.previewTab || this.gitDiff) return
     const url = new URL(location.href)
-    const href = defaultDraftHref(url, this.el.dataset, this.visibleTabs().length > 0)
+    const href = defaultDraftHref(url, data, this.visibleTabs().length > 0)
     if (!href) return
     const scope = new URL(href, url.origin).searchParams.get("wb_project")
     if (this.tabsForProject(this.node, scope).length) return
@@ -1042,7 +1045,7 @@ const Workbench = {
     queueMicrotask(() => {
       // A newer patch, user navigation or browser traversal may have won.
       if (mountedWorkbench !== this || !this.el.isConnected || currentHref() !== source ||
-          navigation.revision !== revision || this.el.dataset.workbenchDefaultDraft !== href ||
+          navigation.revision !== revision || this.pageSnapshot().data.workbenchDefaultDraft !== href ||
           this.railTabs().length || this.tabsForProject(this.node, scope).length ||
           !navigation.claimDefault(source, JSON.stringify([this.node, scope]))) return
       this.navigate(href)
@@ -1059,7 +1062,8 @@ const Workbench = {
       }
       this.indicateActivation(href, key, restoreFocus)
     }
-    const anchor = link(href, "", "sr-only")
+    const mode = navigationKind(currentHref(), href, this.pageSnapshot().data.workbenchPage)
+    const anchor = link(href, "", "sr-only", mode)
     this.el.append(anchor)
     anchor.click()
     anchor.remove()
@@ -1070,8 +1074,20 @@ const Workbench = {
 export default Workbench
 
 export const WorkbenchSection = {
-  mounted() { this.notifyParent() },
+  mounted() {
+    this.layout = this.el.closest("#app-layout")
+    this.notifyParent()
+  },
   updated() { this.notifyParent() },
+  destroyed() {
+    // A conditional Git portal can vanish during a same-page patch without
+    // updating another section. Reconcile the dock/diff after removal.
+    if (this.el.id === "workbench-git-content" || this.el.id === "workbench-git-diff") {
+      queueMicrotask(() => {
+        if (this.layout?.isConnected) this.layout.dispatchEvent(new Event("workbench:section"))
+      })
+    }
+  },
   notifyParent() {
     this.el.dispatchEvent(new CustomEvent("workbench:section", {bubbles: true}))
   },
@@ -1108,16 +1124,16 @@ export const WorkbenchWindow = {
     this.onPreferenceStorage = () => this.syncPreferences()
     this.el.addEventListener("change", this.onPreferenceChange)
     window.addEventListener("storage", this.onPreferenceStorage)
-    this.forwardEscape = event => {
+    this.onSettingsEscape = event => {
       if (event.key !== "Escape" || event.defaultPrevented || document.querySelector("dialog[open]")) return
       if (this.narrow.matches && this.settingsNavOpen) {
         this.setSettingsNav(false, true)
         event.preventDefault()
       } else {
-        window.parent.postMessage("genesis:close-settings-window", location.origin)
+        forwardSettingsEscape()
       }
     }
-    document.addEventListener("keydown", this.forwardEscape)
+    document.addEventListener("keydown", this.onSettingsEscape)
   },
   updated() {
     this.syncPreferences()
@@ -1141,6 +1157,6 @@ export const WorkbenchWindow = {
     this.el.removeEventListener("click", this.onSettingsNavigation)
     this.el.removeEventListener("change", this.onPreferenceChange)
     window.removeEventListener("storage", this.onPreferenceStorage)
-    document.removeEventListener("keydown", this.forwardEscape)
+    document.removeEventListener("keydown", this.onSettingsEscape)
   },
 }

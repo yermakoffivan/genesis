@@ -2,9 +2,8 @@ defmodule EvoDashWeb.ProjectsLive do
   @moduledoc """
   Project-based task dashboard for launching and monitoring EvoGit tasks.
 
-  Users open a repository, and the dashboard auto-detects the task mode
-  (genesis or evolve). Displays active tasks with live logs and inline
-  project settings (the project's repository members).
+  A selected workspace has an overview, a task composer and a dedicated
+  Project Settings surface for its details and repositories.
   """
   use EvoDashWeb, :live_view
 
@@ -25,8 +24,7 @@ defmodule EvoDashWeb.ProjectsLive do
     Events
   }
 
-  alias EvoDashWeb.DraftScope
-  alias EvoDashWeb.ThemeColor
+  alias EvoDashWeb.{DraftScope, RemoteGateComponents, ThemeColor, WorkbenchComponent}
 
   attr(:build_systems, :list, default: [])
   attr(:selected, :string, default: nil)
@@ -51,12 +49,7 @@ defmodule EvoDashWeb.ProjectsLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    title =
-      if socket.assigns.live_action == :system_dashboard,
-        do: gettext("System Dashboard"),
-        else: gettext("Projects")
-
-    socket = assign(socket, :page_title, title)
+    socket = assign(socket, :page_title, page_title(socket.assigns.live_action))
 
     # On the dead render (initial HTTP request), use server-based detection to
     # decide whether to redirect first-time users to /welcome. The check is
@@ -116,15 +109,7 @@ defmodule EvoDashWeb.ProjectsLive do
           palette_selected_index: 0,
           projects: projects,
           path_suggestions: [],
-          show_project_settings: false,
-          project_config: nil,
-          # Mtime of the active project's genesis.toml captured WITH
-          # `project_config`: the task-broadcast debounce compares it against a
-          # cheap File.stat before deciding to re-parse (never re-parses
-          # unchanged settings). nil = not read yet / no file.
-          project_config_mtime: nil,
-          worktree_script: nil,
-          commands: %{},
+          project_settings?: false,
           model_selection: nil,
           model_selection_scope: nil,
           model_selection_ready?: false,
@@ -157,6 +142,7 @@ defmodule EvoDashWeb.ProjectsLive do
           # path for the remote-gate loading branch.
           workspace_open_seq: 0,
           workspace_open_requested: nil,
+          workspace_open_scope: nil,
           # Monotonic stale-guard + in-flight marker for the async clear-history
           # batch.
           clear_history_seq: 0,
@@ -227,7 +213,6 @@ defmodule EvoDashWeb.ProjectsLive do
           # dir is ever handled (see the handler), so a foreign dir cannot
           # write this assign at all.
           config_generation: nil,
-          config_tab: "task_options",
           remote?: false
         )
 
@@ -239,193 +224,123 @@ defmodule EvoDashWeb.ProjectsLive do
   def handle_params(params, _url, socket) do
     prev_node_id = socket.assigns[:current_node_id]
     prev_scope = ModelSelectionScope.current(socket.assigns)
+    prev_project = get_in(socket.assigns, [:workbench_reconnect_params, "project"])
+    settings? = Overview.settings?(socket.assigns)
+    settings_changed? = settings? != socket.assigns.project_settings?
 
-    # NOTE: `remote?` must be derived from the socket AFTER `assign_node/2`
-    # re-assigns `current_node` — computing it inside the pipe from the outer
-    # `socket` variable would read the PRE-assign_node value, so a page load at
-    # a connected `?node=` URL would render the error gate on the first pass.
+    # Settings belongs to the URL's selection and node, not a workbench draft.
+    params = if settings?, do: Map.take(params, ~w(node project)), else: params
+    project = params["project"]
+
     socket =
       EvoDashWeb.LiveHooks.NodeAware.assign_node(socket, params, preserve_unresolved?: true)
 
-    socket = assign(socket, :current_path, ~p"/projects")
-
-    socket = assign(socket, :remote?, socket.assigns.current_node != node())
-
     node_context_changed? = prev_scope != ModelSelectionScope.current(socket.assigns)
+    ready? = project_context_ready?(socket.assigns)
+    current_node_id = socket.assigns.current_node_id
 
-    # Auto-activation candidate: no `?project=` in the URL and a LOCAL context.
-    # The actual activation runs in the AsyncLoad continuation once the projects
-    # have been loaded (maybe_auto_activate_project/1) — the mount seeds no
-    # projects, so nothing can be activated synchronously here.
     socket =
-      assign(
-        socket,
-        :auto_activate_candidate?,
-        is_nil(params["project"]) and is_nil(socket.assigns[:current_node_id])
+      socket
+      |> assign(
+        project_settings?: settings?,
+        page_title: page_title(socket.assigns.live_action),
+        current_path: current_path(settings?, project),
+        remote?: socket.assigns.current_node != node(),
+        auto_activate_candidate?: not settings? and is_nil(project) and is_nil(current_node_id)
       )
+      |> StatePersistence.maybe_clear_state_on_node_switch(prev_node_id, current_node_id)
+      |> prepare_attachment_state(node_context_changed?, settings? and settings_changed?)
+      |> assign_navigation(params)
+      |> ProjectFlow.discard_stale_open()
+      |> cancel_stale_project_selection(params, node_context_changed?)
+      |> activate_route_selection(project, settings?, ready?)
 
-    # Node-aware refresh (custom agents + model-selection script state,
-    # canonical provider/model/reasoning picker, remote
-    # project config, and projects) now runs in ONE
-    # async task so the LiveView process never blocks on cross-node RPCs —
-    # see EvoDashWeb.ProjectsLive.AsyncLoad. The spawn sits after the
-    # node-switch clearing and the project-activation block below so it
-    # captures the post-clear, post-activation active project path; mount/3
-    # already seeded every affected assign with safe defaults, and the async
-    # result (a stale-guarded
-    # `{:async_project_load, node, prev_node_id, path, results}` message)
-    # overrides them a frame later.
-
-    # Each node context (local + each remote target) has its own persisted
-    # dashboard state; switching nodes clears the client-side state and
-    # re-persists it under the new node key so no state leaks across nodes.
+    # The batch is scoped to the post-activation selection AND action. Crossing
+    # Settings therefore needs a fresh batch even for the same selection.
     socket =
-      StatePersistence.maybe_clear_state_on_node_switch(
-        socket,
-        prev_node_id,
-        socket.assigns[:current_node_id]
-      )
-
-    # Attach-file flow: the prompt snapshot taken when the file dialog opened
-    # (file_pick_bases) is per-node client state — clear it alongside the
-    # other client state on node switches (mirrors the StatePersistence
-    # clearing above; that module owns task_prompt and friends, this assign
-    # is LiveView-local).
-    socket =
-      if node_context_changed? do
-        socket
-        |> assign(:file_pick_bases, %{})
-        # An in-flight attach read belongs to the previous node, so its result
-        # must not be applied here once it lands.
-        |> assign(:attach_pending, %{})
-        # Staged raw attachment binaries are per-node client state too — drop
-        # them alongside the other state on node switches (raw "data" bytes
-        # must never leak across node contexts).
-        |> assign(:staged_attachments, [])
-        |> assign(:remote_project_loading, nil)
-        # An in-flight open belongs to the previous node: its result must never
-        # activate a project on the newly viewed node.
-        |> assign(:workspace_open_requested, nil)
-      else
-        socket
-      end
-
-    # The project param of the PREVIOUS navigation, captured before the assign
-    # below: Activation/carried-over state is keyed on whether the selection
-    # actually changed.
-    prev_reconnect_params = socket.assigns[:workbench_reconnect_params] || %{}
-    prev_project_param = prev_reconnect_params["project"]
-
-    socket =
-      assign(socket,
-        workbench_reconnect_params:
-          Map.take(
-            params,
-            ~w(project wb_open wb_home wb_task wb_git_branch starting_commit resume_from)
-          ),
-        workbench_open_requested: params["wb_open"] == "1",
-        # Navigation supersedes an explicit remote open, including closing
-        # the last tab while the same project's activation is still in flight.
-        remote_project_open_requested: nil,
-        workbench_idle?:
-          params["wb_home"] == "1" or
-            Enum.all?(~w(project starting_commit resume_from), &is_nil(params[&1])),
-        # Overview surface (EvoDashWeb.ProjectsLive.Overview): an explicit
-        # compose/resume intent in the URL keeps the task composer, and every
-        # navigation mints a FRESH Assistant workbench draft id (handle_params
-        # does not re-run on the async re-renders, so the link stays stable for
-        # the page's lifetime).
-        compose_task?: overview_compose_task?(params),
-        overview_draft_id: Overview.draft_id()
-      )
-
-    project_path = params["project"]
-
-    socket =
-      if params["wb_home"] != "1" or node_context_changed? or
-           get_in(socket.assigns, [:workbench_project_selection, :requested_path]) != project_path do
-        socket
-        |> cancel_async(:workbench_project_selection)
-        |> assign(:workbench_project_selection, nil)
-      else
-        socket
-      end
-
-    # An in-flight activation cannot select a project after navigation has
-    # moved back to another project (including the already active one).
-    socket =
-      if socket.assigns.remote_project_loading != project_path,
-        do: assign(socket, :remote_project_loading, nil),
-        else: socket
-
-    # The `?project=` value is the page's SELECTION: normally a workspace
-    # point (`vct:///workspaces/<slug>`), transiently a raw OS path while it is
-    # being resolved (a palette "open by path", a hand-typed URL, a Review
-    # "continue task" landing).
-    #
-    # Under the phase-2 workspace-as-project model a path and a point are the
-    # SAME selection type, and LOCAL and REMOTE open run the SAME flow
-    # (`EvoDash.NodeContext` is node-aware, so `WorkspaceEdit.resolve_open/2`
-    # answers on either side):
-    #
-    #   1. `ProjectFlow.activate/2` — the pure half, from the already-loaded
-    #      roster: it assigns the selection, resets the workspace editor drafts
-    #      and re-reads a LOCAL primary member's `genesis.toml`. No RPC.
-    #   2. `ProjectFlow.request_open/3` — for a raw path only, OFF-process: the
-    #      core resolves (or creates) the workspace that owns it and replies
-    #      `{{:workspace_opened, seq, node, value}, result}`, whose handler
-    #      reloads the roster and `push_patch`es to the resulting POINT, which
-    #      re-enters handle_params. It dedupes on the same in-flight value, so a
-    #      repeat run (overview ↔ composer) never re-spawns.
-    #
-    # A workspace point needs no resolution. Nothing is requested while the
-    # viewed target is pending/connecting — its resolution would fail — and a
-    # page that is not connected yet only seeds the assigns (the spawn's reply
-    # goes to the calling process, so a dead-render spawn is always lost).
-    socket =
-      case project_path do
-        value when is_binary(value) and value != "" ->
-          socket
-          |> activate_selection(value)
-          |> maybe_request_open(value)
-
-        _ ->
-          # No project in URL — the newest-opened workspace is auto-activated by
-          # the async load continuation once the roster lands (see
-          # maybe_auto_activate_project/1). Nothing to load here.
-          socket
-      end
-
-    # Spawn the grouped async node-aware load (custom agents, model profiles,
-    # remote project config, projects + the notified-terminal-id seed —
-    # see the comment above and EvoDashWeb.ProjectsLive.AsyncLoad). The spawn
-    # runs AFTER the node-switch state clearing AND the project-activation
-    # block above, so it captures the post-clear, post-activation active
-    # project path — the identity the AsyncLoad stale-guard compares against,
-    # so a result spawned for the very activation that just happened is never
-    # dropped as "stale" (and a remote→local switch can never keep a remote
-    # node's model profiles/projects after a local project activates).
-    socket =
-      if is_nil(socket.assigns.workbench_project_selection) and
-           (node_context_changed? or prev_project_param != project_path or
+      if ready? and is_nil(socket.assigns.workbench_project_selection) and
+           (node_context_changed? or settings_changed? or prev_project != project or
               is_nil(socket.assigns[:projects_load_seq])) do
         AsyncLoad.maybe_spawn(socket, prev_node_id)
       else
         socket
       end
 
-    # Project overview payload (git snapshot + recent tasks), spawned AFTER the
-    # activation/project-resolution blocks above so it captures the settled
-    # execution path. Off-process, and a no-op when the overview is not visible
-    # or this exact `{node, path}` was already loaded — never a blocking read on
-    # the LiveView process.
-    socket = Overview.maybe_spawn(socket)
+    socket =
+      if ready?, do: socket |> Overview.maybe_spawn() |> PhysicalPath.maybe_spawn(), else: socket
 
-    # Physical path of the active VCT point — off-process, cached per
-    # `{node, point}`, and a pure no-op when the selection has no point (an
-    # unlinked project or an older remote node): nothing renders then.
-    socket = PhysicalPath.maybe_spawn(socket)
+    socket = if settings?, do: socket, else: apply_composer_params(socket, params)
+    {:noreply, socket}
+  end
 
+  defp current_path(true, project) do
+    query = if present_param?(project), do: [project: project], else: []
+    WorkbenchComponent.navigation_path(~p"/projects/settings", nil, query)
+  end
+
+  defp current_path(false, _project), do: ~p"/projects"
+
+  defp prepare_attachment_state(socket, node_changed?, entering_settings?) do
+    socket =
+      if node_changed? or entering_settings?,
+        do: assign(socket, file_pick_bases: %{}, attach_pending: %{}),
+        else: socket
+
+    socket = if node_changed?, do: assign(socket, :staged_attachments, []), else: socket
+    if entering_settings?, do: assign(socket, :project_palette_open, false), else: socket
+  end
+
+  defp assign_navigation(socket, params) do
+    assign(socket,
+      workbench_reconnect_params:
+        Map.take(
+          params,
+          ~w(project wb_open wb_home wb_task wb_git_branch starting_commit resume_from)
+        ),
+      workbench_open_requested: params["wb_open"] == "1",
+      remote_project_open_requested: nil,
+      workbench_idle?:
+        params["wb_home"] == "1" or
+          Enum.all?(~w(project starting_commit resume_from), &is_nil(params[&1])),
+      compose_task?: overview_compose_task?(params),
+      # Stable until the next navigation; also identifies the submitting
+      # composer when an asynchronous task launch is acknowledged.
+      overview_draft_id: Overview.draft_id()
+    )
+  end
+
+  defp cancel_stale_project_selection(socket, params, node_changed?) do
+    if params["wb_home"] != "1" or node_changed? or
+         get_in(socket.assigns, [:workbench_project_selection, :requested_path]) !=
+           params["project"] do
+      socket
+      |> cancel_async(:workbench_project_selection)
+      |> assign(:workbench_project_selection, nil)
+    else
+      socket
+    end
+  end
+
+  # Never activate through the local BEAM placeholder for a pending remote.
+  defp activate_route_selection(socket, _project, _settings?, false),
+    do: assign(socket, active_project: nil, active_project_path: nil)
+
+  # Workspace points activate from memory; old paths resolve off-process and
+  # the continuation patches to the canonical point on the same surface.
+  defp activate_route_selection(socket, project, settings?, true) do
+    cond do
+      present_param?(project) ->
+        socket |> activate_selection(project) |> maybe_request_open(project)
+
+      settings? ->
+        assign(socket, active_project: nil, active_project_path: nil)
+
+      true ->
+        socket
+    end
+  end
+
+  defp apply_composer_params(socket, params) do
     # Preserve starting_commit from URL query param (e.g. ?starting_commit=abc123)
     socket =
       case params["starting_commit"] do
@@ -453,11 +368,12 @@ defmodule EvoDashWeb.ProjectsLive do
           socket
       end
 
-    socket =
-      if socket.assigns.workbench_open_requested, do: open_project_palette(socket), else: socket
-
-    {:noreply, socket}
+    if socket.assigns.workbench_open_requested, do: open_project_palette(socket), else: socket
   end
+
+  defp page_title(:settings), do: gettext("Project Settings")
+  defp page_title(:system_dashboard), do: gettext("System Dashboard")
+  defp page_title(_), do: gettext("Projects")
 
   # --- Event dispatch ----------------------------------------------------
   #
@@ -486,19 +402,20 @@ defmodule EvoDashWeb.ProjectsLive do
   #
   # Public because `EvoDashWeb.ProjectsLive.Info`'s auto-activation calls it.
   def open_project_palette(socket) do
-    # Gate guard (defense in depth): never open the palette while a selected
-    # remote target is pending/failed — `@current_node` is still the LOCAL
-    # BEAM node in that state, so project activation would touch local data
-    # while the user believes they are operating on the remote node.
-    if EvoDashWeb.RemoteGateComponents.gate_active?(socket.assigns) do
-      socket
-    else
+    if project_context_ready?(socket.assigns) do
       socket
       |> assign(:project_palette_open, true)
       |> assign(:palette_mode, :menu)
       |> assign(:palette_search, "")
       |> assign(:palette_selected_index, 0)
+    else
+      socket
     end
+  end
+
+  defp project_context_ready?(assigns) do
+    not RemoteGateComponents.gate_active?(assigns) and
+      not ModelSelectionScope.pending_remote?(assigns)
   end
 
   # ---------------------------------------------------------------------------
@@ -546,19 +463,19 @@ defmodule EvoDashWeb.ProjectsLive do
   # Workspace selection + member editor continuations
   # ---------------------------------------------------------------------------
 
-  # The SYNCHRONOUS half of a selection change: re-activating the SAME value
-  # (e.g. a repeated handle_params/3 run for one URL) is a no-op so the editor
-  # drafts and the palette are never reset under the user.
-  #
-  # Public because `EvoDashWeb.ProjectsLive.Info`'s workspace-open continuation
-  # and its auto-activation call it.
+  # Re-activating the same selection is a no-op, including when patching
+  # between Settings and the composer with an in-memory task draft.
+  # Info also uses this after resolving an old project path to a point.
   def activate_selection(socket, value) when is_binary(value) do
-    if value == "" or
-         (socket.assigns[:active_project_path] == value and
-            is_nil(socket.assigns[:task_resume_from])) do
-      socket
-    else
-      ProjectFlow.activate(socket, value)
+    cond do
+      not present_param?(value) or value == socket.assigns[:active_project_path] ->
+        socket
+
+      not project_context_ready?(socket.assigns) ->
+        socket
+
+      true ->
+        ProjectFlow.activate(socket, value)
     end
   end
 
@@ -580,10 +497,7 @@ defmodule EvoDashWeb.ProjectsLive do
       not connected?(socket) ->
         socket
 
-      ModelSelectionScope.pending_remote?(socket.assigns) ->
-        socket
-
-      EvoDashWeb.RemoteGateComponents.gate_active?(socket.assigns) ->
+      not project_context_ready?(socket.assigns) ->
         socket
 
       true ->

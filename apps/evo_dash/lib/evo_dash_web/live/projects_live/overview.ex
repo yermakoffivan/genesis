@@ -6,9 +6,9 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   project IS a workspace: selecting one in the palette lands here instead of
   dropping straight into the task composer. The page shows WHAT is selected
   (display name, description, VCT point, node, resolved member repositories and
-  the primary member's branch/HEAD) and offers TWO explicit entry points — we
-  write a task ourselves (`compose_task`), or take the conversation to the
-  Genesis Assistant — plus a short recent-activity list for that project.
+  the primary member's branch/HEAD), offers choices to write a task, chat with
+  the Genesis Assistant, or open Project Settings, and lists recent activity
+  for that project.
 
   A workspace owns no git repository of its own: its members are real git
   repositories (the first is the primary) and ONE agent scope runs over all of
@@ -19,8 +19,13 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   ## Contract
 
     * `visible?/1` decides whether this surface REPLACES the composer. It is
-      false for the remote-connection gate, for an explicit compose request and
-      for the idle workbench, and true only with a selection to describe.
+      false for the remote-connection gate, Project Settings, an explicit
+      compose request and the idle workbench, and true only with a selection
+      to describe.
+    * `settings?/1` identifies the `:settings` LiveView action, regardless of
+      whether its node and selection are ready.
+    * `settings_path/1` returns the Project Settings patch URL for the current
+      selection and node, or nil without a usable selection.
     * `workspace_token/1` is the selected workspace point: `active_project.point`
       when it is a binary workspace point, else the point
       `active_project_path` encodes. nil when nothing workspace-shaped is
@@ -90,8 +95,8 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
 
   @doc """
   True when the overview REPLACES the task composer: no remote-connection gate,
-  no explicit compose request (`:compose_task?`), not the idle workbench, and a
-  selection to describe.
+  not Project Settings, no explicit compose request (`:compose_task?`), not the
+  idle workbench, and a selection to describe.
   """
   @spec visible?(map()) :: boolean()
   def visible?(assigns) when is_map(assigns) do
@@ -102,18 +107,25 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
 
   def visible?(_assigns), do: false
 
+  @doc "Whether the current route is Project Settings, even if its node or selection is pending."
+  @spec settings?(map()) :: boolean()
+  def settings?(%{live_action: :settings}), do: true
+  def settings?(_assigns), do: false
+
   @doc """
   True when the URL explicitly asks for the composer (`wb_task=1`, a resume or a
   starting commit) — the `handle_event("compose_task", …)` target state.
+  Project Settings ignores compose intent, including a stale restored flag.
   """
   @spec compose_task?(map()) :: boolean()
   def compose_task?(assigns) when is_map(assigns),
-    do: Map.get(assigns, :compose_task?) == true
+    do: not settings?(assigns) and Map.get(assigns, :compose_task?) == true
 
   def compose_task?(_assigns), do: false
 
   defp overview_available?(assigns) do
-    not EvoDashWeb.RemoteGateComponents.gate_active?(assigns) and not compose_task?(assigns)
+    not settings?(assigns) and not EvoDashWeb.RemoteGateComponents.gate_active?(assigns) and
+      not compose_task?(assigns)
   end
 
   defp idle?(assigns), do: Map.get(assigns, :workbench_idle?) == true
@@ -182,6 +194,24 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   end
 
   def scope(_assigns), do: project_scope(%{})
+
+  @doc """
+  Patch URL for Project Settings on the current node and selection, or nil
+  without a selection. A workspace always uses its own point, never a member
+  path. No composer or Assistant parameters are carried over.
+  """
+  @spec settings_path(map()) :: String.t() | nil
+  def settings_path(assigns) when is_map(assigns) do
+    project = scope(assigns).exec_path
+
+    if present?(project) do
+      WorkbenchComponent.navigation_path("/projects/settings", Map.get(assigns, :current_node_id),
+        project: project
+      )
+    end
+  end
+
+  def settings_path(_assigns), do: nil
 
   defp project_scope(assigns) do
     project = Map.get(assigns, :active_project)
@@ -555,6 +585,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
         git: if(loaded_for_scope?, do: git_snapshot_assign(page)),
         tasks: if(loaded_for_scope?, do: task_rows(page), else: []),
         assistant_path: assistant_path,
+        settings_path: settings_path(page),
         blocked?: blocked?,
         needs_project_picker?:
           scope.kind == :project and not is_nil(key) and is_nil(assistant_path),
@@ -617,6 +648,15 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
           >
             {gettext("Chat with Assistant")}
           </button>
+          <.link
+            :if={@settings_path}
+            id="overview-project-settings"
+            patch={@settings_path}
+            class="btn btn-outline"
+          >
+            <.icon name="hero-cog-6-tooth" class="size-4" />
+            {gettext("Project Settings")}
+          </.link>
         </div>
         <p
           :if={@needs_project_picker?}
@@ -698,15 +738,14 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
             id="overview-no-members"
           >
             <p class="font-medium">{Workspace.launch_error_message(:no_resolved_members)}</p>
-            <button
-              :if={@blocked?}
+            <.link
+              :if={@blocked? and @settings_path}
               id="overview-add-repository"
-              type="button"
-              phx-click="toggle_project_settings"
+              patch={@settings_path}
               class="btn btn-sm btn-outline mt-2"
             >
               {gettext("Add a repository")}
-            </button>
+            </.link>
           </div>
         </div>
 
