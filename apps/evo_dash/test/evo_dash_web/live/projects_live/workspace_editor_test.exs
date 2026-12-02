@@ -221,6 +221,28 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
            end) == [{"format", "mix format"}, {"test", "mix test"}]
   end
 
+  test "Settings keeps the primary Project Root and uses global defaults without genesis.toml", %{
+    conn: conn,
+    root: root
+  } do
+    {point, [primary, _secondary]} = workspace!(root, ["z-primary", "a-secondary"])
+    assert {:error, :enoent} = File.stat(Path.join(primary.path, "genesis.toml"))
+
+    view = mount_editor(conn, point, %{node: "local"})
+    config = "#{@editor} #project-primary-repo-config"
+    assert has_element?(view, config, "No genesis.toml — using global defaults")
+    assert has_element?(view, "#{config} dt", "Project Root")
+
+    doc = view |> render() |> Floki.parse_document!()
+    assert [project_root] = Floki.find(doc, "#{config} dd[title]")
+    assert String.trim(Floki.text(project_root)) == primary.path
+
+    refute has_element?(
+             view,
+             "#{@editor} #project-dev-commands, #{@editor} [phx-click=run_command]"
+           )
+  end
+
   test "a blank name writes neither field and keeps both drafts", %{conn: conn, root: root} do
     {point, _} = workspace!(root, ["alpha"])
     before = persisted_entry(point)
