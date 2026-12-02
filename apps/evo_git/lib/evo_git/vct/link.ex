@@ -521,12 +521,11 @@ defmodule EvoGit.VCT.Link do
   # LENIENT, by contrast with `normalize_members/1`: a persisted row is data we
   # must LOAD, not a creation request we may refuse. Routing this through the
   # strict validator would reject a hand-written/legacy/corrupted row (a
-  # workspace-point member, an unusable ref) and make
-  # `EvoGit.VCT.load_links/1` drop the whole workspace, so
-  # `EvoGit.VCT.workspace_members/1` could never report `:nested` / `:missing`
-  # for real stored data. Resolution owns that diagnosis; decoding only
-  # normalizes the map SHAPE (STRING keys, both keys present, string-or-nil) and
-  # keeps every value verbatim.
+  # workspace-point member, an unusable ref) and make link decoding drop the
+  # whole workspace, so `EvoGit.VCT.workspace_members/1` could never report
+  # `:nested` / `:missing` for real stored data. Resolution owns that diagnosis;
+  # decoding only normalizes the map SHAPE (STRING keys, both keys present,
+  # string-or-nil) and keeps every value verbatim.
   defp decode_members(map) do
     case fetch(map, "members") do
       nil -> {:ok, []}

@@ -1070,6 +1070,25 @@ defmodule EvoGit.AgentScheduler.RemoteAPI do
   end
 
   @doc """
+  Changes a workspace's slug on the node (`key` is a workspace point or bare
+  name; `new_slug` is ONE canonical `vct:///` segment).
+  Delegates to `EvoGit.VCT.change_workspace_slug/2`, which changes ONLY the
+  slug — the point's LAST SEGMENT and therefore the row's primary key — while
+  `name`, `description`, `members` and `last_opened_at` are preserved verbatim;
+  persisted task references are repointed at the new point (best effort) and
+  the same slug is a NO-OP.
+  This runs on the REMOTE node when called via `:erpc.call/5`.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:not_found`, `:not_a_workspace`, `:reserved_point`, `:invalid_slug`,
+  `:slug_taken`, `:store_unavailable`, `:vct_unavailable`).
+  """
+  @spec change_workspace_slug(term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, term()}
+  def change_workspace_slug(key, new_slug) do
+    EvoGit.VCT.change_workspace_slug(key, new_slug)
+  end
+
+  @doc """
   Sets a workspace's `description` on the node (blank stored as `nil`; the same
   value is a NO-OP).
   Delegates to `EvoGit.VCT.set_workspace_description/2`.

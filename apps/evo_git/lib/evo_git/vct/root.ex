@@ -7,6 +7,10 @@ defmodule EvoGit.VCT.Root do
   ALWAYS best effort: every step logs at most one warning and `ensure/1` always
   returns `:ok` and never raises, so it can never fail boot or a mutation. The
   link table stays authoritative — the root repository is only a derived mirror.
+
+  The root `.gitignore` ignores the link targets themselves, every member symlink
+  inside a workspace directory (while each workspace's own `CONTEXT.md` stays
+  tracked), temporary files, and `.genesis/`.
   """
 
   require Logger
@@ -24,7 +28,8 @@ defmodule EvoGit.VCT.Root do
     "workspaces/*/*",
     "!workspaces/*/CONTEXT.md",
     "*.tmp",
-    "*.tmp.*"
+    "*.tmp.*",
+    ".genesis/"
   ]
 
   @doc """

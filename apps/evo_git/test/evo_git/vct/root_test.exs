@@ -23,7 +23,8 @@ defmodule EvoGit.VCT.RootTest do
     "genesis-source",
     "workspaces/*/*",
     "*.tmp",
-    "*.tmp.*"
+    "*.tmp.*",
+    ".genesis/"
   ]
 
   defp gitignore(dir), do: Path.join(dir, ".gitignore")
@@ -201,10 +202,48 @@ defmodule EvoGit.VCT.RootTest do
                "!workspaces/*/CONTEXT.md",
                "*.tmp",
                "*.tmp.*",
+               ".genesis/",
                ""
              ]
 
       # Idempotent: a second pass leaves the file byte-identical.
+      assert Root.ensure_gitignore(root) == :ok
+      assert File.read!(gitignore(root)) == content
+    end
+
+    test "a fresh root ignores .genesis/ from ensure/1 and a second pass appends nothing",
+         %{tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "vct")
+
+      assert Root.ensure(root) == :ok
+
+      content = File.read!(gitignore(root))
+      lines = String.split(content, "\n")
+      assert Enum.count(lines, &(&1 == ".genesis/")) == 1
+
+      assert Enum.find_index(lines, &(&1 == ".genesis/")) >
+               Enum.find_index(lines, &(&1 == "*.tmp.*"))
+
+      # Idempotent: nothing is appended a second time.
+      assert Root.ensure(root) == :ok
+      assert File.read!(gitignore(root)) == content
+    end
+
+    test "a hand-written .genesis/ line is preserved byte-for-byte and never duplicated",
+         %{tmp_dir: tmp_dir} do
+      root = Path.join(tmp_dir, "vct")
+      File.mkdir_p!(root)
+
+      user = "# my own line\n.genesis/\n"
+      File.write!(gitignore(root), user)
+
+      assert Root.ensure_gitignore(root) == :ok
+
+      content = File.read!(gitignore(root))
+      assert String.starts_with?(content, user)
+      assert Enum.count(String.split(content, "\n"), &(&1 == ".genesis/")) == 1
+
+      # A second pass leaves the file byte-identical.
       assert Root.ensure_gitignore(root) == :ok
       assert File.read!(gitignore(root)) == content
     end
