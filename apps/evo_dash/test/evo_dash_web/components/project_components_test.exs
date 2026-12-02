@@ -10,8 +10,8 @@ defmodule EvoDashWeb.ProjectComponentsTest do
   # module only re-exports the display readers).
   alias EvoDashWeb.ProjectsLive.Workspace, as: LiveWorkspace
 
-  # Component-level tests for the project surface under the WORKSPACE-AS-PROJECT
-  # model (`docs/workspace-model.md` §1/§2/§6): a project IS a workspace, so the
+  # Component-level tests for the project surface under the WORKSPACE
+  # model (`docs/workspace-model.md` §1/§2/§6): a workspace groups one or more projects, so the
   # palette lists ONE row per workspace keyed by its editable display name, and
   # the project-settings surface is the editable name/description plus the
   # ORDERED member repository editor.

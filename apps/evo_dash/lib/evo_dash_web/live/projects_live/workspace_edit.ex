@@ -9,7 +9,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
   socket: each function answers `{:ok, entry | nil} | {:error, reason}` and the
   page maps a refusal through `EvoDashWeb.ProjectsLive.Workspace.error_message/1`.
 
-  A workspace IS the project unit (`docs/workspace-model.md`): opening a
+  A workspace groups one or more projects (`docs/workspace-model.md`): opening a
   repository means finding the workspace whose member list covers it, or
   creating one from that repository as its primary member.
 

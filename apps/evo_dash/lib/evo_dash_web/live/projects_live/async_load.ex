@@ -11,10 +11,10 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   round-trips on every navigation, and even the LOCAL store reads can take
   seconds.
 
-  Under the phase-2 workspace-as-project model (`docs/workspace-model.md`) a
-  project IS a workspace, so the roster this batch seeds is the core's flat
+  Under the workspace model (`docs/workspace-model.md`) a workspace groups one
+  or more projects, so the roster this batch seeds is the core's flat
   `t:EvoGit.VCT.workspace_entry/0` list (`EvoDash.NodeContext.workspace_entries/1`)
-  — the ONE project list the page holds.
+  — the ONE workspace list the page holds.
 
   This batch is the SINGLE seed for that list and the notified-id set:
   `mount/3` seeds those assigns EMPTY (`projects: []`,
@@ -59,7 +59,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   and returns the socket with its new load-generation token.
 
   Captures the resolved node, target id, live action, generation, current selection,
-  pre-`assign_node` node id, remote state, and active project path at spawn
+  pre-`assign_node` node id, remote state, and active workspace path at spawn
   time. The task body runs OUTSIDE the LiveView process; dead renders
   skip the spawn entirely (the assigns are seeded in mount/3 and filled by the
   connected run).
@@ -213,10 +213,10 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
 
   @doc """
   Applies an async load result, dropping stale results (the captured generation,
-  target, node, route or active project path no longer matches the socket).
+  target, node, route or active workspace path no longer matches the socket).
 
   Returns `{socket, applied?}` — `applied?` is false for a dropped result, so
-  the caller can skip project auto-activation for a result that never landed.
+  the caller can skip workspace auto-activation for a result that never landed.
   An intervening VCT roster reload supersedes only the batch's roster; other
   results still apply.
 
@@ -324,7 +324,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   end
 
   @doc """
-  The node's WORKSPACE roster (the project list): the core's flat
+  The node's WORKSPACE roster (the workspace list): the core's flat
   `t:EvoGit.VCT.workspace_entry/0` maps in stored order (first member =
   primary), read in ONE batched call.
 

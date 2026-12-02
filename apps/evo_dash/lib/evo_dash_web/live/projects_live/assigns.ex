@@ -16,7 +16,7 @@ defmodule EvoDashWeb.ProjectsLive.Assigns do
 
   @doc """
   Sets form assigns to their default values, auto-detecting the task mode
-  from the active project path if one is set.
+  from the active workspace path if one is set.
   """
   def assign_form_defaults(socket) do
     mode =

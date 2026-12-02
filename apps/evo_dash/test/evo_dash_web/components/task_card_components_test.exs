@@ -1213,7 +1213,7 @@ defmodule EvoDashWeb.TaskCardComponentsTest do
   # `.task-card-panel` class names plus `data-variant` / `data-selected`, so a
   # utility-built elevation (`shadow-sm`, `hover:shadow-md`, `bg-base-100`) or a
   # `@focused`-driven border branch must never come back.
-  # A WORKSPACE is the project unit (`docs/workspace-model.md` §1): one
+  # A WORKSPACE groups one or more projects (`docs/workspace-model.md` §1): one
   # `vct:///workspaces/<slug>` point (its slug editable), an editable display
   # name and an ORDERED member list of real git repositories. A task admitted on
   # a workspace point is a WORKSPACE RUN: it writes one worktree per member and

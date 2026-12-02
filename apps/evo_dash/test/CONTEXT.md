@@ -6,7 +6,7 @@ ExUnit suite for `:evo_dash`: the runner bootstrap, compiled `support/` helpers,
 Test files live in `evo_dash/` and `evo_dash_web/` beside the code they cover; `mix test apps/evo_dash/test` from the umbrella root runs exactly this app's suite.
 Case modules split between `async: true` and globally constrained `async: false` suites; the module census and the forcing global behind every sync module live in the Local scope.
 The domain singletons (`EvoGit.Store`, `EvoGit.TaskRegistry`, `EvoGit.TaskInfo`, `EvoGit.VCT`) live in `:evo_git` and are tested there; per-test Store/TaskRegistry isolation is `EvoDash.Test.IsolatedTaskStore`.
-`EvoGit.VCT` is the project registry and a PROJECT IS A WORKSPACE (`docs/workspace-model.md`): each row is a `%EvoGit.VCT.Link{}` — a `kind: "workspace"` link at `vct:///workspaces/<slug>` (`name`, `description`, ordered `members`) or a repository link at `vct:///projects/<basename>[-N]` (absolute OS `path`) — persisted in the shared store's `vct_links` table, capped by `EvoGit.VCT.max_projects/0` (100, oldest evicted, repository links only).
+`EvoGit.VCT` is the project/workspace registry and a WORKSPACE groups one or more projects (`docs/workspace-model.md`): each row is a `%EvoGit.VCT.Link{}` — a `kind: "workspace"` link at `vct:///workspaces/<slug>` (`name`, `description`, ordered `members`) or a repository link at `vct:///projects/<basename>[-N]` (absolute OS `path`) — persisted in the shared store's `vct_links` table, capped by `EvoGit.VCT.max_projects/0` (100, oldest evicted, repository links only).
 
 ## Routing Table
 
@@ -190,7 +190,7 @@ No dash test covers a paused task's agent roster or archive.
 
 ## Workspace coverage map
 
-A project IS a workspace (`docs/workspace-model.md`): one `vct:///workspaces/<slug>` point (its slug editable), an editable `name`/`description` and an ORDERED member roster of real git repositories executed as ONE agent scope.
+A workspace groups one or more projects (`docs/workspace-model.md`): one `vct:///workspaces/<slug>` point (its slug editable), an editable `name`/`description` and an ORDERED member roster of real git repositories executed as ONE agent scope.
 The point is BOTH the draft scope and the admission path (`EvoDashWeb.DraftScope.exec_path/1`); `DraftScope.path/1` stays OS-only and the draft/`sessionStorage` keys are unchanged.
 Registry/palette/form: the flat entry maps and the one-row-per-workspace palette in `live/projects_live/workspaces_test.exs` + `components/project_components_test.exs`, the `workspace_entries/1,2` roster read in `live/projects_live/workspace_entries_test.exs`, the member editor in `live/projects_live/workspace_editor_test.exs`, and path→workspace activation (`workspace_for_path/2` / `create_workspace/4,5` off-process through `WorkspaceEdit.resolve_open/2`) in `live/projects_live/project_flow_test.exs` + `live/projects_live_test.exs`.
 Task start: `live/projects_live/task_submit_workspace_test.exs` proves `TaskSubmit.build_opts/6` sends the workspace POINT as the admission `path` with no foreign-repo opt, settles genesis to evolve and REFUSES a workspace with zero resolved members; `live/projects_workbench_workspace_test.exs` refutes every retired foreign-repo control, and `live/projects_live/physical_path_test.exs` covers the point→physical-path read.

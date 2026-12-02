@@ -2,7 +2,7 @@ defmodule EvoDashWeb.TaskCardComponents.Workspace do
   @moduledoc """
   WORKSPACE presentation for the task card.
 
-  A workspace IS the project unit (`docs/workspace-model.md` §1): one
+  A workspace groups one or more projects (`docs/workspace-model.md` §1): one
   `vct:///workspaces/<slug>` point (an editable slug), one editable display
   name and an ORDERED member list of real git repositories. A task admitted on a
   workspace point is a WORKSPACE RUN — a MULTI-REPO task that writes one

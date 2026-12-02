@@ -1,7 +1,7 @@
-# Coverage for the REVIEW page of a WORKSPACE RUN — the project unit of the
-# workspace-as-project model (`docs/workspace-model.md` §1/§3).
+# Coverage for the REVIEW page of a WORKSPACE RUN — the top-level unit of the
+# workspace model (`docs/workspace-model.md` §1/§3).
 #
-# A project IS a workspace: one `vct:///workspaces/<slug>` point over an
+# A workspace groups one or more projects: one `vct:///workspaces/<slug>` point over an
 # ORDERED member roster of real git repositories. A task admitted on that
 # point is a WORKSPACE RUN, so the review page renders ONE CARD PER MEMBER IN
 # ROSTER ORDER: an unchanged member keeps its card ("no changes") and a member

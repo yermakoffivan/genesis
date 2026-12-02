@@ -2,7 +2,8 @@ defmodule EvoDashWeb.ProjectComponents.Workspace do
   @moduledoc """
   Pure, TOTAL helpers over ONE flat workspace entry map.
 
-  A project IS a workspace (`docs/workspace-model.md` §1), so every project
+  A workspace groups one or more projects (`docs/workspace-model.md` §1), so
+  every workspace
   surface reads the FLAT entry map the core returns from
   `EvoGit.VCT.workspace_entries/1,2`:
 
@@ -56,8 +57,8 @@ defmodule EvoDashWeb.ProjectComponents.Workspace do
   @doc """
   The row's PRIMARY label: the display `name` when non-blank, else the `slug`.
 
-  Never falls back to the point or a repository path — a project row's primary
-  identity is the project's name, never a location.
+  Never falls back to the point or a repository path — a workspace row's primary
+  identity is the workspace's name, never a location.
   """
   def name(entry) when is_map(entry), do: blank_to_nil(field(entry, :name)) || slug(entry)
   def name(_entry), do: nil

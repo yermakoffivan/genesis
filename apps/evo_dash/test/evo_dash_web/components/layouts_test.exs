@@ -625,7 +625,7 @@ defmodule EvoDashWeb.LayoutsTest do
       assert_git_unavailable(workbench_project: "vct:///workspaces/example")
     end
 
-    test "a real repository path renders the Git pane even when the project is a workspace point" do
+    test "a real repository path renders the Git pane even when the selection is a workspace point" do
       assigns = [
         workbench_project: "vct:///workspaces/example",
         workbench_git_project: "/repos/example"

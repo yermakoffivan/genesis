@@ -1,7 +1,7 @@
 defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
   @moduledoc """
-  The always-expanded settings panels for ONE project (a workspace, per
-  `docs/workspace-model.md` §1):
+  The always-expanded settings panels for ONE workspace (which groups one or
+  more projects, per `docs/workspace-model.md` §1):
 
     * `#project-workspace-details` — the editable display `name` and
       `description` plus the editable `slug` (`#workspace-slug-input`) and the

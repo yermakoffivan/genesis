@@ -586,7 +586,7 @@ end
 
 defmodule EvoDashWeb.ProjectsLive.ProjectFlowWorkspaceTest do
   @moduledoc """
-  The OFF-PROCESS halves of the workspace-as-project open flow
+  The OFF-PROCESS halves of the workspace open flow
   (`docs/workspace-model.md` §1/§2):
 
     * `EvoDashWeb.ProjectsLive.WorkspaceEdit.resolve_open/2` — resolving a

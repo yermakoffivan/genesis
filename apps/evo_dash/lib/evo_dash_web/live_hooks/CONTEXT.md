@@ -64,7 +64,7 @@ Both the spawn (`Task.Supervisor.start_child/2`, a `GenServer.call` that exits w
 - Every inline `get_target/1` / `connection_status/1` lookup on the resolution path is `SafeCall`-wrapped with a safe fallback: `safe_get_target/1` degrades a failing registry → `:local`, `remote_status/1` → `%{phase: :disconnected, last_error: nil}`.
 
 **Active Tasks scope and refresh**:
-- The feed is cross-project for the resolved node; the selected project, workspace, Assistant session, and draft are not hub keys, and there is no separate `workbench_scope` client event for it.
+- The feed is cross-project for the resolved node; the selected workspace, Assistant session, and draft are not hub keys, and there is no separate `workbench_scope` client event for it.
 - `assign_node/3` and remote gate updates synchronize `:active_tasks_seed`; leaving an available scope replaces both lists immediately from the new exact warm hub key or clears them for a cold or gated destination.
 - A pending mount seed can survive resolution to the same pending target, but a transition from an available scope does not read a pending key.
 - A remote target is available only when its connected status advertises the already resolved BEAM node; pending, unresolved, same-BEAM aliases, and changed advertised identities do not display the previous scope or load tasks.

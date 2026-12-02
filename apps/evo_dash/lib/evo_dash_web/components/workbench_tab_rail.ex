@@ -9,12 +9,12 @@ defmodule EvoDashWeb.WorkbenchTabRail do
 
   attr(:context_title, :string,
     default: nil,
-    doc: "the current project/workspace title rendered before the tab strip"
+    doc: "the current workspace title rendered before the tab strip"
   )
 
   attr(:project, :string,
     default: nil,
-    doc: "the active project path, gating the Create menu's task/conversation rows"
+    doc: "the active workspace path, gating the Create menu's task/conversation rows"
   )
 
   attr(:target, :atom,

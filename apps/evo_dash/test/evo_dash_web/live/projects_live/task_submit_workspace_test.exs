@@ -1,6 +1,6 @@
 defmodule EvoDashWeb.ProjectsLive.TaskSubmitWorkspaceTest do
   @moduledoc """
-  A submitted workspace point is the PROJECT unit (`docs/workspace-model.md`):
+  A submitted workspace point is the top-level unit (`docs/workspace-model.md`):
   the workspace's member repositories ARE the task's repositories, so the
   retired `:foreign_repos` task opt is never emitted by `TaskSubmit.build_opts/6`
   — neither for a workspace point nor for an OS path — while a workspace whose

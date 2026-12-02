@@ -3,8 +3,8 @@ defmodule EvoDashWeb.DraftScopeTest do
   alias EvoDashWeb.DraftScope
   alias EvoGit.VCT.Link
 
-  # Draft scope identity is `{node, token}`. Under the workspace-as-project model
-  # (`docs/workspace-model.md` §1/§3) a PROJECT IS A WORKSPACE: its token is the
+  # Draft scope identity is `{node, token}`. Under the workspace model
+  # (`docs/workspace-model.md` §1/§3) a workspace groups one or more projects: its token is the
   # workspace point `vct:///workspaces/<slug>`, which is also its task/session
   # ADMISSION value, while `path/1` stays OS-only so no `vct:` string ever
   # reaches a File, git or project-config read. These are pure unit tests — no

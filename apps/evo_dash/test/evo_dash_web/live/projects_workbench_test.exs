@@ -1,7 +1,7 @@
-# Focused suite for the projects workbench under the WORKSPACE-AS-PROJECT model
+# Focused suite for the projects workbench under the WORKSPACE model
 # (`docs/workspace-model.md`).
 #
-#   * a project IS a workspace, so a selection value is `vct:///workspaces/<slug>`
+#   * a workspace groups one or more projects, so a selection value is `vct:///workspaces/<slug>`
 #     and a workspace owns NO OS path: the routed page carries its point in
 #     `data-workbench-project`, while the shell binds its Git dock to the
 #     workspace's PRIMARY MEMBER checkout (never to the `vct:` point) and so
@@ -155,7 +155,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest.Helpers do
     {view, html}
   end
 
-  # A PROJECT IS A WORKSPACE (`docs/workspace-model.md`): seed one workspace
+  # A workspace groups one or more projects (`docs/workspace-model.md`): seed one workspace
   # over the given directories and return its ENTRY map, whose `:point` is the
   # page's project selection (`?project=vct:///workspaces/<slug>`). The
   # per-test unique name makes the slug — and so the point — unique too.
@@ -1177,7 +1177,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
         has_element?(view, workspace_overview() <> " [data-overview-point]", workspace.point)
       end)
 
-      # Keep the exact same project point throughout: a path-only scope check
+      # Keep the exact same workspace point throughout: a path-only scope check
       # cannot distinguish either pending remote context from the local one.
       for {id, name} <- [{old_id, "Old workbench node"}, {current_id, "Current workbench node"}] do
         direct = ~p"/projects?#{%{project: workspace.point, node: id}}"

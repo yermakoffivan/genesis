@@ -2,8 +2,8 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   @moduledoc """
   The Projects page's PROJECT OVERVIEW surface.
 
-  Under the workspace-as-project model (`docs/workspace-model.md`) a
-  project IS a workspace: selecting one in the palette lands here instead of
+  Under the workspace model (`docs/workspace-model.md`) a workspace is the
+  top-level unit: selecting one in the palette lands here instead of
   dropping straight into the task composer. The page shows WHAT is selected
   (display name, description, VCT point, node, resolved member repositories and
   the primary member's branch/HEAD), offers choices to write a task, chat with
@@ -170,7 +170,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   def token(_assigns), do: nil
 
   # `StatePersistence.draft_scope/1` is pure and total (it indexes the assigns
-  # map and consults the already-loaded project list), so it is called directly:
+  # map and consults the already-loaded workspace list), so it is called directly:
   # a crash there is a real bug and must surface, not degrade to "no workspace".
   defp workspace_point_from_scope(assigns) do
     assigns |> StatePersistence.draft_scope() |> DraftScope.workspace()
@@ -211,7 +211,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   composer state or the browser draft), so switching tabs never changes it:
 
     * a WORKSPACE selection answers its POINT
-      (`vct:///workspaces/<slug>`) — the workspace IS the project unit;
+      (`vct:///workspaces/<slug>`) — the workspace is the top-level unit;
     * a plain-repository selection answers the repository's VCT point, else its
       raw absolute OS path.
 

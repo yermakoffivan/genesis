@@ -368,7 +368,7 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # (`EvoDash.Test.IsolatedVCT`), so it lands in the private table.
   # Seeds ONE workspace over `path` in THIS test's private VCT instance and
   # returns its flat workspace ENTRY (`:point`, `:slug`, `:name`, `:members`,
-  # …). A workspace IS the project unit (`docs/workspace-model.md`), so a
+  # …). A workspace is the top-level unit (`docs/workspace-model.md`), so a
   # repo-path fixture is seeded exactly the way the product creates it: the
   # repository is linked and becomes the workspace's FIRST (primary) member.
   # `EvoDash.Test.IsolatedVCT` boots a private stack per test and removes it in
@@ -1560,7 +1560,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       enter_composer(view)
 
       assert has_element?(view, "#task-form #task-launch-button")
-      # A project IS a workspace now: the retired foreign-repository editor is gone.
+
+      # A workspace groups one or more projects now: the retired foreign-repository editor is gone.
       refute has_element?(view, "#workbench-task-settings", "Foreign Repositories")
       refute has_element?(view, "#example-task-objective")
     end
@@ -1708,7 +1709,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
   end
 
   # The task-form draft identity is `{node, EvoDashWeb.DraftScope.token(...)}`.
-  # A project IS a workspace, so a selection's token is its workspace point
+  # A workspace groups one or more projects, so a selection's token is its workspace point
   # (`vct:///workspaces/<slug>`): the render attribute `data-task-draft-scope`
   # and the persisted `scope_token` are that point, while `DraftScope.path/1`
   # stays OS-only (nil for a workspace) and `exec_path/1` answers the point.
@@ -4038,7 +4039,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       tmp_dir: tmp_dir
     } do
       {:ok, view, _html} = mount_project(conn, tmp_dir, %{wb_task: "1"})
-      # A workspace IS the project unit, so the URL/draft scope is its POINT
+      # A workspace is the top-level unit, so the URL/draft scope is its POINT
       # (`vct:///workspaces/<slug>`), never the raw OS path.
       point = workspace_point_for(tmp_dir)
 
@@ -5777,7 +5778,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       point = workspace_point_for(path)
       view = open_overview!(conn, path)
       assert has_element?(view, "#workbench-project-overview")
-      # A project IS a workspace: the selection resolves to its workspace POINT,
+      # A workspace groups one or more projects: the selection resolves to its workspace POINT,
       # so the overview frames it as a workspace (it owns no OS checkout).
       assert has_element?(view, ~s(#workbench-project-overview[data-overview-kind="workspace"]))
 
@@ -6956,7 +6957,7 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
       assert opt(task, :objective) == "build me a thing"
       assert opt(task, :node_path) == "./nonexistent-dir"
 
-      # A PROJECT is a workspace: the submitted `:path` IS the workspace point,
+      # A workspace groups one or more projects: the submitted `:path` IS the workspace point,
       # which the core ADMITS by rewriting `:path` to the workspace's
       # materialized directory and stamping the point/workspace markers on the
       # persisted opts (never the member repo path this fixture seeded).
@@ -6971,7 +6972,7 @@ defmodule EvoDashWeb.ProjectsLiveSyncTest do
 
   # Persist agent state reaches the task opts through `LaunchOptions`, which
   # always puts `:persistent_state` EXPLICITLY (never omits it) so the opt stays
-  # self-describing. A PROJECT is a workspace, so a real launch is a WORKSPACE
+  # self-describing. A workspace groups one or more projects, so a real launch is a WORKSPACE
   # run: the core FORCES the admitted `:persistent_state` to `false` (there is no
   # restorable one-repo run), so the persisted opt is `false` in both directions.
   # The dashboard half (the Task Options toggle flipping its assign and always

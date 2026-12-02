@@ -42,7 +42,7 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmit do
 
   ## Workspace scope
 
-  A PROJECT is a workspace (`docs/workspace-model.md`), so the admission `path`
+  A workspace groups one or more projects (`docs/workspace-model.md`), so the admission `path`
   a caller passes IS the workspace point (`vct:///workspaces/<slug>`) — the
   members are the task's repositories and no `:foreign_repos` opt exists any
   more. A workspace run executes one agent scope over its ORDERED member

@@ -1,5 +1,5 @@
 defmodule EvoDashWeb.ProjectGit do
-  @moduledoc "The selected project's source control panel."
+  @moduledoc "The selected workspace's source control panel."
   use EvoDashWeb, :live_component
 
   alias EvoDash.ProjectGit, as: Git

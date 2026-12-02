@@ -2,13 +2,13 @@ defmodule EvoDashWeb.ProjectComponents do
   @moduledoc """
   Project selection and settings components for the dashboard.
 
-  A project IS a workspace (`docs/workspace-model.md` §1): one editable
+  A workspace groups one or more projects (`docs/workspace-model.md` §1): one editable
   `slug`, one editable display `name`, an optional `description` and an
   ORDERED member list of git repositories behind ONE workspace point
   (`vct:///workspaces/<slug>`), executed as ONE agent scope.
 
   `project_omnibox/1` renders a **Command Palette** (like VS Code Cmd+K,
-  Spotlight, Raycast): a clickable trigger showing the active project that
+  Spotlight, Raycast): a clickable trigger showing the active workspace that
   opens a centered modal overlay with a search-filtered list of the node's
   WORKSPACES (the flat entry maps from `EvoGit.VCT.workspace_entries/1,2`),
   an "Open by Path" action and a "Create New Project" action.

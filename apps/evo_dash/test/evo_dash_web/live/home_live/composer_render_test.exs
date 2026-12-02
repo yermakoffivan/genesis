@@ -96,7 +96,7 @@ defmodule EvoDashWeb.HomeLive.ComposerRenderTest do
     assert LazyHTML.text(html) =~ "Add from Genesis server path"
   end
 
-  test "a workspace selection reads as a read-only project unit over its member repositories" do
+  test "a workspace selection reads as a read-only workspace over its member repositories" do
     point = "vct:///workspaces/group"
 
     workspace = %{

@@ -230,7 +230,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
   # The one pure, in-memory lookup behind a selection: the workspace point that
   # owns `path` — a member repository path of one of the loaded workspace
-  # entries (a workspace is the project unit), or a loaded PROJECT link whose
+  # entries (a workspace groups one or more projects), or a loaded PROJECT link whose
   # path matches (a legacy project-shaped row). nil when nothing covers it. No
   # store/RPC call.
   @spec link_point_for([map()], term()) :: String.t() | nil
@@ -497,7 +497,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   end
 
   @doc """
-  The URL for an explicit project selection, preserving the settings surface.
+  The URL for an explicit workspace selection, preserving the settings surface.
   """
   def selection_url(%{live_action: :settings} = assigns, point) do
     assigns
@@ -645,7 +645,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   end
 
   @doc """
-  Builds the ordinary project overview URL, preserving the target node and raw
+  Builds the ordinary workspace overview URL, preserving the target node and raw
   selection but not the previous page's close, palette or compose intent.
   """
   def overview_url(node_id, project_value) do

@@ -43,12 +43,12 @@ Public re-exports: `filter_projects/2`, `project_settings_body/1`.
 ### `Workspace` — pure readers over one flat entry
 
 `point/1`, `slug/1`, `name/1`, `description/1`, `members/1`, `missing/1`, `nested/1`, `secondary/1`, `member_id/1`, `member_role/1`, `member_label/1`, `member_path/1`, `member_point/1`, `member_detail/1`, `primary_path/1`, `ref_string/1` — every reader is TOTAL (nil entry, blank field, string- or atom-keyed member maps) so a half-populated or unloaded workspace renders instead of raising.
-The entry shape is the flat map from `EvoGit.VCT.workspace_entries/1,2`; the project identity and the admission value are always the POINT, never an OS path.
+The entry shape is the flat map from `EvoGit.VCT.workspace_entries/1,2`; the workspace identity and the admission value are always the POINT, never an OS path.
 
 ## Constraints
 
 - Presentational only: no fetches, no RPC, no state — `ProjectsLive` (or `EvoDashWeb.WorkspaceSettingsComponent`) owns opening, creating, renaming and member mutation (off-process bodies in `live/projects_live/workspace_edit.ex`).
-- Keyboard handling must sit on the event TARGET (LiveView does not walk ancestors): `palette_keydown` is bound on the overlay and the search input, and `phx-window-keydown` must not be added because Enter would then activate a project page-wide.
+- Keyboard handling must sit on the event TARGET (LiveView does not walk ancestors): `palette_keydown` is bound on the overlay and the search input, and `phx-window-keydown` must not be added because Enter would then activate a workspace page-wide.
 - Palette paint: `.project-palette-backdrop` and `.project-palette-overlay` are `position: fixed` children of `#project-omnibox`, so neither the wrapper nor any of its ancestors may carry `transform`, `filter`, `backdrop-filter`, `perspective`, `will-change` or `contain: paint`, and the wrapper's `phx-remove` exit stays opacity-only for that reason.
 - Wording is `gettext`-wrapped with a zh_CN anchor comment where a meaning needs pinning (workspace, member, primary, VCT point); the point itself is rendered verbatim, never translated.
 - Tests: `test/evo_dash_web/components/project_components_test.exs` pins the palette identity, the hook-only Browse buttons, the workspace member editor and the `target`/`phx-target` contract of `body/1` (absent for nil, `"42"` for a `%Phoenix.LiveComponent.CID{cid: 42}`; a bare pid has no `Phoenix.HTML.Safe` impl and raises).

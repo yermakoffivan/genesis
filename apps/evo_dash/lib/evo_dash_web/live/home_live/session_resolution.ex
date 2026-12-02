@@ -14,7 +14,7 @@ defmodule EvoDashWeb.HomeLive.SessionResolution do
       a MISSING session param leaves the session (`leave_session/1`);
     * `?wb_project=&wb_draft=` — resolves the URL's path or VCT point on the
       viewed node without starting a session. A legacy path key settles onto
-      the resolved project point, carrying any unsent draft or one-shot chat.
+      the resolved workspace point, carrying any unsent draft or one-shot chat.
   """
   import Phoenix.Component, only: [assign: 2]
   import Phoenix.LiveView, only: [connected?: 1]

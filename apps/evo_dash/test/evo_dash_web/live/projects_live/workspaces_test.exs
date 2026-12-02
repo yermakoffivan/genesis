@@ -1,8 +1,8 @@
 defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
   @moduledoc """
-  The phase-2 WORKSPACE-AS-PROJECT surface, PURE half.
+  The phase-2 WORKSPACE surface, PURE half.
 
-  A project IS a workspace (`docs/workspace-model.md` §1): one palette row per
+  A workspace groups one or more projects (`docs/workspace-model.md` §1): one palette row per
   workspace entry keyed by its editable `name`, secondary line = description
   (else the member names joined `" · "`), and exactly two actions (Open Project
   by Path and — locally only — Create New Project). There is no separate

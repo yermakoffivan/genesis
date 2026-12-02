@@ -6,7 +6,7 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
 
   The load contract: an OS path reads its git snapshot plus recent tasks as two
   independent `EvoDash.SafeCall.run/1` boundaries, while a WORKSPACE POINT is
-  the project unit itself (`docs/workspace-model.md`) — it owns no git
+  the top-level unit itself (`docs/workspace-model.md`) — it owns no git
   repository, so it reports NO git identity and reads the recent tasks recorded
   for that POINT (`project_path` IS the point for a workspace task). No
   physical-path resolution happens: `load/2` never resolves the point to a
@@ -42,7 +42,7 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
     :ok
   end
 
-  describe "load/2 — VCT point (workspace as the project unit)" do
+  describe "load/2 — VCT point (workspace as the top-level unit)" do
     test "a workspace point reads the tasks recorded for the POINT and reports no git identity" do
       # The `git: nil` assertion below is only meaningful if a git read on the
       # project's own repository WOULD have succeeded — so build a real

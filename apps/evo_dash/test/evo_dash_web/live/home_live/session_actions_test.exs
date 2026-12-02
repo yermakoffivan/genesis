@@ -100,7 +100,7 @@ defmodule EvoDashWeb.HomeLive.SessionActionsTest do
   test "a workspace selection reaches the core as its point admission path" do
     test_pid = self()
     # The boundary NORMALIZES the selection, so a workspace arrives with
-    # `path == point` — the project unit it is admitted as.
+    # `path == point` — the top-level unit it is admitted as.
     workspace = Workspace.normalize(workspace_ref())
 
     assert workspace.kind == :workspace
@@ -284,7 +284,7 @@ defmodule EvoDashWeb.HomeLive.SessionActionsTest do
 
       opts = SessionActions.session_opts("hi", assistant_workspace: workspace)
 
-      # A workspace IS the project unit: its point is the admission value and
+      # A workspace is the top-level unit: its point is the admission value and
       # its ordered members are the read/execution scope.
       assert opts[:repo_less] == true
       assert opts[:assistant_workspace].kind == :workspace

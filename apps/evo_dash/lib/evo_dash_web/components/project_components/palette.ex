@@ -2,7 +2,7 @@ defmodule EvoDashWeb.ProjectComponents.Palette do
   @moduledoc """
   The command palette's menu body, path form and create form.
 
-  ONE list, ONE row per project — and a project IS a workspace
+  ONE list, ONE row per workspace — and a workspace groups one or more projects
   (`docs/workspace-model.md` §1), so `menu/1` renders the FLAT workspace entry
   maps (`EvoGit.VCT.workspace_entries/1,2`) directly: no separate repo-link
   list, no separate read-only "Workspaces" section, no member picker.

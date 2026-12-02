@@ -112,7 +112,7 @@ end
 # Page-level pin on the SAME file: a FAILED WORKSPACE RUN keeps its
 # terminal-outcome banner and offers none of the merge machinery.
 #
-# A project IS a workspace (`docs/workspace-model.md` §1): one
+# A workspace groups one or more projects (`docs/workspace-model.md` §1): one
 # `vct:///workspaces/<slug>` point over an ORDERED member list of git
 # repositories, run as ONE agent scope. Review therefore renders ONE CARD PER
 # MEMBER, in roster order — the roster is the source of the entries, so a run

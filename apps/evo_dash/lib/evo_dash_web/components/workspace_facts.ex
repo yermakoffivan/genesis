@@ -2,7 +2,7 @@ defmodule EvoDashWeb.WorkspaceFacts do
   @moduledoc """
   Pure, TOTAL readers for the WORKSPACE facts a task row carries.
 
-  A workspace is the project unit (`docs/workspace-model.md` §1): one
+  A workspace groups one or more projects (`docs/workspace-model.md` §1): one
   `vct:///workspaces/<slug>` point whose slug is editable, an editable display
   name and an ORDERED member list of real git repositories. A task admitted on a
   workspace point is a WORKSPACE RUN: its opts carry `:workspace` (the

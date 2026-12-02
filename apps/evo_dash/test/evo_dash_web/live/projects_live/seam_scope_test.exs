@@ -182,7 +182,7 @@ defmodule EvoDashWeb.ProjectsLive.SeamScopeTest do
 
   # A real repository, LINKED in this test's private registry, whose WORKSPACE is
   # this test's project — and the workspace POINT is what the page is mounted
-  # with. Under the workspace-as-project model (`docs/workspace-model.md`) an
+  # with. Under the workspace model (`docs/workspace-model.md`) an
   # absolute OS path is only a TRANSIENT selection: the page resolves it to its
   # owning workspace OFF-PROCESS, so no overview read spawns on the mount and
   # `:overview_git` would stay nil. A workspace point needs no resolution

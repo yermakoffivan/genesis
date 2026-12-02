@@ -5,7 +5,7 @@ defmodule EvoDashWeb.ReviewLiveTest.Helpers do
   @moduledoc """
   Shared fixtures and mount helpers for the review-page suites.
 
-  A project IS a workspace (`docs/workspace-model.md` §1): one
+  A workspace groups one or more projects (`docs/workspace-model.md` §1): one
   `vct:///workspaces/<slug>` point (its slug editable) over an ORDERED list of
   member git repositories. A task admitted on a workspace point is a WORKSPACE
   RUN, so the review page renders ONE card per member IN ROSTER ORDER — the
@@ -286,7 +286,7 @@ defmodule EvoDashWeb.ReviewLiveTest.Helpers do
   # ---------------------------------------------------------------------------
   # WORKSPACE-RUN fixtures (`docs/workspace-model.md` §1/§3)
   #
-  # A project is a WORKSPACE: one `vct:///workspaces/<slug>` point over an
+  # A workspace groups one or more projects: one `vct:///workspaces/<slug>` point over an
   # ORDERED member list of real repositories. A task admitted on that point is a
   # workspace run — its opts carry the `:workspace` facts and its result carries
   # a `repos` map keyed by MEMBER ID, plus the workspace-context commit in the

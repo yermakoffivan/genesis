@@ -123,7 +123,7 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       # the primary member's repository.
       assert {:error, _} = Git.run(["cat-file", "-e", api_sha <> "^{commit}"], primary)
 
-      # A project IS a workspace: ONE ordered roster of member repositories, the
+      # A workspace groups one or more projects: ONE ordered roster of member repositories, the
       # FIRST member being the primary. The ids are deliberately NOT in
       # alphabetical order, so a page that sorted them would fail below.
       members = [

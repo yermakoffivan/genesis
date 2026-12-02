@@ -8,7 +8,7 @@ defmodule EvoDashWeb.ProjectsLive.Palette do
   handler the `"palette_keydown"` event delegates to.
 
   Palette item order (and therefore every index here): the filtered workspace
-  rows first (a project IS a workspace), then the actions — locally Open by
+  rows first (a workspace groups one or more projects), then the actions — locally Open by
   Path (+0) and Create New Project (+1); on a remote node Create New Project is
   hidden, so only Open by Path (+0) remains.
   """

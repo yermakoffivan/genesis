@@ -140,7 +140,8 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
 
     commit_sha = commit_sha || task.commit_sha
 
-    # A WORKSPACE run (`docs/workspace-model.md` §1/§3) is the project unit: its
+    # A WORKSPACE run (`docs/workspace-model.md` §1/§3) covers one or more
+    # member projects: its
     # roster is the source of `@review_repos`, so every member — the primary,
     # a member without changes (nil branch) and a member whose repository no
     # longer resolves (nil path) — keeps its own card. A legacy task has no

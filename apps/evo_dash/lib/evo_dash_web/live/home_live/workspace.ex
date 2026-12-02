@@ -17,7 +17,8 @@ defmodule EvoDashWeb.HomeLive.Workspace do
       }
 
   A PROJECT selection carries its own link point and its own absolute OS path.
-  A WORKSPACE selection (`vct:///workspaces/<slug>`) is the project unit: an
+  A WORKSPACE selection (`vct:///workspaces/<slug>`) groups one or more
+  projects: an
   editable `name` over an ORDERED member list of real git repositories, which
   is the conversation's read and execution scope. Its `path` IS the workspace
   point — the admission value a task start or an agent-session start takes —
@@ -113,7 +114,7 @@ defmodule EvoDashWeb.HomeLive.Workspace do
     end
   end
 
-  # A workspace is validated by its workspace POINT — the project unit it is,
+  # A workspace is validated by its workspace POINT — the top-level unit it is,
   # which also carries its name and draft identity — while a project selection
   # is validated by the absolute OS path it executes in.
   defp selection_identity?(%{kind: :workspace, path: path}, _target),

@@ -4773,7 +4773,7 @@ defmodule EvoDashWeb.HomeLiveTest do
       )
 
       selection = assigns(view).workspace
-      # A workspace IS the project unit: its identity AND its execution/admission
+      # A workspace is the top-level unit: its identity AND its execution/admission
       # path are its own POINT, while its ordered members are the read scope.
       assert selection.kind == :workspace
       assert selection.point == workspace.point

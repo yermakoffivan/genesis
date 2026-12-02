@@ -21,7 +21,7 @@ defmodule EvoDashWeb.TaskExportController do
   archive in memory.
 
   A WORKSPACE run (`docs/workspace-model.md` §1, §3) additionally carries a
-  `workspace` block in the document head — the display name, the project point,
+  `workspace` block in the document head — the display name, the workspace point,
   the workspace-context commit and ONE entry per member in MEMBER order (primary
   first) — so a consumer reads the export per member. A LEGACY task exports
   exactly the same document shape as before (no extra keys).
@@ -267,7 +267,7 @@ defmodule EvoDashWeb.TaskExportController do
   # `workspace` — while a LEGACY task adds NO key at all, so an old export keeps
   # its exact document shape.
   #
-  # The block carries the workspace facts (display name, project point, the
+  # The block carries the workspace facts (display name, workspace point, the
   # workspace-context commit recorded in the VCT root repository) and ONE repo
   # entry PER MEMBER in MEMBER ORDER (primary first), joining the member roster
   # with the result's `repos` map: `changed` is `branch_name != nil`, so an

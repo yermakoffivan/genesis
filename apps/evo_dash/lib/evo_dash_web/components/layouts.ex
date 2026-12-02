@@ -72,7 +72,7 @@ defmodule EvoDashWeb.Layouts do
 
   attr(:active_project_path, :string,
     default: nil,
-    doc: "the active project/workspace selection used by the GitHub owner"
+    doc: "the active workspace selection used by the GitHub owner"
   )
 
   attr(:workbench_launch, :map,

@@ -359,10 +359,10 @@ defmodule EvoDashWeb.WorkbenchActiveTasks do
   # A summary without the key is a one-shot task.
   defp session?(task), do: Map.get(task, :session_mode, "oneshot") == "interactive"
 
-  # Groups live tasks by project name for sidebar display. Returns a list of
-  # {project_name, tasks} tuples sorted alphabetically by project name, with
-  # unpathed tasks at the top as "Other". Interactive sessions never reach this
-  # function (`live_tasks/1` drops them).
+  # Groups live tasks by their stored project path's basename for sidebar
+  # display. Returns a list of {label, tasks} tuples sorted alphabetically by
+  # label, with unpathed tasks at the top as "Other". Interactive sessions never
+  # reach this function (`live_tasks/1` drops them).
   defp group_tasks_by_project(tasks) do
     grouped =
       Enum.group_by(tasks, fn task ->

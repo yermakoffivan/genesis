@@ -93,7 +93,7 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
     {:noreply, socket}
   end
 
-  # Opens ONE project (a workspace) — a `push_patch` whose `?project=` IS the
+  # Opens ONE workspace — a `push_patch` whose `?project=` IS the
   # point; only a point already in the LOADED roster is accepted, see
   # EvoDashWeb.ProjectsLive.ProjectFlow.open_workspace/2.
   def handle("open_workspace", %{"point" => point}, socket) when is_binary(point),

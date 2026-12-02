@@ -19,10 +19,10 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   @quality_levels ~w(fast balanced high_quality)
 
   @doc """
-  Returns the task form's draft SCOPE TOKEN for the current project.
+  Returns the task form's draft SCOPE TOKEN for the current workspace.
 
-  A project IS a workspace, so the token is the selected workspace POINT
-  (`vct:///workspaces/<slug>`): the active project's point, the URL/reconnect
+  A workspace is the top-level unit, so the token is the selected workspace POINT
+  (`vct:///workspaces/<slug>`): the active workspace's point, the URL/reconnect
   `"project"` param when it is already a point, or the workspace point that
   covers the raw OS path (`ProjectFlow.link_point_for/2` over the loaded
   roster). Only when no workspace covers the path does the raw absolute OS path
@@ -149,8 +149,8 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   # `persist_model_selection` event carries when it is set.
   defp draft_param(assigns), do: get_in(assigns, [:workbench_reconnect_params, "project"])
 
-  # The project path the draft belongs to: that param, else the active project
-  # path. ONE source for `maybe_persist_state/1`'s `project` field and for
+  # The workspace path the draft belongs to: that param, else the active
+  # workspace path. ONE source for `maybe_persist_state/1`'s `project` field and for
   # `draft_scope/1`, so render and persist can never disagree.
   defp draft_path(assigns), do: draft_param(assigns) || assigns[:active_project_path]
 

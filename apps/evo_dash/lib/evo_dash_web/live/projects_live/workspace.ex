@@ -150,7 +150,7 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   def description(entry), do: blank_to_nil(field(entry, :description))
 
   @doc """
-  The one-line secondary label under the project name: the description when
+  The one-line secondary label under the workspace name: the description when
   present, else the member names joined with " · ", else nil.
   """
   @spec secondary_line(map() | nil) :: String.t() | nil

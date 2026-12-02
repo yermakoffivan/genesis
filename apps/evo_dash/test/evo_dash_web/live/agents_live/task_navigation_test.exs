@@ -366,7 +366,7 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
   end
 
   # A WORKSPACE task (`vct:///workspaces/<slug>`, `docs/workspace-model.md` §1,
-  # §3) IS the project unit: its opts carry the STRING-keyed workspace map with
+  # §3) groups one or more projects: its opts carry the STRING-keyed workspace map with
   # its ordered members and its result a member-keyed `repos` map. The Agents
   # page reads no workspace key, so such a task is an ORDINARY scoped page: both
   # segments of the view switch are rendered, the temporal view is available and

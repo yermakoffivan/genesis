@@ -1428,7 +1428,7 @@ defmodule EvoDash.NodeContextVctTest do
 
       on_exit(fn -> EvoGit.VCT.forget(workspace.point) end)
 
-      # A workspace is the PROJECT unit: kind "workspace", no OS path of its
+      # A workspace is the top-level unit: kind "workspace", no OS path of its
       # own, and a slug that starts AS the (alphanumeric) name (editable later).
       assert workspace.kind == "workspace"
       assert workspace.path == nil

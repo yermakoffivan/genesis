@@ -7,7 +7,7 @@ defmodule EvoDashWeb.HomeLive.SendPath do
   Two halves:
 
     * the send path — `send_chat/2` / `send_draft/3` guards (pending remote
-      node, project selection in progress), the interactive-session branch
+      node, workspace selection in progress), the interactive-session branch
       (`SessionActions.send_message/5`, with the queue policy of the
       interactive composer) and the one-shot `:reflect` branch
       (`NodeContext.start_task/3` via the session-attach fallback), plus the
@@ -340,7 +340,7 @@ defmodule EvoDashWeb.HomeLive.SendPath do
       socket,
       :error,
       gettext(
-        "The project selection changed in another view. Select the project again and retry your message."
+        "The workspace selection changed in another view. Select the workspace again and retry your message."
       )
     )
   end

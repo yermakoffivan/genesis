@@ -77,7 +77,7 @@ defmodule EvoDashWeb.ProjectsLive do
       end
 
       # ZERO project-registry / task-store calls on the mount path: both the
-      # VCT project list and the notified-terminal-id seed are loaded by the
+      # VCT workspace list and the notified-terminal-id seed are loaded by the
       # connected AsyncLoad batch (AsyncLoad.maybe_spawn/2 in handle_params/3)
       # — a registry `GenServer.call` can take seconds (full-row decode) and
       # EXITS the caller on timeout/dead server, which would crash the page.
@@ -189,7 +189,7 @@ defmodule EvoDashWeb.ProjectsLive do
           # target never re-reads (the async continuation points call
           # Overview.maybe_spawn/1 too), a changed path does.
           overview_loaded_for: nil,
-          # Physical path of the active project's VCT point (resolved by the
+          # Physical path of the active workspace's VCT point (resolved by the
           # CORE through NodeContext.physical_path/2, never joined here) and
           # its async stale-guard/cache key. nil = not read yet, no point, or a
           # failed read (rendered as nothing).
@@ -423,7 +423,7 @@ defmodule EvoDashWeb.ProjectsLive do
   # ---------------------------------------------------------------------------
 
   # True when the URL explicitly asks for the task composer: `wb_task=1`, a
-  # resume id or a starting commit. Anything else with a selected project lands
+  # resume id or a starting commit. Anything else with a selected workspace lands
   # on the overview instead.
   defp overview_compose_task?(params) do
     params["wb_task"] == "1" or present_param?(params["resume_from"]) or

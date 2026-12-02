@@ -62,7 +62,7 @@ When AgentScheduler processes these, it broadcasts `{:scheduler_config_updated, 
 
 #### 3. Workspace Management (ProjectsLive → EvoGit.VCT)
 
-A project IS a workspace (`docs/workspace-model.md`), so the Projects page owns no repository list of its own: opening a path resolves the workspace that covers it (linking the repository and creating the workspace when the registry has none) and every edit goes through `NodeContext`'s workspace API (`create_workspace/4,5`, `workspace_for_path/2`, `rename_workspace/3`, `set_workspace_description/3`, `change_workspace_slug/2,3`, `add_workspace_member/4`, `remove_workspace_member/3`, `reorder_workspace_members/3`, `delete_workspace/2`).
+A workspace groups one or more projects (`docs/workspace-model.md`), so the Projects page lists workspaces and owns no repository list of its own: opening a path resolves the workspace that covers it (linking the repository and creating the workspace when the registry has none) and every edit goes through `NodeContext`'s workspace API (`create_workspace/4,5`, `workspace_for_path/2`, `rename_workspace/3`, `set_workspace_description/3`, `change_workspace_slug/2,3`, `add_workspace_member/4`, `remove_workspace_member/3`, `reorder_workspace_members/3`, `delete_workspace/2`).
 When a task is started, the workspace POINT (`vct:///workspaces/<slug>`) is the admission `path` — the members are the task's repositories — and no `foreign_repos` opt exists (`docs/workspace-model.md` §4).
 
 #### 4. Configuration File Management (SettingsLive → EvoGit.Config)

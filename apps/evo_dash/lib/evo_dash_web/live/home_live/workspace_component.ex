@@ -268,7 +268,7 @@ defmodule EvoDashWeb.HomeLive.WorkspaceComponent do
     """
   end
 
-  # A workspace selection is labelled by the workspace itself: ONE project unit
+  # A workspace selection is labelled by the workspace itself: ONE workspace
   # with an editable name, not the member repository it reads through.
   defp current_label(%{kind: :workspace, name: name}),
     do: gettext("Workspace %{workspace}", workspace: name)

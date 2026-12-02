@@ -5,8 +5,9 @@ defmodule EvoDashWeb.ProjectsLive.Project do
   Functions for loading model profiles, detecting task mode, path suggestions,
   project configuration, flash messages and task notifications.
 
-  A PROJECT is a workspace (`docs/workspace-model.md`), so the only filesystem
-  identity a project has is its PRIMARY member's resolved repository path: a
+  A workspace groups one or more projects (`docs/workspace-model.md`), so the
+  only filesystem identity a workspace has is its PRIMARY member's resolved
+  repository path: a
   workspace point (`vct:///workspaces/<slug>`) itself owns no directory and must
   never reach `File`, `Path`, `EvoGit.ProjectConfig` or a mode detection.
   """

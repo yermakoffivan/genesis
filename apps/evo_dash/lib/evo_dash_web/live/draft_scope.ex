@@ -9,7 +9,8 @@ defmodule EvoDashWeb.DraftScope do
   `%EvoGit.VCT.Link{}`, a plain map (atom or string keys) or a bare binary, and
   `store_key/2` turns it into the exact `sessionStorage` key the browser uses.
 
-  A workspace point IS the project unit of a WORKSPACE RUN: the core runs one
+  A workspace groups one or more projects and its point IS the unit of a
+  WORKSPACE RUN: the core runs one
   agent scope over the workspace's ORDERED member repositories, each member
   getting its own per-agent worktree, and a member's changes land on an
   `evogit-agent-*` branch of that member's repository (`docs/workspace-model.md`).

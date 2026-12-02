@@ -59,7 +59,7 @@ defmodule EvoDashWeb.HomeLive.WorkspaceTest do
       missing: [%{"point" => "vct:///projects/gone"}]
     }
 
-    # A workspace IS the project unit: its `path` IS its own point (the
+    # A workspace is the top-level unit: its `path` IS its own point (the
     # admission value), never a member's OS path. Its member table is rebuilt
     # into the stable plain shape with id/role/name/path/point (a legacy
     # persisted member keeps nil id/role and gains a basename name).
@@ -484,7 +484,7 @@ defmodule EvoDashWeb.HomeLive.WorkspaceTest do
     }
   end
 
-  # The settled shape of a workspace project unit: path == point.
+  # The settled shape of a normalized workspace: path == point.
   defp normalized_workspace do
     point = "vct:///workspaces/group-#{System.unique_integer([:positive])}"
 

@@ -1,6 +1,6 @@
-# Mounted workspace-as-project suite (phase-2 model, `docs/workspace-model.md`).
+# Mounted workspace suite (phase-2 model, `docs/workspace-model.md`).
 #
-# A workspace IS the project unit: `?project=vct:///workspaces/<slug>` is the
+# A workspace is the top-level unit: `?project=vct:///workspaces/<slug>` is the
 # selection, its point is the task/session admission value and its member
 # repositories are the execution scope, so the workbench renders the WORKSPACE
 # overview (`data-overview-kind="workspace"`) with no OS path or Git pane,

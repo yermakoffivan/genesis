@@ -284,7 +284,7 @@ defmodule EvoDashWeb.HomeLiveRenderTest do
     assert text(scoped, "#assistant-welcome p") ==
              "Ask about this workspace, share an idea, or talk through a problem."
 
-    # A workspace selection is the PROJECT UNIT: the current block names the
+    # A workspace selection is the TOP-LEVEL UNIT: the current block names the
     # workspace, shows its POINT and explains that the conversation reads the
     # member repositories read-only — never a chat running inside a member
     # repository.

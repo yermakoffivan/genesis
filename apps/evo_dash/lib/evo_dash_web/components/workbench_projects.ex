@@ -26,12 +26,12 @@ defmodule EvoDashWeb.WorkbenchProjects do
 
   @doc """
   The recency-ordered `{host, row}` shortcut entries: the host's workspace
-  entries (newest first from the server registry), the active project point
+  entries (newest first from the server registry), the active workspace point
   forced in when it has no row of its own, and the active flag per row.
 
   `recent_projects/4` is the SIDEBAR shape: a row's href is the plain
   `/projects` shortcut. `recent_projects/5` takes the row options of another
-  surface of the SAME read — `wb_open: true` makes every href open the project
+  surface of the SAME read — `wb_open: true` makes every href open the workspace
   straight away (the workbench top bar's quick switcher), never a hand-built
   URL.
   """

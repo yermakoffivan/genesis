@@ -174,7 +174,7 @@ defmodule EvoDashWeb.TaskFormComponents do
 
   # ---------------------------------------------------------------------------
   # workspace_member_roster/1 — COMPACT READ-ONLY member-repository roster for a
-  # workspace-as-project selection: every stored member in order with its role
+  # workspace selection: every stored member in order with its role
   # badge, name/id and resolved absolute path, plus the entry's unresolved refs.
   # Nothing here is mutable (add/remove/reorder and the writable/base-commit
   # fields live in Workspace Settings). A workspace with no resolved member shows
@@ -320,7 +320,7 @@ defmodule EvoDashWeb.TaskFormComponents do
              data-* attributes) and updated() never fires for it. The
              SSR-computed placeholder attribute is therefore a first-paint
              value only — it is never refreshed (the page usually first
-             renders with no active project, then the mode/project changes).
+             renders with no active workspace, then the mode/workspace changes).
              data-placeholder={placeholder} is the LIVE channel: LiveView
              re-merges it through phx-update="ignore" and the AdaptiveInput
              hook mirrors it onto el.placeholder (an attributeFilter observer

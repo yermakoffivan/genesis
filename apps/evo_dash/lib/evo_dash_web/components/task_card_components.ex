@@ -66,7 +66,7 @@ defmodule EvoDashWeb.TaskCardComponents do
 
   ## Workspace runs
 
-  A workspace IS the project unit (`docs/workspace-model.md` §1): a task
+  A workspace groups one or more projects (`docs/workspace-model.md` §1): a task
   admitted on a `vct:///workspaces/<slug>` point is a MULTI-REPO run that
   writes one worktree per member, is never pausable and is never a read-only
   node with zero repositories. The card reads every such fact through
@@ -291,7 +291,7 @@ defmodule EvoDashWeb.TaskCardComponents do
     finished_at = Map.get(@task, :finished_at)
     finished_label = if finished_at, do: relative_time(finished_at)
     agent_count = Map.get(@task, :agent_count)
-    # WORKSPACE run — the project unit is a workspace of git repositories
+    # WORKSPACE run — the workspace groups one or more git repositories
     # (`docs/workspace-model.md`), so the card shows its display name, its
     # member count and its VCT point, and the expanded card lists the member
     # roster. Every read is total: a legacy task answers `false` / nil / [] and

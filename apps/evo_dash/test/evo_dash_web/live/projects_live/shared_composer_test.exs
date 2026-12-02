@@ -1,5 +1,5 @@
 defmodule EvoDashWeb.ProjectsLive.TaskComposerTest do
-  # A project IS a workspace (`docs/workspace-model.md`): the page's selection is
+  # A workspace groups one or more projects (`docs/workspace-model.md`): the page's selection is
   # the workspace POINT (`vct:///workspaces/<slug>`), which is also the task's
   # execution/admission path. Select through the URL, not through a mount action:
   # no shared VCT mutations, app-env runner overrides, or task launches.
@@ -56,7 +56,7 @@ defmodule EvoDashWeb.ProjectsLive.TaskComposerTest do
     )
   end
 
-  # One workspace (the project unit) over a single real repository, seeded into
+  # One workspace (the top-level unit) over a single real repository, seeded into
   # a PRIVATE VCT instance so this async test never observes — or damages —
   # another test's project registry. `EvoDash.Test.IsolatedVCT.isolate!/1`
   # designates the instance for this process, and `EvoDash.VCTScope` resolves
@@ -160,7 +160,7 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
     refute has_element?(reopened, "#{@page}[data-workbench-session]")
   end
 
-  # One workspace (the project unit) over a single real repository, seeded into a
+  # One workspace (the top-level unit) over a single real repository, seeded into a
   # PRIVATE VCT instance (see `TaskComposerTest`'s helper): the Assistant's
   # workspace resolution runs in this page's spawn chain, so `EvoDash.VCTScope`
   # reaches the same instance. Returns `{point, display_name}`.

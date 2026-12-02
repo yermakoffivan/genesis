@@ -2,7 +2,7 @@
 
 ## Intent
 These modules support `EvoDashWeb.ProjectsLive`: workspace selection and overview, Workspace Settings, task composition and launch, and node-aware loading.
-A workspace is one project, one selection, and one task and draft scope; its `vct:///workspaces/<slug>` point is the execution value, not a member's OS path.
+A workspace groups one or more projects and is one selection and one task and draft scope; its `vct:///workspaces/<slug>` point is the execution value, not a member's OS path.
 The LiveView orchestrates the surfaces, while `EvoDashWeb.WorkspaceSettingsComponent` owns the workspace editor and its draft state.
 
 ## Routing Table

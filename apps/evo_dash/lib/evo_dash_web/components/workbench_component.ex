@@ -800,8 +800,8 @@ defmodule EvoDashWeb.WorkbenchComponent do
 
   defp ensure_project_option(options, _project), do: options
 
-  # The option list is never empty while a project is open, so the select can
-  # always show (and keep selected) the project being viewed.
+  # The option list is never empty while a workspace is open, so the select can
+  # always show (and keep selected) the workspace being viewed.
   defp effective_project_options(options, project) when is_list(options) do
     ensure_project_option(options, project)
   end

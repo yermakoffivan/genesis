@@ -770,9 +770,9 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
   end
 
   # ---------------------------------------------------------------------------
-  # Workspace-as-project target (`docs/workspace-model.md` §1/§3/§4).
+  # Workspace target (`docs/workspace-model.md` §1/§3/§4).
   #
-  # A PROJECT IS A WORKSPACE, so the task form starts at the WORKSPACE level:
+  # A workspace groups one or more projects, so the task form starts at the WORKSPACE level:
   # when the selection's workspace entry is handed in (`:workspace_entry`) the
   # form renders that workspace's ordered member roster READ-ONLY — there is no
   # foreign-repo editor, no per-repo `writable` flag and no per-repo starting
@@ -785,7 +785,7 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
   # `ProjectFlow.activate/2` and the `task_change` handler); the component
   # itself stays target-agnostic.
   # ---------------------------------------------------------------------------
-  describe "workspace-as-project target" do
+  describe "workspace target" do
     test "renders the ordered member roster read-only (id, role, name, path)" do
       entry =
         workspace_entry(

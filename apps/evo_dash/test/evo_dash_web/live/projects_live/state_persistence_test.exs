@@ -2,9 +2,9 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistenceTest do
   @moduledoc """
   Pure unit tests for `EvoDashWeb.ProjectsLive.StatePersistence`'s draft scope.
 
-  A PROJECT is a workspace (`docs/workspace-model.md`), so the draft scope token
+  A workspace groups one or more projects (`docs/workspace-model.md`), so the draft scope token
   is the selected workspace's POINT (`vct:///workspaces/<slug>`): the active
-  project's point, the URL/reconnect `"project"` param when it is already a
+  workspace's point, the URL/reconnect `"project"` param when it is already a
   point, or the workspace point covering the raw OS path. Only a path no loaded
   workspace covers stays the raw absolute OS path. The `foreign_repos` persist/
   restore pair is retired with the task opt itself (§4).

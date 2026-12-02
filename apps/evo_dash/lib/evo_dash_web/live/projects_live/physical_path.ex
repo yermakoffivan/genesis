@@ -1,6 +1,6 @@
 defmodule EvoDashWeb.ProjectsLive.PhysicalPath do
   @moduledoc """
-  The Projects page's async read of the active project's PHYSICAL PATH.
+  The Projects page's async read of the active workspace's PHYSICAL PATH.
 
   A VCT point (`vct:///projects/<name>`, `vct:///workspaces/<slug>`) is a
   location NAME; its bytes live at `<data_dir>/vct/<segments>`, which only the
@@ -10,8 +10,8 @@ defmodule EvoDashWeb.ProjectsLive.PhysicalPath do
   ## Contract
 
     * `active_point/1` reads the page's active selection — the link point the
-      activated project carries, else (a frame later, once the VCT registry
-      lands) the point the loaded project list records for that path. It is
+      activated workspace carries, else (a frame later, once the VCT registry
+      lands) the point the loaded workspace list records for that path. It is
       PURE over in-memory assigns: no VCT/RPC call, no File read. nil means
       "no point" (an unlinked project, an older remote node, no selection).
     * `maybe_spawn/1` starts ONE read in `EvoDash.TaskSupervisor` through
@@ -20,7 +20,7 @@ defmodule EvoDashWeb.ProjectsLive.PhysicalPath do
       `{{:physical_path_loaded, …}, result}`), bumping the monotonic
       `:physical_path_seq`. A repeat for the same `{node, point}` — already
       loaded or in flight — is a no-op, so there is no polling: one read per
-      activated project, plus a re-read only when the active project changes.
+      activated workspace, plus a re-read only when the active workspace changes.
     * A selection without a point clears the cached value and invalidates a
       pending read by bumping the seq. The result is accepted only for the
       CURRENT seq, the viewed node AND the currently active point, so a node

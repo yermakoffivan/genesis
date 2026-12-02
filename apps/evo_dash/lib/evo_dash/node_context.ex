@@ -1069,7 +1069,7 @@ defmodule EvoDash.NodeContext do
     end
   end
 
-  # ── VCT workspaces (the PROJECT unit — see docs/workspace-model.md) ──
+  # ── VCT workspaces (the top-level unit — see docs/workspace-model.md) ──
 
   @doc """
   Lists the Virtual Context Tree WORKSPACE links of the given node, newest
@@ -1077,7 +1077,8 @@ defmodule EvoDash.NodeContext do
 
   Delegates to `EvoGit.RemoteNode.workspaces/1`. Workspace links live OUTSIDE
   `vct:///projects/…`, so they never appear in `projects/1`; a workspace point
-  IS the project unit (`docs/workspace-model.md`) — one agent scope over its
+  IS the top-level unit (`docs/workspace-model.md`), grouping one or more
+  projects — one agent scope over its
   ordered member repositories, executed through its own point (the core
   rewrites that point to the workspace's physical directory).
   Workspaces are uncapped (`EvoGit.VCT.max_projects/0` never evicts them). A

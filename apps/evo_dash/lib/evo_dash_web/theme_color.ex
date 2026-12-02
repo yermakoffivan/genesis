@@ -4,11 +4,11 @@ defmodule EvoDashWeb.ThemeColor do
 
   Two independent color sources:
 
-  * `accent_color/1` — a deterministic color derived from hashing a project
+  * `accent_color/1` — a deterministic color derived from hashing a workspace
     name with `:erlang.phash2/2`, mapping the hash to a hue (0-360), then
-    converting HSL → hex. The same project always gets the same color while
-    different projects get visually distinct colors. Used for the top-bar
-    project ring (`--project-ring-accent`).
+    converting HSL → hex. The same workspace always gets the same color while
+    different workspaces get visually distinct colors. Used for the top-bar
+    palette ring (`--project-ring-accent`).
   * `accent_color_for_mode/1,2` — a task-mode → accent color palette used
     for the objective box (`--project-accent`): create-new → red,
     initialize-existing → blue, evolution → green, resumed evolution →
@@ -22,7 +22,7 @@ defmodule EvoDashWeb.ThemeColor do
   @lightness 54
 
   @doc """
-  Returns a hex color string like `"#4f46e5"` for the given project name.
+  Returns a hex color string like `"#4f46e5"` for the given workspace name.
 
   Returns the default color (`"#{@default_color}"`) for `nil` or empty input.
   """

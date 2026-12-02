@@ -109,7 +109,7 @@ defmodule EvoDashWeb.TasksLiveTest do
 
   # --- workspace-run fixtures (`docs/workspace-model.md` §1/§3) --------------
 
-  # A workspace IS the project unit: one `vct:///workspaces/<slug>` point (its
+  # A workspace is the top-level unit: one `vct:///workspaces/<slug>` point (its
   # slug editable), one editable display `name` and an ORDERED member list (the
   # FIRST member is the primary). These fixtures seed a task admitted on that
   # point — a WORKSPACE RUN — carrying the STRING-keyed

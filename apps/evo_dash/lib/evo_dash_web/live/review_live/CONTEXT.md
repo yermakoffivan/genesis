@@ -8,7 +8,7 @@ The page-level summary lives in `apps/evo_dash/CONTEXT.md`; the markup lives in 
 **Two-page model**: the `:show` route renders `page_header` + `page_tabs` + one of FIVE tab bodies (`:conversation | :objective | :files_changed | :commits | :archive`).
 The `:commit` route (`/review/:task_id/commit/:sha`) renders a standalone `commit_detail_header` + `commit_diff_layout` page with no page tabs; the back link lives inside `commit_detail_header`.
 The objective renders on its own `:objective` tab (readability column, raw/markdown toggle + copy button inside the component).
-**Multi-repo review**: a project IS a workspace — one editable name over an ORDERED roster of real git repositories (`docs/workspace-model.md` §1/§3), executed as ONE agent scope — so each workspace MEMBER is its own review entry.
+**Multi-repo review**: a workspace groups one or more projects — one editable name over an ORDERED roster of real git repositories (`docs/workspace-model.md` §1/§3), executed as ONE agent scope — so each workspace MEMBER is its own review entry.
 Repo selection lives in the Files-changed/Commits toolbars AND one card per member in the conversation pane, and merge/reject act on EXACTLY the member whose form/button was clicked (never a fan-out).
 A single-member workspace (and every legacy task) renders ONE card with no repo affordances.
 A member with no `branch_name` has no changes: it keeps its card, is excluded from every merge/reject action and never blocks aggregate completion; a COMPLETED task where no member produced a branch renders the informational notice and is dismissed through "Mark as read" (the `ignore` event).

@@ -186,7 +186,7 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
         {:noreply,
          put_flash(socket, :error, gettext("Connect to the remote node before starting a task."))}
 
-      # All task modes now require an active project (reflect mode was
+      # All task modes now require an active workspace (reflect mode was
       # removed) — keep the existing "No workspace selected" guard.
       is_nil(path) ->
         {:noreply,

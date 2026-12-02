@@ -26,7 +26,7 @@ defmodule EvoDashWeb.HomeLive.Composer do
       snapshot missing, invalid selection, pending/unconnected remote target).
     * `send_blocked?/1` is `compose_disabled?/1` plus a missing model snapshot
       or a model selection/load error, empty content, an active upload, a
-      pending project selection, or a send already in flight
+      pending workspace selection, or a send already in flight
       (`:send_in_flight`). It drives ONLY the actions that need a
       resolved model: the Send button and the interrupt-turn button.
     * Send is available for `:idle` / `:running` and hidden while `:cancelling`
@@ -72,7 +72,7 @@ defmodule EvoDashWeb.HomeLive.Composer do
   `:model_spec`, `:model_selection_enabled`, `:model_select_loading`,
   `:model_select_load_error`, `:model_selection_error`, `:model_snapshot`,
   `:send_in_flight`,
-  Optional project selection loading only disables sending, preserving the draft.
+  Optional workspace selection loading only disables sending, preserving the draft.
   """
   def composer(assigns) do
     status = chat_status(assigns)
