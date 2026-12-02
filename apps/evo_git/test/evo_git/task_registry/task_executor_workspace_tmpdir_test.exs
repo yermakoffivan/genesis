@@ -154,6 +154,76 @@ defmodule EvoGit.TaskRegistry.TaskExecutorWorkspaceTmpdirTest do
     )
   end
 
+  test "workspace: false, an empty map and the string false spelling are NOT workspace runs", %{
+    workspace_dir: workspace_dir
+  } do
+    # A legitimate "not a workspace" marker never diverts the tmpdir: the
+    # fallback is `opts[:path]`, not `nil`.
+    assert TaskExecutor.tmpdir_repo_path(path: workspace_dir, workspace: false) == workspace_dir
+    assert TaskExecutor.tmpdir_repo_path(path: workspace_dir, workspace: %{}) == workspace_dir
+
+    assert TaskExecutor.tmpdir_repo_path([{:path, workspace_dir}, {"workspace", false}]) ==
+             workspace_dir
+
+    # The single-repository seam answers `opts[:path]` for each of those shapes,
+    # proving it neither raises nor resolves a phantom workspace.
+    assert TaskExecutor.extract_skills_repo_path(path: workspace_dir, workspace: false) ==
+             workspace_dir
+
+    assert TaskExecutor.extract_skills_repo_path(path: workspace_dir, workspace: %{}) ==
+             workspace_dir
+
+    assert TaskExecutor.extract_skills_repo_path([{:path, workspace_dir}, {"workspace", false}]) ==
+             workspace_dir
+  end
+
+  test "a present but unreadable :workspace value is still a spec error", %{
+    workspace_dir: workspace_dir
+  } do
+    # A string cannot name a workspace, so the single-repository resolvers fail
+    # loudly instead of running in the workspace's mirror directory.
+    message =
+      assert_raise ArgumentError, fn ->
+        TaskExecutor.extract_skills_repo_path(path: workspace_dir, workspace: "garbage")
+      end
+
+    assert message.message =~ "workspace"
+    assert message.message =~ "primary member"
+
+    # A number is unreadable in exactly the same way.
+    assert_raise ArgumentError, fn ->
+      TaskExecutor.extract_skills_repo_path(path: workspace_dir, workspace: 123)
+    end
+
+    assert_raise ArgumentError, fn ->
+      TaskExecutor.genesis_repo_opts!(path: workspace_dir, workspace: "garbage")
+    end
+
+    # `tmpdir_repo_path/1` only CLASSIFIES runs, so an unreadable value is not a
+    # raise there — it falls back to `opts[:path]` like any other non-run.
+    assert TaskExecutor.tmpdir_repo_path(path: workspace_dir, workspace: "garbage") ==
+             workspace_dir
+  end
+
+  test "interactive_session?/1 honours both spellings and the string spelling wins" do
+    assert TaskExecutor.interactive_session?(session_mode: "interactive")
+    assert TaskExecutor.interactive_session?([{"session_mode", "interactive"}])
+    refute TaskExecutor.interactive_session?(session_mode: "oneshot")
+    refute TaskExecutor.interactive_session?([])
+
+    # `RuntimeOpts.session_mode_opt/1` prefers the STRING spelling, which is the
+    # one `EvoGit.Store.Codec` keeps on a decoded task row.
+    assert TaskExecutor.interactive_session?([
+             {:session_mode, "oneshot"},
+             {"session_mode", "interactive"}
+           ])
+
+    refute TaskExecutor.interactive_session?([
+             {"session_mode", "oneshot"},
+             {:session_mode, "interactive"}
+           ])
+  end
+
   # The minimal STRING-keyed workspace facts `admit_task_path/1` puts on a task
   # opt (`EvoGit.Core.Workspace.to_map/1`'s shape) — all `tmpdir_repo_path/1`
   # and the routing predicate need.
