@@ -1434,8 +1434,8 @@ defmodule EvoGit.Agent.Session do
   # `repo_less` ALWAYS WINS for the RUN LOCATION: a repo-less session runs at its
   # repo-less path — for the READ-ONLY, workspace-scoped shape that is the
   # workspace's PHYSICAL directory (`Dispatch.resolve_agent_repo_root/2`), never
-  # a VIEW directory this shape never creates. A workspace run that is NOT
-  # repo-less runs in its private view directory.
+  # a workspace directory this shape never provisions. A workspace run that is
+  # NOT repo-less runs in its VCT-root worktree's `workspaces/<slug>` directory.
   defp agent_repo_path(ctx, repo_less) do
     cond do
       repo_less ->
@@ -2020,11 +2020,45 @@ defmodule EvoGit.Agent.Session do
       # worker (and the tool call it is blocked on) running against a worktree that is about to be
       # reclaimed. A normal completion/yield has already ended the worker, so this is a no-op there.
       shutdown_worker(data)
+      # The VCT-root worktree of a writable workspace run: the member worktrees are KEPT (they are
+      # the deliverable), while the VCT worktree is removed on a NORMAL end here — its branch is
+      # always kept (it carries the workspace CONTEXT.md commits). An abnormal exit is reclaimed by
+      # the WorktreeManager's registered-entry teardown instead.
+      maybe_destroy_vct_worktree(data)
     catch
       _kind, _reason -> :ok
     end
 
     :ok
+  end
+
+  # Removes the writable workspace run's VCT-root worktree directory on a NORMAL session end,
+  # KEEPING its branch. Only a run that actually provisions one answers: a `%State{}` present with a
+  # non-empty `member_worktrees` map (so not a READ-ONLY workspace-scoped Assistant) and a
+  # `workspace_view` whose `<vct_root>/.genesis/workers/worker_*/workspaces/<slug>` shape derives its
+  # worktree/VCT root. TOTAL: an underivable path is a no-op and `destroy/1` never raises.
+  defp maybe_destroy_vct_worktree(%{state: %State{} = state}) do
+    if writable_workspace_state?(state) do
+      case EvoGit.Agent.Session.WorkspaceInstall.vct_facts_from_workspace_dir(
+             state.workspace_view
+           ) do
+        %{worktree: _worktree, vct_root: _vct_root} = facts ->
+          EvoGit.AgentScheduler.WorkspaceWorktree.destroy(facts)
+
+        nil ->
+          :ok
+      end
+    else
+      :ok
+    end
+  end
+
+  defp maybe_destroy_vct_worktree(_data), do: :ok
+
+  defp writable_workspace_state?(%State{} = state) do
+    state.repo_less != true and is_map(state.member_worktrees) and
+      map_size(state.member_worktrees) > 0 and is_binary(state.workspace_view) and
+      state.workspace_view != ""
   end
 
   defp publish_final(%{state: %State{} = state} = data) do

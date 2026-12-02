@@ -7,11 +7,12 @@ defmodule EvoGit.Agent.SubagentProcessing do
   which is ownership-aware for `CONTEXT.md` conflicts), and formatting the
   output for the LLM context.
 
-  ## A WORKSPACE parent merges PER MEMBER, never in its view directory
+  ## A WORKSPACE parent merges PER MEMBER, never in its cwd
 
   A parent running as a WRITABLE WORKSPACE run (`%State{workspace: facts}`) sits
-  in a VIEW directory of member symlinks, not a git repository, so the same-repo
-  merge step below never runs git in the view directory. Its children commit
+  in its own VCT-root worktree's `workspaces/<slug>` directory (a real worktree
+  of the VCT root repository, holding one member symlink per member), so the
+  same-repo merge step below never runs git there. Its children commit
   into EACH MEMBER'S own repository, so the batch is collected by
   `EvoGit.AgentScheduler.WorkspaceMerge`: for every member a child actually
   changed, the child's commit in that member is merged into the PARENT'S
@@ -167,9 +168,10 @@ defmodule EvoGit.Agent.SubagentProcessing do
       all_results = indexed_results ++ path_error_results ++ Enum.reverse(invalid_results)
 
       # `:repo_path` is read INSIDE `maybe_merge_results/8`, on the ordinary
-      # (same-repo) branch only: a WORKSPACE parent's cwd is a VIEW directory
-      # (never a repository) and its batch is collected per member, so it never
-      # depends on that process-dictionary value.
+      # (same-repo) branch only: a WORKSPACE parent's cwd is its VCT-root
+      # worktree's `workspaces/<slug>` directory (never a member repository) and
+      # its batch is collected per member, so it never depends on that
+      # process-dictionary value.
       maybe_merge_results(
         state,
         children,
@@ -185,12 +187,12 @@ defmodule EvoGit.Agent.SubagentProcessing do
 
   # The merge step of a batch of same-repo children.
   #
-  # A WORKSPACE parent merges PER MEMBER instead (its cwd is a VIEW directory of
-  # member symlinks, never a git repository, so running git here would target
-  # the view directory): `merge_workspace_children/4` collects every child's
-  # per-member commits into the PARENT's worktree of that member. Its repo path
-  # is read ONLY on the ordinary branch below, so a workspace parent never
-  # depends on `:repo_path`.
+  # A WORKSPACE parent merges PER MEMBER instead (its cwd is its VCT-root
+  # worktree's `workspaces/<slug>` directory, never a member repository, so
+  # running git here would target the VCT worktree): `merge_workspace_children/4`
+  # collects every child's per-member commits into the PARENT's worktree of that
+  # member. Its repo path is read ONLY on the ordinary branch below, so a
+  # workspace parent never depends on `:repo_path`.
   defp maybe_merge_results(
          %State{} = state,
          children,
@@ -402,17 +404,13 @@ defmodule EvoGit.Agent.SubagentProcessing do
     end)
   end
 
-  # The VCT location spec opts a child inherits from its parent: the canonical
-  # point and the read-only linked-project roster. `[]` when the parent carries
-  # neither, so an ordinary agent's child specs stay byte-identical.
+  # The VCT location spec opt a child inherits from its parent: the canonical
+  # point. `[]` when the parent carries none, so an ordinary agent's child specs
+  # stay byte-identical.
   defp location_child_opts(%State{} = state) do
     case Map.get(state, :vct_point) do
       point when is_binary(point) and point != "" ->
-        [
-          vct_point: point,
-          linked_roots: Map.get(state, :linked_roots) || [],
-          linked_missing: Map.get(state, :linked_missing) || []
-        ]
+        [vct_point: point]
 
       _no_point ->
         []
@@ -422,8 +420,8 @@ defmodule EvoGit.Agent.SubagentProcessing do
   # The workspace spec opts a child inherits from a WORKSPACE parent: the parent's
   # own facts, RESTRICTED to the members the child reaches (order and stored
   # `"role"` preserved). The workspace runtime computes the child's own member
-  # worktrees and view directory FROM this map — no path is computed here — and
-  # `[]` keeps every ordinary child's spec opts byte-identical.
+  # worktrees and workspace directory FROM this map — no path is computed here —
+  # and `[]` keeps every ordinary child's spec opts byte-identical.
   defp workspace_child_opts(%{workspace: %{} = workspace}), do: [workspace: workspace]
   defp workspace_child_opts(_scope), do: []
 
@@ -435,11 +433,11 @@ defmodule EvoGit.Agent.SubagentProcessing do
   #
   # A WORKSPACE parent resolves the request against its OWN workspace instead:
   # the reached members, the base directory the child's context node is loaded
-  # against (that member's worktree for a single-member scope, the parent's view
-  # directory otherwise) and the restricted workspace facts the child inherits.
-  # The spec `repo_id` stays the PARENT's so `Dispatch.resolve_agent_repo_root/2`
-  # keeps its existing branches; only the context node and the workspace facts
-  # change (`docs/workspace-model.md` §3).
+  # against (that member's worktree for a single-member scope, the parent's
+  # workspace directory otherwise) and the restricted workspace facts the child
+  # inherits. The spec `repo_id` stays the PARENT's so
+  # `Dispatch.resolve_agent_repo_root/2` keeps its existing branches; only the
+  # context node and the workspace facts change (`docs/workspace-model.md` §3).
   defp resolve_child_scope(_state, nil, raw_path, repo_path, parent_repo_id) do
     case resolve_subagent_path(raw_path, repo_path, parent_repo_id) do
       {:ok, target_repo_id, target_repo_root, resolved_rel_path} ->
