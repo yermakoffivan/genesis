@@ -27,13 +27,20 @@ defmodule EvoDashWeb.WorkbenchShell do
 
   @impl true
   def mount(_params, session, socket) do
+    route_scope = Scope.route_scope(session["route_scope"])
+
+    chrome =
+      if connected?(socket),
+        do: route_scope,
+        else: Map.merge(route_scope, Scope.take_rendered_tasks(route_scope))
+
     # Phoenix uses the mounted socket id for Plug.Conn-rendered roots;
     # live_render's :id option only applies to nested LiveViews.
     {:ok,
      assign(%{socket | id: "workbench-shell"},
        desktop?: EvoDash.UpdateStatus.desktop?(),
        os: EvoGit.Platform.os(),
-       chrome: Scope.route_scope(session["route_scope"]),
+       chrome: chrome,
        active_binding: nil,
        pending_binding: nil
      )}
