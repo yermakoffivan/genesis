@@ -367,32 +367,38 @@ Genesis models the codebase as a **Context Tree**: every directory node has a `C
 
   # ── Workspace (writable multi-repo project) ──────────────────────────────
   @doc """
-  "This workspace is NOT itself a git repository …"
-  ONE teaching paragraph for a WORKSPACE run: the agent's cwd is a workspace
-  view directory above several member repositories, so git must be run per
-  member and every write goes to a member worktree; the context tools write the
-  WORKSPACE's own `CONTEXT.md`.
+  "This workspace is not itself a member repository, yet your own cwd is a git
+  worktree …"
+  ONE teaching paragraph for a WORKSPACE run: the agent's cwd is a git worktree
+  of the VCT root repository — the repository holding the workspace surface —
+  whose `workspaces/<slug>` directory carries one directory symlink per member
+  beside the workspace's own `CONTEXT.md`, so that file is tracked and its
+  edits belong on the agent's branch, while git for member code runs per member
+  repository and every write goes to a member worktree; the context tools write
+  the WORKSPACE's own `CONTEXT.md`.
   Deliberately names NO `subagent_*` tool: the workspace section is rendered for
   any role (root or nested), so a concrete tool name would be a capability claim
   that is false for at least one reader — a role names its own spawnable tools
   in its own prompt.
   """
   def workspace_clause do
-    "This workspace is NOT itself a git repository: its root is a directory of member repositories, one directory symlink per member named by its id, so a bare `git` command at the workspace root fails. Run git per member (`git -C <member-id>/...`), and direct every write to a member worktree, never to a real repository's working tree. The context tools write the WORKSPACE's own `CONTEXT.md` (at `./CONTEXT.md`), not a member's."
+    "This workspace is not itself a member repository, yet your own cwd is a git worktree: it is a worktree of the VCT root repository, the repository that holds the workspace surface. `./CONTEXT.md` is the workspace's own context, a regular file tracked by that repository, so edits to it belong on your branch and the run commits them for you. `./<member-id>` are directory symlinks into your own worktrees of the real member repositories. Run git for member code per member repository (`git -C <member-id>/...`): each commits on the task's one branch, and every write goes to a member worktree, never to a real repository's working tree. The context tools write the WORKSPACE's own `CONTEXT.md` (at `./CONTEXT.md`), not a member's."
   end
 
   @doc """
-  "This workspace is NOT itself a git repository … READ-ONLY …"
+  "This workspace is not itself a member repository: your cwd is the workspace
+  directory inside the VCT root repository … READ-ONLY …"
   The READ-ONLY counterpart of `workspace_clause/0`: the workspace-scoped
-  Assistant session of a workspace point (`repo_less: true`, no worktrees, no
-  view dir) reads through the per-member symlinks but cannot write code, so it
-  delegates every change by starting a task; only the workspace's own
-  `CONTEXT.md` stays writable through the context tools.
+  Assistant session of a workspace point (`repo_less: true`, no member
+  worktrees, its cwd the workspace's physical directory in the VCT root
+  repository's working tree) reads through the per-member symlinks but cannot
+  write code, so it delegates every change by starting a task; only the
+  workspace's own `CONTEXT.md` stays writable through the context tools.
   Deliberately names NO worktree and no `subagent_*` tool: neither exists in
   this session, so both statements would be false for its reader.
   """
   def workspace_read_only_clause do
-    "This workspace is NOT itself a git repository: its root is a directory of member repositories, one directory symlink per member named by its id, so a bare `git` command at the workspace root fails and reads under `./<member-id>/...` resolve into the real member repositories. This session is READ-ONLY: you cannot modify code here — delegate every change by starting a task — but the context tools may write the WORKSPACE's own `CONTEXT.md` (at `./CONTEXT.md`), not a member's."
+    "This workspace is not itself a member repository: your cwd is the workspace directory inside the VCT root repository, holding one directory symlink per member named by its id, so reads under `./<member-id>/...` resolve into the real member repositories' working trees. This session is READ-ONLY: you cannot modify code here — delegate every change by starting a task — but the context tools may write the WORKSPACE's own `CONTEXT.md` (at `./CONTEXT.md`), not a member's."
   end
 
   @doc """
