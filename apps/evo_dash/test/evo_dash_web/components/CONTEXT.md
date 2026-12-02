@@ -3,18 +3,18 @@
 ## Intent
 
 ExUnit suites for the function components in `apps/evo_dash/lib/evo_dash_web/components/`, including isolated shared-picker and task-form provider-selection integration contracts.
-Suites use `Phoenix.LiveViewTest` where needed and are generally `async: true`; the VCT-backed `workspace_settings_component_test.exs` lifecycle suite runs synchronously.
+Suites use `Phoenix.LiveViewTest` where needed and are generally `async: true`; the VCT-backed `workspace_settings_component_test.exs` lifecycle suite and the routed desktop root checks in `layouts_test.exs` run synchronously.
 Floki selectors and attributes operate on parsed trees, not raw HTML.
 Components generally render in isolation through `render_component/2`.
 `project_window_test.exs` and `workbench_github_test.exs` use small `live_isolated/3` hosts for component lifecycle cases.
-The project window and top-bar suites also mount real workbench pages for shared shell and asynchronous ownership contracts.
+The real-route cases exercise the document root on `/agents`, the shell and picker on `/projects`, and both connected roots on `/tasks`; the top-bar suite exercises asynchronous page ownership separately in an isolated page-layout host.
 
 ## Routing Table
 
 | File | Module | Describes / tests |
 |------|--------|-------------------|
 | `project_components_test.exs` | `EvoDashWeb.ProjectComponentsTest` | 14 / 55 — command palette (`project_omnibox/1`, incl. pure `filter_projects/2` + `Palette.item_count/3` units) + `project_settings_body/1` (directory-picker browse buttons, PathAutocomplete wiring, remote gating, the workspace details editor, the ordered member editor, the primary-member genesis.toml/project-root/worktree-script/dev-command facts and the retired foreign-repo refutations) |
-| `project_window_test.exs` | `EvoDashWeb.ProjectWindowTest` | Project picker create/open/select modes, error recovery, and mounted shell markup without a Project Settings modal or settings-mode prepare trigger |
+| `project_window_test.exs` | `EvoDashWeb.ProjectWindowTest` | Real Projects route renders the full shell and project picker without a legacy Project Settings modal or settings-mode prepare trigger; isolated create/open/select modes and error recovery |
 | `workspace_settings_component_test.exs` | `EvoDashWeb.WorkspaceSettingsComponentTest` | Page-owned `WorkspaceSettingsComponent` loading, scope changes and stale replies, persisted edits, error/draft behavior, and member path picking |
 | `task_form_components_test.exs` | `EvoDashWeb.TaskFormComponentsTest` | 6 / 65 — `layout_for/1` boundaries, shared composer/task toolbar, inline form-associated options, speed ↔ quality capsule, the read-only workspace member roster (`#task-form-workspace-members`, empty-workspace launch block), and attachment controls |
 | `commit_graph_view_test.exs` | `EvoDashWeb.CommitGraphViewTest` | 15 / 33 — `AgentsComponents.CommitGraphView.commit_graph_view/1` vertical per-agent-lane temporal view, incl. folded gap rows, the per-repo fold controls and the shared no-mid-air-edge invariant |
@@ -29,10 +29,10 @@ The project window and top-bar suites also mount real workbench pages for shared
 | `process_format_test.exs` | `EvoDashWeb.ProcessesLive.FormatTest` | 9 / 25 — the pure `EvoDashWeb.ProcessesLive.Format` display layer: runtime/backend labels, `builtin?/1`/`external?/1`/`sampleable?/1`, reason and exit labels, and OS-derived figures for built-in vs external executions |
 | `custom_agents_editor_test.exs` | `EvoDashWeb.SettingsComponents.CustomAgentsEditorTest` | 2 / 7 — the editor's extra "Custom tools" chip group + alias-aware comparisons |
 | `custom_tools_panel_test.exs` | `EvoDashWeb.CustomToolsPanelTest` | 2 / 24 — `custom_tools_panel/1` render contract + pure `custom_tool_names/1` |
-| `layouts_sidebar_test.exs` | `EvoDashWeb.LayoutsSidebarTest` | Active Tasks grouping, ListEnter keys, lifecycle destinations, Needs review, and Conversations |
-| `layouts_test.exs` | `EvoDashWeb.LayoutsTest` | Sidebar structure, recent projects and node-aware Project Settings links, scope-sensitive rail actions, Source Control host wiring, shell navigation/focus, responsive configuration warnings, and the desktop custom title bar |
+| `layouts_sidebar_test.exs` | `EvoDashWeb.LayoutsSidebarTest` | Detached chrome: Active Tasks grouping, ListEnter keys, lifecycle destinations, Needs review, and Conversations |
+| `layouts_test.exs` | `EvoDashWeb.LayoutsTest`, `EvoDashWeb.WorkbenchRootLayoutTest` | Sidebar structure and recent projects, rail and navigation/focus, Source Control placement across chrome and page, configuration status, and routed wrapper and desktop title bar |
 | `project_git_test.exs` | `EvoDashWeb.ProjectGitTest` | Source Control markup from the real LiveComponent render callback: fixed controls, selected views, list counts and events, async state, diff portal, Git pane Issues footer, and status-only `send_update/2` |
-| `workbench_topbar_test.exs` | `EvoDashWeb.Components.WorkbenchTopBarTest` | Exact History/local Git header controls by scope, page-mounted sidebar and Git footer ownership, `resolve_selection/4` and node-matched transport cache, provisional registry seeds, and explicit refresh of the Issues checkout |
+| `workbench_topbar_test.exs` | `EvoDashWeb.Components.WorkbenchTopBarTest` | Exact History/local Git dock controls by scope, sidebar recents on the bound Tasks shell, `resolve_selection/4` and node-matched transport cache, and page-owned Issues footer resolution from provisional registry seeds and explicit checkout refresh |
 | `workbench_github_test.exs` | `EvoDashWeb.WorkbenchGitHubTest` | Git pane Issues flow: upstream detection and path bounce, stale status/list/markdown result rejection, footer activation, filter/fetch failures, selection changes, and fix refusal/reset |
 | `llm_selection_components_test.exs` | `EvoDashWeb.LLMSelectionComponentsTest` | 37 async tests — fused-capsule structure (hook + two client-switched views, no provider select), reasoning effort-stop rendering/resolution, provider drill-down labels/selection, provider scoping, fallback, unavailable/empty/disabled states, events and accessibility |
 | `task_form_provider_selection_test.exs` | `EvoDashWeb.TaskFormProviderSelectionTest` | 22 async tests — provider-picker activation/placement, capsule hook/view pins, no-select drill-down payloads, legacy fallback/suppression, forwarding, scoping and quality independence |
@@ -199,13 +199,18 @@ Changes pin group order, actual totals, original snapshot indexes across groupin
 Commits pin retained rows and loaded counts during append, plus distinct first-load skeleton, empty and retryable-error surfaces; Git status pins initial load vs cached refresh vs error/disconnected states.
 The diff test pins the portal target, viewport focus affordances, scope metadata, selected file and clipped text; the footer row is `#workbench-git-github-issues`, carrying `phx-hook="WorkbenchGitHub"` + `data-github-push-target="#workbench-github-owner"` and NO `phx-click`/`phx-target`, and it still requires a valid upstream status.
 A status-only `send_update/2` (`%{id: "workbench-git-content", github_status: status}`) keeps the pane and its mount-seeded defaults.
-`layouts_test.exs` covers the other half of the portal contract: the empty host is beside the main scroller and the Git toggle controls the initially hidden pane, with no Git shell in the unscoped case.
+`layouts_test.exs` covers the other half of the portal contract: the page owns the scoped Git pane template and GitHub owner, while chrome owns the toggle and the initially empty, persistent targets.
 These are HTML contracts only: mounted Git actions/async ownership and browser portal movement, focus and overflow are outside this suite.
 
 ## Layout shell and sidebar tests
 
-The two layout suites render the app shell with `render_component(&Layouts.app/1, ...)` with just `flash: %{}` plus a stubbed `inner_block` slot (every other attr takes its declared default; the embedded `NodeSelectorComponent` `live_component` renders fine outside a LiveView).
-Both require `layouts_test_helper.exs` before declaring their case module so either suite can run independently.
+Both layout suites require `layouts_test_helper.exs` before declaring their case modules so either suite can run independently.
+Use `render_chrome/1` (`Layouts.workbench_chrome/1`) for detached sidebar, navigation, tab rail, docks, and title-bar assertions.
+Use `render_app/1` (`Layouts.app/1`, with default flash and a stub page slot) for routed page markup, including the Git portal template, or pass `simple_nav: true` for the standalone navigation and warning banner.
+Use the real routed root for `#app-layout` wrapper data and shell placement: `WorkbenchRootLayoutTest` checks `data-desktop` and the `data-workbench-close`, `data-workbench-keep-open`, `data-workbench-next-tab` and `data-workbench-prev-tab` labels there.
+The mounted `#workbench-shell` LiveView root is a sibling of `#workbench-page-host` under that wrapper, with the single `Workbench` hook on `#workbench-chrome` inside the shell.
+`layouts_test.exs` is intentionally large because wrapper, chrome and page markup form one layout render contract whose placement and non-duplication assertions need to be read together.
+Keep Active Tasks, Needs review and Conversations row behavior in `layouts_sidebar_test.exs`.
 Group headers come from `Floki.find("span.sidebar-label:has(.hero-folder)")` (the folder icon makes group headers the only such spans); task links via `[data-sidebar-task-link]`, labels via the inner `span.truncate`.
 Coverage: non-map `running_tasks`/`pending_tasks` entries (`:junk_atom`, a binary) are silently OMITTED while a valid task still renders under `Path.basename(project_path)`; well-formed entries keep the `nil` path → `"Other"` group FIRST, then case-insensitive alphabetical group order with running-before-pending inside a group.
 Shell navigation coverage pins the **Assistant** label on the `/assistant` link, the chat-bubble icon, LiveView navigation and active-page semantics for local and remote node contexts, plus visible keyboard-focus outline tokens on active and inactive sidebar navigation links.
@@ -215,25 +220,39 @@ Workbench-chrome coverage pins the reworked sidebar as a STRUCTURE: each task se
 `#workbench-active-tasks` holds LIVE tasks only: pending/running/finalizing/cancelling/pausing rows route to `/agents?task=<id>` and only paused rows route to `/tasks?task=<id>`, preserving the viewed node in either case.
 The separate `#workbench-needs-review` nudge shows at most five newest `:completed` candidates with a nil `review_status` and an honest full count, while excluding `:failed` tasks and all live rows.
 Review links remain `/review/<id>[?node=<id>]`, and View all remains `/tasks?status=needs_review` with the same viewed-node preservation.
-Tab-rail coverage pins the rail as the ONE open-view list: exactly one `.workbench-tab-rail` holding `.workbench-context-title`, then `#workbench-tabs` (`role="navigation"`, `phx-update="ignore"`, the Alt+Left / Alt+Right `aria-label`, server-EMPTY), then `#workbench-create` and `#workbench-tabs-overflow` in that order, the rail-end overflow shell `hidden` + `phx-update="ignore"` + `.workbench-tab-overflow` with an "All open tabs" `summary.workbench-icon-button` and the EMPTY `#workbench-tabs-overflow-list.workbench-create-menu` panel, plus `#app-layout`'s `data-workbench-close` / `data-workbench-keep-open` / `data-workbench-next-tab` / `data-workbench-prev-tab` labels.
+Tab-rail coverage pins the rail as the ONE open-view list: exactly one `.workbench-tab-rail` holding `.workbench-context-title`, then `#workbench-tabs` (`role="navigation"`, `phx-update="ignore"`, the Alt+Left / Alt+Right `aria-label`, server-EMPTY), then `#workbench-create` and `#workbench-tabs-overflow` in that order, with a rail-end `hidden` + `phx-update="ignore"` overflow shell (`.workbench-tab-overflow`) holding an "All open tabs" `summary.workbench-icon-button` and the empty `#workbench-tabs-overflow-list.workbench-create-menu` panel.
 The heading text and tooltip use the scope display name for a project or workspace, fall back to a project's path basename without a name, and use the route label for unscoped Agents or a pending remote target.
 The create disclosure renders a scoped `wb_task=1` navigation and a client-side conversation trigger for a connected project; no project or a pending node offers only Create/Open Project in that disclosure.
 Recent-project coverage pins the Projects sidebar actions (`#workbench-recent-projects` carrying `wb_open=1`, `#workbench-open-directory`, `#workbench-new-project`) and the current-project row added during a dead render by `ensure_current_project/4`.
 The row carries its workspace point, display name, viewed node, title, patch semantics, active-page marker, and host label; the sidebar section contains no nested open views or task/conversation shortcuts.
-Each sidebar Edit project link navigates to `/projects/settings` with its row's workspace point and includes `node` only for a remote row, independent of the currently viewed node.
-The header suite counts interactive controls outside the tab rail and verifies that the entire header has no recent-project menu or Issues trigger, including on mounted pages with a populated sidebar or an available GitHub upstream.
+Each sidebar Edit project link points to `/projects/settings` with the row's workspace point and includes `node` only for a remote row, independent of the currently viewed node.
+The section-level Project Settings link requires an open project point; one hidden row context menu always renders with Settings and Open actions.
 The activity-surface test is non-vacuous by construction: a project IS active and two task rows DO render in `#workbench-active-tasks`, yet `[data-project-activity-id]`, `[data-project-activity-kind]` and `.workbench-project-activity` are absent and the shortcut section holds no nested task/agent/review/chat rows.
-Configuration-warning coverage pins escaped warning text, node-aware Settings link, accessible Close control, absent/healthy status gating, and narrow-screen width/shrink/wrap markup with an unbroken long warning.
-Desktop custom title bar coverage (`render_app(desktop?: true, os: …)`, `titlebar/1` helper) pins the default render shipping NO `#desktop-titlebar` / `[data-tauri-drag-region]` / `[id^='desktop-titlebar']` and no `data-desktop` on `#app-layout`, the strip as the FIRST element child of the column shell with `#shell-row` as its NEXT sibling owning `#sidebar` / `#workbench-left-resize` / `.workbench-main`, and the strip rendering in EVERY desktop render (control-less chrome is the regression).
+Source Control checks render chrome and page separately: chrome always has one empty `aside#workbench-git[hidden][data-panel-state=closed]` target and an empty `#workbench-git-diff-host` immediately after `#workbench-page-slot` in `.workbench-content-stack`.
+A usable checkout supplies the chrome's Git toggle and the page-owned `template#workbench-git-portal[data-phx-portal='#workbench-git']`, with no duplicate content or targets across the two roots.
+An unscoped page or a workspace point without a checkout leaves the chrome mount points in place with no toggle or pane content.
+The `simple_nav` banner pins escaped warning text, node-aware Settings link, accessible Close, absent/healthy status gating, narrow-screen wrapping, and validation errors ordered after warnings without an invented model-specific action.
+Detached chrome instead shows an accessible “Missing Configuration” indicator on the Settings control only for unhealthy status; neither chrome nor the routed page shows the banner in detached mode.
+Desktop custom title bar coverage (`render_chrome(desktop?: true, os: …)`, `titlebar/1` helper) pins no title bar in browser chrome and the strip as the first element child of `#workbench-chrome` in desktop mode, followed by `#shell-row` containing `#sidebar`, `#workbench-left-resize`, and `.workbench-main`.
 The per-OS control matrix covers `:windows`, `:linux` AND `:unknown` (each `type=button` with a non-empty `aria-label`, maximize `data-maximized="false"` with the restore glyph carrying `hidden`, the close button carrying `desktop-titlebar-control-close`), while `:macos` is the ONLY OS rendering no controls because its native traffic lights hover over the strip.
 A dedicated regression test states that rule for an `unknown` host: `data-os="unknown"`, all three control ids present and the close button closable — an unidentified OS is treated as windowed, never as chrome-less.
 Drag coverage asserts NO `data-tauri-drag-region` on the strip or anywhere in the tree for `:macos` / `:windows` / `:linux` / `:unknown`, because the `DesktopTitlebar` hook owns pointer dragging and Tauri would inject a second, document-level handler when the attribute is present.
 `.desktop-titlebar-drag` stays as the flex spacer between brand and controls (`aria-hidden="true"`), never as a drag surface, and the brand link / control buttons carry no drag attribute.
 The shared brand link (`href="/"`, both logos) renders with the sidebar losing its wordmark but keeping `#sidebar-mobile-close` inside a `lg:hidden` drawer header.
-Default-mode sidebar coverage keeps the brand row and `#sidebar-mobile-close` in place, and `layouts_sidebar_test.exs` needs no change because its structural claims walk `nav.workbench-sidebar-nav`, not `#app-layout`'s children.
+Default-mode sidebar coverage keeps the brand row and `#sidebar-mobile-close` in place; `layouts_sidebar_test.exs` scopes its structural claims to `nav.workbench-sidebar-nav`, not to the outer wrapper.
 These are render contracts, not browser viewport or keyboard-interaction tests, and do not snapshot full class strings.
-Helpers: `render_app/1`, `sidebar_group_names/1`, `sidebar_task_links/1`, `sidebar_task_labels/1`, `sidebar_session_headers/1`, `sidebar_label_texts/1`, `conversations_headers/1`, `conversations_sections/1`, `conversations_section_text/1`, `element_children/1`, `task/1`, `config_warning/1`, `assert_classes/2`, plus the workbench-chrome group `ancestors_where/2`, `walk_to_match/3`, `render_workbench_projects/1`, `workspace_entry/2`, `member/1`, `project_links/1`, `project_row_points/1`, `current_row_points/1`, `has_id?/2`, `has_class?/2`, `contains?/2`, `sidebar_nav?/1`, `sidebar_aside?/1`.
+`layouts_test_helper.exs` provides `render_app/1`, `render_chrome/1`, `element_children/1`, `ancestors_where/2`, `task/1`, `assert_classes/2`, `parse/1`, and `sidebar_task_links/1`.
 Recent-project fixtures are built by `workspace_entry/2` + `member/1`, and `project_row_points/1` / `current_row_points/1` read workspace POINTS, never repository paths.
+
+## Routed picker and top-bar ownership
+
+`project_window_test.exs` checks the full Projects document for the shell's current workspace row and Create/Open controls, then connects the routed page to assert the picker dialog and create form.
+The legacy settings dialogs and settings-mode prepare marker are absent from the full document and the connected page.
+Its isolated `ProjectWindow` harness covers switching create/open modes, draft reset and invalid path recovery, and the assistant's location-locked select mode.
+`workbench_topbar_test.exs` counts History and local Git dock controls outside the tab rail; recent projects stay in the sidebar and the Issues trigger stays in the page's Git pane, never in the header.
+The `/tasks` recents case joins the HTTP-rendered page and shell roots on one transport and binds the shell using the connected page's `data-workbench-shell-scope` token before asserting the workspace row.
+An isolated page-layout host (without router refresh hooks) verifies that empty or stale `:project_registry` seeds are provisional and do not suppress checkout detection or the Issues footer in the page-owned portal.
+When the primary checkout changes at the same workspace point, a plain owner update keeps the old footer without redetecting; `send_update(refresh: true)` to the page's `WorkbenchGitHubOwner` resolves and detects the replacement.
 
 ## Canonical provider editor and field regressions
 `provider_profiles_editor_test.exs` uses string-keyed account fixtures and indexed draft maps, never a mounted LiveView or configuration-file read.

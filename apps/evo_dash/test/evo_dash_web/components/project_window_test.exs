@@ -53,17 +53,33 @@ defmodule EvoDashWeb.ProjectWindowTest do
                []
              )
 
-    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
+    conn = get(conn, ~p"/projects?#{%{project: workspace.point}}")
+    document = conn |> html_response(200) |> Floki.parse_document!()
 
-    assert has_element?(view, ~s(a[data-workbench-project-point="#{workspace.point}"]))
-    assert has_element?(view, "button[data-workbench-project-window=create]")
-    assert has_element?(view, "button[data-workbench-project-window=open]")
+    # The routed LiveView and the workbench shell are sibling roots.
+    assert [shell] = Floki.find(document, "#workbench-shell")
+
+    assert [_] =
+             Floki.find(
+               shell,
+               ~s(a.workbench-project-link[aria-current=page][data-workbench-project-point="#{workspace.point}"])
+             )
+
+    assert Floki.find(shell, "button[data-workbench-project-window=create]") != []
+    assert Floki.find(shell, "button[data-workbench-project-window=open]") != []
+
+    # Check both roots, including the former opt-in to the hook's settings prepare dispatch.
+    legacy_settings =
+      "#workspace-settings-dialog, #workbench-project-settings-window, " <>
+        "[data-workbench-project-window=settings]"
+
+    assert Floki.find(document, legacy_settings) == []
+
+    {:ok, view, _html} = live(conn)
+
     assert has_element?(view, "#{@component} dialog#{@window}")
     assert has_element?(view, @create_form)
-    refute has_element?(view, "#workspace-settings-dialog, #workbench-project-settings-window")
-
-    # This marker was the server-rendered opt-in to the hook's settings prepare dispatch.
-    refute has_element?(view, "[data-workbench-project-window=settings]")
+    refute has_element?(view, legacy_settings)
   end
 
   test "only create keeps a name form when switching picker modes", %{conn: conn} do
