@@ -157,7 +157,15 @@ defmodule EvoDashWeb.Layouts do
         os={@os}
         current_node_id={@current_node_id}
       />
-      <.page_content>{render_slot(@inner_block)}</.page_content>
+      <div id="shell-row" class="flex flex-1 min-h-0 min-w-0">
+        <div class="workbench-main">
+          <div class="workbench-center">
+            <div class="workbench-content-stack">
+              <.page_content>{render_slot(@inner_block)}</.page_content>
+            </div>
+          </div>
+        </div>
+      </div>
       <.configuration_warning
         :if={@config_status && not @config_status.ok?}
         config_status={@config_status}
