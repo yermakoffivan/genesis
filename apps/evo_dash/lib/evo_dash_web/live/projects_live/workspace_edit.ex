@@ -16,7 +16,9 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
   The display NAME never moves a workspace; the slug (the point's last
   segment, hence the registry primary key) moves ONLY through
   `save_details_with_slug/6` → `EvoDash.NodeContext.change_workspace_slug/3`,
-  never through a rename or a whole-value upsert.
+  never through a rename or a whole-value upsert. The slug rules apply to a
+  CHANGE only: an untouched (or trimmed-equal) draft is never validated, so a
+  legacy workspace whose stored slug carries spaces stays editable.
   """
 
   alias EvoDash.NodeContext
@@ -141,41 +143,55 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
   end
 
   @doc """
-  Saves the editable details AND, when it changed, the workspace slug.
+  Saves the editable details AND, when the user actually CHANGED it, the
+  workspace slug.
 
-  Order is deliberate:
+  The slug rules apply to a CHANGE only: a `nil` draft, a blank draft or a
+  trimmed value equal to the point's current slug is passed through WITHOUT
+  validation, so a legacy workspace whose stored slug carries spaces (creation
+  derives the slug from the display name) stays renameable.
 
-    1. `new_slug` (nil = unchanged) must be ONE canonical VCT segment
+  For a real change the order is deliberate:
+
+    1. the trimmed new slug must be ONE canonical VCT segment
        (`Workspace.valid_slug?/1`), else nothing is written and the answer is
        `{:error, :invalid_slug}`;
     2. `save_details/5` (display name + description) runs against the CURRENT
        point, so a name refusal leaves the URL/point untouched;
-    3. only when the trimmed new slug differs from the current point's slug does
-       `EvoDash.NodeContext.change_workspace_slug/3` move the point — its
+    3. `EvoDash.NodeContext.change_workspace_slug/3` moves the point — its
        `{:ok, new_entry}` (or refusal) is the answer.
 
-  A `nil`/unchanged slug answers the step-2 result unchanged.
+  An unchanged slug answers the step-2 (`save_details/5`) result unchanged.
   """
   @spec save_details_with_slug(node(), term(), term(), term(), term(), term()) ::
           {:ok, map() | nil} | {:error, term()}
   def save_details_with_slug(node, point, name, description, current_name, new_slug) do
-    with :ok <- validate_slug(new_slug),
-         {:ok, saved} <- save_details(node, point, name, description, current_name) do
-      case trimmed_name(new_slug) do
-        nil ->
-          {:ok, saved}
+    case changed_slug(new_slug, Workspace.slug(point)) do
+      :unchanged ->
+        save_details(node, point, name, description, current_name)
 
-        slug ->
-          if slug == Workspace.slug(point),
-            do: {:ok, saved},
-            else: NodeContext.change_workspace_slug(node, point, slug)
-      end
+      {:changed, slug} ->
+        with :ok <- validate_slug(slug),
+             {:ok, _saved} <- save_details(node, point, name, description, current_name) do
+          NodeContext.change_workspace_slug(node, point, slug)
+        end
     end
   end
 
   ## Helpers
 
-  defp validate_slug(nil), do: :ok
+  # The slug the user actually asked for: `:unchanged` for a missing/blank
+  # draft and for a trimmed value equal to the CURRENT slug (never validated),
+  # else the trimmed new slug.
+  defp changed_slug(nil, _current), do: :unchanged
+
+  defp changed_slug(new_slug, current) do
+    case trimmed_name(new_slug) do
+      nil -> :unchanged
+      ^current -> :unchanged
+      slug -> {:changed, slug}
+    end
+  end
 
   defp validate_slug(slug) do
     if Workspace.valid_slug?(slug), do: :ok, else: {:error, :invalid_slug}
