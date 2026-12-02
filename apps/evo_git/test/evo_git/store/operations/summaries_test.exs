@@ -6,10 +6,12 @@ defmodule EvoGit.Store.Operations.SummariesTest do
   Pinned contracts (mirror of the raw store's `@summary_columns` handlers in
   `store.ex` — zero consumer changes allowed):
 
-    * EXACT 18-key map shape on every row: id, status, review_status,
+    * EXACT 19-key map shape on every row: id, status, review_status,
       started_at, finished_at, type, project_path, opts, branch_name, model_id,
       agent_count, base_sha, commit_sha, lease_expires_at, updated_at, error,
-      session_mode, pause_kind
+      session_mode, pause_kind, linked_workspace_point
+    * `linked_workspace_point` is the RAW annotation string (`nil` when the row
+      is not annotated) — plain TEXT, passed through without decoding
     * `pause_kind` decodes to `:clean` / `:dirty` for a paused task and `nil`
       for every task that is not paused
     * `updated_at` is the RAW stored ISO string, byte-identical (a typed
@@ -57,7 +59,8 @@ defmodule EvoGit.Store.Operations.SummariesTest do
     :updated_at,
     :error,
     :session_mode,
-    :pause_kind
+    :pause_kind,
+    :linked_workspace_point
   ]
 
   # The raw fixed-precision (24-char) ISO string seeded for the byte-identical
@@ -200,7 +203,7 @@ defmodule EvoGit.Store.Operations.SummariesTest do
 
   defp ids(summaries), do: Enum.map(summaries, & &1.id)
 
-  # ── 18-key projection shape ──────────────────────────────────────────────
+  # ── 19-key projection shape ──────────────────────────────────────────────
 
   describe "projection shape" do
     test "every row carries EXACTLY the 18 summary keys (no result, no extras)" do

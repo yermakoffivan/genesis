@@ -7,7 +7,7 @@ defmodule EvoGit.Store.Operations.PagesTest do
   Pinned contracts:
 
     * `select_tasks_page/2` returns EXACTLY `%{rows: [summary], total: n}`; each
-      row is the canonical 18-key summary projection (no `result`, `logs` or
+      row is the canonical 19-key summary projection (no `result`, `logs` or
       `usage` key; `pause_kind` is included and is `nil` for an unpaused row) — a multi-megabyte `result` row costs the same as an empty
       one;
     * filter parity with `Operations.Tasks.safe_select_paginated_tasks/2`: the
@@ -63,7 +63,8 @@ defmodule EvoGit.Store.Operations.PagesTest do
     :updated_at,
     :error,
     :session_mode,
-    :pause_kind
+    :pause_kind,
+    :linked_workspace_point
   ]
 
   @base_started ~U[2026-01-01 00:00:00.000Z]
@@ -146,7 +147,7 @@ defmodule EvoGit.Store.Operations.PagesTest do
   # ── Projection + totals ─────────────────────────────────────────────────
 
   describe "select_tasks_page/2 — return shape" do
-    test "returns exactly %{rows, total} with 18-key summary rows" do
+    test "returns exactly %{rows, total} with 19-key summary rows" do
       repo = start_repo!(:shape)
 
       for i <- 0..2, do: put_timed!(repo, "page-#{i}", i)
