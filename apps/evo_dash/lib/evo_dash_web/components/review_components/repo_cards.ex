@@ -124,8 +124,8 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
         class="btn btn-sm rounded-lg gap-1.5 ml-auto"
       >
         <.icon name="hero-arrow-left" class="size-4" />
-        <%!-- zh_CN: 返回项目页 --%>
-        {gettext("Back to Projects")}
+        <%!-- zh_CN: 返回工作区页 --%>
+        {gettext("Back to workspaces")}
       </.link>
     </div>
     """
@@ -236,7 +236,7 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
         </span>
 
         <div class="ml-auto flex items-center gap-3">
-          <%= if @review_data do %>
+          <%= if @has_changes? and is_map(@review_data) do %>
             <% files_count = review_stat(@review_data, :changed_files_count) %>
             <span class="flex items-center gap-2 text-xs whitespace-nowrap">
               <span class="font-mono text-success">+{review_stat(@review_data, :total_additions)}</span>
@@ -247,7 +247,7 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
             </span>
           <% end %>
           <button
-            :if={@resolved?}
+            :if={@resolved? and @has_changes?}
             class="btn btn-ghost btn-sm rounded-lg gap-1"
             phx-click="open_repo_diff"
             phx-value-repo_id={@repo_id}
@@ -671,11 +671,11 @@ defmodule EvoDashWeb.ReviewComponents.RepoCards do
 
   defp field(_map, _key, default), do: default
 
+  # Read behind the card's `is_map(@review_data)` gate, so only the map clause is
+  # reachable; a non-map metadata payload never reaches this function.
   defp review_stat(review_data, key) when is_map(review_data) do
     Map.get(review_data, key, Map.get(review_data, to_string(key), 0)) || 0
   end
-
-  defp review_stat(_review_data, _key), do: 0
 
   defp resolution_state(resolution) when is_map(resolution), do: Map.get(resolution, :state)
   defp resolution_state(_resolution), do: nil

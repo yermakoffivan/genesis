@@ -387,7 +387,10 @@ defmodule EvoDashWeb.ReviewComponents.DiffViewer do
               </option>
             </select>
           </form>
-          <div class="ml-auto shrink-0 flex items-center gap-2 font-mono text-xs">
+          <div
+            :if={@total_additions + @total_deletions > 0}
+            class="ml-auto shrink-0 flex items-center gap-2 font-mono text-xs"
+          >
             <span class="text-success">+{@total_additions}</span>
             <span class="text-error">-{@total_deletions}</span>
           </div>

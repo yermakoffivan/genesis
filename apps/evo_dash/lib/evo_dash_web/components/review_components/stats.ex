@@ -26,16 +26,20 @@ defmodule EvoDashWeb.ReviewComponents.Stats do
         <.icon name="hero-document-text" class="size-4 text-base-content/70" />
         {gettext("%{count} files changed", count: @files_count)}
       </span>
-      <span class="text-success font-bold flex items-center gap-1">
-        <%!-- zh_CN: +新增行数 --%>
-        <.icon name="hero-arrow-up" class="size-3.5" />
-        {@additions}
-      </span>
-      <span class="text-error font-bold flex items-center gap-1">
-        <%!-- zh_CN: −删除行数 --%>
-        <.icon name="hero-arrow-down" class="size-3.5" />
-        {@deletions}
-      </span>
+      <%!-- A zero-diff run states its counts honestly and omits the +0 −0
+           fragment entirely. --%>
+      <%= if @additions + @deletions > 0 do %>
+        <span class="text-success font-bold flex items-center gap-1">
+          <%!-- zh_CN: +新增行数 --%>
+          <.icon name="hero-arrow-up" class="size-3.5" />
+          {@additions}
+        </span>
+        <span class="text-error font-bold flex items-center gap-1">
+          <%!-- zh_CN: −删除行数 --%>
+          <.icon name="hero-arrow-down" class="size-3.5" />
+          {@deletions}
+        </span>
+      <% end %>
     </div>
     """
   end
