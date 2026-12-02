@@ -142,7 +142,7 @@ Both capsules share ONE grammar (outer `details.capsule.dropdown.dropdown-top` +
 ### Project shortcut identity
 
 - `WorkbenchProjects` matches current rows by node and workspace point (`data-workbench-project`/`-project-point`), not by a member's checkout path.
-- The sidebar header keeps the `gettext("Recent projects")` msgid even though the rows are workspaces; changing the copy is an i18n/product decision, not a rename.
+- The sidebar header reads `gettext("Recent workspaces")` (its section `aria-label` matches): the rows are workspaces, so the copy names the workspace, never the repository.
 
 ### `phx-click` + JS hook on the same element — double firing
 
@@ -261,7 +261,7 @@ Model, JS behaviour and CSS half of the shell chrome → `../CONTEXT.md` (§Work
   `row/3` is the ONE row view model (`key`/`label`/`sub_line`/`href`/`dot_class`/`pulse?`/`title`/`status_title`); rows keep `data-sidebar-task-link` + `.sidebar-label` + `data-list-enter-key`, and the ListEnter hook mounts on the rows WRAPPER `#workbench-active-tasks-rows` (`.space-y-1`, `data-list-enter-scope` = `"sidebar|" <> (node_id || "local")`), never a row; the key is the TASK ID (`task_key/1`), so a status change cannot replay the entrance.
   Active Tasks links `pending | running | finalizing | cancelling | pausing` to `/agents?task=<id>` and `paused` to `/tasks?task=<id>` for Resume; history links live tasks to `/tasks?task=<id>` regardless of status, finished/reviewable tasks open `/review/<id>` and conversations `/assistant?session=<id>`, with the viewed node riding along as `node=`.
   `review_more_href/1` builds `/tasks?status=needs_review` (`/tasks?node=<id>&status=needs_review` on a remote view, node param FIRST by hand: `Helpers.with_node_param/2` joins with `?` and would corrupt a parameterised URL).
-- **Recent projects** (`WorkbenchComponent` `mode: :projects`, rendered by `WorkbenchProjects.projects_section/1`) lists workspace shortcuts only in the sidebar, up to `@recent_project_limit` (5) newest across hosts plus the forced current row matched or synthesized by node and project point (`is-current`, `aria-current="page"`, `phx-mounted={JS.ignore_attributes(["class", "aria-current"])}`).
+- **Recent workspaces** (`WorkbenchComponent` `mode: :projects`, rendered by `WorkbenchProjects.projects_section/1`) lists workspace shortcuts only in the sidebar, up to `@recent_project_limit` (5) newest across hosts plus the forced current row matched or synthesized by node and project point (`is-current`, `aria-current="page"`, `phx-mounted={JS.ignore_attributes(["class", "aria-current"])}`).
   The section preserves `#workbench-recent-projects`, `#workbench-open-directory`, `#workbench-new-project` with `data-workbench-attention`, `data-workbench-projects-loading`, and the per-row `data-workbench-project-row` empty-state probe.
   The sidebar may seed its roster from the `:project_registry` transport cache, but that roster is not a source of GitHub status or checkout detection.
   Each `.workbench-project-heading` pairs the overview link with a keyboard-focusable `a.workbench-project-edit` for a workspace point (CSS may hide it visually, never with `display: none`), and `#workbench-project-settings` is present when the current project is a workspace point.

@@ -125,7 +125,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       doc = palette([workspace("Alpha")], search: "zzz-no-such-project")
 
       assert Floki.find(doc, "[data-workbench-project-point]") == []
-      assert text(doc) =~ "No matching projects"
+      assert text(doc) =~ "No matching workspaces"
     end
 
     # NOTE: the retired per-member writability/read-only notion is refuted where

@@ -107,7 +107,7 @@ defmodule EvoDashWeb.ProjectComponents.Palette do
           phx-change="palette_search"
           phx-debounce="100"
           value={@palette_search}
-          placeholder={gettext("Search projects...")}
+          placeholder={gettext("Search workspaces...")}
           class="input input-bordered w-full pl-9 text-sm"
         />
       </div>
@@ -146,14 +146,14 @@ defmodule EvoDashWeb.ProjectComponents.Palette do
                phx-stop-propagation is defense in depth. Barely visible by
                default (opacity-0), appears on row hover, turns red on its
                own hover. Available on LOCAL and REMOTE nodes alike.
-               zh_CN: Forget project → 从项目列表中移除该项目 --%>
+               zh_CN: Forget workspace → 从工作区列表中移除该工作区 --%>
           <button
             type="button"
             phx-click="forget_project"
             phx-value-point={Workspace.point(entry)}
             phx-stop-propagation
             aria-label={gettext("Forget %{name}", name: Workspace.name(entry) || "")}
-            title={gettext("Forget project")}
+            title={gettext("Forget workspace")}
             class="absolute right-1.5 top-1/2 -translate-y-1/2 p-2 rounded-md opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto text-base-content/60 hover:text-error hover:bg-error/10 transition-opacity"
           >
             <.icon name="hero-trash" class="size-4" />
@@ -163,7 +163,7 @@ defmodule EvoDashWeb.ProjectComponents.Palette do
 
       <%= if @filtered_projects == [] and @palette_search != "" do %>
         <p class="text-xs text-base-content/60 px-3 py-2 text-center">
-          {gettext("No matching projects")}
+          {gettext("No matching workspaces")}
         </p>
       <% end %>
 

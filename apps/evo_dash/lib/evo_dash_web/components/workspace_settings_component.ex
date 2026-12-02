@@ -142,9 +142,9 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
       <p role="status" class="text-sm text-base-content/70">
         <%= cond do %>
           <% @loading -> %>
-            {gettext("Loading project…")}
+            {gettext("Loading workspace…")}
           <% is_nil(@workspace) and is_nil(@load_error) -> %>
-            {gettext("Select a project first.")}
+            {gettext("Select a workspace first.")}
           <% true -> %>
         <% end %>
       </p>
@@ -330,7 +330,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
   defp finish_async(:save, _failure, socket) do
     socket
     |> assign(:saving, nil)
-    |> put_error(gettext("Could not save the project. Try again."))
+    |> put_error(gettext("Could not save the workspace. Try again."))
   end
 
   defp finish_async(:command, {:ok, {command, {:ok, {:ok, output, _exit_code}}}}, socket) do

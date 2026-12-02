@@ -2513,9 +2513,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ ~s(phx-value-point="#{link.point}")
       assert html =~ ~s(phx-stop-propagation)
       assert html =~ "hero-trash"
-      # The visible title noun is owned by the palette (workspace wording),
-      # so pin the "Forget …" label without fixing which noun it uses.
-      assert html =~ ~r/title="Forget (?:project|workspace)"/
+      assert html =~ "Forget workspace"
       assert html =~ ~s(aria-label="Forget #{Path.basename(project_a)}")
     end
 
