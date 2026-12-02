@@ -1253,6 +1253,37 @@ defmodule EvoDash.NodeContext do
   end
 
   @doc """
+  Changes the slug of a workspace on the given node — the last segment of its
+  `vct:///workspaces/<slug>` point and the row's primary key.
+
+  Delegates to `EvoGit.RemoteNode.change_workspace_slug/3` through the
+  `:workspace_slug_runner` seam (a 3-arity `(node, key, new_slug)` fun,
+  resolved at CALL time and defaulting to `default_workspace_slug_runner/3`).
+  `key` is the current workspace point or bare name and `new_slug` is ONE path
+  segment: the point's last segment is rewritten while the core preserves the
+  display `name`, `description` and members, and persisted task references to
+  the old point are repointed best-effort (the link table is authoritative).
+  The same slug is a no-op.
+  Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
+  (`:not_found`, `:not_a_workspace`, `:reserved_point`, `:invalid_slug`,
+  `:slug_taken`, `:store_unavailable`, `:vct_unavailable`), or a failed RPC's
+  `{:error, {kind, reason}}`.
+  """
+  @spec change_workspace_slug(node(), term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, term()}
+  def change_workspace_slug(node, key, new_slug) do
+    EvoDash.VCTScope.scoped(fn -> workspace_slug_runner().(node, key, new_slug) end)
+  end
+
+  @doc """
+  Changes the slug of a workspace on THIS node (same contract as
+  `change_workspace_slug/3`).
+  """
+  @spec change_workspace_slug(term(), term()) ::
+          {:ok, EvoGit.VCT.workspace_entry()} | {:error, term()}
+  def change_workspace_slug(key, new_slug), do: change_workspace_slug(node(), key, new_slug)
+
+  @doc """
   Adds one member ref to a workspace on the given node (`opts[:position]`
   inserts it there, default appends).
 
@@ -2160,6 +2191,19 @@ defmodule EvoDash.NodeContext do
   defp vct_rpc do
     Process.get(:node_context_vct_rpc) ||
       Application.get_env(:evo_dash, :node_context_vct_rpc, &EvoGit.RemoteNode.call_remote/4)
+  end
+
+  # Resolved on EVERY call so a test may install a workspace-slug runner with
+  # `Application.put_env(:evo_dash, :workspace_slug_runner, fun)` before it.
+  defp workspace_slug_runner do
+    Application.get_env(:evo_dash, :workspace_slug_runner) ||
+      (&default_workspace_slug_runner/3)
+  end
+
+  # The production runner — ONE definition shared by the seam default and the
+  # documented contract.
+  defp default_workspace_slug_runner(node, key, new_slug) do
+    EvoGit.RemoteNode.change_workspace_slug(node, key, new_slug)
   end
 
   # Compares the viewed node with THIS BEAM. The parameter is named `target`

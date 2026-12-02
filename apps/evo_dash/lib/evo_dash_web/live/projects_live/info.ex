@@ -526,6 +526,24 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     {:noreply, socket}
   end
 
+  # A slug change MOVES the workspace's point, so the URL that named the old
+  # point no longer resolves: navigate to this selection's Settings page on the
+  # NEW point (an unmatched/absent node keeps the current URL untouched).
+  def handle({{:workspace_settings_saved, :slug_changed}, node, new_point}, socket) do
+    if DraftScope.workspace_point?(new_point) and usable_vct_node?(socket.assigns, node) do
+      to =
+        EvoDashWeb.WorkbenchComponent.navigation_path(
+          "/projects/settings",
+          socket.assigns[:current_node_id],
+          project: new_point
+        )
+
+      {:noreply, push_navigate(socket, to: to)}
+    else
+      {:noreply, socket}
+    end
+  end
+
   # Success still updates the task list and flash after navigation; only the
   # composer that submitted this launch may have its form and draft cleared.
   defp maybe_reset_launched_task_form(%{assigns: %{live_action: :settings}} = socket, _draft_id),

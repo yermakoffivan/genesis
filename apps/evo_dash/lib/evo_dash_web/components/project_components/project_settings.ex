@@ -4,7 +4,8 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
   `docs/workspace-model.md` §1):
 
     * `#project-workspace-details` — the editable display `name` and
-      `description` plus the permanent `vct:///workspaces/<slug>` point.
+      `description` plus the editable `slug` (`#workspace-slug-input`) and the
+      `vct:///workspaces/<slug>` point it composes.
     * `#project-workspace-members` — the ORDERED member repository list
       (first = primary) with move/remove/add controls.
     * `#project-primary-repo-config` and `#project-dev-commands` — the
@@ -28,6 +29,7 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
     active_project: nil,
     workspace: nil,
     workspace_name_input: nil,
+    workspace_slug_input: nil,
     workspace_description_input: nil,
     workspace_member_input: "",
     workspace_saving: nil,
@@ -45,6 +47,7 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
   attr(:active_project, :string, default: nil)
   attr(:workspace, :map, default: nil)
   attr(:workspace_name_input, :string, default: nil)
+  attr(:workspace_slug_input, :string, default: nil)
   attr(:workspace_description_input, :string, default: nil)
   attr(:workspace_member_input, :string, default: "")
   attr(:workspace_saving, :atom, default: nil)
@@ -121,6 +124,20 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
             >{@workspace_description_input || Workspace.description(@workspace)}</textarea>
           </div>
 
+          <div class="grid gap-1.5 px-4 py-3 sm:grid-cols-[10rem_minmax(0,1fr)] sm:items-center sm:gap-4">
+            <label class="text-sm font-medium" for="workspace-slug-input">
+              {gettext("Slug")}
+            </label>
+            <input
+              type="text"
+              id="workspace-slug-input"
+              name="slug"
+              value={@workspace_slug_input || Workspace.slug(@workspace)}
+              disabled={@workspace_disabled? or not is_nil(@workspace_saving)}
+              class="input input-bordered input-sm w-full min-w-0 font-mono text-sm"
+            />
+          </div>
+
           <dl
             :if={@workspace_point}
             data-workspace-point={@workspace_point}
@@ -132,10 +149,8 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
                 {@workspace_point}
               </p>
               <p class="text-xs text-base-content/70">
-                <%!-- zh_CN: 该链接点（含末段 slug）永久固定，只有显示名称和描述可以修改。 --%>
-                {gettext(
-                  "This point (and its slug) is permanent — only the display name and description can change."
-                )}
+                <%!-- zh_CN: 修改上面的 slug 会同时更新这个 VCT 点（vct:///workspaces/…）以及所有关联到该工作区的任务。 --%>
+                {gettext("Changing the slug updates this VCT point and the tasks linked to it.")}
               </p>
             </dd>
           </dl>
