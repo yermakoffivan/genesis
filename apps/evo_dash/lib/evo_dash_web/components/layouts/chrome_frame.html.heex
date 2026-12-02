@@ -186,8 +186,8 @@
             class="workbench-icon-button workbench-git-toggle"
             aria-controls="workbench-git"
             aria-expanded="false"
-            title={gettext("Project Git")}
-            aria-label={gettext("Project Git")}
+            title={gettext("Git integration")}
+            aria-label={gettext("Git integration")}
           >
             <.icon name="hero-code-bracket" class="size-4 shrink-0" />
             <span id="workbench-git-toggle-label" phx-update="ignore">Git</span>
@@ -263,6 +263,7 @@
         id="workbench-git"
         class="workbench-history workbench-git"
         aria-label={gettext("Project Git")}
+        phx-mounted={JS.ignore_attributes(["hidden", "data-panel-state"])}
         data-panel-state="closed"
         hidden
       >
