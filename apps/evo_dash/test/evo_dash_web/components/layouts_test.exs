@@ -527,7 +527,7 @@ defmodule EvoDashWeb.LayoutsTest do
         workbench_context_name: "Unconfirmed project"
       )
       |> parse()
-      |> assert_context_title("Projects")
+      |> assert_context_title("Workspaces")
     end
 
     test "Agents ignores a project name when there is no focused task" do

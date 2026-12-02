@@ -453,7 +453,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
   end
 
   describe "right workbench panels" do
-    test "the history panel renders closed and does not repeat the project name", %{
+    test "the history panel renders closed and does not repeat the workspace name", %{
       conn: conn,
       tmp_dir: path
     } do
@@ -476,6 +476,10 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       assert [] = Floki.find(document, "#workbench-page #workbench-history")
 
       # The connected shell loads its own filters for the current route scope.
+      # Wait for the PRIMARY member's checkout to resolve first: the page's
+      # signed scope carries that Git project, so a shell bound before the
+      # roster lands could never render the Git control.
+      wait_for(view, fn -> has_element?(view, "#workbench-git-portal") end)
       shell = mount_shell(conn, view)
       assert_closed_workspace_history(shell, workspace.point)
       # With a resolved primary member the routed page renders the Git pane's
@@ -483,7 +487,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       assert has_element?(view, "#workbench-git-portal")
 
       # The panel's OWN heading/scope chrome does not repeat the workspace name.
-      # The one place the name appears is the project filter's OPTION — the
+      # The one place the name appears is the workspace filter's OPTION — the
       # workspace is offered as a filter choice, not echoed as a panel title.
       panel = shell |> element("#workbench-history") |> render() |> Floki.parse_fragment!()
 
@@ -519,7 +523,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
   end
 
   describe "history filters" do
-    test "one server-side form places the project and status filters before search",
+    test "one server-side form places the workspace and status filters before search",
          %{conn: conn, tmp_dir: tmp_dir} do
       {view, _html} = mount_history(conn, tmp_dir)
 
@@ -536,12 +540,12 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       refute has_element?(view, "#workbench-history-query[hidden]")
       refute has_element?(view, "#workbench-history-search-toggle")
 
-      # The project filter offers "All projects" first and DEFAULTS to the
-      # project being viewed.
+      # The workspace filter offers "All workspaces" first and DEFAULTS to the
+      # workspace being viewed.
       project_select = view |> element("#workbench-history-project-filter") |> render()
       [first_option | _] = select_options(project_select)
       assert Floki.attribute([first_option], "value") == [""]
-      assert Floki.text(first_option) == "All projects"
+      assert Floki.text(first_option) == "All workspaces"
       assert selected_option_values(project_select) == [tmp_dir]
 
       project_name = Path.basename(tmp_dir)
@@ -578,7 +582,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       assert has_element?(
                view,
                "label.workbench-history-field[for='workbench-history-project-filter']",
-               "Project"
+               "Workspace"
              )
 
       assert has_element?(
@@ -591,7 +595,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       assert has_element?(view, "#workbench-history-status-filter.workbench-history-filter")
     end
 
-    test "selecting All projects widens the scope server-side", %{conn: conn, tmp_dir: tmp_dir} do
+    test "selecting All workspaces widens the scope server-side", %{conn: conn, tmp_dir: tmp_dir} do
       other_dir = make_project_dir!("evogit_workbench_other")
       prefix = unique_phrase("widen")
 
@@ -600,7 +604,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
 
       {view, _html} = mount_history(conn, tmp_dir)
 
-      # Default scope = the project being viewed.
+      # Default scope = the workspace being viewed.
       wait_for(view, fn -> has_element?(view, row_selector(current_id)) end)
       refute has_element?(view, row_selector(other_id))
 
@@ -622,7 +626,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       assert has_element?(
                view,
                "#workbench-history-project-filter option[value='']",
-               "All projects"
+               "All workspaces"
              )
 
       refute has_element?(
@@ -1050,7 +1054,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
       view
       |> element(
         "#workbench-project-window button[phx-click=open]:not([disabled])",
-        "Open project"
+        "Open workspace"
       )
       |> render_click()
 

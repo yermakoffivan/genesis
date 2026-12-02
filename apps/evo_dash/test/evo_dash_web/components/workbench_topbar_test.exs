@@ -95,7 +95,7 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
       assert [_] = Floki.find(page, "#workbench-page[data-workbench-history-scope-pending=true]")
       assert_header_controls(chrome, [:history])
       assert [status] = Floki.find(chrome, "#workbench-history-content [role=status]")
-      assert Floki.text(status) =~ "Resolving project"
+      assert Floki.text(status) =~ "Resolving workspace"
     end
 
     test "a remote page awaiting its node does not offer Git for a supplied path" do
