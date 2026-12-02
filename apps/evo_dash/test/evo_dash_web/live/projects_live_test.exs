@@ -2313,7 +2313,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/projects")
       wait_for_projects(view, [entry.point])
 
-      # A workspace's point IS its identity, and its slug is immutable.
+      # A workspace's point IS its identity; the slug inside it is editable
+      # through Project Settings, but every row carries the current point.
       assert is_binary(entry.point)
       assert String.starts_with?(entry.point, "vct:///workspaces/")
       assert entry.name == "Renamable identity"

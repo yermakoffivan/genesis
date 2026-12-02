@@ -48,6 +48,16 @@ Coverage is deliberately split so no suite duplicates another:
 | Update gate busy set = `[:running, :pending, :cancelling, :finalizing, :pausing]`: a draining pause blocks/participates, a paused task neither blocks nor is waited on | `live/system_live_test.exs` (`SystemLiveSyncTest`) |
 | `NodeContext.pause_task/2` / `resume_task/2` verbatim delegations + the 19-key summary projection (`pause_kind` 18th, `linked_workspace_point` 19th) | `evo_dash/node_context_test.exs` |
 
+## Workspace slug editing coverage
+
+A workspace's slug is the last segment of its `vct:///workspaces/<slug>` point and the store row's primary key, so a saved slug change MOVES the point; Settings navigates the host page to the new one instead of reloading the old.
+`Workspace.slug/1` is TOTAL and non-sanitizing (the raw last segment; nil for nil/non-binary/blank), and `Workspace.valid_slug?/1` accepts one canonical segment (no `/`, `\`, whitespace, control chars, or `.`/`..`).
+`components/project_components_test.exs` pins the rendered `#workspace-slug-input[name=slug]`, its draft override, and the point row's "changes the slug updates this VCT point and the tasks linked to it" copy (the old permanence claim is gone).
+`live/projects_live/workspaces_test.exs` pins `slug/1` and `valid_slug?/1` directly.
+`components/workspace_settings_component_test.exs` (sync) owns the seam-backed editor flows: a valid slug change calls the `:workspace_slug_runner` app-env seam and announces `{{:workspace_settings_saved, :slug_changed}, node, new_point}` (with the component's own "Workspace slug changed." flash), a taken slug renders "That slug is already in use." with no navigation, an invalid slug is refused before any RPC, and a name-only change still sends the plain notify.
+`live/projects_live/workspace_slug_navigation_test.exs` (sync) proves the routed page live-navigates to `/projects/settings?project=<new point>`.
+The seam is installed with `Application.put_env/3` in a sync module only and restored from its previous value in `on_exit`.
+
 ## Notes for Agents
 
 - `live/home_live_test.exs` is one large `async: false` module: it owns the process-global `EvoDash.ChatHistory`, `EvoDash.ActiveTasks`, the isolated Store/TaskRegistry pair and the per-test `:home_session_*` / `:approval_*` / `:source_*` app-env seams.

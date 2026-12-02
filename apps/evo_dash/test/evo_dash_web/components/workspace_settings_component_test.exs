@@ -11,7 +11,8 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest.Harness do
        point: session["point"],
        node: node(),
        node_id: session["node_id"],
-       saved_scope: nil
+       saved_scope: nil,
+       slug_scope: nil
      )}
   end
 
@@ -23,6 +24,12 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest.Harness do
   @impl true
   def handle_info({:workspace_settings_saved, node, point}, socket) do
     {:noreply, assign(socket, :saved_scope, {node, point})}
+  end
+
+  # A slug change announces the NEW point under a nested tag, so the parent can
+  # own the navigation; it is recorded separately from the plain notify.
+  def handle_info({{:workspace_settings_saved, :slug_changed}, node, new_point}, socket) do
+    {:noreply, assign(socket, :slug_scope, {node, new_point})}
   end
 
   @impl true
@@ -42,6 +49,12 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest.Harness do
       id="saved-scope"
       data-node={elem(@saved_scope, 0)}
       data-point={elem(@saved_scope, 1)}
+    />
+    <output
+      :if={@slug_scope}
+      id="slug-scope"
+      data-node={elem(@slug_scope, 0)}
+      data-point={elem(@slug_scope, 1)}
     />
     """
   end
@@ -216,6 +229,173 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       entry = persisted_entry(workspace.point)
       assert entry.name == workspace.name
       assert entry.description == "Stored description"
+    end
+  end
+
+  # The slug is the last segment of the `vct:///workspaces/<slug>` point and the
+  # store row's primary key, so changing it MOVES the point. The slug RPC is the
+  # `:workspace_slug_runner` seam (`Application.put_env/3`), stubbed here in this
+  # `async: false` module and restored from the previous value in `on_exit`.
+  describe "editing the workspace slug" do
+    test "renders the slug field with the current slug", %{conn: conn} do
+      workspace = workspace!(tmp_root!(), ["alpha"])
+      view = mount_editor(conn, workspace.point)
+      await_loaded(view, workspace)
+
+      entry = persisted_entry(workspace.point)
+
+      assert has_element?(
+               view,
+               "#workspace-slug-input[name=slug][value='#{entry.slug}']"
+             )
+
+      # The read-only point row still shows the FULL point the slug composes.
+      assert has_element?(view, "[data-workspace-point='#{workspace.point}']")
+      assert render(view) =~ workspace.point
+    end
+
+    test "a valid slug change calls the seam and announces the new point", %{conn: conn} do
+      test_pid = self()
+      workspace = workspace!(tmp_root!(), ["alpha"])
+      entry = persisted_entry(workspace.point)
+      new_slug = "renamed-" <> Integer.to_string(System.unique_integer([:positive]))
+      new_point = "vct:///workspaces/" <> new_slug
+
+      install_slug_runner!(fn node, key, slug ->
+        send(test_pid, {:slug_runner_called, node, key, slug})
+        {:ok, %{entry | slug: new_slug, point: new_point}}
+      end)
+
+      view = mount_editor(conn, workspace.point)
+      await_loaded(view, workspace)
+
+      submit_form(view, "#workspace-details-form", %{
+        "name" => entry.name,
+        "description" => entry.description || "",
+        "slug" => new_slug
+      })
+
+      assert_receive {:slug_runner_called, msg_node, key, ^new_slug}, @async_wait_budget_ms
+      assert msg_node == node()
+      assert key == workspace.point
+
+      await(fn ->
+        has_element?(
+          view,
+          "#slug-scope[data-node='#{node()}'][data-point='#{new_point}']"
+        )
+      end)
+
+      # A slug change NEVER sends the plain notify (the old point no longer
+      # names the workspace, so the parent navigates instead of reloading).
+      refute has_element?(view, "#saved-scope")
+
+      # The component flashed the success line and kept rendering the OLD point;
+      # navigating to the new one is the host's job.
+      assert editor_flash(view)["info"] == "Workspace slug changed."
+      assert has_element?(view, "[data-workspace-point='#{workspace.point}']")
+    end
+
+    test "a taken slug renders the localized error and does not navigate", %{conn: conn} do
+      test_pid = self()
+      workspace = workspace!(tmp_root!(), ["alpha"])
+      entry = persisted_entry(workspace.point)
+      taken = "already-taken"
+
+      install_slug_runner!(fn _node, _key, slug ->
+        send(test_pid, {:slug_runner_called, slug})
+        {:error, :slug_taken}
+      end)
+
+      view = mount_editor(conn, workspace.point)
+      await_loaded(view, workspace)
+
+      submit_form(view, "#workspace-details-form", %{
+        "name" => entry.name,
+        "description" => "",
+        "slug" => taken
+      })
+
+      assert_receive {:slug_runner_called, ^taken}, @async_wait_budget_ms
+
+      await(fn ->
+        has_element?(
+          view,
+          "#workspace-settings-error[role=alert]",
+          "That slug is already in use."
+        )
+      end)
+
+      # No slug change was announced and the shown point is still the old one.
+      refute has_element?(view, "#slug-scope")
+      refute has_element?(view, "#saved-scope")
+      assert has_element?(view, "[data-workspace-point='#{workspace.point}']")
+      assert persisted_entry(workspace.point).point == workspace.point
+    end
+
+    test "an invalid slug is refused before any RPC", %{conn: conn} do
+      test_pid = self()
+      workspace = workspace!(tmp_root!(), ["alpha"])
+      entry = persisted_entry(workspace.point)
+
+      install_slug_runner!(fn _node, _key, slug ->
+        send(test_pid, {:slug_runner_called, slug})
+        {:ok, %{entry | slug: slug, point: "vct:///workspaces/" <> slug}}
+      end)
+
+      view = mount_editor(conn, workspace.point)
+      await_loaded(view, workspace)
+      invalid_copy = Workspace.error_message(:invalid_slug)
+
+      for invalid <- ["a/b", ".."] do
+        submit_form(view, "#workspace-details-form", %{
+          "name" => entry.name,
+          "description" => "",
+          "slug" => invalid
+        })
+
+        await(fn ->
+          has_element?(view, "#workspace-settings-error[role=alert]", invalid_copy)
+        end)
+
+        # The component pre-validates, so no save task (and no slug RPC) ran.
+        refute has_element?(view, "#slug-scope")
+        refute has_element?(view, "#saved-scope")
+        assert has_element?(view, "[data-workspace-point='#{workspace.point}']")
+      end
+
+      refute_receive {:slug_runner_called, _slug}, 50
+    end
+
+    test "display-name editing still works", %{conn: conn} do
+      test_pid = self()
+      workspace = workspace!(tmp_root!(), ["alpha"])
+      entry = persisted_entry(workspace.point)
+
+      install_slug_runner!(fn _node, _key, slug ->
+        send(test_pid, {:slug_runner_called, slug})
+        {:error, :slug_taken}
+      end)
+
+      view = mount_editor(conn, workspace.point)
+      await_loaded(view, workspace)
+
+      # No `slug` param: the component keeps the stored slug, so no slug RPC runs.
+      submit_form(view, "#workspace-details-form", %{
+        "name" => "Renamed by name",
+        "description" => entry.description || ""
+      })
+
+      await(fn ->
+        has_element?(
+          view,
+          "#saved-scope[data-node='#{node()}'][data-point='#{workspace.point}']"
+        )
+      end)
+
+      refute_receive {:slug_runner_called, _slug}, 50
+      refute has_element?(view, "#slug-scope")
+      assert persisted_entry(workspace.point).name == "Renamed by name"
     end
   end
 
@@ -484,7 +664,17 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
 
   defp workspace!(root, basenames, opts \\ []) do
     links = Enum.map(basenames, &repo!(root, &1))
-    name = Keyword.get(opts, :name, "Settings #{System.unique_integer([:positive])}")
+
+    # The display name doubles as the workspace SLUG in this core, and the new
+    # slug rule refuses whitespace — so the fixture uses a valid one-segment
+    # name.
+    name =
+      Keyword.get(
+        opts,
+        :name,
+        "settings-" <> Integer.to_string(System.unique_integer([:positive]))
+      )
+
     description = Keyword.get(opts, :description)
 
     assert {:ok, workspace} =
@@ -525,6 +715,34 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
         :error -> Application.delete_env(:evo_dash, :directory_picker_module)
       end
     end)
+  end
+
+  # The slug RPC seam is read from app env at CALL time (inside the component's
+  # supervised save task), so the stub is installed here in this `async: false`
+  # module and restored from its previous value on exit.
+  defp install_slug_runner!(fun) do
+    original = Application.fetch_env(:evo_dash, :workspace_slug_runner)
+    Application.put_env(:evo_dash, :workspace_slug_runner, fun)
+
+    on_exit(fn ->
+      case original do
+        {:ok, previous} -> Application.put_env(:evo_dash, :workspace_slug_runner, previous)
+        :error -> Application.delete_env(:evo_dash, :workspace_slug_runner)
+      end
+    end)
+  end
+
+  # The LiveComponent's OWN flash assign (a component's flash is not copied to
+  # its parent unless the component itself navigates).
+  defp editor_flash(view) do
+    %{components: {cids, _ids, _uuids}} = :sys.get_state(view.pid, @async_wait_budget_ms)
+
+    assigns =
+      Enum.find_value(cids, %{}, fn {_cid, {_module, id, assigns, _private, _prints}} ->
+        if id == "project-settings-editor", do: assigns
+      end)
+
+    Map.get(assigns, :flash, %{})
   end
 
   defp await(fun) do

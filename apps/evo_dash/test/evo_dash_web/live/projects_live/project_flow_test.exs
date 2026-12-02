@@ -510,11 +510,11 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
 
       assert activated.assigns.active_project_path == "/abs/path"
 
-      # The selection name is derived from the value's last segment (the
-      # sanitized slug), and a raw path still carries neither a point nor a
-      # path fact of its own.
+      # The selection name is the value's raw last segment (no sanitizing: the
+      # slug rule refuses a value that is not one canonical segment), and a raw
+      # path still carries neither a point nor a path fact of its own.
       assert activated.assigns.active_project == %{
-               name: "abs-path",
+               name: "path",
                point: nil,
                path: nil
              }

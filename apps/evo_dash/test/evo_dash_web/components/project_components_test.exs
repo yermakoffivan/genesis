@@ -653,11 +653,13 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
   end
 
-  # The editable half of the project surface: the workspace's display NAME and
-  # DESCRIPTION. Saving them changes only those — the point (and therefore the
-  # slug, the storage keys and the draft scope) is permanent.
+  # The editable half of the project surface: the workspace's display NAME,
+  # DESCRIPTION and SLUG. Editing the slug and saving it MOVES the point (the
+  # core rewrites `vct:///workspaces/<slug>` and repoints linked tasks), so the
+  # point row keeps the full CURRENT point and explains the move rather than
+  # calling the slug permanent.
   describe "workspace details editor" do
-    test "renders the editable name and description seeded from the workspace" do
+    test "renders the editable name, description and slug seeded from the workspace" do
       entry = workspace_entry(name: "Alpha Group", description: "Shared tooling")
       html = render_settings(entry)
 
@@ -675,18 +677,25 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
       assert attribute(html, "#workspace-description-input", "name") == ["description"]
       assert textarea_text(html, "#workspace-description-input") == "Shared tooling"
+
+      # The slug field is seeded with the CURRENT slug (the point's last
+      # segment) and is submitted under the same `slug` key the form reads.
+      assert attribute(html, "#workspace-slug-input", "name") == ["slug"]
+      assert attribute(html, "#workspace-slug-input", "value") == [entry.slug]
     end
 
-    test "draft name/description override the seeded values without moving the point" do
+    test "draft name/description/slug override the seeded values without moving the point" do
       entry = workspace_entry(name: "Original", description: "Old description")
 
       html =
         render_settings(entry,
           workspace_name_input: "Renamed Group",
+          workspace_slug_input: "renamed-group",
           workspace_description_input: "New description"
         )
 
       assert attribute(html, "#workspace-name-input", "value") == ["Renamed Group"]
+      assert attribute(html, "#workspace-slug-input", "value") == ["renamed-group"]
       assert textarea_text(html, "#workspace-description-input") == "New description"
 
       # The point is read from the loaded workspace entry, never from the
@@ -696,7 +705,7 @@ defmodule EvoDashWeb.ProjectComponentsTest do
       refute html =~ "vct:///workspaces/Renamed"
     end
 
-    test "the point row states that the point and its slug are permanent" do
+    test "the point row keeps the full point and explains that changing the slug moves it" do
       entry = workspace_entry()
       html = render_settings(entry)
 
@@ -704,8 +713,15 @@ defmodule EvoDashWeb.ProjectComponentsTest do
 
       text = Floki.text(parse(html))
       assert text =~ "VCT point"
-      assert text =~ "This point (and its slug) is permanent"
-      assert text =~ "only the display name and description can change"
+      assert text =~ "vct:///workspaces/" <> entry.slug
+
+      assert text =~
+               "Changing the slug updates this VCT point and the tasks linked to it."
+
+      # The old permanence claim is gone: a saved slug change DOES move the point.
+      refute text =~ "permanent"
+      refute text =~ "and its slug"
+      refute text =~ "only the display name and description can change"
     end
 
     test "a pending rename draft leaves the stored label, slug and point untouched" do
@@ -716,12 +732,13 @@ defmodule EvoDashWeb.ProjectComponentsTest do
       # The editor shows the UNSAVED draft...
       assert attribute(settings, "#workspace-name-input", "value") == ["Renamed Group"]
 
-      # ...while the point row keeps the permanent slug and point.
+      # ...while the point row keeps the stored slug and point, and the slug
+      # field still shows the SLUG part only.
       point_row = single(parse(settings), "[data-workspace-point]")
       assert Floki.attribute(point_row, "data-workspace-point") == [entry.point]
       assert Floki.text(point_row) =~ entry.point
       assert Floki.text(point_row) =~ "VCT point"
-      assert Floki.text(point_row) =~ "This point (and its slug) is permanent"
+      assert attribute(settings, "#workspace-slug-input", "value") == [entry.slug]
 
       # The stored identity is what the palette lists until the save returns:
       # the rename draft never leaks into a row or its point.

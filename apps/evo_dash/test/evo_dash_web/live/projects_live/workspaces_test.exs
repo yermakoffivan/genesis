@@ -247,11 +247,32 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
       assert Workspace.display_name(%{name: ""}, @workspace_prefix <> "beta-two") == "beta-two"
     end
 
-    test "slug/1 is the point's last segment, sanitized; non-binaries answer empty" do
+    test "slug/1 is the point's last segment, verbatim and total" do
       assert Workspace.slug(@workspace_prefix <> "alpha-two") == "alpha-two"
-      assert Workspace.slug(@workspace_prefix <> "Alpha Two!") == "Alpha-Two"
-      assert Workspace.slug(nil) == ""
-      assert Workspace.slug(:point) == ""
+
+      # No sanitizing: the raw segment is reported so a caller can refuse it.
+      assert Workspace.slug(@workspace_prefix <> "Alpha Two!") == "Alpha Two!"
+      assert Workspace.slug(%{point: @workspace_prefix <> "entry-slug"}) == "entry-slug"
+
+      # nil / non-binary / blank answers nil (never an empty string).
+      assert Workspace.slug(@workspace_prefix) == nil
+      assert Workspace.slug(nil) == nil
+      assert Workspace.slug(:point) == nil
+    end
+
+    test "valid_slug?/1 accepts ONE canonical VCT segment" do
+      assert Workspace.valid_slug?("genesis-web")
+      assert Workspace.valid_slug?("a1")
+      assert Workspace.valid_slug?("Alpha-Two")
+    end
+
+    test "valid_slug?/1 refuses blanks, separators, dots and whitespace" do
+      for slug <- ["", "  ", " / ", "a/b", "a\\b", ".", "..", "a b", "a\tb", <<0>>] do
+        refute Workspace.valid_slug?(slug), "expected #{inspect(slug)} to be refused"
+      end
+
+      refute Workspace.valid_slug?(nil)
+      refute Workspace.valid_slug?(:slug)
     end
   end
 
@@ -413,6 +434,17 @@ defmodule EvoDashWeb.ProjectsLive.WorkspacesTest do
 
       assert Workspace.error_message(:member_not_found) ==
                "That repository is not part of this workspace."
+    end
+
+    test "the slug and store refusals each have their own line" do
+      assert Workspace.error_message(:invalid_slug) ==
+               "Enter a slug of one path segment: no `/` or `\\`, no spaces, not just dots."
+
+      assert Workspace.error_message(:slug_taken) == "That slug is already in use."
+      assert Workspace.error_message(:reserved_point) == "That VCT point is reserved."
+
+      assert Workspace.error_message(:store_unavailable) ==
+               "The workspace store is unavailable. Please try again."
     end
 
     test "a bare invalid-member atom is not a vanished workspace" do
