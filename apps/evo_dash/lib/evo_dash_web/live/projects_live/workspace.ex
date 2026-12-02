@@ -3,7 +3,8 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   PURE workspace helpers for the `EvoDashWeb.ProjectsLive` surfaces.
 
   Under the phase-2 model (`docs/workspace-model.md`) a PROJECT **IS** a
-  workspace: one immutable `slug`, one editable display `name`, an optional
+  workspace: one `slug` (the point's last segment, changed only through the
+  core's `change_workspace_slug`), one editable display `name`, an optional
   `description` and an ORDERED member list of real git repositories (the first
   member carries `role: "primary"`). The workspace entry the page holds is the
   core's flat `t:EvoGit.VCT.workspace_entry/0` map:
@@ -30,7 +31,8 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   alias EvoDashWeb.DraftScope
   alias EvoDashWeb.ProjectsLive.ProjectFlow
 
-  @workspace_prefix "vct:///workspaces/"
+  @whitespace ~r/\s/
+  @control_chars ~r/[\x00-\x1F\x7F]/
 
   @doc """
   The loaded workspace entry whose point is `point`, or nil.
@@ -167,29 +169,48 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   @spec display_name(map() | nil, term()) :: String.t()
   def display_name(entry, point) do
     case blank_to_nil(field(entry, :name)) do
-      nil -> slug(point)
+      nil -> slug(point) || ""
       name -> name
     end
   end
 
   @doc """
-  The immutable point slug: the point's last segment, sanitized to
-  `[A-Za-z0-9_-]` and trimmed of separators; an empty result falls back to the
-  raw point.
+  The point's LAST SEGMENT — the workspace slug.
+
+  TOTAL over any input: an entry map (atom- or string-keyed) answers the slug of
+  its own `point`, a bare point binary its last segment, and nil / non-binary /
+  blank answers nil. No sanitizing: a value that is not a valid slug
+  (`valid_slug?/1`) is reported as the raw segment so the caller can refuse it.
   """
-  @spec slug(term()) :: String.t()
+  @spec slug(term()) :: String.t() | nil
+  def slug(entry) when is_map(entry), do: slug(field(entry, :point))
+
   def slug(point) when is_binary(point) do
     point
-    |> String.replace_prefix(@workspace_prefix, "")
-    |> String.replace(~r/[^A-Za-z0-9_-]/, "-")
-    |> String.trim("-")
-    |> case do
-      "" -> point
-      slug -> slug
-    end
+    |> String.split("/", trim: false)
+    |> List.last()
+    |> blank_to_nil()
   end
 
-  def slug(_point), do: ""
+  def slug(_point), do: nil
+
+  @doc """
+  True only for ONE canonical VCT segment, mirroring the core's
+  `EvoGit.VCT.Table.point_segment/1` + `EvoGit.VctPath.valid_segment?/1` rules:
+  a non-blank binary that is already trimmed, carries no `/` or `\\`, has no
+  whitespace, is not `.`/`..` and holds no control characters.
+  """
+  @spec valid_slug?(term()) :: boolean()
+  def valid_slug?(slug) when is_binary(slug) do
+    String.trim(slug) != "" and
+      String.trim(slug) == slug and
+      not String.contains?(slug, ["/", "\\"]) and
+      not Regex.match?(@whitespace, slug) and
+      slug not in [".", ".."] and
+      not Regex.match?(@control_chars, slug)
+  end
+
+  def valid_slug?(_slug), do: false
 
   @doc """
   The member ids in STORED order (blanks dropped).
@@ -304,8 +325,22 @@ defmodule EvoDashWeb.ProjectsLive.Workspace do
   def error_message(:invalid_name),
     do: gettext("Enter a workspace name.")
 
+  # zh_CN: slug 就是 VCT 点的最后一段（唯一的一段）：不能含 `/`、`\`、空白，
+  # 不能只是 `.`/`..`，也不能带控制字符。
   def error_message(:invalid_slug),
-    do: gettext("This workspace has an invalid slug.")
+    do: gettext("Enter a slug of one path segment: no `/` or `\\`, no spaces, not just dots.")
+
+  # zh_CN: 该 slug 已被另一个工作区（项目）占用。
+  def error_message(:slug_taken),
+    do: gettext("That slug is already in use.")
+
+  # zh_CN: 该 VCT 点属于保留链接（如 genesis-source），不能使用。
+  def error_message(:reserved_point),
+    do: gettext("That VCT point is reserved.")
+
+  # zh_CN: 工作区存储（SQLite store）暂时不可用。
+  def error_message(:store_unavailable),
+    do: gettext("The workspace store is unavailable. Please try again.")
 
   def error_message(:no_members),
     do: gettext("Add at least one repository to this workspace.")

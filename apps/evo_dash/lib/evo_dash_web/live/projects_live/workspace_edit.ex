@@ -12,6 +12,11 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
   A workspace IS the project unit (`docs/workspace-model.md`): opening a
   repository means finding the workspace whose member list covers it, or
   creating one from that repository as its primary member.
+
+  The display NAME never moves a workspace; the slug (the point's last
+  segment, hence the registry primary key) moves ONLY through
+  `save_details_with_slug/6` → `EvoDash.NodeContext.change_workspace_slug/3`,
+  never through a rename or a whole-value upsert.
   """
 
   alias EvoDash.NodeContext
@@ -110,8 +115,10 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
   The display `name` is written only when it is non-blank AND differs from
   `current_name`; a blank name is refused with `{:error, :invalid_name}`. The
   `description` is always written (the core normalizes a blank value to nil).
-  The point/slug never change. Answers the last `{:ok, entry}` or `{:ok, nil}`
-  when nothing changed.
+  The display NAME never moves the point: the slug changes ONLY through
+  `save_details_with_slug/6` (which delegates to `change_workspace_slug/2` in
+  the core). Answers the last `{:ok, entry}` or `{:ok, nil}` when nothing
+  changed.
   """
   @spec save_details(node(), term(), term(), term(), term()) ::
           {:ok, map() | nil} | {:error, term()}
@@ -133,7 +140,46 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEdit do
     end
   end
 
+  @doc """
+  Saves the editable details AND, when it changed, the workspace slug.
+
+  Order is deliberate:
+
+    1. `new_slug` (nil = unchanged) must be ONE canonical VCT segment
+       (`Workspace.valid_slug?/1`), else nothing is written and the answer is
+       `{:error, :invalid_slug}`;
+    2. `save_details/5` (display name + description) runs against the CURRENT
+       point, so a name refusal leaves the URL/point untouched;
+    3. only when the trimmed new slug differs from the current point's slug does
+       `EvoDash.NodeContext.change_workspace_slug/3` move the point — its
+       `{:ok, new_entry}` (or refusal) is the answer.
+
+  A `nil`/unchanged slug answers the step-2 result unchanged.
+  """
+  @spec save_details_with_slug(node(), term(), term(), term(), term(), term()) ::
+          {:ok, map() | nil} | {:error, term()}
+  def save_details_with_slug(node, point, name, description, current_name, new_slug) do
+    with :ok <- validate_slug(new_slug),
+         {:ok, saved} <- save_details(node, point, name, description, current_name) do
+      case trimmed_name(new_slug) do
+        nil ->
+          {:ok, saved}
+
+        slug ->
+          if slug == Workspace.slug(point),
+            do: {:ok, saved},
+            else: NodeContext.change_workspace_slug(node, point, slug)
+      end
+    end
+  end
+
   ## Helpers
+
+  defp validate_slug(nil), do: :ok
+
+  defp validate_slug(slug) do
+    if Workspace.valid_slug?(slug), do: :ok, else: {:error, :invalid_slug}
+  end
 
   # The ONE remaining `:not_found` source: a POINT that no loaded entry covers
   # — the workspace genuinely is gone. Every other refusal (`:repository_not_found`,
