@@ -1,7 +1,7 @@
 # VCT Links — the materialized link tree, workspace execution, and the removed foreign-repository input
 
 Status: **implemented** — a link point is materialized inside `<data_dir>/vct/`, and a workspace point is executable as a workspace run that works in a git worktree of that root.
-This is the authoritative record for the link vocabulary, the physical-path rule, the root repository, the materialization contract, workspace execution, the prompt-teaching contract and the `foreign_repos` removal.
+This is the authoritative record for the link vocabulary, the physical-path rule, the root repository, the materialization contract, workspace execution and the prompt-teaching contract, and it carries its own account of the `foreign_repos` removal in §8 — while `docs/workspace-model.md` §4 is the removal's contract.
 `docs/workspace-model.md` is authoritative for what a workspace IS; `docs/virtual-tree.md` remains the base record for the namespace, the URL format, storage and migration history and is taken as given here (§3, §4).
 Read all three before changing `EvoGit.VCT`, task admission, the sandbox spec, a role prompt, or anything that touches a workspace run.
 
@@ -79,7 +79,7 @@ Worked example with `<data_dir> = ~/.local/share/genesis`, project `genesis` at 
 `<data_dir>/vct/` is **always** a git repository, created at boot (idempotent — an existing `.git` is reused, never re-initialized).
 It is empty except for the context files, the materialized entries and the ignored `.genesis/` worktree machinery.
 
-Boot order: the VCT child starts after `EvoGit.Store` (its link table lives there) and before `EvoGit.TaskRegistry`; at start it ensures the root repository, writes the `.gitignore` when absent, and reconciles materialization for the whole table (§5).
+Boot order: the VCT child starts after `EvoGit.Store` (its link table lives there) and before `EvoGit.TaskRegistry`; at start it ensures the root repository, ensures the boot `.gitignore` (created when absent, otherwise extended with only the MISSING entries while every existing line is preserved), and reconciles materialization for the whole table (§5).
 
 The repository is CONTEXT-ONLY and portable:
 
@@ -94,9 +94,10 @@ The repository is CONTEXT-ONLY and portable:
 | `.genesis/` | never | agent worktrees of this repository are machinery, not content |
 | anything reached through a symlink | never | a linked project is committed in its OWN repository |
 
-The `.gitignore` written at boot, only when absent:
+The `.gitignore` entries ensured at boot by `EvoGit.VCT.Root.ensure_gitignore/1` — the file is created when absent, and an existing file is extended with only the missing entries, every existing line preserved — comment line first:
 
 ```
+# link targets are machine-local; only CONTEXT.md files are tracked
 projects/
 genesis-source
 workspaces/*/*
@@ -141,7 +142,7 @@ The link table is the single source of truth; the filesystem is a derived, best-
 ### 6.1 What is executable
 
 - A `vct:///workspaces/<slug>` point resolves to its physical directory and admits a WORKSPACE RUN.
-- Admission (`EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/1` → `admit_workspace_point/2`) sets `:path` to the workspace's resolved OWN path, `:workspace_point`, `:vct_point` and the string-keyed `:workspace` map (`EvoGit.Core.Workspace.to_map/1`), and forces `persistent_state: false`.
+- Admission (`EvoGit.TaskRegistry.RuntimeOpts.admit_task_path/2`, whose second argument is the optional task type and defaults to `nil`, → `admit_workspace_point/2`) sets `:path` to the workspace's resolved OWN path, `:workspace_point`, `:vct_point` and the string-keyed `:workspace` map (`EvoGit.Core.Workspace.to_map/1`), and forces `persistent_state: false`.
 - The SESSION installs the actual worktrees and the agent's cwd becomes its workspace directory inside its own worktree of the VCT root (§6.2), so `:path` is a location fact, never the agent's cwd or a member repository.
 - An unresolvable point, a workspace with zero resolved members, or one with no usable path is `{:error, :vct_link_unresolvable}` — a point that names no executable location has nowhere to run.
 - The point is reconciled (best effort) before its directory is handed to the task, so a first run sees its member symlinks.
@@ -176,10 +177,10 @@ The link table is the single source of truth; the filesystem is a derived, best-
 ### 6.4 Write authority and the one exception
 
 - Writes are allowed only under this agent's own member worktrees, with symlinks and real paths resolved (`EvoGit.Agent.Tools.WorkspaceScope.check_scope/1`, reached through `EvoGit.Agent.Tools.Shared.validate_file_scope/4`, realpath check with a depth cap). A path that merely sits lexically under a worktree but resolves outside it is refused.
-- The workspace directory is not a general write root: outside the context tools nothing under it is writable except through a member symlink.
+- At the TOOL layer the workspace directory is not a general write root: outside the context tools nothing under it is writable except through a member symlink.
 - `write_context` and `edit_context` are the one exception: they write the `./CONTEXT.md` of the agent's OWN workspace directory (`:workspace_context_root`, whose fallback for the read-only repo-less shape is the workspace's physical path), which `EvoGit.AgentScheduler.WorkspaceDispatch.commit_pending_context/0` commits at completion on the agent's VCT branch with message `workspace: update context for <point>`; a failure returns `nil` and never fails the task.
-- Sandbox: `EvoGit.Sandbox.workspace_spec_opts/0` grants `write_roots: [every member worktree, the agent's workspace directory]`, `git_metadata_dir: [member metadata dirs, VCT root metadata dirs]` (one LIST, normalized into `%EvoGit.Sandbox.Spec{git_metadata_dirs: [...]}` with its first entry as the struct's `git_metadata_dir`) and `workspace_write_paths: [the agent's workspace directory]`, which macOS renders as its genesis-scoped write grant instead of the config and data dirs.
-- The cwd is the agent's workspace directory, so member content is reachable read-only through the member symlinks while writes land in the member worktrees, and the workspace directory is a write root so the `CONTEXT.md` commit works.
+- Sandbox: the sandbox dispatch's internal workspace grant (`workspace_spec_opts/0` in `EvoGit.Sandbox`) grants `write_roots: [every member worktree, the agent's workspace directory]`, `git_metadata_dir: [member metadata dirs, VCT root metadata dirs]` (one LIST, normalized into `%EvoGit.Sandbox.Spec{git_metadata_dirs: [...]}` with its first entry as the struct's `git_metadata_dir`) and `workspace_write_paths: [the agent's workspace directory]`, which macOS renders as its genesis-scoped write grant instead of the config and data dirs.
+- The cwd is the agent's workspace directory, so member content is reachable read-only through the member symlinks while writes land in the member worktrees; at the OS-level SANDBOX layer the grant adds the workspace directory itself as a write root (and its member symlinks resolve into the member worktrees), which is what lets the `CONTEXT.md` commit land.
 - A host with no sandbox backend (`EvoGit.Sandbox.None`) enforces nothing at the OS layer: the run is tool-enforced only, and the backend says so once per BEAM.
 
 ### 6.5 The task result

@@ -70,7 +70,7 @@ The prompt-cache prefix invariant holds: system message and first user message s
 
 ## 8. Limits
 
-Interactive sessions are out of scope (no pause, no resume) — their lifecycle is user-driven and their durability is still deferred (P5).
+Interactive sessions are out of scope (no pause, no resume) — their lifecycle is user-driven, and a LIVE session is still in-memory only, so it does not survive a BEAM restart (an `:awaiting_input` session reconciles to `:failed`); per-run durability and resume themselves landed in P5, see `docs/agent-runtime-refactor.md`.
 A workspace run (a task or interactive session admitted on a `vct:///workspaces/<slug>` point) is refused by both `pause_task/1` and `resume_task/1` with `{:error, :not_pausable}`.
 It is a writable multi-repository run — one ordinary worktree per reached member repository, plus the agent's own worktree of the VCT root repository whose `workspaces/<slug>` directory is its cwd — with `persistent_state` forced `false`, so there is no single restorable repository run to thaw.
 A pause is only possible when durable agent state is enabled; with `persistent_state: false` the task is not resumable and pause is refused rather than pretending.
