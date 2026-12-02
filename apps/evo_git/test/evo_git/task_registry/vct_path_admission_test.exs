@@ -35,6 +35,7 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
   use EvoGit.TaskRegistryCase, async: true
 
   alias EvoGit.TaskRegistry.RuntimeOpts
+  alias EvoGit.TaskRegistry.WorkspaceFacts
   alias EvoGit.VCT.Table
 
   @workspace "vct:///workspaces/foo"
@@ -160,6 +161,72 @@ defmodule EvoGit.TaskRegistry.VctPathAdmissionTest do
       opts = [path: "/tmp/ordinary-repo", workspace_point: @workspace]
 
       assert {:ok, ^opts} = RuntimeOpts.admit_task_path(opts)
+    end
+
+    test "admission never leaves a workspace point as a workspace-less :path", %{
+      data_dir: data_dir
+    } do
+      # The gate exists to make `:path` an EXECUTABLE OS location: a workspace
+      # point surviving admission names a location no runtime can enter, so
+      # every spelling must come back resolved AND still marked as a run.
+      assert {:ok, _workspace} = create_workspace!(data_dir)
+
+      assert {:ok, admitted} = RuntimeOpts.admit_task_path(path: @workspace, mode: "simple")
+
+      path = Keyword.fetch!(admitted, :path)
+      assert is_binary(path)
+      assert path != @workspace
+      assert File.dir?(path)
+      assert EvoGit.Core.Workspace.run?(admitted[:workspace])
+      assert WorkspaceFacts.workspace_run?(admitted)
+      assert admitted[:workspace]["point"] == @workspace
+
+      # A placeholder marker already on the opts is REPLACED by the resolved
+      # facts, under either key spelling — it can never make the point a
+      # workspace-less path.
+      for opts <- [
+            [path: @workspace, workspace: false],
+            [{:path, @workspace}, {"workspace", false}],
+            [path: @workspace, workspace: %{}],
+            [{:path, @workspace}, {"workspace", %{}}]
+          ] do
+        assert {:ok, variant} = RuntimeOpts.admit_task_path(opts)
+
+        variant_path = Keyword.fetch!(variant, :path)
+        assert is_binary(variant_path)
+        assert variant_path != @workspace
+        assert File.dir?(variant_path)
+        assert EvoGit.Core.Workspace.run?(variant[:workspace])
+        assert WorkspaceFacts.workspace_run?(variant)
+        assert variant[:workspace]["point"] == @workspace
+      end
+    end
+
+    test ":workspace => false and %{} never become a workspace run", %{} do
+      # These are the legitimate "not a workspace" markers: an ordinary
+      # repository task must pass through untouched and never be forced into the
+      # non-persistent workspace-run shape.
+      for opts <- [
+            [path: "/tmp/ordinary-repo", workspace: false],
+            [path: "/tmp/ordinary-repo", workspace: %{}],
+            [{:path, "/tmp/ordinary-repo"}, {"workspace", false}]
+          ] do
+        assert {:ok, ^opts} = RuntimeOpts.admit_task_path(opts)
+        refute WorkspaceFacts.workspace_run?(opts)
+        refute WorkspaceFacts.malformed_workspace?(opts)
+
+        # No `:persistent_state` was asked for, so the key stays ABSENT — the
+        # marker did not force the workspace run's `false`.
+        assert {:ok, kept} = RuntimeOpts.admit_persistent_state(opts)
+        refute Keyword.has_key?(kept, :persistent_state)
+        assert kept[:persistent_state] != false
+
+        # An explicit `true` survives as well.
+        assert {:ok, forced_kept} =
+                 RuntimeOpts.admit_persistent_state(opts ++ [persistent_state: true])
+
+        assert forced_kept[:persistent_state] == true
+      end
     end
   end
 
