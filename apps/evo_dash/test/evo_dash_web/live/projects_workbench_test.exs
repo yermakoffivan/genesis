@@ -2,19 +2,13 @@
 # (`docs/workspace-model.md`).
 #
 #   * a project IS a workspace, so a selection value is `vct:///workspaces/<slug>`
-#     and a workspace owns NO OS path: `data-workbench-project` stays "", no
-#     Source Control pane / Git toggle renders (`workbench_git_available?` is
-#     false) and there is no path-scoped History binder.
-#   * a raw OS path is NOT a selection. Mounting `?project=<raw path>` never
-#     settles because of a production defect in
-#     `apps/evo_dash/lib/evo_dash_web/live/projects_live/info.ex`: the
-#     `EvoDash.SafeCall.start/4` envelope is double-wrapped
-#     (`{:ok, {:ok, entry}}`), so the handler's `case entry do %{point: p} -> p`
-#     never extracts the resolved workspace point and re-patches
-#     `?project=<the same raw path>` forever. The shared right-panel contracts
-#     are therefore pinned on the PUBLIC components through
-#     `EvoDashWeb.ProjectsWorkbenchTest.HistoryHost`, and the navigation half is
-#     pinned on the reachable surfaces only.
+#     and a workspace owns NO OS path: the routed page carries its point in
+#     `data-workbench-project`, but the shell offers History, not Source Control.
+#   * the routed page publishes the current scope; the independent Workbench
+#     shell owns the History dock and tab rail. LiveViewTest mounts the sibling
+#     separately, seeding it with the scope actually rendered by the page.
+#     History filters and paging for a raw project path are exercised separately
+#     by `EvoDashWeb.ProjectsWorkbenchTest.HistoryHost`.
 #   * task fixtures use PER-TEST-UNIQUE ids/project paths and are cleaned up
 #     through a direct `EvoGit.Store.delete_task/2` (never a `TaskRegistry`
 #     cast, whose `"tasks"` broadcast would arm every mounted page's debounce).
@@ -143,10 +137,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest.Helpers do
     id
   end
 
-  # Mounts the real history panel for a project PATH through
-  # `HistoryHost`. A workspace owns no OS path, so the shell's history binder is
-  # empty for one and this component is the only reachable carrier of the
-  # server-side filter/search/paging contract.
+  # Exercise raw-path task history independently of routed workspace scope.
   def mount_history(conn, project) do
     {:ok, view, html} =
       live_isolated(conn, EvoDashWeb.ProjectsWorkbenchTest.HistoryHost,
@@ -192,46 +183,80 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest.Helpers do
 
   def workspace_overview, do: "#workbench-project-overview[data-overview-kind=workspace]"
 
-  # A WORKSPACE owns NO OS path, but its POINT is the shell's project scope:
-  # `#app-layout[data-workbench-project]` and `#dashboard-root[data-project]`
-  # carry it, while the Source Control toggle stays absent (a workspace is not
-  # a checkout). The project history panel is mounted CLOSED and keyed by the
-  # point: its server-side filters exist inside the hidden panel, but no view
-  # of them is exposed and the toggle advertises the closed panel.
+  # The routed root and shell are siblings, so LiveViewTest only connects the
+  # page. Read its signed scope and mount the real shell independently rather
+  # than querying the page for chrome it cannot render.
+  def mount_shell(conn, view) do
+    {:ok, shell, _html} =
+      live_isolated(conn, EvoDashWeb.WorkbenchShell,
+        session: %{"route_scope" => route_scope(view)}
+      )
+
+    render_async(shell, @async_wait_budget_ms)
+    shell
+  end
+
+  def route_scope(view) do
+    [token] =
+      view
+      |> render()
+      |> Floki.parse_fragment!()
+      |> Floki.attribute("#workbench-page", "data-workbench-shell-scope")
+
+    %{socket: %{transport_pid: transport}} = :sys.get_state(view.pid, @async_wait_budget_ms)
+
+    assert {:ok, owner, _revision, scope} =
+             EvoDashWeb.WorkbenchShell.Scope.verify(token, transport)
+
+    assert owner == view.pid
+    scope
+  end
+
+  def assert_closed_workspace_history(shell, point) do
+    assert has_element?(shell, "#workbench-history[hidden][data-panel-state=closed]")
+
+    assert has_element?(
+             shell,
+             ~s(#workbench-history[hidden] #workbench-history-project-filter option[value="#{point}"][selected])
+           )
+
+    assert has_element?(
+             shell,
+             "#workbench-history-toggle[aria-controls=workbench-history][aria-expanded=false]"
+           )
+
+    assert has_element?(shell, "#workbench-history-overlay[hidden]")
+    assert has_element?(shell, "#workbench-right-resize[hidden]")
+    refute has_element?(shell, "#workbench-git-toggle")
+    # The shell always reserves an empty portal target, even with no checkout.
+    assert has_element?(shell, "aside#workbench-git[hidden]")
+    refute has_element?(shell, "#workbench-git > *")
+  end
+
+  # A workspace's POINT is page metadata; the closed History dock is checked
+  # on the shell, not by inspecting the routed LiveView for absent chrome.
   def assert_empty_workspace_view(view, point) do
-    assert has_element?(view, ~s(#app-layout[data-workbench-project="#{point}"]))
+    assert has_element?(view, ~s(#workbench-page[data-workbench-project="#{point}"]))
 
     assert has_element?(
              view,
              ~s(#dashboard-root[data-workbench-compose=false][data-project="#{point}"])
            )
 
-    assert has_element?(view, "#workbench-tabs[phx-update=ignore]")
-    refute has_element?(view, "#workbench-tabs > *")
     assert has_element?(view, "#workbench-idle")
-    assert has_element?(view, "#workbench-history[hidden][data-panel-state=closed]")
-    assert has_element?(view, "#workbench-history[hidden] #workbench-history-filters")
-    assert has_element?(view, "#workbench-history-toggle[aria-expanded=false]")
-    assert has_element?(view, "#workbench-history-overlay[hidden]")
-    assert has_element?(view, "#workbench-right-resize[hidden]")
-    refute has_element?(view, "#workbench-git-toggle")
-    refute has_element?(view, "#workbench-project-overview")
-    refute has_element?(view, "#task-form")
+    refute has_element?(view, "#workbench-git-portal, #workbench-project-overview, #task-form")
     refute has_element?(view, "#dashboard-root[phx-hook=StatePersistence]")
     assert_no_default_draft(view)
   end
 
   def assert_no_default_draft(view) do
-    refute has_element?(view, "#app-layout[data-workbench-default-draft]")
+    refute has_element?(view, "#workbench-page[data-workbench-default-draft]")
   end
 
-  # The rail title comes from the loaded workspace roster, while the overview
-  # identity row comes straight from the URL point, so a name assertion polls
-  # like every other async render.
-  def wait_for_rail_title(view, name) do
-    wait_for(view, fn ->
-      has_element?(view, ~s(.workbench-tab-rail > .workbench-context-title[title="#{name}"]))
-    end)
+  # The resolved display name is carried in the signed scope. Empty-tab URLs
+  # deliberately leave it unset and the shell falls back to the point's slug.
+  def wait_for_route_name(view, name) do
+    wait_for(view, fn -> route_scope(view).workbench_context_name == name end)
   end
 
   def row_selector(id), do: "#workbench-history-rows [data-workbench-item][data-item-id='#{id}']"
@@ -287,7 +312,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
     view
     |> render()
     |> Floki.parse_document!()
-    |> Floki.attribute("#app-layout", "data-workbench-default-draft")
+    |> Floki.attribute("#workbench-page", "data-workbench-default-draft")
     |> List.first()
   end
 
@@ -308,7 +333,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
         has_element?(view, workspace_overview() <> " [data-overview-point]", first_ws.point)
       end)
 
-      wait_for_rail_title(view, first_ws.name)
+      wait_for_route_name(view, first_ws.name)
 
       assert URI.decode_query(URI.parse(default_draft(view)).query)["wb_project"] ==
                first_ws.point
@@ -318,29 +343,33 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       render_patch(view, ~p"/projects?#{%{project: second_ws.point, wb_home: "1"}}")
       assert_empty_workspace_view(view, second_ws.point)
 
-      # The emptied rail still resolves the ACTIVE workspace: closing the last
-      # tab drops the view, never the scope identity.
-      wait_for_rail_title(view, second_ws.name)
-      refute has_element?(view, row_selector(task_id))
+      assert_patch(view, ~p"/projects?#{%{project: second_ws.point, wb_home: "1"}}")
+      assert route_scope(view).workbench_context_name == nil
+      shell = mount_shell(conn, view)
+      assert_closed_workspace_history(shell, second_ws.point)
+      assert has_element?(shell, "#workbench-tabs[phx-update=ignore]")
+      refute has_element?(shell, "#workbench-tabs > *")
 
-      # The previous workspace's own history rows stay out of the switched
-      # scope: the panel is mounted for the NEW point, but it holds no row.
-      wait_for(view, fn ->
-        has_element?(view, "#workbench-history-rows") and
-          not has_element?(view, "#workbench-history-rows [data-workbench-item]")
-      end)
+      assert has_element?(
+               shell,
+               ".workbench-tab-rail > .workbench-context-title",
+               Path.basename(second_ws.point)
+             )
+
+      # Workspace History is keyed by the point, not a member repository path.
+      assert has_element?(shell, "#workbench-history-rows")
+      refute has_element?(shell, row_selector(task_id))
+      refute has_element?(shell, "#workbench-history-rows [data-workbench-item]")
 
       # Going BACK to the first workspace still renders ITS overview: the scope
       # survived the empty-tabs route.
       render_patch(view, ~p"/projects?#{%{project: first_ws.point}}")
 
       wait_for(view, fn ->
-        has_element?(view, workspace_overview() <> " [data-overview-point]", first_ws.point) and
-          has_element?(
-            view,
-            ~s(.workbench-tab-rail > .workbench-context-title[title="#{first_ws.name}"])
-          )
+        has_element?(view, workspace_overview() <> " [data-overview-point]", first_ws.point)
       end)
+
+      wait_for_route_name(view, first_ws.name)
     end
 
     test "a workspace point keeps the workspace scope and renders its overview", %{
@@ -366,12 +395,13 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
                ~s(#dashboard-root[data-workbench-compose=false][data-project="#{workspace.point}"])
              )
 
-      assert has_element?(view, ~s(#app-layout[data-workbench-project="#{workspace.point}"]))
-      refute has_element?(view, "#workbench-git-toggle")
-      assert has_element?(view, "#workbench-history[hidden][data-panel-state=closed]")
-      assert has_element?(view, "#workbench-history[hidden] #workbench-history-filters")
+      assert has_element?(view, ~s(#workbench-page[data-workbench-project="#{workspace.point}"]))
+      refute has_element?(view, "#workbench-git-portal")
 
-      wait_for_rail_title(view, workspace.name)
+      wait_for_route_name(view, workspace.name)
+      shell = mount_shell(conn, view)
+      assert_closed_workspace_history(shell, workspace.point)
+      assert has_element?(shell, ".workbench-tab-rail > .workbench-context-title", workspace.name)
       # The workspace advertises its OWN point as the scoped draft project.
       draft = default_draft(view)
       assert draft =~ "/assistant?"
@@ -380,7 +410,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
       # Closing the last tab keeps the same workspace scope with no view.
       render_patch(view, ~p"/projects?#{%{project: workspace.point, wb_home: "1"}}")
       assert_empty_workspace_view(view, workspace.point)
-      wait_for_rail_title(view, workspace.name)
+      assert route_scope(view).workbench_project == workspace.point
     end
   end
 
@@ -396,34 +426,26 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
         has_element?(view, workspace_overview() <> " [data-overview-point]", workspace.point)
       end)
 
-      # The open/close animation is JS+CSS only, so the SERVER-rendered initial
-      # markup IS the closed state — that is the correct thing to pin here.
-      assert html =~ ~s(data-panel-state="closed")
+      # The independent shell is already closed in the disconnected document.
+      document = Floki.parse_document!(html)
 
-      assert has_element?(view, "aside.workbench-history#workbench-history[hidden]")
-      assert has_element?(view, "#workbench-history[hidden][data-panel-state=closed]")
+      assert [_] =
+               Floki.find(
+                 document,
+                 "#workbench-shell aside.workbench-history#workbench-history[hidden][data-panel-state=closed]"
+               )
 
-      # The overlay scrim and the drag resizer belong to the OPEN panel.
-      assert has_element?(view, "#workbench-history-overlay[hidden]")
-      assert has_element?(view, "#workbench-right-resize[hidden]")
+      assert [] = Floki.find(document, "#workbench-page #workbench-history")
 
-      # The history toggle is keyed by the workspace POINT now (not an OS
-      # path), and it advertises exactly the CLOSED panel pinned above.
-      assert has_element?(
-               view,
-               ~s(#workbench-history-toggle[aria-controls=workbench-history][aria-expanded=false])
-             )
-
-      # A workspace is not a checkout: the shell mounts NO Source Control pane
-      # (it follows the real git project, never the workspace POINT), so there
-      # is nothing to bind and no toggle to open it.
-      refute has_element?(view, "aside#workbench-git")
-      refute has_element?(view, "#workbench-git-toggle")
+      # The connected shell loads its own filters for the current route scope.
+      shell = mount_shell(conn, view)
+      assert_closed_workspace_history(shell, workspace.point)
+      refute has_element?(view, "#workbench-git-portal")
 
       # The panel's OWN heading/scope chrome does not repeat the workspace name.
       # The one place the name appears is the project filter's OPTION — the
       # workspace is offered as a filter choice, not echoed as a panel title.
-      panel = view |> element("#workbench-history") |> render() |> Floki.parse_fragment!()
+      panel = shell |> element("#workbench-history") |> render() |> Floki.parse_fragment!()
 
       chrome =
         Floki.find(
@@ -1042,14 +1064,14 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
 
       assert has_element?(view, "#dashboard-root[data-workbench-compose=false]")
       assert_scoped_default_draft(view, workspace.point)
-      wait_for_rail_title(view, name)
+      wait_for_route_name(view, name)
 
       # This is the URL reached after the client closes the last open tab; no
       # client hook has to fix an incorrect server scope or display state.
       render_patch(view, ~p"/projects?#{%{project: workspace.point, wb_home: "1"}}")
 
       assert_empty_workspace_view(view, workspace.point)
-      wait_for_rail_title(view, name)
+      assert route_scope(view).workbench_context_name == nil
 
       # The New Task composer still carries the workspace scope: its draft
       # scope is the workspace POINT, never an OS path.
@@ -1061,7 +1083,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
 
       assert has_element?(view, ~s([data-task-draft-scope="#{workspace.point}"]))
 
-      wait_for_rail_title(view, name)
+      wait_for_route_name(view, name)
     end
 
     test "switching the viewed node drops local scope and ignores the old target's connect event",
@@ -1095,6 +1117,14 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
       end
 
       assert_no_project_scope(view, current_id, workspace.point)
+      shell = mount_shell(conn, view)
+      assert has_element?(shell, "#workbench-history[hidden]")
+
+      refute has_element?(
+               shell,
+               "#workbench-history-filters, #workbench-history-toggle, #workbench-git-toggle"
+             )
+
       assert_stale_connect_ignored(view, old_id, old_manager, current_id, workspace.point)
 
       # A direct project URL also must not advertise a draft after a stale
@@ -1154,11 +1184,8 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
   end
 
   defp assert_project_window_destination(view, conn, path) do
-    # ProjectWindow LINKS the repository and navigates to the raw PATH; the
-    # destination page then resolves that path to the workspace that owns it.
-    # That second hop never settles (production defect, see the file header), so
-    # the reachable half is pinned here: the registration is real, the Open
-    # action resolves to a workspace POINT, and THAT point renders the overview.
+    # ProjectWindow links the repository and navigates to its raw path. The
+    # registry's workspace point is the selection the overview consumes.
     {to, _flash} = assert_redirect(view, @async_wait_budget_ms)
     assert File.dir?(path)
     assert {:ok, link} = VCT.resolve(path)
@@ -1218,7 +1245,10 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
     assert %{"wb_draft" => draft} = URI.decode_query(query)
     assert draft =~ ~r/\A[0-9a-f]{24}\z/
     assert chat_href == "/assistant?" <> URI.encode_query(wb_project: point, wb_draft: draft)
-    assert Floki.attribute(overview, "#app-layout", "data-workbench-default-draft") == [chat_href]
+
+    assert Floki.attribute(overview, "#workbench-page", "data-workbench-default-draft") == [
+             chat_href
+           ]
   end
 
   defp connecting_target!(name) do
@@ -1248,24 +1278,22 @@ defmodule EvoDashWeb.ProjectsWorkbenchVctTest do
     assert_no_project_scope(view, current_id, point)
   end
 
-  # The workspace POINT stays the page's published project scope on the NEW
-  # node (the local scope is what was dropped): every surface that needs a
-  # settled local activation — history filters, Source Control, the composer —
-  # stays absent while the remote target is still connecting.
+  # Preserve the requested POINT for reconnect, but publish no active project
+  # or draft while the new node is still connecting.
   defp assert_no_project_scope(view, target_id, point) do
     assert has_element?(
              view,
-             ~s(#app-layout[data-workbench-node="#{target_id}"][data-workbench-project="#{point}"])
+             ~s(#workbench-page[data-workbench-node="#{target_id}"][data-workbench-project=""])
            )
 
-    assert has_element?(
-             view,
-             ~s(#dashboard-root[data-workbench-compose=false][data-project="#{point}"])
-           )
+    assert has_element?(view, "#dashboard-root[data-workbench-compose=false]:not([data-project])")
 
-    refute has_element?(view, "#workbench-history-filters")
-    refute has_element?(view, "#workbench-git-toggle")
-    refute has_element?(view, "#task-form")
+    assert %{current_node_id: ^target_id, workbench_project: nil, workbench_git_project: nil} =
+             route_scope(view)
+
+    %{socket: %{assigns: assigns}} = :sys.get_state(view.pid, @async_wait_budget_ms)
+    assert assigns.workbench_reconnect_params["project"] == point
+    refute has_element?(view, "#workbench-git-portal, #task-form")
     assert_no_default_draft(view)
   end
 end

@@ -3,7 +3,7 @@ Code.require_file("layouts_test_helper.exs", __DIR__)
 defmodule EvoDashWeb.LayoutsSidebarTest do
   @moduledoc """
   Render contracts for the Active Tasks, Needs review, and Conversations
-  sections of `EvoDashWeb.Layouts.app/1`.
+  sections of `EvoDashWeb.Layouts.workbench_chrome/1`.
 
   The sidebar lists are seeded from the shape-agnostic `EvoDash.ActiveTasks`
   hub, which means they can carry entries that are NOT task maps at all — the
@@ -14,10 +14,10 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
   import EvoDashWeb.LayoutsTest.Helpers
 
-  describe "app/1 — sidebar task grouping" do
+  describe "workbench_chrome/1 — sidebar task grouping" do
     test "non-map sidebar entries are omitted instead of crashing the layout" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             :junk_atom,
             task(
@@ -41,7 +41,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "nil project_path groups as Other first, then case-insensitive alphabetical with running before pending" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             task(
               id: "b1",
@@ -79,7 +79,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
     end
   end
 
-  describe "app/1 — Active Tasks ListEnter wiring" do
+  describe "workbench_chrome/1 — Active Tasks ListEnter wiring" do
     # The `ListEnter` hook (assets/js/hooks/list_enter.js) owns the shared
     # insertion animation. Its markup half is: ONE hook on the LIST WRAPPER
     # (morphdom keeps the wrapper — and therefore the hook's baseline — mounted
@@ -88,7 +88,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
     # stable task-id key per row.
     test "the rows wrapper mounts ListEnter with the local node as a nonempty scope" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             task(id: "t1", status: :running, project_path: "/home/user/proj", objective: "One")
           ]
@@ -100,7 +100,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "a remote node scopes the list to that node, so a node change re-seeds the baseline" do
       html =
-        render_app(
+        render_chrome(
           current_node_id: "target-7",
           running_tasks: [
             task(id: "t1", status: :running, project_path: "/home/user/proj", objective: "One")
@@ -113,7 +113,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "every row is keyed by its task id — never by its href, sub-line or label" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             session_task(id: "s-1", status: :awaiting_input, objective: "Session one"),
             task(
@@ -142,8 +142,11 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
       # The SAME task keeps its key when its status changes (here live →
       # reviewable, which changes section, href, sub-line and title): a status
       # change must never replay the entrance animation.
-      live = row_keys(render_app(running_tasks: [task_entry("t-run", :running)]))
-      reviewable = review_row_keys(render_app(running_tasks: [task_entry("t-run", :completed)]))
+      live = row_keys(render_chrome(running_tasks: [task_entry("t-run", :running)]))
+
+      reviewable =
+        review_row_keys(render_chrome(running_tasks: [task_entry("t-run", :completed)]))
+
       assert live == ["t-run"]
       assert reviewable == ["t-run"]
 
@@ -151,7 +154,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
       # :awaiting_input) leaves Active Tasks for the Conversations block instead
       # of lingering as a duplicated row.
       session =
-        render_app(
+        render_chrome(
           running_tasks: [
             task_entry("t-run", :running),
             task_entry("t-sess", :awaiting_input, true)
@@ -163,7 +166,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "keys are unique per render, one per row, and the group headers stay unkeyed" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             session_task(id: "s-1", status: :awaiting_input, objective: "Session one"),
             task(
@@ -210,7 +213,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
     end
   end
 
-  describe "app/1 — Active Tasks destinations" do
+  describe "workbench_chrome/1 — Active Tasks destinations" do
     @destinations [
       pending: "/agents",
       running: "/agents",
@@ -228,7 +231,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
         {pending, working_or_paused} = Enum.split_with(entries, &(&1.status == :pending))
 
         tree =
-          render_app(
+          render_chrome(
             current_node_id: @node_id,
             pending_tasks: pending,
             running_tasks: working_or_paused
@@ -251,14 +254,14 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
     end
   end
 
-  describe "app/1 — paused/pausing tasks stay in the live partition" do
+  describe "workbench_chrome/1 — paused/pausing tasks stay in the live partition" do
     # The task-level pause pair is NON-terminal: `:pausing` is still working (a
     # pause request drains the agents, wrapper + lease alive) and `:paused` is
     # stopped but resumable (`finished_at` nil). Neither may be rendered or routed
     # like a finished, reviewable task.
     test "a :pausing task is a live row: agents link, pulsing dot, 'Pausing' tooltip" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             task(
               id: "pa",
@@ -288,7 +291,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "a :paused task is a live, non-animated row: tasks-focus link, 'Paused' tooltip, never a review row" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             task(
               id: "pz",
@@ -342,7 +345,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
     end
   end
 
-  describe "app/1 — interactive sessions stay out of Active Tasks" do
+  describe "workbench_chrome/1 — interactive sessions stay out of Active Tasks" do
     # Interactive agent sessions are listed by the sidebar's Conversations block
     # (`#workbench-conversations` → `HomeLive.SessionList`). Injecting them into
     # Active Tasks as well duplicated every conversation and made one task
@@ -351,7 +354,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
     # defensive default is "oneshot").
     test "an interactive session never appears in Active Tasks" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             session_task(id: "s1", status: :awaiting_input, objective: "Session one")
           ]
@@ -371,7 +374,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "a running session does not join a one-shot task's group" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             session_task(id: "s-running", status: :running, objective: "Session running"),
             task(
@@ -405,7 +408,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
       refute Map.has_key?(without_key, :session_mode)
 
-      html = render_app(running_tasks: [without_key, with_key])
+      html = render_chrome(running_tasks: [without_key, with_key])
 
       assert sidebar_session_headers(html) == []
       assert sidebar_group_names(html) == ["Other"]
@@ -414,7 +417,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "sessions in both buckets leave the project groups in feed order" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             session_task(id: "s-running", status: :running, objective: "Session running"),
             task(
@@ -444,7 +447,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "non-map entries and sessions in either list are skipped without crashing" do
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             :junk_atom,
             session_task(id: "s1", status: :awaiting_input, objective: "Valid session")
@@ -462,7 +465,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
       # A valid one-shot entry alongside the same junk still renders (and a
       # session in the other bucket stays out of it).
       with_task =
-        render_app(
+        render_chrome(
           running_tasks: [
             :junk_atom,
             task(id: "ok", status: :running, project_path: nil, objective: "Valid task")
@@ -476,10 +479,10 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
     end
   end
 
-  describe "app/1 — sidebar Conversations section" do
+  describe "workbench_chrome/1 — sidebar Conversations section" do
     test "renders on a non-Assistant page, header directly above the section body, below Active Tasks" do
       html =
-        render_app(
+        render_chrome(
           current_page: :dashboard,
           running_tasks: [
             task(
@@ -528,7 +531,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
             {"remote-test", "/assistant?session=3&node=remote-test"}
           ] do
         html =
-          render_app(
+          render_chrome(
             current_page: :dashboard,
             current_node_id: node_id,
             session_list: [%{id: 3, title: "three", marker: :ended}]
@@ -548,7 +551,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "on the Assistant page the same rows PATCH and the current session is highlighted" do
       html =
-        render_app(
+        render_chrome(
           current_page: :assistant,
           current_session_id: 4,
           session_list: [
@@ -579,18 +582,18 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
     end
 
     test "empty, loading and error states all render inside the same section" do
-      empty = render_app(current_page: :dashboard)
+      empty = render_chrome(current_page: :dashboard)
 
       assert conversations_section_text(empty) =~ "No conversations yet."
       refute conversations_section_text(empty) =~ "Loading…"
 
-      loading = render_app(current_page: :dashboard, session_list_loading: true)
+      loading = render_chrome(current_page: :dashboard, session_list_loading: true)
 
       assert conversations_section_text(loading) =~ "Loading…"
       refute conversations_section_text(loading) =~ "No conversations yet."
 
       errored =
-        render_app(
+        render_chrome(
           current_page: :dashboard,
           session_list: [%{id: 3, title: "three", marker: :ended}],
           session_list_error: {:error, :remote_not_connected}
@@ -607,7 +610,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
     end
 
     test "renders even when Active Tasks has no running or pending rows" do
-      html = render_app(current_page: :dashboard, running_tasks: [], pending_tasks: [])
+      html = render_chrome(current_page: :dashboard, running_tasks: [], pending_tasks: [])
       tree = parse(html)
 
       refute Floki.text(tree) =~ "Active Tasks"
@@ -623,7 +626,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "authoring comments never reach the client HTML" do
       html =
-        render_app(
+        render_chrome(
           current_page: :dashboard,
           session_list: [%{id: 3, title: "three", marker: :ended}]
         )
@@ -641,7 +644,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
     end
   end
 
-  describe "app/1 — Needs review section" do
+  describe "workbench_chrome/1 — Needs review section" do
     # Finished-but-unreviewed tasks are NOT active tasks: they get their own
     # compact section with a count, at most five newest rows and a "View all"
     # link, so the sidebar never grows a second full task list.
@@ -661,7 +664,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
         end
 
       html =
-        render_app(
+        render_chrome(
           running_tasks: [
             task(
               id: "run-1",
@@ -705,7 +708,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
       # `:completed` + nil `review_status` + a live branch. A failure must not
       # occupy a triage slot.
       html =
-        render_app(
+        render_chrome(
           pending_tasks: [
             task(
               id: "rev-1",
@@ -737,7 +740,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "it is its own sidebar section, directly after Active Tasks and outside every disclosure" do
       html =
-        render_app(
+        render_chrome(
           current_page: :dashboard,
           running_tasks: [
             task(
@@ -783,7 +786,7 @@ defmodule EvoDashWeb.LayoutsSidebarTest do
 
     test "both sections' destinations preserve the viewed remote node" do
       html =
-        render_app(
+        render_chrome(
           current_node_id: "target-7",
           running_tasks: [
             task(

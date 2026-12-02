@@ -1,19 +1,16 @@
 defmodule EvoDashWeb.ProjectsLive.Events.Project do
   @moduledoc """
-  Project, palette, workspace-editor, remote-node, project-settings and
-  path-picker events of `EvoDashWeb.ProjectsLive`.
-  Every `handle/3` clause below was moved VERBATIM out of the page module's
-  `handle_event/3` cluster — same guards, same assigns, same `{:noreply, …}`
-  returns, same flashes and same gettext strings — and is dispatched by name
-  from `EvoDashWeb.ProjectsLive.Events.handle/3`, which the page reaches
-  through its ONE delegating `handle_event/3` clause.
-  `handle/3` is this module's own entry point, not a LiveView callback, so the
-  clauses carry no `@impl`.
+  Project, palette, remote-node, browser-restore and path-picker events of
+  `EvoDashWeb.ProjectsLive`, plus the task form's Settings navigation bridge.
+  `EvoDashWeb.ProjectsLive.Events.handle/3` dispatches these events by name
+  from the page's delegating `handle_event/3` clause.
   """
   use Gettext, backend: EvoDashWeb.Gettext
 
   import Phoenix.Component, only: [assign: 3]
-  import Phoenix.LiveView, only: [put_flash: 3, push_event: 3]
+  import Phoenix.LiveView, only: [put_flash: 3, push_event: 3, push_patch: 2]
+
+  alias EvoDashWeb.RemoteGateComponents
 
   alias EvoDash.NodeContext
   alias EvoDash.SafeCall
@@ -21,6 +18,8 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
   alias EvoDashWeb.ProjectsLive.{
     AsyncLoad,
     Attachments,
+    ModelSelectionScope,
+    Overview,
     Palette,
     Project,
     ProjectFlow,
@@ -109,10 +108,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
 
   def handle("toggle_advanced", _params, socket) do
     {:noreply, assign(socket, :show_advanced, !socket.assigns.show_advanced)}
-  end
-
-  def handle("select_config_tab", %{"tab" => tab}, socket) do
-    {:noreply, assign(socket, :config_tab, tab)}
   end
 
   # `ProjectFlow.*` entry points return a BARE socket (they are used inside
@@ -212,6 +207,11 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
     {:noreply, assign(socket, :platform, platform)}
   end
 
+  # A restore sent by the previous surface can arrive after navigation. The
+  # current route wins before any browser draft or model choice is applied.
+  def handle("restore_state", _params, %{assigns: %{live_action: :settings}} = socket),
+    do: {:noreply, socket}
+
   def handle("restore_state", params, socket) do
     requested_project = socket.assigns.workbench_reconnect_params["project"]
     same_node? = (params["node"] || "local") == (socket.assigns[:current_node_id] || "local")
@@ -249,7 +249,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
       socket =
         socket
         |> StatePersistence.maybe_restore_assign(:task_prompt, params["task_prompt"])
-        |> StatePersistence.maybe_restore_show_project_settings(params["show_project_settings"])
         |> StatePersistence.maybe_restore_task_archive(params["task_archive"])
         |> StatePersistence.maybe_restore_persist_agent_state(params["persist_agent_state?"])
         |> StatePersistence.maybe_restore_show_advanced(params["show_advanced"])
@@ -313,23 +312,20 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
     end
   end
 
-  # --- Project Settings Events ---
+  # Compatibility for the shared task form's Add repository button.
+  def handle("toggle_project_settings", _params, %{assigns: %{live_action: :settings}} = socket),
+    do: {:noreply, socket}
 
   def handle("toggle_project_settings", _params, socket) do
-    new_show = !socket.assigns.show_project_settings
+    assigns = socket.assigns
 
-    {:noreply,
-     socket
-     |> assign(:show_project_settings, new_show)
-     # OPENING the panel always shows CURRENT settings: a fresh genesis.toml
-     # read (and mtime) at this moment, so a hand-edited file is picked up
-     # without waiting for the next task broadcast. Collapsing is a pure toggle.
-     |> then(fn s -> if new_show, do: Project.refresh_config(s, true), else: s end)
-     # Retain the legacy tab state for callers of this event.
-     |> then(fn s ->
-       if new_show, do: assign(s, :config_tab, "project_settings"), else: s
-     end)
-     |> StatePersistence.maybe_persist_state()}
+    with false <- RemoteGateComponents.gate_active?(assigns),
+         false <- ModelSelectionScope.pending_remote?(assigns),
+         path when is_binary(path) <- Overview.settings_path(assigns) do
+      {:noreply, push_patch(socket, to: path)}
+    else
+      _ -> {:noreply, socket}
+    end
   end
 
   # --- Path / Directory Picker Events ---
@@ -386,6 +382,11 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
       {:noreply, push_event(socket, "picker_result:#{picker_id}", %{unavailable: true})}
     end
   end
+
+  # Hooks from the previous composer can still have queued attachment events.
+  def handle(event, _params, %{assigns: %{live_action: :settings}} = socket)
+      when event in ~w(file_pick file_pick_manual remove_staged_attachment),
+      do: {:noreply, socket}
 
   def handle("file_pick", params, socket) do
     # Attach-file flow for the objective editor: same server-side picker as

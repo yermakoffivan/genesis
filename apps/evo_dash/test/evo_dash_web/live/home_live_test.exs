@@ -94,11 +94,15 @@ defmodule EvoDashWeb.HomeLiveTest.ScriptedAgent do
   def available_tools, do: []
 end
 
+Code.require_file("workbench_client.exs", __DIR__)
+
 defmodule EvoDashWeb.HomeLiveTest do
   use EvoDashWeb.ConnCase, async: false
   import Phoenix.LiveViewTest
 
+  alias EvoDashWeb.WorkbenchTestClient, as: WorkbenchClient
   alias EvoGit.TaskInfo
+  alias Phoenix.Socket.Message
 
   # Poll interval for the file's wait_until/2 helper. Tightened from 10ms to
   # 2ms: the pollers observe async work that typically settles within a few
@@ -203,6 +207,16 @@ defmodule EvoDashWeb.HomeLiveTest do
   # version, so read the LiveView socket assigns directly from the process
   # state (same pattern as welcome_live_test.exs / settings_live_test.exs).
   defp assigns(view), do: :sys.get_state(view.pid, @assigns_timeout_ms).socket.assigns
+
+  defp mount_assistant_roots(conn, path \\ "/assistant", connect_params \\ %{}) do
+    {page, shell} = WorkbenchClient.mount(conn, path, connect_params)
+    WorkbenchClient.bind_shell(page, shell)
+    {page, shell}
+  end
+
+  defp root_text(html, selector) do
+    html |> Floki.parse_fragment!() |> Floki.find(selector) |> Floki.text() |> String.trim()
+  end
 
   # Decoded task opts are a list of mixed atom/string-key tuples (the Store
   # codec atomizes only its whitelist), so string keys must be looked up via
@@ -2764,16 +2778,30 @@ defmodule EvoDashWeb.HomeLiveTest do
         []
       )
 
-      # Both the dead render and the connected mount seed :running_tasks /
-      # :pending_tasks synchronously from the hub, so the mount html already
-      # contains the running reflect task's sidebar row.
-      {:ok, _view, html} = live(conn, "/assistant")
+      assert {:ok, {[%{id: "reflect_instant"}], []}} = EvoDash.ActiveTasks.get(nil, node())
 
-      assert html =~ "Active Tasks"
-      assert html =~ "New message: instant"
+      # The detached shell is in the initial HTTP response; a later binding
+      # projection cannot prove the no-blink first-paint contract.
+      dom = conn |> get("/assistant") |> html_response(200) |> Floki.parse_document!()
+      assert [shell] = Floki.find(dom, "#workbench-shell[data-phx-session]")
+      section = Floki.find(shell, ~s(#workbench-active-tasks[aria-label="Active Tasks"]))
+
+      assert match?([_], section),
+             "the initial detached shell omitted the pre-warmed Active Tasks section"
+
+      assert [row] = Floki.find(section, ~s([data-list-enter-key="reflect_instant"]))
+      assert Floki.text(row) =~ "New message: instant"
     end
 
     test "debounced reload after task_updated renders sidebar with a reflect task", %{conn: conn} do
+      {view, shell} = mount_assistant_roots(conn)
+      initial_seq = assigns(view).tasks_load_seq
+      refute present?(WorkbenchClient.html(shell), ~s([data-list-enter-key="reflect_side"]))
+
+      # Insert only after the mount fetch has read the store, so it cannot
+      # satisfy the assertion for the debounced reload.
+      wait_until(fn -> EvoDash.ActiveTasks.get(nil, node()) == {:ok, {[], []}} end)
+
       # A repo-less reflect row (nil project_path) must not break the sidebar.
       insert_task_fixture!(
         id: "reflect_side",
@@ -2783,19 +2811,22 @@ defmodule EvoDashWeb.HomeLiveTest do
         project_path: nil
       )
 
-      {:ok, view, _html} = live(conn, "/assistant")
       send(view.pid, {:task_updated, "reflect_side", :pending, node()})
       send(view.pid, {:task_updated, "reflect_side", :running, node()})
 
-      # The broadcast has been processed (assigns/1 is a :sys.get_state
-      # round-trip), so the trailing-edge debounce is scheduled. Poll
-      # until it has fired and the sidebar reload ran — no fixed sleep.
-      assert assigns(view)[:tasks_reload_pending] == true
-      wait_until(fn -> assigns(view)[:tasks_reload_pending] == false end)
+      # The trailing-edge debounce must actually request and apply a new load.
+      wait_until(fn ->
+        a = assigns(view)
+        a.tasks_load_seq > initial_seq and a.tasks_reload_pending == false
+      end)
 
-      html = render(view)
-      assert html =~ "Active Tasks"
-      assert html =~ "New message"
+      html =
+        WorkbenchClient.await_html(shell, "repo-less reflect task", fn html ->
+          present?(html, ~s(#workbench-active-tasks [data-list-enter-key="reflect_side"]))
+        end)
+
+      assert present?(html, ~s(#workbench-active-tasks[aria-label="Active Tasks"]))
+      assert html =~ "New message: hi"
     end
 
     test "completed tasks with nil timestamps do not crash the partition sort", %{conn: conn} do
@@ -4668,10 +4699,10 @@ defmodule EvoDashWeb.HomeLiveTest do
       {:ok, view, _} = live(conn, "/assistant")
       open_picker(view, workspace.point)
 
-      # Both groups are labelled, and the workspace row states its member count.
+      # Both picker groups are labelled, and the workspace row states its member count.
       html = render(view)
-      assert html =~ "Projects"
-      assert html =~ "Workspaces"
+      assert has_element?(view, "#workspace-recent .assistant-menu-label", "Recent projects")
+      assert has_element?(view, "#workspace-workspaces .assistant-menu-label", "Workspaces")
 
       row = workspace_row(html, workspace.point)
       assert row =~ workspace.name
@@ -4715,14 +4746,33 @@ defmodule EvoDashWeb.HomeLiveTest do
         {:error, :probe_complete}
       end)
 
-      {:ok, view, _} = live(conn, "/assistant")
+      {view, shell} = mount_assistant_roots(conn)
       title = ".workbench-tab-rail > .workbench-context-title"
-      assert has_element?(view, title, "Assistant")
+      assert root_text(WorkbenchClient.html(shell), title) == "Assistant"
 
-      open_picker(view, workspace.point)
-      render_click(view, "workspace_pick", %{"point" => workspace.point})
-      wait_until(fn -> match?(%{kind: :workspace}, assigns(view).workspace) end)
-      assert has_element?(view, title, workspace.name)
+      WorkbenchClient.event(view, "workspace_toggle")
+
+      WorkbenchClient.await_html(
+        view,
+        "workspace picker row",
+        &present?(&1, ~s([data-workspace-point="#{workspace.point}"]))
+      )
+
+      WorkbenchClient.event(view, "workspace_pick", %{"point" => workspace.point})
+
+      WorkbenchClient.await_html(
+        view,
+        "selected workspace scope",
+        &present?(&1, ~s(#workbench-page[data-workbench-project="#{workspace.point}"]))
+      )
+
+      WorkbenchClient.bind_shell(view, shell)
+
+      WorkbenchClient.await_html(
+        shell,
+        "workspace title",
+        &(root_text(&1, title) == workspace.name)
+      )
 
       selection = assigns(view).workspace
       # A workspace IS the project unit: its identity AND its execution/admission
@@ -4760,7 +4810,8 @@ defmodule EvoDashWeb.HomeLiveTest do
 
       # The current block shows the workspace name, its POINT, the missing ref
       # and the workspace copy — never a member's OS path.
-      html = render_click(view, "workspace_toggle")
+      WorkbenchClient.event(view, "workspace_toggle")
+      html = WorkbenchClient.html(view)
 
       current =
         html |> Floki.parse_document!() |> Floki.find("#workspace-current") |> Floki.text()
@@ -4780,16 +4831,16 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert readonly =~ "member repositories"
       assert readonly =~ "Start a task"
       refute readonly =~ "CONTEXT.md"
-      assert has_element?(view, "#workspace-toggle[title='#{workspace.point}']")
+      assert present?(html, "#workspace-toggle[title='#{workspace.point}']")
 
       # Settle the panel's async roster load, then close it so the send below is
       # not refused while the selection is still loading.
       wait_until(fn -> assigns(view).workspace_loading == false end)
-      render_click(view, "workspace_close")
+      WorkbenchClient.event(view, "workspace_close")
 
       # The submitted message starts the session AT the workspace point — the
       # member's path is never handed to the runtime.
-      render_submit(view, "send_message", %{"message" => "read this workspace"})
+      WorkbenchClient.event(view, "send_message", %{"message" => "read this workspace"}, "form")
       assert_receive {:workspace_session_start, target, opts}
       assert target == node()
       assert opts[:objective] == "read this workspace"
@@ -4809,13 +4860,11 @@ defmodule EvoDashWeb.HomeLiveTest do
       # point, so the shell offers its Git toggle for the workspace.
       assert EvoDashWeb.HomeLive.Workspace.git_project(selection) == beta.path
       refute String.starts_with?(EvoDashWeb.HomeLive.Workspace.git_project(selection), "vct:")
-      assert has_element?(view, "#workbench-git-toggle")
-      # …while the workbench scope IS the workspace point, in both attributes.
-      assert has_element?(view, ~s(#app-layout[data-workbench-project="#{workspace.point}"]))
-
-      assert has_element?(
-               view,
-               ~s(#app-layout[data-workbench-draft-project="#{workspace.point}"])
+      assert present?(WorkbenchClient.html(shell), "#workbench-git-toggle")
+      # …while the routed scope IS the workspace point, in both attributes.
+      assert present?(
+               WorkbenchClient.html(view),
+               ~s(#workbench-page[data-workbench-project="#{workspace.point}"][data-workbench-draft-project="#{workspace.point}"])
              )
     end
 
@@ -4937,8 +4986,8 @@ defmodule EvoDashWeb.HomeLiveTest do
 
       # A pending/unknown REMOTE target never borrows the LOCAL workspace data:
       # the same point URL selects nothing here instead of resolving locally.
-      {:ok, pending, _} =
-        live(
+      {pending, shell} =
+        mount_assistant_roots(
           recycle(conn),
           "/assistant?" <>
             URI.encode_query(%{
@@ -4950,15 +4999,15 @@ defmodule EvoDashWeb.HomeLiveTest do
 
       assert assigns(pending).current_node_id == "gone-target"
       assert assigns(pending).workspace == nil
-      refute has_element?(pending, "#workspace-current")
+      refute present?(WorkbenchClient.html(pending), "#workspace-current")
 
-      refute has_element?(
-               pending,
-               ".workbench-tab-rail > .workbench-context-title",
-               first.name
-             )
+      assert root_text(
+               WorkbenchClient.html(shell),
+               ".workbench-tab-rail > .workbench-context-title"
+             ) ==
+               "Assistant"
 
-      refute has_element?(pending, "#workbench-git-toggle")
+      refute present?(WorkbenchClient.html(shell), "#workbench-git-toggle")
     end
 
     test "a draft saved under the project point is restored from a path-spelled link", %{
@@ -5522,11 +5571,8 @@ defmodule EvoDashWeb.HomeLiveTest do
   end
 
   # ── rendered conversation-list inspection (Floki) ─────────────────────────
-  # Row ids in RENDER order, read from the shared app-layout sidebar's
-  # "Conversations" section — `EvoDashWeb.HomeLive.SessionList` is rendered by
-  # `EvoDashWeb.Layouts.app/1` on EVERY page and its `#chat-session-<id>` rows
-  # are loaded/stale-guarded by `EvoDashWeb.LiveHooks.NodeAware`, not by the
-  # Assistant page itself.
+  # Row IDs in render order from the detached shell's Conversations section.
+  # NodeAware still loads and rejects stale results on the routed page.
   defp session_row_ids(html) do
     html
     |> Floki.parse_document!()
@@ -5637,17 +5683,21 @@ defmodule EvoDashWeb.HomeLiveTest do
         running_attach(4242, attach_history("re-attached transcript"))
       )
 
-      conn = put_connect_params(conn, %{"guide_client_id" => "interactive-session-sidebar"})
-      {:ok, view, _html} = live(conn, "/assistant")
+      {view, shell} =
+        mount_assistant_roots(conn, "/assistant", %{
+          "guide_client_id" => "interactive-session-sidebar"
+        })
+
       temporary_id = assigns(view).chat_id
-      render_change(view, "chat_input", %{"message" => text})
-      html = render_submit(view, "send_message", %{"message" => text})
+      WorkbenchClient.event(view, "chat_input", %{"message" => text}, "form")
+      WorkbenchClient.event(view, "send_message", %{"message" => text}, "form")
+      html = WorkbenchClient.html(view)
 
       assert_receive {:session_start_called, start_pid, start_node, opts}
       assert start_node == node()
 
       try do
-        render_change(view, "chat_input", %{"message" => ""})
+        WorkbenchClient.event(view, "chat_input", %{"message" => ""}, "form")
         assert EvoDash.ChatHistory.get_state(temporary_id) == nil
 
         assert %{chat_draft: ^text} =
@@ -5672,7 +5722,15 @@ defmodule EvoDashWeb.HomeLiveTest do
       refute Keyword.has_key?(opts, :attachments)
 
       # Adoption: the returned id becomes the chat/session identity AND the URL.
-      assert_patch(view, "/assistant?session=4242")
+      topic = view.topic
+
+      assert_receive %Message{
+                       event: "live_patch",
+                       topic: ^topic,
+                       payload: %{to: "/assistant?session=4242"}
+                     },
+                     @async_wait_budget_ms
+
       assigns = assigns(view)
       assert assigns.session_id == 4242
       assert assigns.current_session_id == 4242
@@ -5696,9 +5754,24 @@ defmodule EvoDashWeb.HomeLiveTest do
       settled = assigns(view)
       assert settled.session_id == 4242
       assert settled.chat_status == :running
-      wait_until(fn -> has_element?(view, "#chat-session-4242") end)
-      assert has_element?(view, "#chat-session-#{cached_id}")
-      refute has_element?(view, "#chat-session-#{temporary_id}")
+
+      WorkbenchClient.await_html(
+        view,
+        "adopted session scope",
+        &present?(&1, ~s(#workbench-page[data-workbench-session="4242"]))
+      )
+
+      WorkbenchClient.bind_shell(view, shell)
+
+      sidebar =
+        WorkbenchClient.await_html(
+          shell,
+          "adopted conversation row",
+          &present?(&1, ~s(#chat-session-4242[aria-current="page"]))
+        )
+
+      assert present?(sidebar, "#chat-session-#{cached_id}")
+      refute present?(sidebar, "#chat-session-#{temporary_id}")
 
       assert Enum.any?(
                settled.transcript,
@@ -5712,7 +5785,9 @@ defmodule EvoDashWeb.HomeLiveTest do
         :ok
       end)
 
-      html2 = render_submit(view, "send_message", %{"message" => "second message"})
+      WorkbenchClient.event(view, "send_message", %{"message" => "second message"}, "form")
+      html2 = WorkbenchClient.html(view)
+
       assert_receive {:session_send_called, ^local_node, 4242, "second message", :queue}
       refute_receive {:session_start_called, _pid, _node, _opts}, 0
       assert html2 =~ "second message"
@@ -6274,9 +6349,9 @@ defmodule EvoDashWeb.HomeLiveTest do
         [%{type: "user", turn: 1, data: %{content: "stale cached reasoning"}, timestamp: nil}]
       )
 
-      {:ok, view, html} = live(conn, "/assistant?session=#{session_id}")
+      {view, shell} = mount_assistant_roots(conn, "/assistant?session=#{session_id}")
       monitor_watch_cleanup(view)
-      assert html =~ "stale cached line"
+      assert WorkbenchClient.html(view) =~ "stale cached line"
 
       assert_receive {:attach_called, _node, ^session_id, _pid}, @async_wait_budget_ms
       assert_receive {:watch_pending, watch_pid}, @async_wait_budget_ms
@@ -6289,7 +6364,14 @@ defmodule EvoDashWeb.HomeLiveTest do
 
       # Exercise the formerly racy ordering: sidebar and identity arrive while
       # Watch is held, so only the conversation body still contains the cache.
-      assert session_row_html(render(view), session_id) |> Floki.text() =~ "live transcript line"
+      WorkbenchClient.await_html(
+        shell,
+        "live conversation title before Watch releases",
+        fn html ->
+          root_text(html, "#chat-session-#{session_id}") =~ "live transcript line"
+        end
+      )
+
       assert Enum.any?(assigns(view).transcript, &(&1.text == "stale cached line"))
       send(watch_pid, :release)
       await_stream_seeded(view, 7)
@@ -6304,7 +6386,8 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert :counters.get(start_calls, 1) == 0
       assert EvoGit.Store.safe_select_all_tasks(EvoGit.Store) == []
 
-      html = await_source_available(view, true)
+      wait_until(fn -> assigns(view).source_available == true end)
+      html = WorkbenchClient.render(view)
       assert html =~ "live transcript line"
       refute html =~ "stale cached line"
     end
@@ -6358,10 +6441,15 @@ defmodule EvoDashWeb.HomeLiveTest do
         %{id: "u1", role: :user, text: "cached objective", streaming: false}
       ])
 
-      {:ok, view, _html} = live(conn, "/assistant")
-      wait_until(fn -> session_row_ids(render(view)) != [] end)
+      {view, shell} = mount_assistant_roots(conn)
 
-      html = render(view)
+      html =
+        WorkbenchClient.await_html(
+          shell,
+          "loaded conversation rows",
+          &(Enum.take(session_row_ids(&1), 2) == [awaiting_id, running_id])
+        )
+
       assert present?(html, "#chat-session-list")
       ids = session_row_ids(html)
       # Awaiting FIRST (violet dot), then running, then the ended/cached rows.
@@ -6374,8 +6462,13 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert session_row_href(html, awaiting_id) == "/assistant?session=#{awaiting_id}"
       assert session_row_href(html, cached_id) == "/assistant?session=#{cached_id}"
 
-      # Patching a row ADOPTS that session: ONE attach, never a new task.
-      render_patch(view, "/assistant?session=#{cached_id}")
+      # LiveSocket sends sidebar patches to the current main root, not the
+      # sibling that rendered the anchor. Follow the actual rendered destination.
+      row = session_row_html(html, cached_id)
+      assert Floki.attribute(row, "data-phx-link") == ["patch"]
+      assert Floki.attribute(row, "data-phx-link-state") == ["push"]
+      assert [href] = Floki.attribute(row, "href")
+      WorkbenchClient.request(view, "live_patch", %{"url" => @endpoint.url() <> href})
       monitor_watch_cleanup(view)
       assert_receive {:attach_called, _node, ^cached_id, _pid}, @async_wait_budget_ms
       await_stream_seeded(view, 7)
@@ -6388,22 +6481,37 @@ defmodule EvoDashWeb.HomeLiveTest do
       assert :counters.get(attach_calls, 1) == 1
       assert :counters.get(start_calls, 1) == 0
       assert EvoGit.Store.safe_select_all_tasks(EvoGit.Store) == []
+
+      WorkbenchClient.bind_shell(view, shell)
+
+      WorkbenchClient.await_html(shell, "current cached conversation", fn html ->
+        present?(html, ~s(#chat-session-#{cached_id}[aria-current="page"]))
+      end)
     end
 
     test "ignores a stale-seq or foreign-node list result and applies the current one",
          %{conn: conn} do
       install_session_seam(:home_session_list_runner, fn _node -> {[], []} end)
 
-      {:ok, view, _html} = live(conn, "/assistant")
+      {view, shell} = mount_assistant_roots(conn)
 
       wait_until(fn ->
         a = assigns(view)
         a.session_list_loading == false and a.session_list_seq >= 1
       end)
 
-      current_seq = assigns(view).session_list_seq
+      %{session_list_seq: current_seq, session_list: before_rows} = assigns(view)
       assert current_seq >= 1
-      before_ids = session_row_ids(render(view))
+      assert before_rows == []
+
+      html =
+        WorkbenchClient.await_html(
+          shell,
+          "empty conversation rail",
+          &String.contains?(&1, "No conversations yet.")
+        )
+
+      before_ids = session_row_ids(html)
 
       stale_rows = [%{id: 6_701, title: "stale row", marker: :ended}]
       foreign_rows = [%{id: 6_702, title: "foreign row", marker: :ended}]
@@ -6425,7 +6533,10 @@ defmodule EvoDashWeb.HomeLiveTest do
          {:ok, {:ok, foreign_rows}}}
       )
 
-      html = render(view)
+      # Read the owning page after the messages to prove neither stale result
+      # applied before making the equivalent assertion on the shell.
+      assert assigns(view).session_list == before_rows
+      html = WorkbenchClient.render(shell)
       assert session_row_ids(html) == before_ids
       refute html =~ "stale row"
       refute html =~ "foreign row"
@@ -6436,8 +6547,14 @@ defmodule EvoDashWeb.HomeLiveTest do
          {:ok, {:ok, [%{id: 6_703, title: "applied row", marker: :running}]}}}
       )
 
-      wait_until(fn -> session_row_ids(render(view)) == [6_703] end)
-      assert render(view) =~ "applied row"
+      html =
+        WorkbenchClient.await_html(
+          shell,
+          "current list result",
+          &(session_row_ids(&1) == [6_703])
+        )
+
+      assert html =~ "applied row"
     end
 
     test "session links preserve the viewed node id" do

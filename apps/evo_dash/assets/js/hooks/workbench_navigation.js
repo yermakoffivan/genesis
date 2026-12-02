@@ -1,7 +1,23 @@
-import {safeHref, tabKey, TAB_BASE_URL} from "./workbench_tabs"
+import {isProjectPoint, safeHref, settingsRoute, tabKey, TAB_BASE_URL, PROJECT_SETTINGS_PATH} from "./workbench_tabs"
 
 const localNode = node => node === "local" ? "" : node || ""
 const projectsPage = path => path === "/projects" || path === "/"
+const projectSettingsPage = page => page === "project_settings" || page === "project-settings"
+const projectsRoot = path => projectsPage(path) || path === PROJECT_SETTINGS_PATH
+
+// LiveView patches only within a root. A known non-Projects layout means the
+// browser can already show the target URL while the outgoing root still owns it.
+export function navigationKind(from, to, page) {
+  if (page && page !== "dashboard" && !projectSettingsPage(page)) return "redirect"
+  try {
+    const source = new URL(from, TAB_BASE_URL)
+    const target = new URL(to, source)
+    if (source.origin === target.origin && projectsRoot(source.pathname) && projectsRoot(target.pathname)) return "patch"
+  } catch {
+    // A malformed URL cannot establish a shared LiveView root.
+  }
+  return "redirect"
+}
 
 function sameProjectEntry(from, to) {
   const old = new URL(from, TAB_BASE_URL)
@@ -16,17 +32,26 @@ export const exactHref = url => url.pathname + url.search + url.hash
 // A patch can replace the route metadata BEFORE LiveView updates history.
 // Only a matching URL and layout may capture a tab or confirm activation.
 export function routeTab(url, data, compose) {
-  const params = url.searchParams
-  const node = data.workbenchNode || ""
-  if (localNode(node) !== localNode(params.get("node"))) return undefined
+  if (data.workbenchRoute != null && data.workbenchRoute !== url.pathname + url.search) return undefined
   const page = data.workbenchPage
+  const node = localNode(data.workbenchNode)
+  const href = exactHref(url)
+  if (url.pathname === PROJECT_SETTINGS_PATH || projectSettingsPage(page)) {
+    const settings = settingsRoute(url)
+    if (!settings || !projectSettingsPage(page) || settings.node !== node) return undefined
+    const projectScope = settings.projectPath
+    if (projectScope !== (data.workbenchProjectPoint || data.workbenchProject)) return undefined
+    return {kind: settings.kind, id: settings.id, node: settings.node, projectScope, href, title: data.workbenchTitle}
+  }
+
+  const params = url.searchParams
+  if (node !== localNode(params.get("node"))) return undefined
   const review = /^\/review\/([^/]+)(?:\/commit\/[^/]+)?$/.exec(url.pathname)
   const queryTaskPage = url.pathname === "/agents" ? "agents" : url.pathname === "/tasks" ? "tasks" : null
   const task = queryTaskPage ? params.get("task") : decoded(review?.[1])
   const session = params.get("session")
   const draft = params.get("wb_draft")
   const project = params.get("wb_project")
-  const href = exactHref(url)
   if (task) {
     if (page === (review ? "review" : queryTaskPage) && task === data.workbenchTask) {
       return {kind: "task", id: task, href, title: data.workbenchTitle}
@@ -63,6 +88,20 @@ export function routeTab(url, data, compose) {
     }
   }
   return null
+}
+
+// Only the matched server page may provide a checkout/point pair. Neither
+// browser storage nor the current tab's saved metadata establishes an alias.
+export function confirmedProjectMapping(url, data, tab) {
+  if (tab === undefined || (!tab && !projectsPage(url.pathname))) return null
+  const {workbenchProject: path, workbenchProjectPoint: point} = data
+  if (!isProjectPoint(point) || !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path || "")) return null
+  const scopeParam = tab?.draftScope ? "wb_project" : projectsRoot(url.pathname) ? "project" : null
+  const params = url.searchParams
+  if (params.getAll("node").length > 1 || (scopeParam && params.getAll(scopeParam).length > 1)) return null
+  const requested = scopeParam && params.get(scopeParam)
+  if (requested && requested !== point && requested !== path) return null
+  return {node: localNode(data.workbenchNode), path, point}
 }
 
 function decoded(segment) {
