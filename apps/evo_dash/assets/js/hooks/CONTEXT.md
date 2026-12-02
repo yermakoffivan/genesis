@@ -4,7 +4,7 @@
 
 Phoenix LiveView JavaScript hooks for the EvoDash dashboard: plain JS objects with `mounted`/`updated`/`destroyed` lifecycles, attached by page markup through `phx-hook="<Name>"`.
 `../app.js` imports and registers 26 hook names from 23 modules — 21 under `./`, plus `../browser_notifications.js` and `../dialog_modal.js` — and declares 7 more inline (`TauriDetect`, `PlatformDetect`, `PathAutocomplete`, `ClipboardCopy`, `AutoClearFlash`, `FocusInput`, `PaletteList`): 33 hook names total.
-Helper modules imported by hooks and never registered include `motion_panel.js`, `workbench_menu.js`, `workbench_panel.js`, `workbench_panel_dom.js`, `workbench_tabs.js`, `workbench_navigation.js`, `workbench_page.js`, `workbench_rail.js`, `workbench_history.js` and `workbench_project_preview.js`.
+Nine pure/helper modules are imported by those hooks and never registered: `motion_panel.js`, `workbench_menu.js` (`placeMenu`/`nextIndex`/`itemIndexFor`/`menuTarget`), `workbench_panel.js`, `workbench_panel_dom.js` (`createPanelHost`), `workbench_tabs.js`, `workbench_navigation.js`, `workbench_rail.js`, `workbench_history.js`, `workbench_project_preview.js`.
 There are ZERO `.exh` files, so every hook is hand-written in this directory and `colocatedHooks` resolves to an empty object.
 `../app.js` is a thin entry: the `LiveSocket` + `hooks:` map, `longestCommonPrefix`, the inline hook objects, the `guide_client_id` connect param and the topbar/live-reload tail.
 
@@ -235,14 +235,18 @@ The left mobile drawer below 1024 px and the right overlay below 1280 px use CSS
 
 ### Workbench tab strip — pure tab store, preview/pin, overflow and Alt+Arrow
 
-`./workbench_tabs.js` is the PURE tab store (`MAX_TABS_PER_PROJECT = 40`, `TAB_BASE_URL`, `alwaysPinned/1`, `tabKey/4`, `tabGroup/1`, `sameScope/2`, `tabsForProject/3`, `safeHref/2`, `restore/2`, `openTab/3`, `pinTab/2`, `closeTab/2`, `cycleTab/5`, `activate/2`), with no dependency on the DOM, storage or timers.
+`./workbench_tabs.js` is the PURE tab store (`MAX_TABS_PER_PROJECT = 40`, `TAB_BASE_URL`, `alwaysPinned/1`, `tabKey/4`, `tabGroup/1`, `sameScope/2`, `tabsForProject/4`, `safeHref/2`, `restore/2`, `openTab/3`, `pinTab/2`, `closeTab/3`, `cycleTab/6`, `activate/2`), with no dependency on the DOM, storage or timers.
 A task has ONE key per node and task id, independent of its project membership and exact `/tasks?task=…`, `/agents?task=…`, `/review/:id` or `/review/:id/commit/:sha` href; global `/agents` without a task id stays outside the task tab store.
 A focused Agents view confirms only when the layout publishes the matching `data-workbench-page="agents"`, task id and node; project and title attributes must describe that task (omit unknown values so the hook retains stored scope and metadata).
 `restore/2` reads `sessionStorage` data from `genesis-workbench.tabs.v1`, validates destinations, normalizes legacy keys and scopes, and collapses task aliases while retaining known scope and pin state alongside the latest valid exact href.
-`tabsForProject/3`, close-neighbour selection and cycling share the same stable group order: project, task, chat (including Assistant and drafts), diff, then other; eviction order uses insertion age.
-VS Code semantics: ONE reusable preview tab per project — opening a `task`/`chat` view that is not already open REPLACES the project's preview AT ITS POSITION; `draft`, `project`, project-owned `settings`, `assistant` and the client-only Git `diff` view are ALWAYS pinned; an already-open key (or same kind + href) is updated and selected, never duplicated; pinning is ONE-WAY.
+`tabsForProject/4` (optional mapping), close-neighbour selection and cycling share the same stable group order: project (including settings), task, chat (including Assistant and drafts), diff, then other; eviction order uses insertion age.
+A routed `/projects/settings?project=<VCT point>` tab is pinned and identified by the exact decoded point and node, not its resolved path or panel; its exact href is preserved.
+The authoritative server snapshot is the routed `[data-workbench-page]` marker when present, otherwise the shell dataset; omitted page attributes never inherit from the shell when a routed marker exists.
+A confirmed route can publish a differing `data-workbench-project` (absolute resolved checkout path) and `data-workbench-project-point` (exact VCT point) on that same snapshot; together they let the rail and overflow display ordinary path-scoped views and the exact point's settings and drafts, with the same membership for close neighbours and Alt+Arrow cycling.
+An absent or mismatched pair leaves the exact-scope rail intact; the relationship is display-only, never inferred from sidebar rows or stored tabs, and does not relabel storage or mix two points on the same path.
+VS Code semantics: ONE reusable preview tab per stored project scope — opening a `task`/`chat` view that is not already open REPLACES that scope's preview AT ITS POSITION; `draft`, `project`, `settings`, `assistant` and the client-only Git `diff` view are ALWAYS pinned; an already-open key (or same kind + href) is updated and selected, never duplicated; pinning is ONE-WAY.
 Cap eviction order per project: the oldest PREVIEW tab, else the oldest tab that is neither the active tab nor a `draft`, else the oldest non-active tab; the ACTIVE tab is never evicted.
-`closeTab/2` returns `{tabs, closed, focus}` — the close only closes the VIEW (never cancels a task or ends a session), navigates to the right neighbour, else the left, else the project home (`projects?wb_home=1[&project=…]`), and still pushes `discard_assistant_draft` for an explicitly closed `kind: "draft"` tab.
+`closeTab/3` returns `{tabs, closed, focus}` — the close only closes the VIEW (never cancels a task or ends a session), navigates to the right neighbour, else the left, else the project home (`projects?wb_home=1[&project=…]`), and still pushes `discard_assistant_draft` for an explicitly closed `kind: "draft"` tab.
 `workbench_rail.js` builds `div.workbench-tab[data-tab-key]` (`.is-current` when confirmed active, `data-preview="true"` on a preview) > `a.workbench-tab-link` (`aria-current="page"`, `span.workbench-tab-link` for the diff view) + `button.workbench-tab-close[data-workbench-close-tab|data-workbench-close-git-diff]`, with the duplicate-title `.workbench-tab-instance` suffix, the `signature` memo, guarded focus restoration and `scrollIntoView` on the current tab.
 Rail and overflow expose `data-tab-group` and `data-tab-group-start="true"` at a group boundary after the first group.
 A rail or overflow item or the actual clicked history row can expose `data-tab-pending="true"` while a destination is in flight; pending links use `aria-busy`, only a confirmed selection uses `aria-current`, and history task rows remain current across review and commit variants.
@@ -256,31 +260,22 @@ A default draft opens only on an eligible confirmed overview (the server exposes
 The auto-open is one-shot for that entry, respects existing/restorable rail tabs, explicit routes, Back/Forward and deliberate last-tab close, and opens an unsent draft without creating a server session.
 The left sidebar does not enumerate open tabs; project shortcuts' `is-current`/`aria-current` are SERVER-rendered and the hook only resolves a remembered tab when a shortcut is clicked.
 
-### Workbench page metadata and project settings ownership
+### Legacy Workbench settings window — global settings, not a project tab
 
-`workbench_page.js` reads the current shell's first descendant `[data-workbench-page]` as one authoritative page snapshot, or falls back to `#app-layout` when no descendant marker exists.
-Publish one marker in the independently patched subtree and update its page identity and applicable `data-workbench-*` route inputs together; absent page fields clear stale root values, and shell control labels and preferences stay on the root.
-`phx-hook="WorkbenchSection"` notifies the shell synchronously on marker patches, and a layout-local observer handles marker insertion, removal and attribute changes even without `#app-layout.updated()`.
-Metadata-only events use the shell's existing sync probe, so unchanged values avoid a full sweep unless a shell marker such as the tab rail signature needs repair.
-An optional `data-workbench-route` publishes the exact pathname and query without the fragment; an unconfirmed patch cannot select or rewrite a tab before the browser location agrees.
-Project settings uses `/projects/settings?project=<point>&node=<id>` with `data-workbench-page="project_settings"`, `data-workbench-project` (or `data-workbench-project-point` if the displayed scope is an alias), `data-workbench-node` (blank or omitted for local), and the localized `data-workbench-title`.
-The project point is opaque, including canonical `vct:///workspaces/<slug>` points, but the route creates only a pinned `settings` tab grouped with the project's task form; `/settings` is not a project tab and drafts remain independent.
-LiveView links generated by the hook use `patch` between `/`, `/projects` and `/projects/settings` on the Projects root and `redirect` across roots; the hook does not simulate shell continuity.
-The global Settings page does not open in a workbench iframe; project create, open and select windows keep their own flow, and the Source Control footer keeps `WorkbenchGitHub`.
+`WorkbenchWindow` mounts on `#workbench-window-content`; the compact navigation and `data-workbench-preference` controls belong to the legacy `/settings/window` LiveView action, not `/projects/settings`.
+The hook folds the compact menu on Escape and applies theme, locale and accent preferences; the shell still reads the stored accent on sync and storage events.
+Full-page settings navigation does not use an iframe or depend on `WorkbenchWindow`.
 
 ### Project shortcut context menu — one server menu, two actions
 
 `#workbench-project-menu.workbench-project-menu[role="menu"][hidden]` is rendered ONCE inside `#workbench-projects` and is absent on history-only pages, so the hook looks it up per use (`projectMenu()`) instead of caching the node.
 Rows are `div[data-workbench-project-row]` carrying `a.workbench-project-link` (`data-workbench-project`, `data-workbench-project-point`, `data-workbench-project-name`, `data-workbench-node`, `href`), where the workspace POINT is the row's identity and the project path is its alias.
-Opening resolves that dataset through the pure `menuTarget(dataset)` and COPIES the result onto the menu element plus the row's `href` into `[data-workbench-project-menu-action="open"]`; a row that predates points resolves both the project and the point to its path.
-The settings item is a real `a[data-workbench-project-menu-action="settings"]` whose exact `href`, `data-phx-link` and `data-phx-link-state` come from the row's `a.workbench-project-edit[href]`.
-An ordinary settings click dismisses the menu without intercepting the anchor's browser or LiveView navigation; modified and other non-self clicks keep their native behavior untouched.
-An ordinary `a[data-workbench-project-menu-action="open"]` click delegates to the row's own `a.workbench-project-link` so it can still restore the remembered project tab.
+Opening resolves that dataset through the pure `menuTarget(dataset)` and copies the result onto the menu element; a row that predates points resolves both the project and the point to its path.
+The `open` item receives the row link's href and clicks that anchor; the `settings` item copies the row's exact server-rendered settings anchor (href and LiveView link attributes) and navigates natively, or stays hidden if the row has no settings anchor.
 Dismissal is one shared handler on `document` `pointerdown` AND `click` (outside the menu), Escape, and a `capture: true` window `scroll`; resize dismissal rides the EXISTING `onViewportResize`/`onResize` handlers because a second `window` `"resize"` listener would break the test fixture's name-keyed listener map.
 Keyboard: `projectMenuKey` runs first in `onKey` — while open, ArrowUp/ArrowDown wrap, Home/End jump, Escape closes and returns focus to the row link, Tab closes and falls through, and Enter/Space are never intercepted; while closed, `ContextMenu` and Shift+F10 on a focused row open the menu at the row link's rect.
 Geometry, identity and index maths are pure in `./workbench_menu.js`: `placeMenu({x, y, width, height, viewport, margin})` flips on strict overflow then clamps per axis, `nextIndex(index, count, delta)` wraps, and `itemIndexFor(key, count)` answers Home/End.
-`menuTarget(dataset)` resolves the row's identity for the menu, never the settings href.
-The menu writes `hidden`, `dataset`, `style.left`/`style.top` and the item link attributes; `./workbench_menu.test.cjs` pins the pure decisions, and `./workbench.test.cjs` covers identity/link copies, modified clicks, and keyboard or outside dismissal.
+The menu writes only `hidden`, `dataset`, position styles and the destinations' link attributes; geometry and identity are pinned by `./workbench_menu.test.cjs`, and native navigation, keyboard handling and dismissal by `./workbench.test.cjs`.
 Because those coordinates are VIEWPORT pixels from the cursor, `#workbench-project-menu` must be styled `position: fixed` (an absolute/transformed ancestor would shift a clamped menu).
 
 ### WorkbenchProjectPreview — bounded handoff cache + release()

@@ -1,6 +1,6 @@
 import {alwaysPinned, openTab, pinTab, cycleTab, tabKey, tabGroup,
   tabsForProject} from "./workbench_tabs"
-import {exactHref, historyKey, navigationKind, routeTab} from "./workbench_navigation"
+import {confirmedProjectMapping, exactHref, historyKey, navigationKind, routeTab} from "./workbench_navigation"
 
 export const TAB_KEY = "genesis-workbench.tabs.v1"
 const GIT_DIFF_TAB = "workbench-git-diff"
@@ -51,6 +51,7 @@ export const railMethods = {
     const compose = Boolean(this.el.querySelector('#dashboard-root[data-workbench-compose="true"] #task-form'))
     const tab = this.navigation.moving ? undefined : routeTab(url, data, compose)
     this.routeConfirmed = tab !== undefined
+    this.railProjectMapping = confirmedProjectMapping(url, data, tab)
     if (!tab) {
       // The new layout may arrive before the URL does. Don't overwrite the
       // stored tab or mark the requested tab current based on that patch.
@@ -94,7 +95,7 @@ export const railMethods = {
     this.persistTabs()
   },
 
-  tabsForProject(node, path) { return tabsForProject(this.tabs, node, path) },
+  tabsForProject(node, path, mapping) { return tabsForProject(this.tabs, node, path, mapping) },
 
   // A scoped draft or composer opened from a workspace keeps its URL scope,
   // even when the layout shows the workspace's resolved member path.
@@ -104,7 +105,9 @@ export const railMethods = {
       (requested?.startsWith("vct:///workspaces/") ? requested : this.project || "")
   },
 
-  visibleTabs() { return this.tabsForProject(this.node, this.projectScopePath()) },
+  visibleProjectMapping() { return this.previewTab ? null : this.railProjectMapping },
+
+  visibleTabs() { return this.tabsForProject(this.node, this.projectScopePath(), this.visibleProjectMapping()) },
 
   pinTab(key) {
     this.tabs = pinTab(this.tabs, key)
@@ -258,7 +261,8 @@ export const railMethods = {
     if (!step || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return false
     if (!event.target.closest("#workbench-tabs, #workbench-tabs-overflow")) return false
     if (event.target.closest("input, textarea, select, [contenteditable]")) return false
-    const next = cycleTab(this.tabs, this.node, this.projectScopePath(), this.navigation.pending?.key || this.currentTab, step)
+    const current = this.navigation.pending?.key || this.currentTab
+    const next = cycleTab(this.tabs, this.node, this.projectScopePath(), current, step, this.visibleProjectMapping())
     if (!next) return false
     event.preventDefault()
     event.stopPropagation()

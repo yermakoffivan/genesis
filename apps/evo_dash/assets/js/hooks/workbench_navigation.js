@@ -1,4 +1,4 @@
-import {safeHref, settingsRoute, tabKey, TAB_BASE_URL, PROJECT_SETTINGS_PATH} from "./workbench_tabs"
+import {isProjectPoint, safeHref, settingsRoute, tabKey, TAB_BASE_URL, PROJECT_SETTINGS_PATH} from "./workbench_tabs"
 
 const localNode = node => node === "local" ? "" : node || ""
 const projectsPage = path => path === "/projects" || path === "/"
@@ -40,7 +40,7 @@ export function routeTab(url, data, compose) {
     const settings = settingsRoute(url)
     if (!settings || !projectSettingsPage(page) || settings.node !== node) return undefined
     const projectScope = settings.projectPath
-    if (projectScope !== data.workbenchProject && projectScope !== data.workbenchProjectPoint) return undefined
+    if (projectScope !== (data.workbenchProjectPoint || data.workbenchProject)) return undefined
     return {kind: settings.kind, id: settings.id, node: settings.node, projectScope, href, title: data.workbenchTitle}
   }
 
@@ -88,6 +88,20 @@ export function routeTab(url, data, compose) {
     }
   }
   return null
+}
+
+// Only the matched server page may provide a checkout/point pair. Neither
+// browser storage nor the current tab's saved metadata establishes an alias.
+export function confirmedProjectMapping(url, data, tab) {
+  if (tab === undefined || (!tab && !projectsPage(url.pathname))) return null
+  const {workbenchProject: path, workbenchProjectPoint: point} = data
+  if (!isProjectPoint(point) || !/^(?:\/|[A-Za-z]:[\\/]|\\\\)/.test(path || "")) return null
+  const scopeParam = tab?.draftScope ? "wb_project" : projectsRoot(url.pathname) ? "project" : null
+  const params = url.searchParams
+  if (params.getAll("node").length > 1 || (scopeParam && params.getAll(scopeParam).length > 1)) return null
+  const requested = scopeParam && params.get(scopeParam)
+  if (requested && requested !== point && requested !== path) return null
+  return {node: localNode(data.workbenchNode), path, point}
 }
 
 function decoded(segment) {
