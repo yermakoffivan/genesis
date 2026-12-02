@@ -10,8 +10,9 @@ defmodule EvoGit.AgentScheduler.WorkspaceWorktrees do
   (`spec.opts[:workspace_bases]`, the previous workspace task's `repos` map), and
   a member is based on it when that commit RESOLVES in THAT member repository,
   else on that member repository's current HEAD — so a member's real working
-  tree is never written. The agent's cwd is a synthetic VIEW directory holding
-  one directory symlink per member (`EvoGit.Runtime.Workspace.View`).
+  tree is never written. The agents run in a VCT-root worktree whose
+  `<worktree>/workspaces/<slug>` directory holds one directory symlink per
+  member (`EvoGit.AgentScheduler.WorkspaceWorktree`).
 
   Creation REUSES the single-repo pipeline verbatim — each member is created
   through `EvoGit.AgentScheduler.Worktrees.prepare_new_worktree/5` with a

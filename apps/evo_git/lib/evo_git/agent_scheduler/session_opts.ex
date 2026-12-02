@@ -71,6 +71,10 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
     `EvoGit.VCT.workspace_for_path/1`) and normalized with
     `EvoGit.Core.Workspace.from_entry/1`; the context node is loaded at the
     workspace's PHYSICAL directory and `phylo_node` is `nil`.
+    At dispatch each agent of the run gets its OWN git worktree of the VCT root
+    repository, and its cwd becomes that worktree's `workspaces/<slug>`
+    directory (one directory symlink per reached member plus the workspace's own
+    `CONTEXT.md`) — there is no non-git view directory anymore.
     The writable shape carries `:workspace` (the STRING-keyed map),
     `:workspace_point` and `:vct_point` (both the canonical point), and
     `:persistent_state` is FORCED `false`: a workspace run owns one worktree per
@@ -312,17 +316,15 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
 
   defp put_canonical_workspace_point(workspace, _canonical), do: workspace
 
-  # The directory the workspace session executes in: the workspace's own
-  # (materialized) directory, else the location resolver's physical path.
-  defp workspace_path(%Workspace{path: path}, _os_path) when is_binary(path) and path != "",
-    do: path
-
-  defp workspace_path(_workspace, os_path) do
-    case os_path do
-      path when is_binary(path) and path != "" -> path
-      _blank -> nil
-    end
-  end
+  # The directory the workspace session executes in — the ONE derivation the
+  # whole scheduler shares: `WorkspaceDispatch.repo_root/2`, where the
+  # workspace's own (resolved) `path` wins and the location resolver's physical
+  # `os_path` is the fallback.
+  defp workspace_path(workspace, os_path),
+    do:
+      EvoGit.AgentScheduler.WorkspaceDispatch.repo_root(workspace, %{
+        context_node: %{repo: os_path}
+      })
 
   # Every arm answers `{:ok, %AgentSpec{}}` or `{:error, reason}` (never a bare
   # spec), so an unwrapped error can never surface as a success.
@@ -423,7 +425,8 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   # the context node sits at the workspace's PHYSICAL directory (so a relative
   # `./<member-id>/…` path traverses the materialized member symlinks), there is
   # no phylo node, and the workspace facts ride the spec opts for the dispatch,
-  # which computes the per-member worktrees and the private view dir itself.
+  # which computes the per-member worktrees and the agent's VCT-root worktree
+  # workspace directory itself.
   # Persistence is FORCED off: a workspace run owns one worktree per member, so
   # it has no single restorable run.
   defp build_workspace_spec(agent_module, objective, node_path, mode, opts, workspace) do
@@ -450,8 +453,8 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
   # The READ-ONLY workspace-scoped shape: a repo-less assistant whose context
   # tree is still the workspace's physical directory, so its reads land in the
   # real member repositories through the symlinks. It is NOT a workspace RUN, so
-  # `:persistent_state` keeps the caller's value and no view/member-worktree
-  # facts are installed.
+  # `:persistent_state` keeps the caller's value and no
+  # workspace-directory/member-worktree facts are installed.
   defp build_workspace_repo_less_spec(agent_module, objective, node_path, mode, opts, workspace) do
     spec_opts =
       opts

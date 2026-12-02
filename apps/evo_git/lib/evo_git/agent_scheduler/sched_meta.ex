@@ -24,10 +24,11 @@ defmodule EvoGit.AgentScheduler.SchedMeta do
     working unchanged; the full set lives in `member_worktrees`.
   - `member_worktrees` — `%{member_id => worktree_path}`, the worktree of every
     member repository of a workspace run (`%{}` for an ordinary single-repo
-    agent). The names are the member `id`s, i.e. the symlink names of the agent's
-    `EvoGit.Runtime.Workspace.View` directory.
-  - `workspace_view` — the agent's private workspace VIEW directory (the cwd a
-    workspace run's agent sits in, one directory symlink per member), or `nil`
+    agent). The names are the member `id`s, i.e. the symlink names inside the
+    agent's `workspaces/<slug>` directory.
+  - `workspace_view` — the PLANNED
+    `<vct_root>/.genesis/workers/<worker>/workspaces/<slug>` directory a
+    workspace run's agent sits in (one directory symlink per member), or `nil`
     for an ordinary run.
   - `session_pid` — the agent's `EvoGit.Agent.Session` owner pid, or `nil`
   - `mode` — `:oneshot | :interactive`. `:oneshot` is the default (one exchange,
