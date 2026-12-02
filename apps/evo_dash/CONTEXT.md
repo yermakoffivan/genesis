@@ -47,7 +47,7 @@ Phoenix 1.8 umbrella child app (`:evo_dash`) depending on sibling `:evo_git`.
 |-------|---------|---------|
 | `GET /` | `ProjectsLive :index` | Projects page (same LiveView/action as `/projects`) |
 | `GET /projects` | `ProjectsLive :index` | Workspace palette, project overview and New Task composer |
-| `GET /projects/settings` | `ProjectsLive :settings` | Dedicated project settings (workspace identity, ordered members and primary-repository configuration), scoped by `?project=<point>&node=<target>` |
+| `GET /projects/settings` | `ProjectsLive :settings` | Workspace Settings (editable display name, slug and description, ordered members, primary-repository configuration), scoped by `?project=<point>&node=<target>` |
 | `GET /assistant` | `HomeLive :index` | Genesis Assistant (`?session=<agent_id>`, `:reflect` fallback) |
 | `GET /help` | `RedirectController :assistant` | Legacy 302 to `/assistant`, query string preserved |
 | `GET /welcome` | `WelcomeLive :index` | Local-only six-step provider onboarding |
