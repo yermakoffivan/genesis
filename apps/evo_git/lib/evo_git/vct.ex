@@ -895,6 +895,11 @@ defmodule EvoGit.VCT do
     # but only when that list IS the successfully loaded table.
     if loaded?, do: Materialize.reconcile(state.links, vct_dir)
 
+    # AFTER `boot_sync/2` persisted the backfilled workspaces, so every workspace
+    # named here really exists in the persisted table: legacy project tasks are
+    # ANNOTATED (never re-shaped) with it. Best effort — boot never fails on it.
+    if loaded?, do: EvoGit.VCT.TaskLinkage.link_all_safe(state.links, state.store)
+
     # A global context already on disk (a restored backup) may lack its lazy git
     # repository: sync it now instead of waiting for `put_global_context/1`.
     GlobalContext.sync_boot(GlobalContext.path_for(vct_dir))
