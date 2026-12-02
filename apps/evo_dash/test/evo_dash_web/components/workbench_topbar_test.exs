@@ -14,7 +14,7 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
 
   alias EvoDash.Test.Seam
   alias EvoDash.WorkbenchSidebarCache
-  alias EvoDashWeb.{Layouts, WorkbenchGitHubOwner, WorkbenchTopBar}
+  alias EvoDashWeb.{Layouts, WorkbenchComponent, WorkbenchGitHubOwner, WorkbenchTopBar}
   alias Phoenix.LiveView.{Channel, Debug}
   alias Phoenix.LiveViewTest.Diff
   alias Phoenix.Socket.{Message, Reply}
@@ -25,6 +25,7 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
   @owner_id "workbench-github-owner-adapter"
   @git_pane "template#workbench-git-portal[data-phx-portal='#workbench-git'] #workbench-git-content"
   @issues "#{@git_pane} #workbench-git-github-issues"
+  @sidebar_rows "#workbench-projects a[data-workbench-project]"
   @async_wait_budget_ms 30_000
 
   defmodule LayoutHost do
@@ -152,14 +153,12 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
     EvoDash.Test.IsolatedVCT.isolate!()
     EvoGit.Config.VersionState.complete_onboarding()
 
-    path = Path.join(System.tmp_dir!(), "workbench_topbar_sidebar_repo")
-    workspace = seed_workspace!("Sidebar Workspace", path)
+    workspace = seed_workspace!("Sidebar Workspace", repo_path("sidebar"))
 
     shell = join_tasks_shell(conn)
-    selector = "#workbench-projects a[data-workbench-project]"
-    tree = await_shell_tree(shell, selector, deadline())
+    {_shell, tree} = await_shell_tree(shell, @sidebar_rows, deadline())
 
-    assert [row] = Floki.find(tree, selector)
+    assert [row] = Floki.find(tree, @sidebar_rows)
     assert Floki.attribute(row, "data-workbench-project") == [workspace.point]
     assert Floki.attribute(row, "data-workbench-project-name") == ["Sidebar Workspace"]
     assert [href] = Floki.attribute(row, "href")
@@ -167,6 +166,82 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
     assert URI.decode_query(query)["project"] == workspace.point
 
     assert_header_controls(tree, [])
+  end
+
+  describe "the detached sidebar's registry reads" do
+    setup do
+      EvoDash.Test.ConfigDir.isolate!("workbench_topbar_test_config")
+      EvoDash.Test.IsolatedVCT.isolate!()
+      EvoGit.Config.VersionState.complete_onboarding()
+      :ok
+    end
+
+    for seed <- [:empty, :stale] do
+      test "the #{seed} roster seeds the sidebar but does not cancel its one read", %{conn: conn} do
+        %{point: point} = seed_workspace!("Registry workspace", repo_path("registry"))
+        entries = registry_seed(unquote(seed))
+        socket = %Phoenix.LiveView.Socket{transport_pid: self()}
+        hosts = WorkbenchComponent.hosts([], %{})
+
+        assert :ok =
+                 WorkbenchSidebarCache.put(socket, :project_registry, {hosts, %{nil => entries}})
+
+        vct = trace_registry_reads()
+        shell = join_tasks_shell(conn, bind?: false)
+        initial = root_dom(shell)
+
+        # The join reply precedes the async result. The seed suppresses the
+        # unseeded loading hint, even if it has no rows to show.
+        assert [_] =
+                 Floki.find(initial, "#workbench-projects[data-workbench-projects-loading=true]")
+
+        assert Floki.find(initial, "#workbench-projects .workbench-hint") == []
+
+        assert Floki.attribute(initial, @sidebar_rows, "data-workbench-project") ==
+                 Enum.map(entries, & &1.point)
+
+        selector = ~s(#{@sidebar_rows}[data-workbench-project="#{point}"])
+        {_shell, tree} = await_shell_tree(shell, selector, deadline())
+        assert [row] = Floki.find(tree, @sidebar_rows)
+        assert Floki.attribute(row, "data-workbench-project-name") == ["Registry workspace"]
+        assert_registry_read(vct)
+      end
+    end
+
+    test "ordinary updates reuse the roster; explicit refresh reads it again", %{conn: conn} do
+      %{point: alpha} = seed_workspace!("Workspace Alpha", repo_path("alpha"))
+      vct = trace_registry_reads()
+      # Do not bind to the routed page: its VCT subscription would refresh the
+      # sidebar as soon as Beta is seeded, before our explicit update.
+      shell = join_tasks_shell(conn, bind?: false)
+      {shell, _tree} = await_shell_tree(shell, @sidebar_rows, deadline())
+      assert_registry_read(vct)
+
+      %{point: beta} = seed_workspace!("Workspace Beta", repo_path("beta"))
+
+      Phoenix.LiveView.send_update(shell.pid, WorkbenchComponent,
+        id: "workbench-projects",
+        mode: :projects,
+        project: alpha
+      )
+
+      {shell, tree} = await_shell_tree(shell, "#{@sidebar_rows}[aria-current=page]", deadline())
+      assert Floki.attribute(tree, @sidebar_rows, "data-workbench-project") == [alpha]
+      refute_registry_read(vct)
+
+      Phoenix.LiveView.send_update(shell.pid, WorkbenchComponent,
+        id: "workbench-projects",
+        refresh: true
+      )
+
+      selector = ~s(#{@sidebar_rows}[data-workbench-project="#{beta}"])
+      {_shell, tree} = await_shell_tree(shell, selector, deadline())
+
+      assert Floki.attribute(tree, @sidebar_rows, "data-workbench-project") |> Enum.sort() ==
+               Enum.sort([alpha, beta])
+
+      assert_registry_read(vct)
+    end
   end
 
   for seed <- [:empty, :stale] do
@@ -181,11 +256,7 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
 
       # Both seeds match the local host list, but neither contains this point.
       # The real read, not the seed, must supply the primary checkout to GitHub.
-      entries =
-        case unquote(seed) do
-          :empty -> []
-          :stale -> [%{point: "vct:///workspaces/previous", name: "Previous", members: []}]
-        end
+      entries = registry_seed(unquote(seed))
 
       Seam.put_all(
         github_runner: fn _node, path ->
@@ -270,6 +341,13 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
     view
   end
 
+  defp registry_seed(:empty), do: []
+
+  defp registry_seed(:stale),
+    do: [%{point: "vct:///workspaces/previous", name: "Previous", members: []}]
+
+  defp repo_path(name), do: Path.join(System.tmp_dir!(), "workbench_topbar_#{name}_repo")
+
   defp seed_workspace!(name, path) do
     {:ok, link} = EvoGit.VCT.link(path, name: Path.basename(path))
 
@@ -290,9 +368,10 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
     assert [{"div", _, []}] = Floki.find(tree, "#workbench-git-diff-host")
   end
 
-  # LiveViewTest only connects the routed root. Join both HTTP-rendered roots
-  # on the same transport and bind them with the connected page's scope token.
-  defp join_tasks_shell(conn) do
+  # LiveViewTest only connects the routed root. Normally join both roots and
+  # bind them on the same transport; reader tests leave the shell unbound so
+  # shared VCT broadcasts cannot contribute extra reads.
+  defp join_tasks_shell(conn, opts \\ []) do
     path = ~p"/tasks"
     conn = conn |> Plug.Test.init_test_session(%{}) |> get(path)
     html = conn |> html_response(200) |> parse()
@@ -304,14 +383,21 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
       private: %{connect_info: %{session: Plug.Conn.get_session(conn)}}
     }
 
-    page = join_root(transport, html, "[data-phx-main]", %{"url" => @endpoint.url() <> path})
-    shell = join_root(transport, html, "#workbench-shell", %{})
+    page =
+      if Keyword.get(opts, :bind?, true) do
+        join_root(transport, html, "[data-phx-main]", %{"url" => @endpoint.url() <> path})
+      end
 
+    shell = join_root(transport, html, "#workbench-shell", %{})
+    if page, do: bind_tasks_shell(page, shell)
+    shell
+  end
+
+  defp bind_tasks_shell(page, %{pid: pid, topic: topic}) do
     page_dom = root_dom(page)
     assert Floki.find(page_dom, "#workbench-git-portal") == []
     assert [token] = Floki.attribute(page_dom, "#workbench-page", "data-workbench-shell-scope")
     assert token != ""
-    %{pid: pid, topic: topic} = shell
     ref = "bind-tasks-shell"
 
     send(pid, %Message{
@@ -329,8 +415,6 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
 
       match?({_, _, %{current_page: :tasks}}, binding) and is_nil(pending)
     end)
-
-    shell
   end
 
   defp join_root(transport, html, selector, params) do
@@ -363,7 +447,7 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
     tree = root_dom(shell)
 
     if Floki.find(tree, selector) != [] do
-      tree
+      {shell, tree}
     else
       receive do
         %Message{topic: ^topic, event: "diff", payload: diff} ->
@@ -399,6 +483,25 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
           2 -> await(description, check, deadline)
         end
     end
+  end
+
+  # Witness the real GenServer call on this test's private registry. Trace only
+  # this process; the VM removes the trace when the test process exits.
+  defp trace_registry_reads do
+    pid = Process.whereis(EvoGit.VCT.server())
+    assert 1 = :erlang.trace(pid, true, [:receive])
+    pid
+  end
+
+  defp assert_registry_read(pid) do
+    assert_receive {:trace, ^pid, :receive, {:"$gen_call", _, {:workspace_entries, _}}},
+                   @async_wait_budget_ms
+
+    refute_registry_read(pid)
+  end
+
+  defp refute_registry_read(pid) do
+    refute_receive {:trace, ^pid, :receive, {:"$gen_call", _, {:workspace_entries, _}}}, 100
   end
 
   defp assert_header_controls(tree, expected) do
