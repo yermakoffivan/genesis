@@ -48,7 +48,7 @@ The editor owns details drafts, ordered member mutations, the member picker and 
 For a save on the still-selected workspace and usable node, `Info` sends `{:vct_updated, node}` to the current LiveView mailbox so the refresh does not depend on a remote broadcast reaching this dashboard.
 `LiveHooks.WorkbenchPage` handles that message first, forwarding to the checked shell binding and refreshing the routed GitHub owner; `Info` only reloads its scoped roster off-process.
 The roster supplies overview name, description and members; its refresh also updates the copied active display name without reactivating the selection or touching editor or composer drafts.
-A save that moved the point answers as a slug change, so the editor clears its drafts, flashes "Workspace slug changed." and sends `{{:workspace_settings_saved, :slug_changed}, node, new_point}`: `Info` navigates to `/projects/settings?project=<new_point>[&node=<id>]` for a usable node (the old point no longer names the workspace), and ignores an unusable one.
+A save that moved the point answers as a slug change, so the editor clears its drafts and sends `{{:workspace_settings_saved, :slug_changed}, node, new_point}`: the HOST sets the visible `put_flash(:info, gettext("Workspace slug changed."))` and then navigates to `/projects/settings?project=<new_point>[&node=<id>]` for a usable node (the old point no longer names the workspace), and ignores an unusable one.
 `RemoteView.task_configuration/1` renders per-run Task Options only; neither the editor nor a workspace settings disclosure flag belongs to the composer.
 
 ### Navigation, restore and async ownership

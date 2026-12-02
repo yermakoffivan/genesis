@@ -529,6 +529,8 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   # A slug change MOVES the workspace's point, so the URL that named the old
   # point no longer resolves: navigate to this selection's Settings page on the
   # NEW point (an unmatched/absent node keeps the current URL untouched).
+  # The success flash is set HERE, on the page the user lands on: the editor
+  # component's own flash lives on the old, discarded page.
   def handle({{:workspace_settings_saved, :slug_changed}, node, new_point}, socket) do
     if DraftScope.workspace_point?(new_point) and usable_vct_node?(socket.assigns, node) do
       to =
@@ -538,7 +540,10 @@ defmodule EvoDashWeb.ProjectsLive.Info do
           project: new_point
         )
 
-      {:noreply, push_navigate(socket, to: to)}
+      {:noreply,
+       socket
+       |> put_flash(:info, gettext("Workspace slug changed."))
+       |> push_navigate(to: to)}
     else
       {:noreply, socket}
     end

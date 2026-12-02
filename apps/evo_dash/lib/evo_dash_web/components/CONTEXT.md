@@ -52,7 +52,7 @@ The editor serializes saves with one in-flight `saving` marker.
 The local-only `pick_member_directory` event uses the configured `:directory_picker_module` and a supervised off-process worker whose partial update matches the current picker request.
 A successful mutation with `notify={:workspace_settings_saved}` sends `{:workspace_settings_saved, node, point}` to the page so it can refresh project navigation.
 The details form also edits the workspace SLUG (`slug_input`, seeded from the entry and sent to `WorkspaceEdit.save_details_with_slug/6`); the slug rules apply to a CHANGED slug only — an untouched draft (equal to the entry's current slug) is never validated, so a legacy spaced slug stays editable — and an invalid CHANGE is refused in the component with the localized `ProjectsLive.Workspace.error_message(:invalid_slug)` line and no save is spawned.
-A save that MOVED the point (slug changed) clears the drafts, flashes "Workspace slug changed." and sends `{{:workspace_settings_saved, :slug_changed}, node, new_point}` — no reload and no plain notify — because the component never builds router URLs and the host owns the navigation to the new point.
+A save that MOVED the point (slug changed) clears the drafts and sends `{{:workspace_settings_saved, :slug_changed}, node, new_point}` — no reload, no plain notify and no local flash — because the component never builds router URLs and the host owns both the success flash and the navigation to the new point.
 The application's Settings window is a separate shell-owned iframe surface, not this editor.
 
 ### Templates, usage, flashes, theme
