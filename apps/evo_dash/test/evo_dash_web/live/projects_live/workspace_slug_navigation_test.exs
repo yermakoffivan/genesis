@@ -68,7 +68,16 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceSlugNavigationTest do
     assert key == point
 
     # The page redirects (live-navigates) to the route naming the NEW point...
-    assert_redirect(view, new_path, @wait_ms)
+    flash = assert_redirect(view, new_path, @wait_ms)
+
+    # ...carrying the user-visible success flash onto the destination page.
+    assert flash["info"] == "Workspace slug changed."
+
+    {:ok, destination, destination_html} =
+      follow_redirect({:error, {:live_redirect, %{to: new_path, flash: flash}}}, conn)
+
+    assert destination.module == EvoDashWeb.ProjectsLive
+    assert destination_html =~ "Workspace slug changed."
 
     # ...and the OLD point is gone from that URL.
     assert new_path =~ URI.encode_www_form(new_point)

@@ -275,10 +275,13 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
         "slug" => new_slug
       })
 
+      # The seam was called with the node, the OLD point and the new slug.
       assert_receive {:slug_runner_called, msg_node, key, ^new_slug}, @async_wait_budget_ms
       assert msg_node == node()
       assert key == workspace.point
 
+      # The host owns the success flash and the navigation: the component only
+      # announces the NEW point under the nested `:slug_changed` tag.
       await(fn ->
         has_element?(
           view,
@@ -290,9 +293,11 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       # names the workspace, so the parent navigates instead of reloading).
       refute has_element?(view, "#saved-scope")
 
-      # The component flashed the success line and kept rendering the OLD point;
-      # navigating to the new one is the host's job.
-      assert editor_flash(view)["info"] == "Workspace slug changed."
+      # No refusal is rendered for a valid slug change.
+      refute has_element?(view, "#workspace-settings-error[role=alert]")
+
+      # The component keeps rendering the OLD point; navigating to the new one
+      # and flashing the success line are the host's job.
       assert has_element?(view, "[data-workspace-point='#{workspace.point}']")
     end
 
@@ -782,19 +787,6 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
         :error -> Application.delete_env(:evo_dash, :workspace_slug_runner)
       end
     end)
-  end
-
-  # The LiveComponent's OWN flash assign (a component's flash is not copied to
-  # its parent unless the component itself navigates).
-  defp editor_flash(view) do
-    %{components: {cids, _ids, _uuids}} = :sys.get_state(view.pid, @async_wait_budget_ms)
-
-    assigns =
-      Enum.find_value(cids, %{}, fn {_cid, {_module, id, assigns, _private, _prints}} ->
-        if id == "project-settings-editor", do: assigns
-      end)
-
-    Map.get(assigns, :flash, %{})
   end
 
   defp await(fun) do
