@@ -233,6 +233,7 @@
         id="workbench-history"
         class="workbench-history"
         aria-label={gettext("Workspace history")}
+        phx-mounted={JS.ignore_attributes(["hidden", "data-panel-state"])}
         data-panel-state="closed"
         hidden
       >
