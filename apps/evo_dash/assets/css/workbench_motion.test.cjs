@@ -51,10 +51,19 @@ function selectorsOf(rule) {
 }
 
 // The shared exit geometry selector pair every direction interpolates from/into.
-const PANEL_STATES = ['[data-panel-state="closed"]', '[data-panel-state="closing"]'];
+const PANEL_STATES = ["closed", "closing"].map(state => `.workbench-history[data-panel-state="${state}"]`);
+const SPLIT_DOCK = ":where(#workbench-chrome) .workbench-history";
+const DOCKED = "@media (min-width: 1280px)";
+const DRAWER = "@media (max-width: 1279.98px)";
+const REDUCED = "@media (prefers-reduced-motion: reduce)";
 
 function panelFamily(rule) {
-  return PANEL_STATES.every(state => rule.selectors.some(selector => selector.includes(state)));
+  const selectors = selectorsOf(rule);
+  return PANEL_STATES.every(state => selectors.includes(state));
+}
+
+function rulesIn(media) {
+  return blocks(media).flatMap(body => leafRules(body));
 }
 
 test("the right panel transitions with the shared motion tokens only", () => {
@@ -65,7 +74,10 @@ test("the right panel transitions with the shared motion tokens only", () => {
     .filter(body => body.includes("var(--motion-slow)"));
   assert.equal(transitionBodies.length, 1, "expected exactly one token-driven .workbench-history transition");
 
-  const transition = values(transitionBodies[0]).transition;
+  const panel = values(transitionBodies[0]);
+  assert.equal(panel["--workbench-dock-width"], "var(--workbench-right-width, 21rem)");
+  assert.equal(panel.flex, "0 0 var(--workbench-dock-width)", "the base flex layout still uses the configured width");
+  const transition = panel.transition;
   const parts = transition.split(",").map(part => part.trim());
   assert.deepEqual(parts.map(part => part.split(/\s+/)[0]), [
     "transform",
@@ -102,47 +114,81 @@ test("closed and closing share ONE exit geometry", () => {
   assert.match(geometry.transform, /^translateX\(/, "the closed panel slides instead of snapping");
 });
 
-test("hidden keeps owning display for both right panels", () => {
+test("hidden keeps owning display for both right panels and their backdrop", () => {
   const hiddenRules = leafRules().filter(rule => {
     const selectors = selectorsOf(rule);
-    return selectors.includes("#workbench-history[hidden]") && selectors.includes("#workbench-git[hidden]");
+    return ["#workbench-history", "#workbench-git", "#workbench-history-overlay"]
+      .every(selector => selectors.includes(`${selector}[hidden]`));
   });
   assert.equal(hiddenRules.length, 1);
   assert.equal(values(hiddenRules[0].body).display, "none");
 
-  // No state rule may ever re-show the panel: that stays the [hidden] rule's job.
-  for (const body of blocks(".workbench-history")) {
-    assert.equal("display" in values(body), false, "a .workbench-history rule must never declare display");
+  // Neither the base panel variants nor any state rule may re-show a hidden panel.
+  for (const rule of leafRules()) {
+    if (rule.selectors.some(selector => /\.workbench-history(?:$|[:\[])/.test(selector))) {
+      assert.equal("display" in values(rule.body), false, `unexpected display on ${rule.selectors.join(", ")}`);
+    }
   }
 });
 
-test("docked media query collapses basis, padding and border for the same family", () => {
-  const docked = blocks("@media (min-width: 1280px)")
-    .flatMap(body => leafRules(body))
-    .filter(panelFamily);
+test("both dock layouts collapse the same state family without a residual column", () => {
+  const docked = rulesIn(DOCKED).filter(panelFamily);
   assert.equal(docked.length, 1);
   assert.deepEqual(values(docked[0].body), {
     "flex-basis": "0",
+    width: "0",
     "padding-inline": "0",
     "padding-block": "0",
     "border-inline-start-width": "0"
   });
 });
 
-test("drawer media query slides the same family fully off the edge", () => {
-  const drawer = blocks("@media (max-width: 1279.98px)")
-    .flatMap(body => leafRules(body))
-    .filter(rule => panelFamily(rule) && "transform" in values(rule.body));
-  assert.equal(drawer.length, 1);
-  assert.deepEqual(values(drawer[0].body), {transform: "translateX(100%)"});
+test("the split dock transitions its grid-contributing width instead of flex basis", () => {
+  const findSplit = rules => rules.filter(rule => rule.selectors.includes(SPLIT_DOCK));
+  const split = findSplit(rulesIn(DOCKED));
+  assert.equal(split.length, 1);
+  assert.equal(findSplit(leafRules()).length, 1, "the grid-width override belongs only at docked widths");
+  const dock = values(split[0].body);
+  assert.equal(dock.width, "var(--workbench-dock-width)");
+  assert.deepEqual(dock["transition-property"].split(/,\s*/), [
+    "transform", "opacity", "width", "padding", "border-inline-start-width"
+  ]);
+  assert.equal(dock.transition, undefined, "keep the base token timing when retargeting properties");
 });
 
-test("the per-component reduced-motion guard stays alongside the global backstop", () => {
-  const guards = blocks("@media (prefers-reduced-motion: reduce)")
-    .flatMap(body => leafRules(body))
-    .filter(rule => selectorsOf(rule).includes(".workbench-history") && "transition" in values(rule.body));
+test("the narrow drawer stays fixed above the backdrop and slides fully off the edge", () => {
+  const narrow = rulesIn(DRAWER);
+  const [drawer] = narrow.filter(rule => rule.selectors.includes(".workbench-history"));
+  const [overlay] = narrow.filter(rule => rule.selectors.includes("#workbench-history-overlay"));
+  const pane = values(drawer.body);
+  const backdrop = values(overlay.body);
+  assert.equal(pane.position, "fixed");
+  assert.equal(pane.inset, "0 0 0 auto");
+  assert.equal(pane.width, "min(22rem, 92vw)");
+  assert.equal(pane["overscroll-behavior"], "contain");
+  assert.equal(backdrop.position, "fixed");
+  assert.equal(backdrop.inset, "0");
+  const [menu] = leafRules().filter(rule => rule.selectors.includes(".workbench-project-menu"));
+  assert.ok(Number(backdrop["z-index"]) > Number(values(menu.body)["z-index"]));
+  assert.ok(Number(pane["z-index"]) > Number(backdrop["z-index"]));
+
+  const exit = narrow.filter(panelFamily);
+  assert.equal(exit.length, 1);
+  assert.deepEqual(values(exit[0].body), {transform: "translateX(100%)"});
+});
+
+test("the reduced-motion guard overrides both the base and split dock transitions", () => {
+  const panelGuard = rule => selectorsOf(rule).includes(".workbench-history") && "transition" in values(rule.body);
+  const guards = rulesIn(REDUCED).filter(panelGuard);
   assert.equal(guards.length, 1);
   assert.equal(values(guards[0].body).transition, "none");
+
+  // :where() keeps the split override at the base rule's specificity, so the
+  // later reduced-motion shorthand also resets the split transition-property.
+  const reducedPanel = blocks(REDUCED).find(body => leafRules(body).some(panelGuard));
+  const splitOverride = workbenchCss.indexOf(SPLIT_DOCK);
+  assert.ok(splitOverride >= 0 && workbenchCss.indexOf(reducedPanel) > splitOverride,
+    "the panel's reduced-motion shorthand must follow the split transition-property");
 });
 
 test("history selection animates only the local pill and only with motion enabled", () => {

@@ -109,8 +109,7 @@ test("every surface/elevation token is declared once per theme, never elsewhere"
     }
   }
 
-  // They all live on the theme roots — never on a shell id (the Settings window
-  // document has no #app-layout), never on a component rule.
+  // They all live on the theme roots, never on a shell ID or component rule.
   for (const token of TOKENS) {
     const roots = leafRules(surfaces).filter(rule => rule.selectors.includes(":root"));
     const darks = leafRules(surfaces).filter(rule => rule.selectors.includes('[data-theme="dark"]'));
@@ -347,19 +346,100 @@ test("a strip that follows the context label adds no second start indent", () =>
     "the label already carries the start inset, so the strip keeps only its flare paint room");
 });
 
-test("the inset canvas retains its frame and meets the committed tab at the hairline", () => {
+test("the simple shell retains flex geometry and only desktop reserves a title-bar row", () => {
+  const root = merge(rulesWith("#app-layout", workbench));
+  assert.equal(root.display, undefined, "the shared rule must not override the simple layout's flex utility");
+  assert.equal(root["--shell-titlebar-h"], "0px");
+  assert.equal(merge(rulesWith('#app-layout[data-desktop="true"]', workbench))["--shell-titlebar-h"],
+    "var(--row-h)");
+  const titlebar = merge(rulesWith("#desktop-titlebar", workbench));
+  assert.equal(titlebar.flex, "0 0 var(--shell-titlebar-h)");
+  assert.equal(titlebar.height, "var(--shell-titlebar-h)");
+  for (const selector of [".workbench-main", ".workbench-center"]) {
+    const shell = merge(rulesWith(selector, workbench));
+    assert.equal(shell.display, "flex", selector);
+    assert.equal(shell.flex, "1", selector);
+    assert.equal(shell["min-height"], "0", selector);
+  }
+  assert.equal(merge(rulesWith(".workbench-center", workbench))["flex-direction"], "column");
+  assert.equal(merge(rulesWith(".workbench-content-stack", workbench))["grid-template"],
+    "minmax(0, 1fr) / minmax(0, 1fr)");
+});
+
+test("the independent page and chrome share one set of shell tracks", () => {
+  const split = "#app-layout:has(> #workbench-page-host)";
+  const grid = merge(rulesWith(split, workbench));
+  assert.equal(grid.display, "grid");
+  assert.equal(grid["grid-template-columns"].replace(/\s+/g, " "),
+    "[sidebar] auto [left-resize] auto [canvas] minmax(0, 1fr) [right-resize] auto [history] auto [git] auto [edge]");
+  assert.equal(grid["grid-template-rows"].replace(/\s+/g, " "),
+    "[titlebar] var(--shell-titlebar-h) [topbar] var(--shell-topbar-h) [page] minmax(0, 1fr) [bottom]");
+
+  for (const selector of [
+    "#workbench-shell", "#workbench-shell > #workbench-chrome", "#workbench-shell #shell-row",
+    "#workbench-shell .workbench-main", "#workbench-shell .workbench-center"
+  ]) {
+    const wrapper = merge(rulesWith(selector, workbench));
+    assert.equal(wrapper.display, "grid", `${selector} stays a measurable box`);
+    assert.equal(wrapper["grid-template"], "subgrid / subgrid", selector);
+  }
+  for (const [selector, area] of [
+    ["#workbench-shell", "titlebar / sidebar / bottom / edge"],
+    ["#workbench-shell > #workbench-chrome", "titlebar / sidebar / bottom / edge"],
+    ["#workbench-chrome > #shell-row", "topbar / sidebar / bottom / edge"],
+    ["#workbench-chrome .workbench-main", "topbar / canvas / bottom / edge"],
+    ["#workbench-chrome .workbench-center", "topbar / canvas / bottom / right-resize"],
+    ["#workbench-chrome > #desktop-titlebar", "titlebar / sidebar / topbar / edge"],
+    ["#workbench-chrome .workbench-top", "topbar / canvas / page / right-resize"],
+    ["#workbench-chrome #sidebar", "topbar / sidebar / bottom / left-resize"],
+    ["#workbench-chrome #workbench-left-resize", "topbar / left-resize / bottom / canvas"],
+    ["#workbench-chrome #workbench-right-resize", "topbar / right-resize / bottom / history"],
+    ["#workbench-chrome #workbench-history", "topbar / history / bottom / git"],
+    ["#workbench-chrome #workbench-git", "topbar / git / bottom / edge"]
+  ]) {
+    assert.equal(merge(rulesWith(selector, workbench))["grid-area"], area, selector);
+  }
+  const pageArea = "page / canvas / bottom / right-resize";
+  for (const selector of ["#workbench-chrome .workbench-content-stack", "#workbench-page-host"]) {
+    assert.equal(merge(rulesWith(selector, workbench))["grid-area"], pageArea,
+      `${selector} occupies the same canvas tracks`);
+  }
+});
+
+test("the independent page fits inside the canvas frame that meets the committed tab", () => {
   const [bar] = rulesWith(".workbench-top", workbench, {exactSelectorText: true});
   const top = values(bar.body);
   assert.doesNotMatch(bar.body, /\bborder-(?:bottom|block-end)\s*:/);
-  assert.equal(top["padding-inline"], "calc(var(--page-gutter) / 2)");
 
-  const [canvas] = rulesWith(".workbench-top + .workbench-content-stack", workbench);
-  const frame = values(canvas.body);
-  assert.equal(frame["margin-inline"], top["padding-inline"], "align the canvas with the top bar gutter");
-  assert.equal(frame.border, "1px solid var(--border-hairline)");
-  assert.equal(frame["margin-block-start"], "-1px", "overlap only the single top hairline");
+  const [root] = rulesWith("#app-layout", workbench);
+  const frameGutter = "--workbench-frame-gutter";
+  const frameLine = "--workbench-frame-line";
+  assert.equal(values(root.body)[frameGutter], top["padding-inline"], "wide gutters align with the top bar");
+  assert.equal(values(root.body)[frameLine], "1px");
+  const narrow = workbench.slice(workbench.lastIndexOf("@media (max-width: 1023.98px)"))
+    .split("@media (max-width: 480px)")[0];
+  assert.equal(merge(rulesWith("#app-layout", narrow))[frameGutter], "calc(var(--page-gutter) / 4)");
+
+  const frame = merge(rulesWith(".workbench-top + .workbench-content-stack", workbench));
+  assert.equal(frame["margin-inline"], `var(${frameGutter})`);
+  assert.equal(frame["margin-block-end"], frame["margin-inline"]);
+  assert.equal(frame.border, `var(${frameLine}) solid var(--border-hairline)`);
+  assert.equal(frame["margin-block-start"], `calc(-1 * var(${frameLine}))`, "overlap only the top hairline");
   assert.equal(frame.background, canvasFill);
   assert.equal(frame["box-shadow"], undefined);
+
+  const host = merge(rulesWith("#workbench-page-host", workbench));
+  const inset = `calc(var(${frameGutter}) + var(${frameLine}))`;
+  assert.equal(host["margin-inline"], inset);
+  assert.equal(host["margin-block-end"], inset);
+  assert.equal(host["margin-block-start"], undefined, "the frame's negative overlap cancels its top border");
+  for (const selector of ["#workbench-page-host", "#workbench-page-host > [data-phx-main]"]) {
+    const pane = merge(rulesWith(selector, workbench));
+    assert.equal(pane.display, "flex", selector);
+    assert.equal(pane.flex, "1", selector);
+    assert.equal(pane["min-height"], "0", selector);
+    assert.equal(pane["min-width"], "0", selector);
+  }
 });
 
 test("the close button reveals on hover/focus and is always visible when current", () => {
@@ -375,10 +455,12 @@ test("the close button reveals on hover/focus and is always visible when current
   const always = ruleContaining(".workbench-tab.is-current .workbench-tab-close", workbench);
   assert.equal(always.length, 1, "the active tab must always show its close control");
 
-  // Inset focus rings remain visible at either clipped edge of the scroller.
-  const [focus] = rulesWith(".workbench-top :focus-visible", workbench);
-  assert.equal(values(focus.body).outline, "2px solid var(--color-primary-standalone)");
-  assert.equal(values(focus.body)["outline-offset"], "-2px");
+  // Inset focus rings stay visible at the clipped edges of the tab strip and drawer.
+  for (const selector of [".workbench-top :focus-visible", ".workbench-history :focus-visible"]) {
+    const [focus] = rulesWith(selector, workbench);
+    assert.equal(values(focus.body).outline, "2px solid var(--color-primary-standalone)", selector);
+    assert.equal(values(focus.body)["outline-offset"], "-2px", selector);
+  }
 
   const coarse = workbench.split("@media (pointer: coarse)")[1];
   const [tabFloor] = rulesWith(".workbench-tabs > .workbench-tab", coarse);
@@ -429,134 +511,79 @@ test("the published tab hooks are styled", () => {
   const [create] = rulesWith(".workbench-create", workbench);
   assert.equal(values(create.body).flex, "none", "the Create control never shrinks into the strip");
 
-  // Its panel reuses the create menu's surface + elevation family. That ONE
-  // surface rule also names the top-bar recent-projects menu, which retargets
-  // only its anchoring in a later rule.
+  // Overflow uses the same raised panel as Create, mirrored at the rail end.
   const panel = values(rulesWith(".workbench-tab-overflow > .workbench-create-menu", workbench)[0].body);
+  assert.equal(panel["inset-inline-start"], "auto");
   assert.equal(panel["inset-inline-end"], "0", "the panel anchors at the rail's end");
-  const sharedMenu = leafRules(workbench).filter(rule =>
-    rule.selectors.includes(".workbench-create-menu") &&
-    rule.selectors.includes(".workbench-top-menu"));
-  assert.equal(sharedMenu.length, 1,
-    "the create menu and the top-bar recent menu must share ONE surface rule");
-  const createMenu = values(sharedMenu[0].body);
-  assert.equal(createMenu.background, "var(--surface-raised)");
-  assert.equal(createMenu["box-shadow"], "var(--elev-2)");
+  assert.equal(panel.transform, "none", "overflow does not use the Create menu's shift");
 });
-// --- the top-bar utility cluster -------------------------------------------
-test("the top-bar utility cluster keeps the rail shrinkable and the bar bounded", () => {
-  // The rail yields width (`1 1 auto`) instead of holding a fixed basis, so the
-  // inline-end cluster can never push the bar past its container.
-  const [rail] = rulesWith(".workbench-tab-rail", workbench);
-  assert.equal(values(rail.body).flex, "1 1 auto", "the rail shrinks before the cluster does");
-  assert.equal(values(rail.body)["min-width"], "0");
-  const [actions] = rulesWith(".workbench-top-actions", workbench, {exactSelectorText: true});
-  assert.ok(actions, "the top-bar utility cluster (.workbench-top-actions) is missing");
-  assert.deepEqual(values(actions.body), {
-    display: "flex",
-    "align-items": "center",
-    flex: "0 0 auto",
-    gap: ".25rem",
-    "min-width": "0",
-    "margin-left": "auto"
-  });
-  // The recent-projects disclosure is native `details` chrome: no marker, and
-  // an open summary takes the same selected treatment as the create control.
-  const [recent] = rulesWith(".workbench-recent", workbench, {exactSelectorText: true});
-  assert.deepEqual(values(recent.body), {position: "relative"});
-  const [summary] = rulesWith(".workbench-recent > summary", workbench);
+
+test("the Create disclosure anchors a raised menu without consuming rail width", () => {
+  const [summary] = rulesWith(".workbench-create > summary", workbench);
   assert.equal(values(summary.body)["list-style"], "none");
-  assert.equal(values(summary.body).cursor, "pointer");
-  assert.equal(rulesWith(".workbench-recent > summary::-webkit-details-marker", workbench).length, 1);
-  const [open] = rulesWith(".workbench-recent[open] > summary", workbench);
-  assert.deepEqual(values(open.body), {
-    background: "var(--workbench-selected)",
-    color: "var(--color-primary-standalone)"
-  });
+  const [marker] = rulesWith(".workbench-create > summary::-webkit-details-marker", workbench);
+  assert.equal(values(marker.body).display, "none");
+  const [open] = rulesWith(".workbench-create[open] > summary", workbench);
+  assert.equal(values(open.body).background, "var(--workbench-selected)");
+  assert.equal(values(open.body).color, "var(--color-primary-standalone)");
+
+  const [anchor] = rulesWith(".workbench-create", workbench);
+  assert.equal(values(anchor.body).position, "relative");
+  const [menu] = rulesWith(".workbench-create-menu", workbench);
+  const panel = values(menu.body);
+  assert.equal(panel.position, "absolute");
+  assert.equal(panel["z-index"], "39", "the rail menu stays below the sidebar project menu and drawer");
+  assert.equal(panel["inset-inline-start"], "0");
+  assert.equal(panel.transform, "translateX(var(--workbench-create-menu-shift, 0px))");
+  assert.equal(panel.background, "var(--surface-raised)");
+  assert.equal(panel["box-shadow"], "var(--elev-2)");
+  const [row] = rulesWith(".workbench-create-menu > .workbench-row", workbench);
+  assert.equal(values(row.body)["min-height"], "var(--row-h-sm)");
 });
-test("the recent-projects dropdown is right-anchored on the shared menu surface", () => {
-  const shared = leafRules(workbench).filter(rule =>
-    rule.selectors.includes(".workbench-create-menu") &&
-    rule.selectors.includes(".workbench-top-menu"));
-  assert.equal(shared.length, 1, "the top menu must not duplicate the create menu's surface");
-  const [menu] = rulesWith(".workbench-top-menu", workbench, {exactSelectorText: true});
-  const dropped = values(menu.body);
-  assert.equal(dropped.position, "absolute");
-  assert.equal(dropped["inset-inline-end"], "0", "the panel hangs off the cluster's inline end");
-  assert.equal(dropped["inset-inline-start"], "auto");
-  assert.equal(dropped.transform, "none", "no shift is needed once the panel is right-anchored");
-  assert.equal(dropped["min-width"], "16rem");
-  assert.equal(dropped["max-width"], "min(22rem, calc(100vw - 2rem))");
-  assert.ok(Number(dropped["z-index"]) > 39, "it paints above the create menu's overlay layer");
-  assert.ok(Number(dropped["z-index"]) < 50, "the narrow-viewport drawer keeps the top of the ladder");
-});
-test("the recent-projects rows name the workspace and mute its repo label", () => {
-  const [item] = rulesWith(".workbench-top-menu-item", workbench);
-  assert.deepEqual(values(item.body), {
-    display: "flex",
-    "align-items": "center",
-    "justify-content": "space-between",
-    gap: ".5rem",
-    "min-width": "0"
-  });
-  const [active] = rulesWith('.workbench-top-menu-item[aria-current="page"]', workbench);
-  assert.equal(values(active.body).color, "var(--color-primary-standalone)",
-    "the active workspace stays visually distinct");
-  assert.equal(values(active.body)["font-weight"], "600");
-  const [name] = rulesWith(".workbench-top-menu-name", workbench);
-  assert.deepEqual(values(name.body), {
-    "min-width": "0",
-    overflow: "hidden",
-    "text-overflow": "ellipsis",
-    "white-space": "nowrap"
-  });
-  const [repo] = rulesWith(".workbench-top-menu-repo", workbench);
-  const sub = values(repo.body);
-  assert.equal(sub["max-width"], "8rem");
-  assert.equal(sub["font-size"], "var(--text-2xs)", "sub-12px literals are banned");
-  assert.equal(sub.color, "var(--workbench-text-muted)");
-  assert.equal(sub["text-overflow"], "ellipsis");
-  assert.match(sub["font-family"], /monospace/);
-  assert.equal(sub["font-family"], values(rulesWith(".workbench-github-repo", workbench)[0].body)["font-family"],
-    "both mono sub-labels reuse the ONE ui-monospace stack");
-});
-test("the GitHub control reads as one icon-and-text target", () => {
-  const [owner] = rulesWith(".workbench-github-owner", workbench);
-  assert.equal(values(owner.body).display, "flex");
-  assert.equal(values(owner.body)["min-width"], "0");
-  const [button] = rulesWith(".workbench-github-button", workbench);
-  const control = values(button.body);
-  assert.equal(control.display, "inline-flex", "an auto-width control cannot stay inline-grid");
-  assert.equal(control.width, "auto");
-  assert.equal(control.height, "var(--control-h-sm)", "the control keeps the icon-button height");
-  assert.equal(control["max-width"], "100%");
-  assert.equal(control["padding-inline"], ".45rem");
-  const [repo] = rulesWith(".workbench-github-repo", workbench);
-  const label = values(repo.body);
-  assert.equal(label["max-width"], "12rem");
-  assert.equal(label["font-size"], "var(--text-2xs)");
-  assert.equal(label["text-overflow"], "ellipsis");
-  assert.equal(label["white-space"], "nowrap");
-  // Narrow viewports drop the `owner/repo` TEXT before the control, which
-  // collapses back to the square icon target its neighbours use.
-  const narrow = workbench.slice(workbench.lastIndexOf("@media (max-width: 1279.98px)"));
-  assert.equal(merge(rulesWith(".workbench-github-button .workbench-github-repo", narrow)).display, "none",
-    "the repo text is the first thing to go");
-  const [compact] = rulesWith(".workbench-github-button", narrow);
-  assert.equal(values(compact.body).width, "var(--control-h-sm)");
-  assert.equal(values(compact.body)["padding-inline"], "0");
-  // Coarse pointers floor the cluster and the Source-Control footer issues row.
+
+test("the rail yields to History and Git and keeps their touch targets", () => {
+  const [rail] = rulesWith(".workbench-tab-rail", workbench);
+  assert.equal(values(rail.body).flex, "1 1 auto");
+  assert.equal(values(rail.body)["min-width"], "0");
+  const [icons] = rulesWith(".workbench-icon-button", workbench, {exactSelectorText: true});
+  assert.equal(values(icons.body).flex, "none", "History and the disclosure icons keep their width");
+  const [git] = rulesWith(".workbench-git-toggle", workbench);
+  assert.equal(values(git.body).flex, "none", "Git also keeps its control width");
+
+  const drawer = workbench.slice(workbench.indexOf("@media (max-width: 1279.98px)"));
+  const [history] = rulesWith("#workbench-history-toggle", drawer);
+  assert.equal(values(history.body)["inline-size"], "var(--touch-target)");
+  assert.equal(values(history.body)["block-size"], "var(--touch-target)");
+
+  const compact = workbench.slice(workbench.indexOf("@media (max-width: 480px)"));
+  const [compactGit] = rulesWith("#workbench-git-toggle", compact);
+  assert.equal(values(compactGit.body)["inline-size"], "var(--touch-target)");
+  const [label] = ruleContaining("#workbench-git-toggle :is(#workbench-git-toggle-label, .hero-chevron-down)", compact);
+  assert.equal(values(label.body).display, "none", "at the narrowest width Git is icon-only");
+
   const coarse = workbench.split("@media (pointer: coarse)")[1];
-  const [floor] = leafRules(coarse).filter(rule =>
-    rule.selectors.includes(".workbench-top-actions .workbench-icon-button") &&
-    rule.selectors.includes(".workbench-top-menu-item") &&
-    rule.selectors.includes(".workbench-git-github-issues"));
-  assert.ok(floor, "the coarse-pointer floor must cover the cluster and the footer issues row");
+  const [floor] = rulesWith(".workbench-top .workbench-icon-button", coarse);
   assert.equal(values(floor.body)["min-inline-size"], "var(--touch-target)");
   assert.equal(values(floor.body)["min-block-size"], "var(--touch-target)");
 });
 
 // --- docked right panel ----------------------------------------------------
+
+test("the Source Control Issues footer stays pinned and touchable", () => {
+  const [footer] = rulesWith(".workbench-git-github", workbench);
+  const pinned = values(footer.body);
+  assert.equal(pinned.flex, "none", "the footer stays outside the selected view's scroller");
+  assert.equal(pinned["border-block-start"], "1px solid var(--color-base-300)");
+  const [slug] = rulesWith(".workbench-git-github-slug", workbench);
+  assert.equal(values(slug.body).color, "var(--workbench-text-muted)");
+  const [issues] = rulesWith(".workbench-git-github-issues", workbench);
+  assert.equal(values(issues.body)["min-height"], "var(--row-h-sm)");
+
+  const coarse = workbench.split("@media (pointer: coarse)")[1];
+  const [floor] = rulesWith(".workbench-git-github-issues", coarse);
+  assert.equal(values(floor.body)["min-inline-size"], "var(--touch-target)");
+  assert.equal(values(floor.body)["min-block-size"], "var(--touch-target)");
+});
 
 test("Source Control shares Project History's fill and keeps only the hairline", () => {
   const declared = merge(rulesWith(".workbench-history", workbench, {exactSelectorText: true}));
@@ -655,6 +682,7 @@ test("overlays consume the shared elevation tokens", () => {
     ["app.css", "dialog.modal .modal-box", "var(--elev-3)"],
     ["app.css", ".agents-legend-tip", "var(--elev-2)"],
     ["workbench.css", ".workbench-create-menu", "var(--elev-2)"],
+    ["workbench.css", ".workbench-project-menu", "var(--elev-2)"],
     ["workbench.css", ".workbench-window", "var(--elev-3)"],
     ["assistant.css", ".assistant-menu-panel", "var(--elev-3)"]
   ];
@@ -755,13 +783,28 @@ test("the page and scroller consume the same fill as the tab and frame, with no 
     "the canvas rule stays background-only");
 });
 
-test("only the uncovered New Task page changes the inherited canvas, separately from composer fill", () => {
+test("the portalled Git diff immediately covers the independently rendered page", () => {
+  const scroller = "#workbench-page > #main-scroll";
+  const page = merge(rulesWith(scroller, workbench));
+  assert.equal(page["border-radius"], "var(--radius-box)");
+  assert.equal(page["transition-property"], "none", "do not fade the scroller behind the diff");
+  const covered = `#app-layout:has(> #workbench-shell #workbench-git-diff) ${scroller}`;
+  assert.deepEqual(merge(rulesWith(covered, workbench)), {
+    visibility: "hidden", opacity: "0", "pointer-events": "none"
+  });
+});
+
+test("only an uncovered New Task page tints the common canvas, separately from composer fill", () => {
   const overrides = FILES.flatMap(name => leafRules(source[name])).filter(rule =>
     "--workbench-canvas" in values(rule.body)
   );
-  const draft = ".workbench-center:has(> .workbench-content-stack > #main-scroll #workbench-task-composer):not(:has(#workbench-git-diff))";
+  const drafts = [
+    ".workbench-center:has(> .workbench-content-stack > #main-scroll #workbench-task-composer)",
+    "#app-layout:has(> #workbench-page-host #workbench-task-composer)"
+  ].map(selector => `${selector}:not(:has(#workbench-git-diff))`);
   const dark = '[data-theme="dark"] ';
-  assert.deepEqual(overrides.map(rule => rule.selectorText), [draft, dark + draft]);
+  assert.deepEqual(overrides.map(rule => rule.selectors), [drafts, drafts.map(selector => dark + selector)],
+    "the split tint belongs on the ancestor of both the page and the chrome, not either root alone");
 
   const task = '.workbench-composer[data-composer-kind="task"]';
   for (const [index, [prefix, tone]] of [
