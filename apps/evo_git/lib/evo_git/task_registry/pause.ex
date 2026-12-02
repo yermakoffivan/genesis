@@ -642,37 +642,26 @@ defmodule EvoGit.TaskRegistry.Pause do
 
   # `:session_mode` is a STRING-keyed persisted opt (`EvoGit.Store.Codec`'s
   # `@string_opt_keys`), and this classifier only ever sees a DECODED row — so
-  # the string spelling is the one that actually arrives here. Both are accepted:
-  # the atom form is what a caller hands `start_task/2`, the string form is what
-  # the store decodes it back to, and matching only the atom key silently
-  # admitted a pause for an interactive run.
-  defp interactive?(opts) when is_list(opts) do
-    Enum.find_value(opts, false, fn
-      {key, value} when key in [:session_mode, "session_mode"] -> value == "interactive"
-      _other -> nil
-    end)
-  end
-
-  defp interactive?(_opts), do: false
+  # the string spelling is the one that actually arrives here. The ONE reader
+  # (`RuntimeOpts.session_mode_opt/1`) accepts BOTH spellings (string first), so
+  # an admitted task and a decoded row agree; matching only the atom key
+  # silently admitted a pause for an interactive run.
+  defp interactive?(opts),
+    do: EvoGit.TaskRegistry.RuntimeOpts.session_mode_opt(opts) == "interactive"
 
   # `:workspace` marks a WORKSPACE RUN — a task admitted on a workspace point
   # (`RuntimeOpts.admit_task_path/1`), whose root agent works ONE level above
   # every member repository with one worktree per member. There is no single
   # worktree and no single branch to freeze or restore, so it gets the SAME
-  # `:not_pausable` verdict an interactive session gets. Both key spellings are
-  # accepted: the atom form is what `admit_task_path/1` writes and what a DECODED
-  # row carries too (`:workspace` IS in `EvoGit.Store.Codec`'s atomized set),
-  # while the string fallback stays harmless (unlike `:session_mode` above, which
-  # really is string-keyed on decode). Any non-nil value counts, so a malformed
-  # workspace map still refuses the pause.
-  defp workspace_run?(opts) when is_list(opts) do
-    Enum.find_value(opts, false, fn
-      {key, value} when key in [:workspace, "workspace"] -> not is_nil(value) and value != false
-      _other -> nil
-    end)
+  # `:not_pausable` verdict an interactive session gets.
+  #
+  # The verdict is the ONE predicate `EvoGit.Core.Workspace.run?/1`, applied to
+  # the raw `:workspace` value under either key spelling (a decoded row carries
+  # the atomized value, a hand-built opts list the atom one): `:workspace =>
+  # false` or a pointless map is NOT a run.
+  defp workspace_run?(opts) do
+    EvoGit.TaskRegistry.WorkspaceFacts.workspace_run?(opts)
   end
-
-  defp workspace_run?(_opts), do: false
 
   # `:persistent_state` is absent by default and then means TRUE. `nil` means
   # "unset" as well. The admission would reject a non-boolean at start time, so a

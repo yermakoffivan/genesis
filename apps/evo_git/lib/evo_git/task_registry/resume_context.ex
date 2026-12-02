@@ -15,8 +15,8 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
   """
 
   alias EvoGit.TaskInfo
-  alias EvoGit.TaskRegistry.PrevTaskRepos
   alias EvoGit.TaskRegistry.RuntimeOpts
+  alias EvoGit.TaskRegistry.WorkspaceFacts
 
   @doc """
   Builds the objective and `runtime_opts` for an evolve task that resumes from
@@ -37,18 +37,17 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
     opts_without_resume = Keyword.delete(opts, :resume_from)
 
     prev_task = EvoGit.TaskRegistry.get_task(resume_from_id)
-    workspace = PrevTaskRepos.workspace_opt(opts_without_resume)
+    workspace_run = WorkspaceFacts.workspace_run?(opts_without_resume)
 
-    opts_for_build =
-      if is_nil(workspace),
-        do: opts_without_resume,
-        else: put_workspace_bases(opts_without_resume, prev_task, workspace)
+    # The ONE seeding call: a no-op for an ordinary run, the shared per-member
+    # `:workspace_bases` map for a workspace run.
+    opts_for_build = WorkspaceFacts.put_workspace_bases(opts_without_resume, prev_task)
 
     context_block = if prev_task, do: build_resume_context_block(prev_task), else: ""
 
     objective = Keyword.get(opts_for_build, :objective, "")
     objective = if context_block != "", do: context_block <> "\n\n" <> objective, else: objective
-    opts_with_commit = maybe_put_starting_commit(opts_for_build, prev_task, workspace)
+    opts_with_commit = maybe_put_starting_commit(opts_for_build, prev_task, workspace_run)
 
     {_input_arg, runtime_opts} =
       RuntimeOpts.build_common_runtime_opts(opts_with_commit, task_id, :evolve)
@@ -56,26 +55,16 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
     {objective, runtime_opts}
   end
 
-  # The workspace branch puts the per-member bases on the INPUT opts, so
-  # `build_common_runtime_opts/3`'s `:workspace_bases` whitelist slot forwards
-  # them (and omits the key when the map is empty).
-  defp put_workspace_bases(opts, prev_task, workspace) do
-    case PrevTaskRepos.workspace_bases(prev_task, workspace) do
-      bases when map_size(bases) == 0 -> opts
-      bases -> Keyword.put(opts, :workspace_bases, bases)
-    end
-  end
-
   # A workspace run owns one worktree per member: there is no single repository
   # whose end commit could seed `:starting_commit`, so the per-member bases are
   # the whole seeding and the key is never set.
-  defp maybe_put_starting_commit(opts, _prev_task, workspace) when not is_nil(workspace), do: opts
+  defp maybe_put_starting_commit(opts, _prev_task, true), do: opts
 
-  defp maybe_put_starting_commit(opts, %TaskInfo{commit_sha: sha}, _workspace)
+  defp maybe_put_starting_commit(opts, %TaskInfo{commit_sha: sha}, false)
        when is_binary(sha) and sha != "",
        do: Keyword.put(opts, :starting_commit, sha)
 
-  defp maybe_put_starting_commit(opts, _prev_task, _workspace), do: opts
+  defp maybe_put_starting_commit(opts, _prev_task, _workspace_run), do: opts
 
   @doc """
   Builds a "Previous Task Context" block string from a completed task's
