@@ -228,9 +228,10 @@ const POINT = 'vct:///workspaces/foo';
 const SETTINGS = 'a[data-workbench-project-menu-action="settings"]';
 const MENU_ITEM = '[role="menuitem"]:not([hidden])';
 const fakeDocument = {activeElement: null, addEventListener() {}, removeEventListener() {}};
+const {windowMethods} = load('workbench_windows', '{windowMethods}', {sameTabClick: helpers.sameTabClick});
 const {Workbench} = load('workbench', '{Workbench}', {
   ...menuModule, workbenchPageInputs, sameTabClick: helpers.sameTabClick,
-  railMethods: {}, historyMethods: {},
+  railMethods: {}, historyMethods: {}, windowMethods,
   navigationState: () => ({traverse() {}}),
   document: fakeDocument,
   window: {innerWidth: 1000, innerHeight: 800, addEventListener() {}, removeEventListener() {}},

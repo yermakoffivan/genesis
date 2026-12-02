@@ -17,13 +17,12 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
   const getWidths = layout => ['left', 'right'].map(side => layout.style.getPropertyValue(`--workbench-${side}-width`));
   let activeLayout;
   const geometry = part => trace.push(['geometry', part, ...getWidths(activeLayout)]);
-  const observed = new Set();
-  let measure;
+  const observed = new Set(), resizes = new Set();
   class ResizeObserver {
-    constructor(callback) { measure = callback; }
-    observe(el) { observed.add(el); }
-    unobserve(el) { observed.delete(el); }
-    disconnect() { observed.clear(); measure = undefined; }
+    constructor(callback) { this.callback = callback; this.targets = new Set(); resizes.add(this); }
+    observe(el) { this.targets.add(el); observed.add(el); }
+    unobserve(el) { this.targets.delete(el); observed.delete(el); }
+    disconnect() { for (const el of this.targets) this.unobserve(el); resizes.delete(this); }
   }
   const pageObservers = new Map();
   class MutationObserver {
@@ -77,9 +76,13 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
   const rail = load('workbench_rail', '{railMethods, link, TAB_KEY}', {...store, ...helpers, ...globals});
   if (tabs.length) session.set(rail.TAB_KEY, JSON.stringify(tabs));
   const historyMethods = load('workbench_history', 'historyMethods', {...globals, Event});
-  const page = load('workbench_page', '{readWorkbenchPage, observeWorkbenchPage, workbenchPageInputs}', {MutationObserver});
+  const page = load('workbench_page', '{readWorkbenchPage, createWorkbenchPageBridge, workbenchPageInputs}',
+    {MutationObserver, ResizeObserver});
+  const windows = load('workbench_windows', '{windowMethods, forwardSettingsEscape}', {
+    ...globals, ...helpers, window, closeAnimated: dialog => dialog.close(),
+  });
   const api = load('workbench', '{Workbench, navigation, attach: hook => { mountedWorkbench = hook; bindNavigation() }}', {
-    ...rail, ...helpers, ...page, ...globals, historyMethods, safeHrefBase: store.safeHref, sameScope: store.sameScope,
+    ...rail, ...helpers, ...page, ...windows, ...globals, historyMethods, safeHrefBase: store.safeHref, sameScope: store.sameScope,
     projectPreview: {forget() {}, remember() {}, show() {}, release() {},
       sync() { if (activeLayout) geometry('preview'); },
       reposition() { geometry('preview reposition'); }},
@@ -118,7 +121,7 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
   const {anchor: history} = addHistory('task', 'task-1', '/tasks?task=task-1');
   const hook = Object.assign(Object.create(api.Workbench), {
     el: {
-      isConnected: true,
+      ...element('div'),
       dataset: {workbenchPage: 'dashboard', workbenchProject: '/repo', workbenchDefaultDraft: defaultDraft},
       querySelector(selector) {
         return {'#workbench-tabs': tabRail, '#workbench-tabs-overflow': overflow, '#workbench-tabs-overflow-list': list}[selector];
@@ -144,6 +147,14 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
 
   function mount(page, options = {}) {
     const layout = element('div'), panel = element('aside'), center = element('div');
+    const chrome = options.detached ? element('div') : layout;
+    const pageHost = options.detached ? element('div') : layout;
+    const detached = chrome !== layout;
+    if (detached) {
+      chrome.id = 'workbench-chrome';
+      chrome.closest = selector => selector === '#app-layout' ? layout : null;
+      layout.append(pageHost, chrome);
+    }
     Object.assign(layout.dataset, {workbenchProject: '/repo', workbenchPage: page, workbenchTask: 'task-1',
       workbenchAccentDefault: 'blue', ...options.dataset});
     panel.hidden = true;
@@ -151,6 +162,7 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     layout.style = {
       getPropertyValue: name => inline.get(name) ?? '',
       setProperty(name, value) { trace.push(['style', name, value]); inline.set(name, value); },
+      removeProperty(name) { inline.delete(name); },
     };
     Object.defineProperty(layout, 'clientWidth', {get() {
       assert.fail('width restoration must not force layout on the shell');
@@ -183,33 +195,48 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
       nodes.set('#workbench-tabs', rail);
       return rail;
     };
-    layout.querySelector = selector => nodes.get(selector);
-    layout.querySelectorAll = () => [];
-    function putPage(dataset, {notify = true, wrapped = false} = {}) {
+    chrome.querySelector = selector => nodes.get(selector);
+    chrome.querySelectorAll = () => [];
+    if (detached) {
+      layout.querySelector = selector => selector === '#workbench-page-host' ? pageHost : null;
+      const slot = element('div');
+      slot.getBoundingClientRect = () => ({left: 250, top: 50, width: 900, height: 650});
+      layout.getBoundingClientRect = () => ({left: 0, top: 0});
+      nodes.set('#workbench-page-slot', slot);
+    }
+    function putPage(dataset, {notify = true, wrapped = false, parts = {}} = {}) {
       const page = dataset && Object.assign(element('section'), {dataset: {...dataset}});
-      const added = wrapped && page ? element('div') : page;
-      if (wrapped && page) {
-        added.append(page);
-        added.querySelector = selector => selector === PAGE_MARKER ? page : null;
+      const added = (wrapped || detached) && page ? element('div') : page;
+      if (page && detached) {
+        page.id = 'workbench-page';
+        page.querySelector = selector => parts[selector];
+        page.append(...Object.values(parts));
       }
-      const removedNodes = layout.children;
-      layout.replaceChildren(...(added ? [added] : []));
-      if (page) nodes.set(PAGE_MARKER, page);
+      if (added && added !== page) added.append(page);
+      const removedNodes = pageHost.children;
+      pageHost.replaceChildren(...(added ? [added] : []));
+      if (detached) {
+        pageHost.querySelector = selector => selector === '#workbench-page' + PAGE_MARKER ? page : null;
+        for (const removed of removedNodes) disconnect(removed);
+      } else if (page) nodes.set(PAGE_MARKER, page);
       else nodes.delete(PAGE_MARKER);
-      if (notify) mutate([{type: 'childList', target: layout, removedNodes, addedNodes: layout.children}]);
+      if (notify) mutate([{type: 'childList', target: pageHost, removedNodes, addedNodes: pageHost.children}]);
       return page;
     }
-    function mutate(records) { pageObservers.get(layout)?.callback(records); }
+    function disconnect(node) {
+      node.isConnected = false;
+      for (const child of node.children) disconnect(child);
+    }
+    function mutate(records) { pageObservers.get(pageHost)?.callback(records); }
     putPage(options.pageData, {notify: false});
     // History events delegate in the capture phase, including non-bubbling scroll.
-    const captured = new Map(), sections = new Map();
+    const captured = new Map(), delegated = new Map();
     layout.addEventListener = (type, fn, capture) => {
-      if (capture) captured.set(type, fn);
-      if (type === 'workbench:section') sections.set(type, fn);
+      (capture ? captured : delegated).set(type, fn);
     };
     layout.removeEventListener = (type, fn, capture) => {
-      if (capture && captured.get(type) === fn) captured.delete(type);
-      if (sections.get(type) === fn) sections.delete(type);
+      const listeners = capture ? captured : delegated;
+      if (listeners.get(type) === fn) listeners.delete(type);
     };
     const historyContent = Object.assign(element('section'), {style: {visibility: ''}});
     panel.append(historyContent);
@@ -218,7 +245,27 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     nodes.set('#workbench-create-toggle', fallback);
     const panelButton = (name, data = {}) => Object.assign(element('button'), {
       id: name, dataset: data, closest(selector) { return selector === 'button, a' ? this : null; },
+      matches(selector) { return selector === 'button[data-workbench-settings]' && 'workbenchSettings' in data; },
     });
+    function dialog() {
+      const node = element('dialog');
+      const events = new Map();
+      node.open = false;
+      node.addEventListener = (type, listener) => events.set(type, listener);
+      node.removeEventListener = type => events.delete(type);
+      node.showModal = () => { node.open = true; node.focus(); };
+      node.close = () => { node.open = false; events.get('close')?.(); };
+      return node;
+    }
+    const settings = {};
+    if (options.settings) {
+      settings.settingsWindow = dialog();
+      settings.settingsFrame = Object.assign(element('iframe'), {contentWindow: {}});
+      settings.settingsFrame.removeAttribute = name => delete settings.settingsFrame[name];
+      settings.settingsButton = panelButton('workbench-settings', {workbenchSettings: '/settings/window'});
+      nodes.set('#workbench-settings-window', settings.settingsWindow);
+      nodes.set('#workbench-settings-frame', settings.settingsFrame);
+    }
     const toggle = panelButton('workbench-history-toggle');
     const historyClose = panelButton('', {workbenchCloseHistory: ''});
     panel.append(historyClose);
@@ -268,13 +315,16 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     activeLayout = layout;
     // LiveView always hands a hook the server-push surface; the harness supplies
     // the same shape the sibling hook tests use so `mounted()` runs unmodified.
-    const pushed = [], events = [];
+    const pushed = [], events = [], replies = [];
     const handlers = new Map();
     const copy = value => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
     const live = Object.assign(Object.create(api.Workbench), {
-      el: layout,
+      el: chrome,
       pushEvent(name, payload) { pushed.push({name, payload: copy(payload)}); },
-      pushEventTo(target, name, payload) { pushed.push({target, name, payload: copy(payload)}); },
+      pushEventTo(target, name, payload, reply) {
+        pushed.push({target, name, payload: copy(payload)});
+        if (reply) replies.push(reply);
+      },
       handleEvent(name, fn) {
         if (!handlers.has(name)) handlers.set(name, new Set());
         handlers.get(name).add(fn);
@@ -285,18 +335,22 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
       removeHandleEvent(ref) { handlers.get(ref.name)?.delete(ref.fn); },
     });
     live.mounted();
-    return {live, layout, rail, control, left, right, panel, center, inline, addOverflow, addHandle, addRail,
-      historyContent, toggle, historyClose, fallback, overflowList, overlay: nodes.get('#workbench-history-overlay'),
-      putRows, clearRows, putPage, mutate, ...entries, ...gitUI, captured, pushed, events,
-      section(target) { sections.get('workbench:section')?.({target}); },
+    return {live, layout, chrome, pageHost, rail, control, left, right, panel, center, inline,
+      addOverflow, addHandle, addRail, historyContent, toggle, historyClose, fallback, overflowList,
+      overlay: nodes.get('#workbench-history-overlay'), nodes, dialog, panelButton, ...settings,
+      putRows, clearRows, putPage, mutate, ...entries, ...gitUI, captured, pushed, events, replies,
+      observer: () => pageObservers.get(pageHost),
+      section(target) { delegated.get('workbench:section')?.({target}); },
       dispatchPush(name, payload) { for (const fn of handlers.get(name) || []) fn(payload); },
+      delegate(type, target, fields) { delegated.get(type)?.({type, target, ...fields}); },
       event(type, target, fields) { captured.get(type)?.({type, target, ...fields}); }};
   }
 
   return {hook, document, tabRail, list, history, addHistory, navigated, navigationModes, frames, emit, expire: clock.expire,
     at(path) { actual = url(path); },
+    message(event) { listeners.get('message')?.(event); },
     flush() { while (microtasks.length) microtasks.shift()(); },
-    mount, trace, observed, measure: () => measure?.(), getWidths,
+    mount, element, trace, observed, measure: () => [...resizes].at(-1)?.callback(), getWidths,
     viewport(width, wide = media.matches) { window.innerWidth = width; media.matches = wide; },
     changeBreakpoint(width, wide) {
       this.viewport(width, wide);
@@ -607,7 +661,7 @@ test('a project shortcut restores its focused Agents route and does not navigate
   assert.equal(click(), true);
   assert.equal(closed, 1, 'selecting the exact confirmed task route dismisses the local Git diff');
   assert.deepEqual(navigated, [agents]);
-  anchor.dataset.workbenchProject = 'vct:///workspaces/bar';
+  anchor.dataset.workbenchProject = anchor.dataset.workbenchProjectPoint = 'vct:///workspaces/bar';
   anchor.href = '/projects?project=' + encodeURIComponent('vct:///workspaces/bar');
   assert.equal(click(), false, 'an explicit project with no remembered tab follows its own link');
   assert.deepEqual(navigated, [agents]);
@@ -777,8 +831,8 @@ test('a confirmed page pairs the exact point rail with ordinary checkout tabs fo
 
 test('a scoped page observer handles insertion/removal, while clean patches leave the rail alone', () => {
   const f = fixture({initial: '/tasks?task=task-1'});
-  const {live, layout, putPage, mutate, section, addRail, historyContent} = f.mount('tasks');
-  const observer = live.pageObserver;
+  const {live, layout, putPage, mutate, section, addRail, historyContent, observer: getObserver} = f.mount('tasks');
+  const observer = getObserver();
   assert.equal(observer.target, layout, 'only this shell is observed');
   assert.ok(observer.options.attributeFilter.includes('data-workbench-project-point'));
   assert.ok(observer.options.attributeFilter.includes('data-workbench-route'));
@@ -811,6 +865,163 @@ test('a scoped page observer handles insertion/removal, while clean patches leav
   putPage(sameValues.dataset);
   section(historyContent);
   assert.deepEqual(f.trace, [], 'teardown releases both observer and section listener');
+});
+
+test('detached chrome sends scope to the shell and targets current routed/component DOM for commands', () => {
+  const f = fixture({tabs: [saved('draft', 'remembered', DRAFT)]});
+  const data = {workbenchPage: 'dashboard', workbenchProject: '/repo', workbenchShellScope: 'scope-1'};
+  const shell = f.mount('dashboard', {detached: true, git: true, pageData: data});
+  const {live, layout, chrome, pageHost, pushed, replies, putPage, mutate, nodes, panelButton, dialog} = shell;
+  assert.equal(live.el, chrome);
+  assert.equal(shell.observer().target, pageHost);
+  assert.deepEqual(pushed, [{name: 'workbench_scope', payload: {token: 'scope-1'}}]);
+  assert.equal(layout.dataset.workbenchPagePositioned, 'true');
+  assert.equal(layout.style.getPropertyValue('--workbench-page-x'), '250px');
+  assert.equal(f.getWidths(layout)[0], '256px');
+  assert.equal(chrome.style, undefined, 'shared widths are never written on the hook element');
+
+  const project = f.element('div'), projectWindow = dialog();
+  project.querySelector = selector => selector === '#workbench-project-window' ? projectWindow : null;
+  project.append(projectWindow);
+  const workspaceToggle = f.element('button');
+  const paletteAction = panelButton('palette-create', {workbenchProjectWindow: 'create'});
+  paletteAction.closest = selector => selector === '#project-omnibox' ? {} : null;
+  const gitContent = f.element('section'), gitLabel = f.element('span');
+  gitContent.dataset.workbenchGitScope = '/?project=%2Frepo';
+  gitLabel.parentElement = shell.gitToggle;
+  nodes.set('#workbench-git-content', gitContent);
+  nodes.set('#workbench-git-toggle-label', gitLabel);
+  const page = putPage(data, {parts: {
+    '#workbench-project-window-component': project,
+    '#workbench-project-window': projectWindow,
+    '#workspace-toggle': workspaceToggle,
+    '#workbench-git-portal': f.element('template'),
+    ".project-palette-item[data-selected='true'][data-workbench-project-window]": paletteAction,
+  }});
+  live.disconnected();
+  page.dataset.workbenchShellScope = 'scope-2';
+  mutate([{type: 'attributes', target: page, attributeName: 'data-workbench-shell-scope'}]);
+  assert.equal(pushed.length, 1);
+  live.reconnected();
+  shell.section(page);
+  assert.deepEqual(pushed.at(-1), {name: 'workbench_scope', payload: {token: 'scope-2'}});
+  assert.equal(pushed.length, 2, 'scope-only updates send one token, not a shell sweep or duplicate push');
+
+  const paletteInput = Object.assign(f.element('input'), {closest: selector => selector === '.project-palette-overlay'});
+  shell.delegate('keydown', paletteInput, {key: 'Enter', preventDefault() {}, stopPropagation() {}});
+  assert.deepEqual(pushed.at(-1), {target: project, name: 'prepare', payload: {mode: 'create'}});
+  replies.shift()();
+  assert.equal(projectWindow.open, true);
+  assert.deepEqual(pushed.at(-1), {target: page, name: 'close_project_palette', payload: {}});
+  shell.dispatchPush('workbench_project_window_close');
+  assert.equal(projectWindow.open, false);
+  const select = panelButton('workspace-select', {workbenchProjectWindow: 'select'});
+  shell.delegate('click', select, {button: 0, preventDefault() {}, stopPropagation() {}});
+  replies.shift()();
+  assert.deepEqual(pushed.at(-1), {target: page, name: 'workspace_close', payload: {}});
+  assert.equal(f.document.activeElement, projectWindow);
+  projectWindow.close();
+
+  live.setGit(true);
+  assert.deepEqual(pushed.at(-1), {target: gitContent, name: 'git_refresh', payload: {}});
+  live.closeGitDiff();
+  assert.deepEqual(pushed.at(-1), {target: gitContent, name: 'git_close_diff', payload: {}});
+  const projects = f.element('section');
+  nodes.set('#workbench-projects', projects);
+  live.closeTab(live.tabs.find(tab => tab.kind === 'draft').key, false);
+  assert.deepEqual(pushed.at(-1), {target: projects, name: 'discard_assistant_draft', payload: {id: 'remembered'}});
+
+  live.openProjectWindow(select);
+  putPage(undefined);
+  replies.shift()();
+  assert.equal(projectWindow.open, false, 'a stale prepare reply cannot resurrect a detached dialog');
+  assert.equal(pushed.at(-1).name, 'prepare');
+  live.closeGitDiff();
+  live.openProjectWindow(select);
+  assert.equal(pushed.at(-1).name, 'prepare', 'unmounted owners are never pushed to');
+  live.destroyed();
+  assert.equal(layout.dataset.workbenchPagePositioned, undefined);
+});
+
+test('detached page content shares drawer, preview and diff inert state without inactivating dialogs or Git panes', () => {
+  const f = fixture();
+  const data = {workbenchPage: 'dashboard', workbenchProject: '/repo', workbenchAccentDefault: 'teal'};
+  const shell = f.mount('dashboard', {detached: true, git: true, pageData: data});
+  const {live, layout, chrome, panel, center, git, historyClose, putPage, nodes, panelButton} = shell;
+  const scroll = f.element('div'), title = f.element('h1'), prompt = f.element('textarea'), window = shell.dialog();
+  const gitContent = f.element('section');
+  nodes.set('#workbench-git-content', gitContent);
+  nodes.set('#workbench-git-diff-title', title);
+  const page = putPage(data, {parts: {'#main-scroll': scroll, '#prompt': prompt,
+    '#workbench-git-portal': f.element('template'), '#workbench-project-window': window}});
+  assert.equal(layout.dataset.accentColor, 'teal');
+  f.changeBreakpoint(1100, false);
+  live.setHistory(true, true);
+  assert.equal(layout.hasAttribute('data-workbench-history-drawer-open'), true);
+  assert.equal(chrome.hasAttribute('data-workbench-history-drawer-open'), false);
+  assert.equal(f.document.activeElement, historyClose);
+  assert.equal(scroll.inert, true);
+  assert.equal(center.inert, true);
+  assert.equal(panel.inert, false);
+  assert.equal(window.inert, undefined);
+  assert.equal(page.inert, undefined);
+  live.setHistory(false);
+  assert.equal(scroll.inert, false);
+  live.previewTab = {key: 'preview'};
+  live.syncHistoryPanel();
+  assert.equal(scroll.inert, true);
+  live.previewTab = null;
+  live.syncHistoryPanel();
+  assert.equal(scroll.inert, false);
+
+  live.setGit(true);
+  assert.equal(git.inert, false);
+  shell.delegate('click', panelButton('preview', {workbenchGitPreview: ''}), {button: 0});
+  gitContent.dataset.workbenchGitDiff = 'lib/file';
+  shell.section(gitContent);
+  assert.equal(f.document.activeElement, title, 'closing the narrow Git drawer lets the diff title receive focus');
+  assert.equal(scroll.inert, true);
+  assert.equal(layout.hasAttribute('data-workbench-git-diff-open'), true);
+  shell.delegate('click', panelButton('new-task', {workbenchNewTask: ''}), {
+    button: 0, preventDefault() {}, stopPropagation() {},
+  });
+  delete gitContent.dataset.workbenchGitDiff;
+  shell.section(gitContent);
+  f.flush();
+  assert.equal(scroll.inert, false);
+  assert.equal(layout.hasAttribute('data-workbench-git-diff-open'), false);
+  assert.equal(f.document.activeElement, prompt);
+});
+
+test('the shell Settings dialog survives page replacement and retries only scoped dashboard selection', () => {
+  const f = fixture();
+  const shell = f.mount('dashboard', {detached: true, settings: true,
+    pageData: {workbenchPage: 'dashboard', workbenchProject: '/repo'}});
+  const {live, settingsButton, settingsFrame, settingsWindow, putPage, pushed} = shell;
+  const message = {origin: 'https://example.test', source: settingsFrame.contentWindow, data: 'genesis:close-settings-window'};
+  const click = (button, options = {}) => shell.delegate('click', button, {button: 0, preventDefault() {}, ...options});
+  click(settingsButton, {ctrlKey: true});
+  assert.equal(settingsWindow.open, false);
+  click(settingsButton);
+  assert.equal(settingsWindow.open, true);
+  assert.equal(settingsFrame.src, '/settings/window');
+  const current = putPage({workbenchPage: 'dashboard', workbenchProject: '/repo'}, {parts: {
+    '#dashboard-root[data-task-draft-scope]': f.element('div'),
+  }});
+  assert.equal(settingsWindow.open, true);
+  f.message({...message, source: {}});
+  assert.equal(settingsWindow.open, true, 'a different window cannot dismiss Settings');
+  f.message(message);
+  assert.equal(settingsWindow.open, false);
+  assert.equal(settingsFrame.src, undefined);
+  assert.deepEqual(pushed, [{target: current, name: 'retry_model_selection', payload: {}}]);
+
+  click(shell.panelButton('task-model-setup', {workbenchSettings: '/settings/window?node=remote&category=llm'}));
+  assert.equal(settingsFrame.src, '/settings/window?node=remote&category=llm');
+  putPage({workbenchPage: 'project_settings', workbenchProject: '/repo'});
+  settingsWindow.close();
+  assert.equal(pushed.length, 1, 'an unscoped route cannot receive a model retry');
+  live.destroyed();
 });
 
 test('synthetic settings navigation patches a Projects shell and redirects across roots', () => {
@@ -865,11 +1076,11 @@ test('a same-route morph repairs missing and reset widths and ARIA without sweep
   left.attrs['aria-valuenow'] = '256';
   const right = addHandle('right');
   const syncState = live.syncState;
-  live.syncState = function (data) {
+  live.syncState = function (...args) {
     assert.deepEqual(f.getWidths(layout), widthPixels, 'repair before the sweep decision');
     assert.deepEqual(left.attrs, resizerAria('192', '480', '410'));
     assert.deepEqual(right.attrs, resizerAria('264', '640', '520'));
-    return syncState.call(this, data);
+    return syncState.apply(this, args);
   };
   live.updated();
   assert.deepEqual(f.trace, [

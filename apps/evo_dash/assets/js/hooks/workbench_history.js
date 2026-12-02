@@ -2,7 +2,6 @@
 // browser history entries. It contains only a dock node and a scroll offset.
 let handoff
 
-const scopePending = el => el.dataset.workbenchHistoryScopePending === "true"
 const rowsSelector = "#workbench-history-rows"
 const filtersSelector = "#workbench-history-filters"
 const scrollKeys = new Set(["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "])
@@ -111,28 +110,36 @@ export const historyMethods = {
     this.historyScroll.destroy()
   },
 
+  historyScopePending(page = this.pageRoot()) {
+    return page?.dataset.workbenchHistoryScopePending === "true"
+  },
+
   syncHistoryScroll() {
     const panel = this.el.querySelector("#workbench-history")
     this.historyScroll.sync({node: this.node || "", project: this.project,
-      pending: scopePending(this.el), visible: panel?.dataset.panelState === "open" && !panel.inert})
+      pending: this.historyScopePending(), visible: panel?.dataset.panelState === "open" && !panel.inert})
   },
 
   syncHistoryPanel(animate = true) {
+    const layout = this.layoutRoot()
     const panel = this.el.querySelector("#workbench-history")
     if (!panel) {
       this.historyDockNode = null
+      this.setHistoryDrawer(false)
+      this.syncPageInert()
       this.syncHistoryScroll()
+      this.syncGeometry()
       return
     }
     const node = this.node || ""
-    const pending = scopePending(this.el)
+    const pending = this.historyScopePending()
     const wide = this.media.matches
     const git = this.el.querySelector("#workbench-git")
     // A drawer dismissed while scope is unknown must not return on settlement.
     if (pending && !wide) this.historyOpen = this.gitOpen = false
     const reserved = pending && wide && this.historyDockNode === node
     const available = !pending && Boolean(this.project)
-    const gitOpen = Boolean(git && this.gitOpen && available)
+    const gitOpen = Boolean(git && this.gitOpen && available && (layout === this.el || this.gitContent()))
     const open = this.historyOpen && !gitOpen && (available || reserved)
     this.historyDockNode = open && wide ? node : null
 
@@ -167,11 +174,8 @@ export const historyMethods = {
     if (overlay) overlay.hidden = !drawerOpen
     const center = this.el.querySelector(".workbench-center")
     if (center) center.inert = drawerOpen || Boolean(this.previewTab)
-    const attribute = "data-workbench-history-drawer-open"
-    if (drawerOpen !== this.el.hasAttribute(attribute)) {
-      this.el.toggleAttribute(attribute, drawerOpen)
-      this.el.dispatchEvent(new Event("workbench:history-drawer"))
-    }
+    this.setHistoryDrawer(drawerOpen)
+    this.syncPageInert()
     if (toggle) {
       toggle.inert = pending
       toggle.setAttribute("aria-expanded", String(open && available))
@@ -182,5 +186,14 @@ export const historyMethods = {
       fallback?.focus({preventScroll: true})
     }
     this.syncHistoryScroll()
+    this.syncGeometry()
+  },
+
+  setHistoryDrawer(open) {
+    const layout = this.layoutRoot()
+    const attribute = "data-workbench-history-drawer-open"
+    if (open === layout.hasAttribute(attribute)) return
+    layout.toggleAttribute(attribute, open)
+    layout.dispatchEvent(new Event("workbench:history-drawer"))
   },
 }

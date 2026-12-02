@@ -139,6 +139,7 @@ test('generated rail and overflow links update their LiveView mode as the source
     document: {createElement: element}});
   const context = {
     el: {dataset: {}, querySelector: selector => selector === '#workbench-tabs' ? rail : overflow},
+    layoutRoot() { return this.el; },
     railActiveKey: () => null, railTabs: () => [{key: 'settings', kind: 'settings', href, title: 'Project settings'}],
     syncTabOverflow() {}, syncTabRailHints() {}, paintPending() {},
   };
