@@ -245,7 +245,8 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest.Harness do
 end
 
 defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest do
-  use EvoDashWeb.ConnCase, async: true
+  # The private registry still broadcasts notifications on the shared VCT PubSub.
+  use EvoDashWeb.ConnCase, async: false
   import Phoenix.LiveViewTest
   import EvoDashWeb.ProjectsWorkbenchIssuesTest.Harness
 
