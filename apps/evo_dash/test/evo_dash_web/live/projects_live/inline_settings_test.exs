@@ -10,8 +10,8 @@ defmodule EvoDashWeb.ProjectsLive.TaskOptionsTest do
   @options "#workbench-task-composer section#task-options[aria-labelledby=task-options-title]"
   @advanced "#{@options} #task-advanced-options"
   @persist_toggle "#{@options} #persist-agent-state-toggle"
-  @editor "#project-settings-editor, #workbench-task-settings, #workspace-settings-inline, #project-workspace-details, #project-workspace-members"
-  @settings_dialog "#workbench-project-settings-window, #workspace-settings-dialog"
+  @editor "#project-settings-root #project-settings-editor"
+  @legacy_editor "#workbench-task-settings, #workspace-settings-inline, #workspace-settings-dialog"
 
   setup %{conn: conn} do
     root = EvoDash.Test.ConfigDir.isolate!("evodash-task-options")
@@ -38,8 +38,7 @@ defmodule EvoDashWeb.ProjectsLive.TaskOptionsTest do
     SettingsAwait.await_rendered(view, "#workbench-project-overview [data-overview-member]")
 
     refute has_element?(view, "#task-options-title, #task-form")
-    refute has_element?(view, @editor)
-    refute has_element?(view, @settings_dialog)
+    assert_no_settings_editor(view)
 
     view |> element("#overview-new-task", "New task") |> render_click()
 
@@ -50,8 +49,7 @@ defmodule EvoDashWeb.ProjectsLive.TaskOptionsTest do
     assert has_element?(view, "#{@form}[phx-submit=task_submit]")
     assert has_element?(view, "#{@options} h2#task-options-title", "Task Options")
     refute has_element?(view, "#workbench-project-overview")
-    refute has_element?(view, @editor)
-    refute has_element?(view, @settings_dialog)
+    assert_no_settings_editor(view)
 
     # An ordinary open starts in Evolve; its advanced fields and Archive stay
     # associated with the task form rather than a settings editor.
@@ -85,15 +83,13 @@ defmodule EvoDashWeb.ProjectsLive.TaskOptionsTest do
     point: point
   } do
     {:ok, view, _html} =
-      live(conn, "/projects/settings?" <> URI.encode_query(project: point, wb_task: "1"))
+      live(conn, ~p"/projects/settings?#{%{project: point, wb_task: "1"}}")
 
-    SettingsAwait.await_rendered(
-      view,
-      ~s(#project-settings-editor [data-workspace-point="#{point}"])
-    )
+    SettingsAwait.await_rendered(view, ~s(#{@editor} [data-workspace-point="#{point}"]))
 
+    assert has_element?(view, "#{@editor} #workspace-details-form")
     refute has_element?(view, "#task-options-title, #workbench-task-composer, #task-form")
-    refute has_element?(view, @settings_dialog)
+    refute has_element?(view, @legacy_editor)
   end
 
   test "retired foreign-repository events are no longer routed", %{conn: conn, point: point} do
@@ -121,6 +117,11 @@ defmodule EvoDashWeb.ProjectsLive.TaskOptionsTest do
     html = render(view)
     refute html =~ "foreign_repo"
     refute html =~ "Add Foreign Repo"
+  end
+
+  defp assert_no_settings_editor(view) do
+    refute has_element?(view, "#project-settings-root, #project-settings-editor")
+    refute has_element?(view, @legacy_editor)
   end
 
   defp assert_evolve_options(view) do

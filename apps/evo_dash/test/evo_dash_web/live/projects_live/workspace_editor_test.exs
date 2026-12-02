@@ -9,6 +9,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   import Phoenix.LiveViewTest
 
   alias EvoDash.NodeContext
+  alias EvoDash.Test.SettingsAwait
   alias EvoDashWeb.ProjectComponents.Workspace, as: WorkspaceView
   alias EvoDashWeb.ProjectsLive.{Workspace, WorkspaceEdit}
   alias EvoGit.VCT
@@ -30,6 +31,36 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   end
 
   describe "settings page navigation and scope" do
+    test "the detached sidebar's Settings links patch into the routed editor", %{
+      conn: conn,
+      root: root
+    } do
+      {point, _} = workspace!(root, ["alpha"])
+      conn = get(conn, ~p"/projects?#{%{project: point}}")
+      tree = conn |> html_response(200) |> Floki.parse_document!()
+      assert [sidebar] = Floki.find(tree, "#workbench-shell #workbench-projects")
+
+      header_href = settings_patch_href(sidebar, "a#workbench-project-settings", point)
+
+      row_href =
+        settings_patch_href(
+          sidebar,
+          "[data-workbench-project-row] a.workbench-project-edit",
+          point
+        )
+
+      assert header_href == row_href
+
+      # LiveViewTest connects to the routed page, not its sibling shell. Check
+      # the shell's emitted link above, then exercise that URL on the page.
+      {:ok, view, _} = live(conn)
+      assert view.module == EvoDashWeb.ProjectsLive
+      refute has_element?(view, @editor)
+      render_patch(view, row_href)
+      assert_patch(view, row_href, @wait_ms)
+      await_editor(view, point)
+    end
+
     test "the composer Settings link edits its own project and the overview shows the save", %{
       conn: conn,
       root: root
@@ -448,10 +479,17 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
     {workspace.point, links}
   end
 
-  # Use a literal path so this test file can compile even on a checkout where
-  # the route has not landed yet; live/2 still exercises the real router.
   defp settings_path(point, params),
-    do: "/projects/settings?" <> URI.encode_query(Map.put(params, :project, point))
+    do: ~p"/projects/settings?#{Map.put(params, :project, point)}"
+
+  defp settings_patch_href(sidebar, selector, point) do
+    assert [link] = Floki.find(sidebar, ~s(#{selector}[data-workbench-project-point="#{point}"]))
+    assert Floki.attribute(link, "data-phx-link") == ["patch"]
+    assert [href] = Floki.attribute(link, "href")
+    assert %URI{path: "/projects/settings", query: query} = URI.parse(href)
+    assert URI.decode_query(query) == %{"project" => point}
+    href
+  end
 
   defp mount_editor(conn, point, params \\ %{}) do
     {:ok, view, _} = live(conn, settings_path(point, params))
@@ -461,10 +499,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
 
   defp await_editor(view, point) do
     assert page_assigns(view).live_action == :settings
-
-    wait_until("Settings loads #{point}", fn ->
-      has_element?(view, ~s{#{@editor} [data-workspace-point="#{point}"]})
-    end)
+    SettingsAwait.await_rendered(view, ~s{#{@editor} [data-workspace-point="#{point}"]})
   end
 
   defp submit_details(view, name, description),
