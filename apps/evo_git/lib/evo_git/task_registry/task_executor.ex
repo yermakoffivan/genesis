@@ -250,7 +250,8 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # workspace fact raises this ONE descriptive error instead of failing somewhere
   # further into the run.
   defp workspace_primary_path!(opts) do
-    workspace = EvoGit.Core.Workspace.from_opts(workspace_opt(opts))
+    workspace =
+      EvoGit.Core.Workspace.from_opts(EvoGit.TaskRegistry.WorkspaceFacts.workspace_opt(opts))
 
     case EvoGit.Core.Workspace.primary(workspace) do
       %EvoGit.Core.Workspace.Member{path: path} when is_binary(path) and path != "" ->
@@ -263,22 +264,13 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
     end
   end
 
-  # `:workspace` is set atom-keyed by `RuntimeOpts.admit_task_path/1`, and
-  # `EvoGit.Store.Codec` atomizes it too, so a DECODED persisted row hands it
-  # back atom-keyed; the string spelling is accepted defensively.
-  defp workspace_task?(opts) when is_list(opts), do: not is_nil(workspace_opt(opts))
-
-  defp workspace_opt(opts) do
-    case Keyword.fetch(opts, :workspace) do
-      {:ok, value} ->
-        value
-
-      :error ->
-        case List.keyfind(opts, "workspace", 0) do
-          {_key, value} -> value
-          nil -> nil
-        end
-    end
+  # A WORKSPACE RUN is the ONE predicate `EvoGit.Core.Workspace.run?/1` applied
+  # to the `:workspace` task opt (either key spelling, via `WorkspaceFacts`): a
+  # value that normalizes to an `%EvoGit.Core.Workspace{}` — so `:workspace =>
+  # false`, `nil` and a pointless map are NOT runs (the old private copy treated
+  # any non-nil value, `false` included, as one).
+  defp workspace_task?(opts) do
+    EvoGit.Core.Workspace.run?(EvoGit.TaskRegistry.WorkspaceFacts.workspace_opt(opts))
   end
 
   # The ordinary evolve path, byte-identical to the pre-workspace body: the
@@ -337,11 +329,16 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   end
 
   # The interactive-session driver selector. `:session_mode` is a STRING at the
-  # data plane and the registry admits it before enqueue, so anything other than
-  # the canonical `"interactive"` (absent / `"oneshot"` / a nil :path task) keeps
-  # the one-shot path.
-  defp interactive_session?(opts) when is_list(opts) do
-    Keyword.get(opts, :session_mode) == "interactive"
+  # data plane, kept under the STRING key by `EvoGit.Store.Codec`, so the reader
+  # (`RuntimeOpts.session_mode_opt/1`) accepts BOTH spellings — otherwise a
+  # DECODED task row re-dispatched without re-admission would silently run
+  # one-shot (for a workspace that means `Runtime.Workspace` instead of
+  # `Runtime.WorkspaceSession`). Anything other than the canonical
+  # `"interactive"` (absent / `"oneshot"` / a nil `:path` task) keeps the
+  # one-shot path.
+  @doc false
+  def interactive_session?(opts) do
+    RuntimeOpts.session_mode_opt(opts) == "interactive"
   end
 
   @doc """

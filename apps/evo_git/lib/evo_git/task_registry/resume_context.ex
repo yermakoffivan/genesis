@@ -17,6 +17,7 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
   alias EvoGit.TaskInfo
   alias EvoGit.TaskRegistry.PrevTaskRepos
   alias EvoGit.TaskRegistry.RuntimeOpts
+  alias EvoGit.TaskRegistry.WorkspaceFacts
 
   @doc """
   Builds the objective and `runtime_opts` for an evolve task that resumes from
@@ -42,7 +43,7 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
     opts_for_build =
       if is_nil(workspace),
         do: opts_without_resume,
-        else: put_workspace_bases(opts_without_resume, prev_task, workspace)
+        else: WorkspaceFacts.put_workspace_bases(opts_without_resume, prev_task)
 
     context_block = if prev_task, do: build_resume_context_block(prev_task), else: ""
 
@@ -54,16 +55,6 @@ defmodule EvoGit.TaskRegistry.ResumeContext do
       RuntimeOpts.build_common_runtime_opts(opts_with_commit, task_id, :evolve)
 
     {objective, runtime_opts}
-  end
-
-  # The workspace branch puts the per-member bases on the INPUT opts, so
-  # `build_common_runtime_opts/3`'s `:workspace_bases` whitelist slot forwards
-  # them (and omits the key when the map is empty).
-  defp put_workspace_bases(opts, prev_task, workspace) do
-    case PrevTaskRepos.workspace_bases(prev_task, workspace) do
-      bases when map_size(bases) == 0 -> opts
-      bases -> Keyword.put(opts, :workspace_bases, bases)
-    end
   end
 
   # A workspace run owns one worktree per member: there is no single repository

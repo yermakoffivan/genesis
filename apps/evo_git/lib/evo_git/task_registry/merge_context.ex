@@ -17,7 +17,7 @@ defmodule EvoGit.TaskRegistry.MergeContext do
   """
 
   alias EvoGit.TaskInfo
-  alias EvoGit.TaskRegistry.PrevTaskRepos
+  alias EvoGit.TaskRegistry.WorkspaceFacts
 
   @doc """
   Builds the opts for an evolve task that resolves a merge conflict for the
@@ -50,10 +50,11 @@ defmodule EvoGit.TaskRegistry.MergeContext do
 
   # A WORKSPACE run carries per-member bases: the previous task's per-member
   # `repos` map seeds each member's starting commit and no single-repository
-  # `:starting_commit` is set.
+  # `:starting_commit` is set. The seeding is the ONE shared
+  # `WorkspaceFacts.put_workspace_bases/2`.
   defp seed(opts, prev_task) do
-    if PrevTaskRepos.workspace_opt(opts) do
-      put_workspace_bases(opts, prev_task)
+    if WorkspaceFacts.workspace_run?(opts) do
+      WorkspaceFacts.put_workspace_bases(opts, prev_task)
     else
       put_starting_commit(opts, prev_task)
     end
@@ -63,13 +64,6 @@ defmodule EvoGit.TaskRegistry.MergeContext do
     do: Keyword.put(opts, :starting_commit, sha)
 
   defp put_starting_commit(opts, _prev_task), do: opts
-
-  defp put_workspace_bases(opts, prev_task) do
-    case PrevTaskRepos.workspace_bases(prev_task, PrevTaskRepos.workspace_opt(opts)) do
-      bases when map_size(bases) == 0 -> opts
-      bases -> Keyword.put(opts, :workspace_bases, bases)
-    end
-  end
 
   @doc """
   Builds a "Merge Conflict Resolution Context" block string from a completed
