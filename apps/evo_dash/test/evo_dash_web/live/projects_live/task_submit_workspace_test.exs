@@ -291,10 +291,10 @@ defmodule EvoDashWeb.ProjectsLive.TaskSubmitWorkspaceTest do
     end
   end
 
-  test "launch_error_message/1 states the Project Settings fix and launch_blocked?/1 agrees" do
+  test "launch_error_message/1 states the Workspace Settings fix and launch_blocked?/1 agrees" do
     assert Workspace.launch_error_message(:no_resolved_members) ==
-             "This project has no repository yet. " <>
-               "Add one in Project Settings before starting a task."
+             "This workspace has no repository yet. " <>
+               "Add one in Workspace Settings before starting a task."
 
     # ONLY a workspace entry map with a `:members` key and zero resolved members
     # blocks a launch — nil, a plain map and a workspace with a member do not.

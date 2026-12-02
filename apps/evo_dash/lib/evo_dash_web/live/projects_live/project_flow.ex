@@ -291,7 +291,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
       {:ok, expanded} ->
         socket
         |> assign(@create_intent, true)
-        |> put_flash(:info, gettext("Project created: %{path}", path: expanded))
+        |> put_flash(:info, gettext("Workspace created: %{path}", path: expanded))
         |> request_open(
           expanded,
           gettext("Directory does not exist: %{path}", path: expanded)
@@ -326,7 +326,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
          gettext("Enter a full path, e.g. D:\\Projects\\myproject or /home/user/myproject")}
 
       {:error, _} ->
-        {:error, gettext("Invalid project name")}
+        {:error, gettext("Invalid workspace name")}
     end
   end
 
@@ -525,7 +525,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
       request_open(
         socket,
         value,
-        gettext("Directory does not exist: %{path}. Create a new project instead?", path: value)
+        gettext("Directory does not exist: %{path}. Create a new workspace instead?", path: value)
       )
     end
   end

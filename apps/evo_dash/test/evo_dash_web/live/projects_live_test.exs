@@ -1587,7 +1587,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ ~s(phx-value-point="#{entry.point}")
     end
 
-    test "Project Settings reports when the primary repository has no genesis.toml", %{
+    test "Workspace Settings reports when the primary repository has no genesis.toml", %{
       conn: conn,
       tmp_dir: tmp_dir
     } do
@@ -1935,10 +1935,10 @@ defmodule EvoDashWeb.ProjectsLiveTest do
   end
 
   describe "settings page has no project settings link" do
-    test "settings page has no Project Settings link", %{conn: conn} do
+    test "settings page has no Workspace Settings link", %{conn: conn} do
       {:ok, _view, html} = live(conn, ~p"/settings")
 
-      refute html =~ "Project Settings"
+      refute html =~ "Workspace Settings"
       refute html =~ "Foreign Repos"
     end
   end
@@ -2513,7 +2513,9 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ ~s(phx-value-point="#{link.point}")
       assert html =~ ~s(phx-stop-propagation)
       assert html =~ "hero-trash"
-      assert html =~ "Forget project"
+      # The visible title noun is owned by the palette (workspace wording),
+      # so pin the "Forget …" label without fixing which noun it uses.
+      assert html =~ ~r/title="Forget (?:project|workspace)"/
       assert html =~ ~s(aria-label="Forget #{Path.basename(project_a)}")
     end
 
@@ -2926,7 +2928,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
                  project_socket()
                )
 
-      assert created.assigns.flash["info"] =~ "Project created"
+      assert created.assigns.flash["info"] =~ "Workspace created"
       assert File.dir?(full_path) == true
 
       # The creation also REQUESTED the open (off-process resolution), so the
@@ -3190,16 +3192,16 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute render(view) =~ "Enter a full path"
     end
 
-    test "create_project with a blank path still flashes Invalid project name", %{conn: conn} do
+    test "create_project with a blank path still flashes Invalid workspace name", %{conn: conn} do
       assert EvoDashWeb.ProjectsLive.ProjectFlow.create_local_directory("   ") ==
-               {:error, "Invalid project name"}
+               {:error, "Invalid workspace name"}
 
       {:ok, view, _html} = live(conn, ~p"/projects")
       socket = :sys.get_state(view.pid, async_wait_budget()).socket
 
       applied = EvoDashWeb.ProjectsLive.ProjectFlow.create_project(socket, %{"path" => "   "})
 
-      assert applied.assigns.flash["error"] == "Invalid project name"
+      assert applied.assigns.flash["error"] == "Invalid workspace name"
     end
   end
 
@@ -3580,7 +3582,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       await_async_loads(view)
       html = render(view)
-      assert html =~ "Failed to forget project"
+      assert html =~ "Failed to forget workspace"
       refute html =~ ~s(phx-value-point="#{injected.point}")
     end
 
@@ -5085,7 +5087,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
           "mode" => "evolve_simple"
         })
 
-      assert html =~ "No project selected. Please open a project first."
+      assert html =~ "No workspace selected. Please open a workspace first."
       refute html =~ "task started with ID:"
     end
   end
@@ -6002,7 +6004,7 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
           node_path: "./nonexistent-dir"
         })
 
-      assert html =~ "This project has no repository yet"
+      assert html =~ "This workspace has no repository yet"
       refute html =~ "task started with ID:"
 
       refute Enum.any?(EvoGit.TaskRegistry.list_tasks(), fn task ->
