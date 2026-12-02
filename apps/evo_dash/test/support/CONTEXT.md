@@ -2,9 +2,9 @@
 
 ## Intent
 
-The awaited-state helpers for the LiveView suites (the ONE settled-state/save-receipt await), the connection case template, the async-load flush helper, the two directory-picker fakes, the Store/TaskRegistry + VCT isolation helpers, the per-process config-dir and seam overrides, the deadline-bounded temp-tree removal primitive, and the hermetic ChatGPT sign-in stub.
+The awaited-state helpers for the LiveView suites (the ONE settled-state/save-receipt await), the connection case template, the shared Workbench LiveView test client, the async-load flush helper, the two directory-picker fakes, the Store/TaskRegistry + VCT isolation helpers, the per-process config-dir and seam overrides, the deadline-bounded temp-tree removal primitive, and the hermetic ChatGPT sign-in stub.
 Compiled only in `:test` via `elixirc_paths(:test) = ["lib", "test/support"]` (`apps/evo_dash/mix.exs`).
-Twelve compiled `.ex` modules carry setup, helpers and fakes only — never test logic or assertions.
+Thirteen compiled `.ex` modules provide shared setup, helpers, and fakes, not standalone test cases.
 The directory also holds TWO test scripts, `config_dir_test.exs` and `fs_cleanup_test.exs`, which are NOT compiled (only `*.ex` is) but loaded by ExUnit like any other suite; they live here because each is the proof module for one support module of this directory.
 
 ## Routing Table
@@ -23,6 +23,12 @@ The clear is deliberately NOT a table-wide wipe: the suite runs dozens of `async
 Remote/pending contexts need no clearing: the NodeAware pending guard only ever writes `{[], []}`, and task-bearing remote keys are per-test-unique; a caller needing a FOREIGN context cold must `invalidate/2` that specific context itself.
 `async:` is NOT set by the template, so `use EvoDashWeb.ConnCase` without an option yields `async: false`; callers must state their async policy explicitly.
 The local-context-only clear makes concurrent ConnCase modules safe; module-level whole-table `reset/0` survives only in `async: false` modules (and in `active_tasks_test`, which asserts cold foreign contexts).
+
+### `EvoDashWeb.WorkbenchTestClient` (`workbench_client.ex`)
+
+`mount/2,3` returns the routed page and Workbench shell LiveView roots on one test transport, and `bind_shell/2` binds the shell to the mounted page's scope.
+Use `event/2,3,4` and `request/3` to drive either root, and `html/1`, `render/1`, `await_html/3`, or `wait_for/2` to observe results.
+The calling ExUnit test process owns both supervised roots and their diff accumulators; keep client calls in that process.
 
 ### `EvoDashWeb.TestHelpers` (`test_helpers.ex`)
 
