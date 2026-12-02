@@ -26,12 +26,14 @@ defmodule EvoDashWeb.WorkbenchShell do
   ]
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(_params, session, socket) do
+    # Phoenix uses the mounted socket id for Plug.Conn-rendered roots;
+    # live_render's :id option only applies to nested LiveViews.
     {:ok,
      assign(%{socket | id: "workbench-shell"},
        desktop?: EvoDash.UpdateStatus.desktop?(),
        os: EvoGit.Platform.os(),
-       chrome: %{},
+       chrome: Scope.route_scope(session["route_scope"]),
        active_binding: nil,
        pending_binding: nil
      )}
@@ -47,7 +49,7 @@ defmodule EvoDashWeb.WorkbenchShell do
   @impl true
   def handle_event("workbench_scope", %{"token" => token}, socket) do
     with transport when is_pid(transport) <- socket.transport_pid,
-         {:ok, page_pid, revision, route_scope} <- Scope.verify(token),
+         {:ok, page_pid, revision, route_scope} <- Scope.verify(token, transport),
          true <- newer?(revision, socket.assigns.active_binding),
          true <- newer?(revision, socket.assigns.pending_binding) do
       binding = {transport, make_ref()}
@@ -86,6 +88,15 @@ defmodule EvoDashWeb.WorkbenchShell do
     send_update(WorkbenchComponent, id: "workbench-projects", refresh: true)
     {:noreply, socket}
   end
+
+  def handle_info(
+        {:workbench_shell_scope_rejected, binding},
+        %{assigns: %{pending_binding: {_revision, binding, _scope}}} = socket
+      ) do
+    {:noreply, assign(socket, :pending_binding, nil)}
+  end
+
+  def handle_info({:workbench_shell_scope_rejected, _binding}, socket), do: {:noreply, socket}
 
   def handle_info({:workbench_shell_projection, _binding, _projected}, socket),
     do: {:noreply, socket}
