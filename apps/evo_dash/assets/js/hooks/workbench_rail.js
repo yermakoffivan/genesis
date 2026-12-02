@@ -46,9 +46,9 @@ function markPending(item, anchor, pending) {
 }
 
 export const railMethods = {
-  captureTab(data = this.el.dataset) {
+  captureTab(data = this.pageSnapshot().data) {
     const url = new URL(location.href)
-    const compose = Boolean(this.el.querySelector('#dashboard-root[data-workbench-compose="true"] #task-form'))
+    const compose = Boolean(this.pageRoot()?.querySelector('#dashboard-root[data-workbench-compose="true"] #task-form'))
     const tab = this.navigation.moving ? undefined : routeTab(url, data, compose)
     this.routeConfirmed = tab !== undefined
     this.railProjectMapping = confirmedProjectMapping(url, data, tab)
@@ -137,7 +137,8 @@ export const railMethods = {
     rail.dataset.signature = signature
     const focused = document.activeElement
     const focusedKey = rail.contains(focused) ? focused.closest("[data-tab-key]")?.dataset.tabKey : null
-    const hint = this.el.dataset.workbenchKeepOpen || "Keep this tab open"
+    const labels = this.layoutRoot().dataset
+    const hint = labels.workbenchKeepOpen || "Keep this tab open"
     rail.replaceChildren(...tabs.map((tab, i) => {
       const current = tab.key === activeKey
       const item = element("div", "workbench-tab")
@@ -163,7 +164,7 @@ export const railMethods = {
       close.type = "button"
       if (tab.kind === "diff") close.dataset.workbenchCloseGitDiff = "true"
       else close.dataset.workbenchCloseTab = tab.key
-      close.setAttribute("aria-label", this.el.dataset.workbenchClose + " " + tab.title)
+      close.setAttribute("aria-label", (labels.workbenchClose || "Close tab") + " " + tab.title)
       item.classList.toggle("is-current", current)
       item.append(anchor, close)
       if (focusedKey === tab.key) {
@@ -250,7 +251,8 @@ export const railMethods = {
   },
 
   syncTabRailHints() {
-    const hints = [this.el.dataset.workbenchNextTab, this.el.dataset.workbenchPrevTab].filter(Boolean)
+    const {workbenchNextTab, workbenchPrevTab} = this.layoutRoot().dataset
+    const hints = [workbenchNextTab, workbenchPrevTab].filter(Boolean)
     const rail = this.el.querySelector("#workbench-tabs")
     if (hints.length) rail?.setAttribute("aria-description", hints.join(" · "))
     else rail?.removeAttribute("aria-description")

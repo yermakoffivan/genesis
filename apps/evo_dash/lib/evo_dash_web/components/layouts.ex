@@ -7,7 +7,7 @@ defmodule EvoDashWeb.Layouts do
 
   use EvoDashWeb, :html
 
-  alias EvoDashWeb.{WorkbenchComponent, WorkbenchContextTitle}
+  alias EvoDashWeb.{DraftScope, WorkbenchComponent, WorkbenchContextTitle}
   alias EvoDashWeb.WorkbenchShell.Scope
   import EvoDashWeb.WorkbenchTabRail, only: [tab_rail: 1]
   import EvoDashWeb.WorkbenchSettingsWindow, only: [settings_window: 1]
@@ -18,7 +18,7 @@ defmodule EvoDashWeb.Layouts do
   def workbench_root(assigns) do
     # Phoenix.Controller passes a plain assigns map to the root layout.
     assigns = Map.put_new(assigns, :__changed__, nil)
-    root(assign(assigns, :workbench_root?, true))
+    root(assign(assigns, :inner_content, workbench_root_frame(assigns)))
   end
 
   defp workbench_root_frame(assigns) do
@@ -173,7 +173,7 @@ defmodule EvoDashWeb.Layouts do
     assigns =
       assigns
       |> assign_workbench_target()
-      |> assign(:workbench_shell_scope, Scope.token(Scope.route_scope(assigns)))
+      |> assign(:workbench_shell_scope, Scope.token(assigns))
 
     ~H"""
     <div
@@ -198,23 +198,8 @@ defmodule EvoDashWeb.Layouts do
     >
       <.page_content>{render_slot(@inner_block)}</.page_content>
 
-      <%!-- The portal moves the DOM, not the component: Git and GitHub retain
-           the routed LiveView as their common owner. Keep the target mounted
-           in the shell so LiveView can preserve its teleported child. --%>
-      <Phoenix.Component.portal
-        :if={@workbench_git_project}
-        id="workbench-git-portal"
-        target="#workbench-git"
-      >
-        <.live_component
-          module={EvoDashWeb.ProjectGit}
-          id="workbench-git-content"
-          node_id={@current_node_id}
-          target={@workbench_target}
-          project={@workbench_git_project}
-          server={workbench_git_server(assigns)}
-        />
-      </Phoenix.Component.portal>
+      <%!-- One routed owner supplies the Git pane and Issues dialog. The
+           independent chrome only provides their portal destination. --%>
       <.live_component
         module={EvoDashWeb.WorkbenchGitHubOwner}
         id="workbench-github-owner-adapter"
@@ -274,7 +259,8 @@ defmodule EvoDashWeb.Layouts do
     |> assign(
       workbench_context_title: WorkbenchContextTitle.label(assigns, assigns.workbench_target),
       workbench_git_available?:
-        is_binary(assigns.workbench_git_project) and not is_nil(assigns.workbench_target)
+        not is_nil(assigns.workbench_target) and
+          not is_nil(DraftScope.path(assigns.workbench_git_project))
     )
     |> chrome_frame()
   end
@@ -285,15 +271,6 @@ defmodule EvoDashWeb.Layouts do
       :workbench_target,
       WorkbenchComponent.target(assigns.current_node_id, assigns.connection_statuses)
     )
-  end
-
-  defp workbench_git_server(%{current_node_id: nil}), do: gettext("Local")
-
-  defp workbench_git_server(assigns) do
-    case Enum.find(assigns.remote_targets, &(&1.id == assigns.current_node_id)) do
-      nil -> assigns.current_node_id
-      target -> target.name
-    end
   end
 
   slot(:inner_block, required: true)
@@ -521,6 +498,7 @@ defmodule EvoDashWeb.Layouts do
   Maps current page atom to its route path.
   """
   def current_page(:dashboard), do: "/projects"
+  def current_page(:project_settings), do: "/projects/settings"
   def current_page(:phx_dashboard), do: "/dashboard"
   def current_page(:agents), do: "/agents"
   def current_page(:tasks), do: "/tasks"

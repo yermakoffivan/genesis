@@ -9,9 +9,10 @@ defmodule EvoDashWeb.WorkbenchProjects do
   `EvoDashWeb.WorkbenchComponent`), so the block stays a short entry point
   rather than a second projects page.
 
-  Every row carries a focusable project-settings link scoped to its project
-  point and node, and the section renders ONE server-side, `hidden`-by-default
-  right-click menu (`#workbench-project-menu`) regardless of the row count.
+  The section's current-workspace settings action and each workspace row's
+  edit link point to the dedicated settings page with that workspace's point
+  and node. The section also renders ONE hidden-by-default right-click menu
+  (`#workbench-project-menu`) regardless of the row count.
 
   `EvoDashWeb.WorkbenchComponent` owns the state, the cache and the async read;
   this module is presentation plus the pure row-shaping helpers.
@@ -19,6 +20,7 @@ defmodule EvoDashWeb.WorkbenchProjects do
 
   use EvoDashWeb, :html
 
+  alias EvoDashWeb.DraftScope
   alias EvoDashWeb.ProjectsLive.Workspace, as: ProjectsWorkspace
   alias EvoDashWeb.WorkbenchComponent
 
@@ -101,11 +103,12 @@ defmodule EvoDashWeb.WorkbenchProjects do
             <.icon name="hero-plus" class="size-4" />
           </button>
           <.link
-            :if={is_binary(@project)}
+            :if={DraftScope.workspace_point?(@project)}
             patch={if @patch_links, do: project_settings_href(@node_id, @project)}
             navigate={unless @patch_links, do: project_settings_href(@node_id, @project)}
             id="workbench-project-settings"
             data-workbench-project-point={@project}
+            data-workbench-node={@node_id || ""}
             aria-label={gettext("Project settings")}
             title={gettext("Project settings")}
           >
@@ -140,6 +143,7 @@ defmodule EvoDashWeb.WorkbenchProjects do
               <span class="workbench-project-server" title={host.name}>{host.name}</span>
             </.link>
             <.link
+              :if={DraftScope.workspace_point?(row.point)}
               patch={if @patch_links, do: project_settings_href(host.id, row.point)}
               navigate={unless @patch_links, do: project_settings_href(host.id, row.point)}
               class="workbench-project-edit"
@@ -163,8 +167,8 @@ defmodule EvoDashWeb.WorkbenchProjects do
         hidden
         aria-label={gettext("Project actions")}
       >
-        <%!-- The hook copies href, data-phx-link and data-phx-link-state from
-        the clicked row's a.workbench-project-edit. --%>
+        <%!-- The hook copies the selected row's settings link, including its
+        LiveView navigation attributes. --%>
         <a role="menuitem" href="#" data-workbench-project-menu-action="settings">
           {gettext("Project settings…")}
         </a>

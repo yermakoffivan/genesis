@@ -6,7 +6,8 @@
      Layer 0  chrome / shell   recessed, recessive   --surface-shell, --surface-rail
               `--surface-shell` is the workbench top bar and the frame gutter;
               `--surface-rail` is the left sidebar, BOTH docked right panels and
-              a recessed panel nested in a task card.
+              the Settings window's nav rail, plus a recessed panel nested in a
+              task card.
      Layer 1  content canvas   continuous, flat     --surface-canvas
               the center column (#main-content / #main-scroll) and a flat
               task-card row.
@@ -33,8 +34,9 @@
        padding or a gap, so `density.css` stays the only owner of the scale.
 
    Import slot: `app.css` imports this immediately after `./density.css` and
-   before `./assistant.css`. Shared tokens live on `:root` / `[data-theme="dark"]`,
-   not on individual components or shell IDs.
+   before `./assistant.css`. Both the dashboard shell and the Settings window's
+   own document (which has no `#app-layout`) consume it, so the tokens live on
+   `:root` / `[data-theme="dark"]` and never on a shell id.
    =========================================================================== */
 
 :root {

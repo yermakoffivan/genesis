@@ -47,11 +47,22 @@ The `:workbench` live session installs `Layouts.workbench_root/1` and `LiveHooks
 `Layouts.workbench_root/1` mounts `WorkbenchShell` via `live_render(@conn, …)` as an independent LiveView sibling of `#workbench-page-host`, not as a child of the routed LiveView.
 `WorkbenchShell.mount/3` sets `socket.id` to `workbench-shell` because Phoenix uses the mounted socket id for a `Plug.Conn` root and honors the `:id` option only for nested views.
 The routed page renders its disconnected frame in the HTTP request process before the root layout, so the shell render session can pass `"locale"` and `"route_scope"` from `Scope.rendered/0` without carrying sidebar data or binding state.
+`Scope.token/1` captures a sanitized projection of the disconnected page's existing task lists in the HTTP request process, and `Scope.rendered/0` releases only the route metadata to the root layout.
+The request-local projection survives the shell's inherited mount hook and is consumed once by the disconnected shell mount for the exact route scope.
 The optional route seed contains only `:current_page`, `:current_node_id`, `:current_session_id`, `:workbench_project`, `:workbench_context_name`, `:workbench_task`, `:workbench_history_scope_pending?`, `:workbench_new_conversation?`, and `:workbench_git_project`; missing keys keep chrome defaults.
-On connected mounts the page hook captures its transport with `Scope.begin(socket.transport_pid)`; the shell verifies a candidate token against its own transport before sending a subscription to the page.
-The page remains authoritative for route/node state and sidebar projections, and a rejection clears only the pending binding with the same transport and reply reference, never the active chrome.
+On connected mounts `LiveHooks.WorkbenchPage` captures the page transport with `Scope.begin(socket.transport_pid)`, and `WorkbenchShell.Scope` signs the rendered route metadata for that page and transport, never sidebar rows.
+`WorkbenchShell` owns persistent chrome and verifies the token against its own transport before requesting a subscription; only the current routed page can confirm it, and a rejection clears only the matching pending binding, never the active chrome.
+`LiveHooks.WorkbenchPage` projects existing sidebar assigns from the bound page without fetching them; the page stays authoritative for route and node state.
+On a current-node VCT update the page hook calls `WorkbenchGitHubOwner.refresh/0` (`components/workbench_github_owner.ex`); the shell receives registry refresh notices independently and filters them to its visible hosts.
 Client assets use `#app-layout` for the shared frame, `#workbench-page` for the current page's `data-workbench-*` metadata, and `#workbench-shell` as the target for `workbench_scope` with the page's `data-workbench-shell-scope` token.
 The token is a binding request, not a projection or a route change; project, session, and task scopes come from the routed page, and portaling page-owned controls into the shell does not move their event ownership (see `components/CONTEXT.md` and `apps/evo_dash/assets/CONTEXT.md`).
+
+### Active Tasks hub
+
+`LiveHooks.NodeAware` seeds the routed page's sidebar task lists from `EvoDash.ActiveTasks` by exact `{node_id, beam_node}`; the feed spans projects and does not depend on the selected workspace, session, or draft.
+A known pending mount can read its exact target's seed but cannot fetch or apply task results until the node is available.
+A scope change replaces the old rows with the new available scope's exact warm seed or clears them, and only a current-scope, current-sequence result can update the lists and hub.
+`WorkbenchShell` renders the page's task projection and never loads the hub itself (see `live_hooks/CONTEXT.md`).
 
 ### Task Cancellation & Pause Model (dashboard half)
 
@@ -103,8 +114,9 @@ The Routing Table above is the directory inventory; the only fact it does not ca
 |-------|----------|---------|
 | `GET /health` | `HealthController` (`:index`) | Unauthenticated liveness probe OUTSIDE every pipeline: `200` JSON `{"status":"ok","version":"<vsn>","uptime_ms":<integer>}` (VM uptime); polled by `genesis status` and the desktop/remote shell. |
 | `GET /server/status` | `ServerStatusController` (`:index`) | Unauthenticated operational probe OUTSIDE every pipeline: `200` JSON `{"status":"ok","version":"<evo_git vsn>","active_tasks":<integer>}` — only `:running`/`:pending`/`:cancelling`/`:finalizing`/`:pausing` ids, `-1` on read failure; the CLI self-updater's idle gate. Idle `:awaiting_input` sessions and `:paused` tasks are deliberately NOT busy. |
-| `GET /` | `ProjectsLive` | Projects page (root) — project selector, task form, project settings, task history; URL project state via `?project=<path>`. |
-| `GET /projects` | `ProjectsLive` | Same LiveView + action as `/`, direct route, no redirect. |
+| `GET /` | `ProjectsLive` (`:index`) | Projects overview — project selector, task form and task history; the `project` query parameter carries the workspace selection. |
+| `GET /projects` | `ProjectsLive` (`:index`) | Same LiveView + action as `/`, direct route, no redirect. |
+| `GET /projects/settings` | `ProjectsLive` (`:settings`) | Detached, page-owned workspace editor for `?project=<workspace-point>` and optional `&node=<id>`; mounts only for a settled workspace on a usable node, not as a shell dialog. |
 | `GET /assistant` | `HomeLive` (`:index`) | Genesis Assistant — ONE long-lived interactive session per conversation at `/assistant?session=<agent_id>` (page atom `:assistant`), one-shot `:reflect` fallback; the conversation list is the sidebar's Conversations section (`HomeLive.SessionList`, load owned by `LiveHooks.NodeAware`). Detail: `live/home_live/CONTEXT.md`. |
 | `GET /help` | `RedirectController` (`:assistant`) | Legacy 302 to `/assistant` preserving the raw query string. |
 | `GET /welcome` | `WelcomeLive` | Six-step first-account wizard (provider → auth → model → reasoning/schedule → test → done) over `LLMSetup` + `ProviderWizard`; `skip`/`get_started` redirect to `/welcome/complete`. |

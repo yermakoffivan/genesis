@@ -346,19 +346,100 @@ test("a strip that follows the context label adds no second start indent", () =>
     "the label already carries the start inset, so the strip keeps only its flare paint room");
 });
 
-test("the inset canvas retains its frame and meets the committed tab at the hairline", () => {
+test("the simple shell retains flex geometry and only desktop reserves a title-bar row", () => {
+  const root = merge(rulesWith("#app-layout", workbench));
+  assert.equal(root.display, undefined, "the shared rule must not override the simple layout's flex utility");
+  assert.equal(root["--shell-titlebar-h"], "0px");
+  assert.equal(merge(rulesWith('#app-layout[data-desktop="true"]', workbench))["--shell-titlebar-h"],
+    "var(--row-h)");
+  const titlebar = merge(rulesWith("#desktop-titlebar", workbench));
+  assert.equal(titlebar.flex, "0 0 var(--shell-titlebar-h)");
+  assert.equal(titlebar.height, "var(--shell-titlebar-h)");
+  for (const selector of [".workbench-main", ".workbench-center"]) {
+    const shell = merge(rulesWith(selector, workbench));
+    assert.equal(shell.display, "flex", selector);
+    assert.equal(shell.flex, "1", selector);
+    assert.equal(shell["min-height"], "0", selector);
+  }
+  assert.equal(merge(rulesWith(".workbench-center", workbench))["flex-direction"], "column");
+  assert.equal(merge(rulesWith(".workbench-content-stack", workbench))["grid-template"],
+    "minmax(0, 1fr) / minmax(0, 1fr)");
+});
+
+test("the independent page and chrome share one set of shell tracks", () => {
+  const split = "#app-layout:has(> #workbench-page-host)";
+  const grid = merge(rulesWith(split, workbench));
+  assert.equal(grid.display, "grid");
+  assert.equal(grid["grid-template-columns"].replace(/\s+/g, " "),
+    "[sidebar] auto [left-resize] auto [canvas] minmax(0, 1fr) [right-resize] auto [history] auto [git] auto [edge]");
+  assert.equal(grid["grid-template-rows"].replace(/\s+/g, " "),
+    "[titlebar] var(--shell-titlebar-h) [topbar] var(--shell-topbar-h) [page] minmax(0, 1fr) [bottom]");
+
+  for (const selector of [
+    "#workbench-shell", "#workbench-shell > #workbench-chrome", "#workbench-shell #shell-row",
+    "#workbench-shell .workbench-main", "#workbench-shell .workbench-center"
+  ]) {
+    const wrapper = merge(rulesWith(selector, workbench));
+    assert.equal(wrapper.display, "grid", `${selector} stays a measurable box`);
+    assert.equal(wrapper["grid-template"], "subgrid / subgrid", selector);
+  }
+  for (const [selector, area] of [
+    ["#workbench-shell", "titlebar / sidebar / bottom / edge"],
+    ["#workbench-shell > #workbench-chrome", "titlebar / sidebar / bottom / edge"],
+    ["#workbench-chrome > #shell-row", "topbar / sidebar / bottom / edge"],
+    ["#workbench-chrome .workbench-main", "topbar / canvas / bottom / edge"],
+    ["#workbench-chrome .workbench-center", "topbar / canvas / bottom / right-resize"],
+    ["#workbench-chrome > #desktop-titlebar", "titlebar / sidebar / topbar / edge"],
+    ["#workbench-chrome .workbench-top", "topbar / canvas / page / right-resize"],
+    ["#workbench-chrome #sidebar", "topbar / sidebar / bottom / left-resize"],
+    ["#workbench-chrome #workbench-left-resize", "topbar / left-resize / bottom / canvas"],
+    ["#workbench-chrome #workbench-right-resize", "topbar / right-resize / bottom / history"],
+    ["#workbench-chrome #workbench-history", "topbar / history / bottom / git"],
+    ["#workbench-chrome #workbench-git", "topbar / git / bottom / edge"]
+  ]) {
+    assert.equal(merge(rulesWith(selector, workbench))["grid-area"], area, selector);
+  }
+  const pageArea = "page / canvas / bottom / right-resize";
+  for (const selector of ["#workbench-chrome .workbench-content-stack", "#workbench-page-host"]) {
+    assert.equal(merge(rulesWith(selector, workbench))["grid-area"], pageArea,
+      `${selector} occupies the same canvas tracks`);
+  }
+});
+
+test("the independent page fits inside the canvas frame that meets the committed tab", () => {
   const [bar] = rulesWith(".workbench-top", workbench, {exactSelectorText: true});
   const top = values(bar.body);
   assert.doesNotMatch(bar.body, /\bborder-(?:bottom|block-end)\s*:/);
-  assert.equal(top["padding-inline"], "calc(var(--page-gutter) / 2)");
 
-  const [canvas] = rulesWith(".workbench-top + .workbench-content-stack", workbench);
-  const frame = values(canvas.body);
-  assert.equal(frame["margin-inline"], top["padding-inline"], "align the canvas with the top bar gutter");
-  assert.equal(frame.border, "1px solid var(--border-hairline)");
-  assert.equal(frame["margin-block-start"], "-1px", "overlap only the single top hairline");
+  const [root] = rulesWith("#app-layout", workbench);
+  const frameGutter = "--workbench-frame-gutter";
+  const frameLine = "--workbench-frame-line";
+  assert.equal(values(root.body)[frameGutter], top["padding-inline"], "wide gutters align with the top bar");
+  assert.equal(values(root.body)[frameLine], "1px");
+  const narrow = workbench.slice(workbench.lastIndexOf("@media (max-width: 1023.98px)"))
+    .split("@media (max-width: 480px)")[0];
+  assert.equal(merge(rulesWith("#app-layout", narrow))[frameGutter], "calc(var(--page-gutter) / 4)");
+
+  const frame = merge(rulesWith(".workbench-top + .workbench-content-stack", workbench));
+  assert.equal(frame["margin-inline"], `var(${frameGutter})`);
+  assert.equal(frame["margin-block-end"], frame["margin-inline"]);
+  assert.equal(frame.border, `var(${frameLine}) solid var(--border-hairline)`);
+  assert.equal(frame["margin-block-start"], `calc(-1 * var(${frameLine}))`, "overlap only the top hairline");
   assert.equal(frame.background, canvasFill);
   assert.equal(frame["box-shadow"], undefined);
+
+  const host = merge(rulesWith("#workbench-page-host", workbench));
+  const inset = `calc(var(${frameGutter}) + var(${frameLine}))`;
+  assert.equal(host["margin-inline"], inset);
+  assert.equal(host["margin-block-end"], inset);
+  assert.equal(host["margin-block-start"], undefined, "the frame's negative overlap cancels its top border");
+  for (const selector of ["#workbench-page-host", "#workbench-page-host > [data-phx-main]"]) {
+    const pane = merge(rulesWith(selector, workbench));
+    assert.equal(pane.display, "flex", selector);
+    assert.equal(pane.flex, "1", selector);
+    assert.equal(pane["min-height"], "0", selector);
+    assert.equal(pane["min-width"], "0", selector);
+  }
 });
 
 test("the close button reveals on hover/focus and is always visible when current", () => {
@@ -374,10 +455,12 @@ test("the close button reveals on hover/focus and is always visible when current
   const always = ruleContaining(".workbench-tab.is-current .workbench-tab-close", workbench);
   assert.equal(always.length, 1, "the active tab must always show its close control");
 
-  // Inset focus rings remain visible at either clipped edge of the scroller.
-  const [focus] = rulesWith(".workbench-top :focus-visible", workbench);
-  assert.equal(values(focus.body).outline, "2px solid var(--color-primary-standalone)");
-  assert.equal(values(focus.body)["outline-offset"], "-2px");
+  // Inset focus rings stay visible at the clipped edges of the tab strip and drawer.
+  for (const selector of [".workbench-top :focus-visible", ".workbench-history :focus-visible"]) {
+    const [focus] = rulesWith(selector, workbench);
+    assert.equal(values(focus.body).outline, "2px solid var(--color-primary-standalone)", selector);
+    assert.equal(values(focus.body)["outline-offset"], "-2px", selector);
+  }
 
   const coarse = workbench.split("@media (pointer: coarse)")[1];
   const [tabFloor] = rulesWith(".workbench-tabs > .workbench-tab", coarse);
@@ -599,6 +682,7 @@ test("overlays consume the shared elevation tokens", () => {
     ["app.css", "dialog.modal .modal-box", "var(--elev-3)"],
     ["app.css", ".agents-legend-tip", "var(--elev-2)"],
     ["workbench.css", ".workbench-create-menu", "var(--elev-2)"],
+    ["workbench.css", ".workbench-project-menu", "var(--elev-2)"],
     ["workbench.css", ".workbench-window", "var(--elev-3)"],
     ["assistant.css", ".assistant-menu-panel", "var(--elev-3)"]
   ];
@@ -699,13 +783,28 @@ test("the page and scroller consume the same fill as the tab and frame, with no 
     "the canvas rule stays background-only");
 });
 
-test("only the uncovered New Task page changes the inherited canvas, separately from composer fill", () => {
+test("the portalled Git diff immediately covers the independently rendered page", () => {
+  const scroller = "#workbench-page > #main-scroll";
+  const page = merge(rulesWith(scroller, workbench));
+  assert.equal(page["border-radius"], "var(--radius-box)");
+  assert.equal(page["transition-property"], "none", "do not fade the scroller behind the diff");
+  const covered = `#app-layout:has(> #workbench-shell #workbench-git-diff) ${scroller}`;
+  assert.deepEqual(merge(rulesWith(covered, workbench)), {
+    visibility: "hidden", opacity: "0", "pointer-events": "none"
+  });
+});
+
+test("only an uncovered New Task page tints the common canvas, separately from composer fill", () => {
   const overrides = FILES.flatMap(name => leafRules(source[name])).filter(rule =>
     "--workbench-canvas" in values(rule.body)
   );
-  const draft = ".workbench-center:has(> .workbench-content-stack > #main-scroll #workbench-task-composer):not(:has(#workbench-git-diff))";
+  const drafts = [
+    ".workbench-center:has(> .workbench-content-stack > #main-scroll #workbench-task-composer)",
+    "#app-layout:has(> #workbench-page-host #workbench-task-composer)"
+  ].map(selector => `${selector}:not(:has(#workbench-git-diff))`);
   const dark = '[data-theme="dark"] ';
-  assert.deepEqual(overrides.map(rule => rule.selectorText), [draft, dark + draft]);
+  assert.deepEqual(overrides.map(rule => rule.selectors), [drafts, drafts.map(selector => dark + selector)],
+    "the split tint belongs on the ancestor of both the page and the chrome, not either root alone");
 
   const task = '.workbench-composer[data-composer-kind="task"]';
   for (const [index, [prefix, tone]] of [

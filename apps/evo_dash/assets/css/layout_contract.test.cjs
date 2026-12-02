@@ -1,10 +1,11 @@
 // The in-shell height contract, as a source-level test.
 //
 // Contract (detail: assets/css/CONTEXT.md):
-//   * the app SHELL — `body` + `#app-layout` (Tailwind `h-dvh`) + `#sidebar`, plus
-//     the `@media (max-width: 640px)` `--app-vh` override on `#app-layout` — is
-//     the ONLY owner of the viewport height; `main#main-content` is a
-//     definite-height flex child of that chain.
+//   * `body` and `#app-layout` own the viewport height (`h-dvh`, with the
+//     mobile `--app-vh` override on `#app-layout`). The fixed mobile sidebar
+//     may also fill the viewport. In the split shell, the routed page host
+//     owns `main#main-content`; the chrome supplies its geometry via an empty
+//     page slot. Simple navigation keeps main in its own in-flow shell row.
 //   * an in-shell page that must FILL main uses `.shell-fill`
 //     (`height: 100%; min-height: 0`) instead of re-deriving the viewport, so no
 //     page content may compute `height`/`min-height` from `vh`/`dvh` and no page
@@ -16,10 +17,13 @@
 //   * `max-height` caps — a cap can only shrink a box, never make it taller than
 //     its parent, so it cannot reintroduce page overflow. Only `height` /
 //     `min-height` can.
-//   * TOP-LAYER / viewport-anchored surfaces — native `<dialog>` (including
-//     `.modal` / `.modal-box` and `.workbench-window` panels) and `position: fixed`
-//     popovers/toasts (`.agents-legend-tip`) — are detached from the shell's flow
-//     by the browser, so measuring their own height against the viewport is legitimate.
+//   * TOP-LAYER / viewport-anchored surfaces — native `<dialog>` (and its
+//     `.modal` / `.modal-box` content, the `.workbench-window*` panels and the
+//     settings iframe inside one), `position: fixed` popovers/toasts
+//     (`.agents-legend-tip`) — are detached from the shell's flow by the browser
+//     itself, so measuring their own height against the viewport is legitimate.
+//     (`#workbench-settings-frame` is the iframe INSIDE the native
+//     `<dialog class="workbench-window">`, hence top-layer too.)
 //
 // Pure source text, no browser and no npm dependencies: the shipped CSS/markup is
 // read with `fs.readFileSync`, exactly like motion.test.cjs and
@@ -27,7 +31,7 @@
 // test/evo_dash_web/live/layout_height_contract_test.exs.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const {readFileSync, readdirSync, existsSync} = require("node:fs");
+const {readFileSync, readdirSync} = require("node:fs");
 const {join, relative} = require("node:path");
 
 const APP_DIR = join(__dirname, "..", "..");
@@ -100,13 +104,54 @@ function blocks(header, source) {
   return found;
 }
 
+test("the split workbench keeps a measurable center without subgrid", () => {
+  const workbench = css["workbench.css"];
+  const [fallback] = blocks("@supports not (grid-template-columns: subgrid)", workbench);
+  assert.ok(fallback, "the shared grid needs a fallback for engines without subgrid");
+
+  const flattened = [...fallback.matchAll(/([^{}]+)\{[^{}]*display:\s*contents\b[^{}]*\}/g)]
+    .flatMap(([, selectors]) => selectors.split(",").map(selector => selector.trim()))
+    .sort();
+  assert.deepEqual(flattened, [
+    "#workbench-shell",
+    "#workbench-shell #shell-row",
+    "#workbench-shell .workbench-main",
+    "#workbench-shell > #workbench-chrome"
+  ]);
+  assert.match(fallback, /#workbench-shell \.workbench-center\s*\{[^}]*display:\s*flex\b/);
+  const [standard] = blocks("@supports (grid-template-columns: subgrid)", workbench);
+  assert.match(standard, /grid-template:\s*subgrid\s*\/\s*subgrid/);
+  assert.equal(
+    values(blocks("#workbench-chrome .workbench-center", workbench)[0])["grid-area"],
+    "topbar / canvas / bottom / right-resize"
+  );
+});
+
+test("fixed workbench dialogs layer above the right drawer but below flashes", () => {
+  const workbench = css["workbench.css"];
+  const layouts = readFileSync(join(APP_DIR, "lib/evo_dash_web/components/layouts.ex"), "utf8");
+  const flashZ = Number(layouts.match(/def flash_group\(assigns\) do\s*~H"""\s*<div\b[^>]*\bz-\[(\d+)\]/)?.[1]);
+  const drawer = leafRules("workbench.css").find(rule =>
+    rule.selectors.includes(".workbench-history") && values(rule.body).position === "fixed"
+  );
+  const drawerZ = Number(values(drawer?.body ?? "")["z-index"]);
+  const overlayZ = selector => Number(values(blocks(selector, workbench)[0] ?? "")["z-index"]);
+  const issuesZ = overlayZ("#app-layout div#github-issues-modal");
+  const quitZ = overlayZ("#app-layout #workbench-page > .fixed:has(#desktop-quit-confirm-btn)");
+
+  assert.ok(drawerZ < issuesZ && issuesZ < flashZ, "Issues must cover the open Git drawer from either owner");
+  assert.ok(drawerZ < quitZ && quitZ < flashZ, "the desktop quit prompt must cover an open drawer");
+});
+
 // --- the allowlist: the shell roots and the top-layer surfaces -------------
 const SHELL_ROOT = [/^body$/, /^#app-layout(?![\w-])/, /^#sidebar$/, /^html$/];
 const TOP_LAYER = [
   /^dialog(?![\w-])/, // a native <dialog> is in the top layer
   /^\.modal(?![\w-])/, // ...and so is its DaisyUI content
   /\.modal-box\b/,
-  /^\.workbench-window(?![\w-])/, // the shared native window class
+  /^\.workbench-window(?![\w-])/, // the native dialog class and its backdrop
+  /^(?:#workbench-window-content )?\.workbench-window-page$/, // the separate iframe document
+  /^#workbench-settings-frame$/, // the iframe INSIDE <dialog class="workbench-window">
   /^\.agents-legend-tip$/ // a position: fixed element appended to <body>
 ];
 
@@ -119,24 +164,17 @@ function allowlisted(rule) {
   );
 }
 
-test("the shell owns the viewport height: h-dvh on body + #app-layout, --app-vh on mobile", () => {
-  const layouts = readFileSync(join(APP_DIR, "lib/evo_dash_web/components/layouts.ex"), "utf8");
+test("the document body owns viewport height and the mobile shell honors --app-vh", () => {
   const rootLayout = readFileSync(
     join(APP_DIR, "lib/evo_dash_web/components/layouts/root.html.heex"),
     "utf8"
   );
 
-  // #app-layout: class h-dvh + overflow-hidden, then id="app-layout".
-  assert.match(
-    layouts,
-    /class="[^"]*\bh-dvh\b[^"]*\boverflow-hidden\b[^"]*"\s+id="app-layout"/,
-    "components/layouts.ex: #app-layout must carry the h-dvh overflow-hidden shell root classes"
-  );
-
   const body = rootLayout.match(/<body\b[^>]*>/);
   assert.ok(body, "components/layouts/root.html.heex: <body> is missing");
-  assert.match(body[0], /class="[^"]*\bh-dvh\b/, "root.html.heex: <body> must carry h-dvh");
-  assert.match(body[0], /\boverflow-hidden\b/, "root.html.heex: <body> must carry overflow-hidden");
+  const bodyClasses = classTokens(body[0]);
+  assert.ok(bodyClasses.includes("h-dvh"), "root.html.heex: <body> must carry h-dvh");
+  assert.ok(bodyClasses.includes("overflow-hidden"), "root.html.heex: <body> must carry overflow-hidden");
 
   // The mobile keyboard override: the shell (not a page) shrinks to --app-vh.
   const mobile = blocks("@media (max-width: 640px)", css["app.css"])
@@ -406,10 +444,8 @@ test("the macOS inset and the window controls keep their chrome contract", () =>
   );
 });
 
-// A tag by one of its attributes (attributes may span lines).
-function tagAround(source, marker) {
-  const at = source.indexOf(marker);
-  if (at === -1) return null;
+// The opening tag around an attribute offset (attributes may span lines).
+function tagAround(source, at) {
   const start = source.lastIndexOf("<", at);
   const end = source.indexOf(">", at);
   return start === -1 || end === -1 ? null : source.slice(start, end + 1);
@@ -420,49 +456,92 @@ function classTokens(tag) {
   return match ? match[1].split(/\s+/).filter(Boolean) : [];
 }
 
-// The markup half of the desktop chain lands with the title-bar component in a
-// parallel change; while it is absent this reports SKIP rather than a failure.
-test("#app-layout is a column of the desktop title bar over one shell row", t => {
-  const layouts = readFileSync(join(APP_DIR, "lib/evo_dash_web/components/layouts.ex"), "utf8");
-  const titlebar = join(APP_DIR, "lib/evo_dash_web/components/desktop_titlebar.ex");
-  const shellRow = tagAround(layouts, 'id="shell-row"');
+function componentSource(file) {
+  return stripComments(readFileSync(join(APP_DIR, "lib/evo_dash_web/components", file), "utf8"));
+}
 
-  if (!existsSync(titlebar) || !shellRow) {
-    t.skip(
-      "the desktop title-bar markup (components/desktop_titlebar.ex + #shell-row in layouts.ex) " +
-        "is not in this checkout yet"
-    );
-    return;
+function layoutTemplate(signature) {
+  const layouts = componentSource("layouts.ex");
+  const start = layouts.indexOf(`  ${signature} do\n`);
+  assert.notEqual(start, -1, `layouts.ex: missing ${signature}`);
+  const end = layouts.indexOf("\n  end", start);
+  const template = layouts.slice(start, end).match(/~H"""([\s\S]*?)"""/);
+  assert.ok(template, `layouts.ex: ${signature} must render a template`);
+  return template[1];
+}
+
+function requireId(source, id, ...tokens) {
+  const matches = [...source.matchAll(new RegExp(`\\sid="${id}"`, "g"))];
+  assert.equal(matches.length, 1, `expected one #${id} in its template`);
+  const tag = tagAround(source, matches[0].index);
+  assert.ok(tag, `missing opening tag for #${id}`);
+  const classes = classTokens(tag);
+  for (const token of tokens) {
+    assert.ok(classes.includes(token), `#${id} must carry ${token} (found "${classes.join(" ")}")`);
   }
+  return tag;
+}
 
-  const shell = tagAround(layouts, 'id="app-layout"');
-  assert.ok(shell, "components/layouts.ex: #app-layout is missing");
-  const shellClasses = classTokens(shell);
-  assert.ok(
-    shellClasses.includes("flex") && shellClasses.includes("flex-col"),
-    `components/layouts.ex: #app-layout must stack the strip over the shell row (found "${shellClasses.join(" ")}")`
-  );
-  assert.ok(shell.includes("data-desktop"), "components/layouts.ex: #app-layout must carry data-desktop");
-  assert.ok(
-    shell.includes("@desktop?"),
-    "components/layouts.ex: data-desktop is set only in a Tauri shell, from the desktop assign"
-  );
+function assertShellRoot(source) {
+  const tag = requireId(source, "app-layout", "flex", "flex-col", "h-dvh", "overflow-hidden");
+  assert.match(tag, /\sdata-desktop=\{if @desktop\?, do: "true"\}/);
+}
 
-  const rowClasses = classTokens(shellRow);
-  for (const token of ["flex", "flex-1", "min-h-0", "min-w-0"]) {
-    assert.ok(
-      rowClasses.includes(token),
-      `components/layouts.ex: #shell-row must carry ${token} (found "${rowClasses.join(" ")}")`
-    );
-  }
+function assertTitlebarAndShellRow(source) {
+  requireId(source, "shell-row", "flex", "flex-1", "min-h-0", "min-w-0");
+  const strip = source.match(/<EvoDashWeb\.DesktopTitlebar\.titlebar\b[^>]*>/);
+  assert.ok(strip, "the desktop strip is missing above #shell-row");
+  assert.match(strip[0], /:if=\{@desktop\?\}/, "the desktop strip must be gated on @desktop?");
+  assert.ok(strip.index < source.indexOf('id="shell-row"'), "the title bar comes before #shell-row");
+}
 
-  const stripAt = layouts.indexOf("DesktopTitlebar.titlebar");
-  assert.ok(stripAt !== -1, "components/layouts.ex: DesktopTitlebar.titlebar is not rendered");
+test("the workbench document keeps the routed page host separate from persistent chrome", () => {
+  const root = layoutTemplate("defp workbench_root_frame(assigns)");
+  const page = layoutTemplate("def app(assigns)");
+  const content = layoutTemplate("defp page_content(assigns)");
+  const chrome = componentSource("layouts/chrome_frame.html.heex");
+
+  assertShellRoot(root);
+  requireId(root, "workbench-page-host");
   assert.match(
-    layouts.slice(Math.max(0, stripAt - 40), stripAt + 400),
-    /@desktop\?/,
-    "components/layouts.ex: the strip is desktop-gated — a browser render must not include it"
+    root,
+    /<div\b[^>]*\sid="workbench-page-host"[^>]*>\s*\{@inner_content\}\s*<\/div>\s*\{live_render\(@conn,\s*EvoDashWeb\.WorkbenchShell\b/,
+    "the routed page host closes before the independent shell mounts"
   );
+  const shell = readFileSync(join(APP_DIR, "lib/evo_dash_web/workbench_shell.ex"), "utf8");
+  assert.match(stripComments(shell), /%\{socket\s*\|\s*id:\s*"workbench-shell"\}/);
+
+  requireId(page, "workbench-page");
+  assert.match(page, /<\.page_content>\{render_slot\(@inner_block\)\}<\/\.page_content>/);
+  requireId(content, "main-content", "flex-1", "min-h-0");
+
+  requireId(chrome, "workbench-chrome");
+  assertTitlebarAndShellRow(chrome);
+  requireId(chrome, "workbench-page-slot");
+  assert.match(
+    chrome,
+    /<div\b[^>]*\sid="workbench-page-slot"[^>]*(?:\/\s*>|>\s*<\/div>)/,
+    "the page slot provides geometry only; the chrome does not render page content"
+  );
+  assert.doesNotMatch(chrome, /\sid="(?:app-layout|workbench-page-host|main-content)"|<\.page_content\b/);
+  assert.doesNotMatch(page, /\sid="(?:app-layout|workbench-chrome|shell-row|workbench-page-slot)"/);
+});
+
+test("simple navigation retains an in-flow shell row without mounting workbench chrome", () => {
+  const simple = layoutTemplate("def app(%{simple_nav: true} = assigns)");
+  assertShellRoot(simple);
+  assertTitlebarAndShellRow(simple);
+  assert.match(simple, /<\.page_content>\{render_slot\(@inner_block\)\}<\/\.page_content>/);
+  assert.doesNotMatch(simple, /\sid="(?:workbench-page-host|workbench-chrome|workbench-page-slot|sidebar)"/);
+  assert.doesNotMatch(simple, /\b(?:live_render|workbench-top)\b|<\.settings_window\b/);
+});
+
+test("the standalone Settings iframe document has its own content root, not a shell row", () => {
+  const window = layoutTemplate("def app(%{workbench_window: true} = assigns)");
+  requireId(window, "workbench-window-content");
+  const main = requireId(window, "main-content", "workbench-window-page");
+  assert.match(main, /^<main\b/);
+  assert.doesNotMatch(window, /\sid="(?:app-layout|shell-row|workbench-page-host|workbench-page-slot)"/);
 });
 
 test("the agents fill chain keeps ONE xl height and ONE both-axis scroller", () => {

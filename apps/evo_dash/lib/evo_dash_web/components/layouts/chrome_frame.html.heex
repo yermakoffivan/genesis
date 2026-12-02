@@ -70,11 +70,13 @@
           current={@current_page == :assistant}
           icon="hero-sparkles"
         >{WorkbenchContextTitle.page_label(:assistant)}</.sidebar_nav_link>
+        <%!-- Patch targets the routed ProjectsLive even though these links
+             are rendered by the sibling WorkbenchShell. --%>
         <.live_component
           module={WorkbenchComponent}
           id="workbench-projects"
           mode={:projects}
-          patch_links={@current_page == :dashboard}
+          patch_links={@current_page in [:dashboard, :project_settings, :phx_dashboard]}
           node_id={@current_node_id}
           targets={@remote_targets}
           statuses={@connection_statuses}

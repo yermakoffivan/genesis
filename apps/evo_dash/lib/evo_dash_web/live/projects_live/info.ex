@@ -233,13 +233,12 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     end
   end
 
-  # Continuation of the ASYNC VCT project-list reload (the `{:vct_updated,
-  # node}` PubSub broadcast). Stale-guarded on the seq, the node and the node
-  # context; an error leaves the current list alone.
+  # Continuation of the off-process VCT roster reload. Only the latest reply
+  # for the current, usable node context can replace the list.
   def handle({:projects_loaded, seq, node_id, node, result}, socket) do
     if seq != socket.assigns.projects_seq or
          node_id != socket.assigns[:current_node_id] or
-         node != (socket.assigns[:current_node] || node()) do
+         not usable_vct_node?(socket.assigns, node) do
       {:noreply, socket}
     else
       case result do
@@ -302,19 +301,13 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     end
   end
 
-  # The VCT project + WORKSPACE lists are reloaded in a supervised task — the
-  # registry/RPC read must never run in the LiveView process. A pending/error
-  # remote context never consumes the reload (its own activation owns the list).
+  # WorkbenchPage owns the shell and GitHub refresh. The page only reloads
+  # its own roster, off-process.
   def handle({:vct_updated, node}, socket) do
-    send_update(EvoDashWeb.WorkbenchComponent, id: "workbench-projects", refresh: true)
-
-    if node != (socket.assigns[:current_node] || node()) or
-         ModelSelectionScope.pending_remote?(socket.assigns) or
-         RemoteGateComponents.gate_active?(socket.assigns) do
-      {:noreply, socket}
-    else
-      send_update(EvoDashWeb.WorkbenchTopBar, id: "workbench-top-actions", refresh: true)
+    if usable_vct_node?(socket.assigns, node) do
       {:noreply, reload_vct(socket)}
+    else
+      {:noreply, socket}
     end
   end
 
@@ -485,9 +478,10 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     {socket, applied?} = AsyncLoad.handle_result(socket, node, prev_node_id, path, results)
 
     socket =
-      if applied? and socket.assigns[:live_action] != :settings and Map.has_key?(results, :task_mode),
-        do: ProjectsLive.use_git_task_mode(socket),
-        else: socket
+      if applied? and socket.assigns[:live_action] != :settings and
+           Map.has_key?(results, :task_mode),
+         do: ProjectsLive.use_git_task_mode(socket),
+         else: socket
 
     socket =
       if applied? and Map.get(results, :auto_activate?, false) do
@@ -519,27 +513,17 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     end
   end
 
-  # The workspace editor (`EvoDashWeb.WorkspaceSettingsComponent`) reports
-  # every successful Project Settings mutation with the node and workspace
-  # point it was written for. The component reloads its own editor state, so
-  # this clause owns only the page chrome: refresh the sidebar workspace rows
-  # and reload the roster off-process to update the active project's name.
-  # Dropped for another node and for a selection that moved on: that save
-  # belongs to a view the user left. The message is generated INSIDE this
-  # LiveView process (the component sends it to its parent), but the remote
-  # gate can have changed while the save was in flight. The sidebar refresh
-  # mirrors `:vct_updated`, and any roster reload stays off-process.
+  # A remote write need not broadcast back to this dashboard. Relay a save
+  # from the still-current editor through the LiveView mailbox so WorkbenchPage
+  # refreshes the shell and GitHub owner before the page reloads its roster.
+  # The editor owns its own reload; do not re-activate the project here.
   def handle({:workspace_settings_saved, node, point}, socket) do
-    send_update(EvoDashWeb.WorkbenchComponent, id: "workbench-projects", refresh: true)
-
-    if node != (socket.assigns[:current_node] || node()) or
-         point != socket.assigns[:active_project_path] or
-         ModelSelectionScope.pending_remote?(socket.assigns) or
-         RemoteGateComponents.gate_active?(socket.assigns) do
-      {:noreply, socket}
-    else
-      {:noreply, reload_vct(socket)}
+    if DraftScope.workspace_point?(point) and point == socket.assigns[:active_project_path] and
+         usable_vct_node?(socket.assigns, node) do
+      send(self(), {:vct_updated, node})
     end
+
+    {:noreply, socket}
   end
 
   # Success still updates the task list and flash after navigation; only the
@@ -697,11 +681,14 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     end
   end
 
-  # A workspace IS the project: its point is the task/session admission value
-  # and its member repositories are read from the loaded workspace entry.
-  # Authoritative VCT reload (projects + workspaces) OFF the LiveView process.
-  # Bumps BOTH monotonic seqs and delivers through the existing
-  # `{:projects_loaded, …}` / `{:workspaces_loaded, …}` messages.
+  defp usable_vct_node?(assigns, node) do
+    node == (assigns[:current_node] || node()) and
+      not ModelSelectionScope.pending_remote?(assigns) and
+      not RemoteGateComponents.gate_active?(assigns)
+  end
+
+  # Only the roster is refreshed here; its loaded entry carries the current
+  # workspace description and member order without resetting any form state.
   defp reload_vct(socket) do
     node = socket.assigns[:current_node] || node()
     node_id = socket.assigns[:current_node_id]
