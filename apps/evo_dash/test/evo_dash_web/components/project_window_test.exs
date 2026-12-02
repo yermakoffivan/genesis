@@ -1,14 +1,5 @@
-# `EvoDashWeb.ProjectWindow` is the PROJECT PICKER, not the settings dialog:
-# its `prepare` guard accepts only "create"/"open"/"select", while the settings
-# surface is a DIFFERENT component (`#workspace-settings-dialog` /
-# `#workbench-project-settings-window`).
 defmodule EvoDashWeb.ProjectWindowTest.Harness do
-  @moduledoc """
-  A minimal LiveView hosting ONLY `EvoDashWeb.ProjectWindow` (id
-  `"workbench-project-window-component"`), so the component's `prepare` guard
-  can be driven in isolation. Defined ABOVE the case module: `live_isolated/3`
-  resolves it at run time.
-  """
+  @moduledoc false
   use Phoenix.LiveView
 
   @impl true
@@ -20,7 +11,7 @@ defmodule EvoDashWeb.ProjectWindowTest.Harness do
     <.live_component
       module={EvoDashWeb.ProjectWindow}
       id="workbench-project-window-component"
-      assistant_project_context={nil}
+      assistant_project_context={{nil, "picker-chat"}}
       node_id={nil}
       targets={[]}
       statuses={%{}}
@@ -30,34 +21,124 @@ defmodule EvoDashWeb.ProjectWindowTest.Harness do
 end
 
 defmodule EvoDashWeb.ProjectWindowTest do
-  @moduledoc """
-  Pins the separation between the project picker and the workspace settings
-  dialog: a settings-shaped `prepare` payload must not route into ProjectWindow.
-  """
   use EvoDashWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
 
-  test "prepare with the settings mode leaves the project window untouched", %{conn: conn} do
-    {:ok, view, html} = live_isolated(conn, EvoDashWeb.ProjectWindowTest.Harness)
+  alias EvoDashWeb.ProjectWindowTest.Harness
 
-    # Mount is the untouched "create" project picker: the name form is the
-    # create-only control, and no error is rendered.
-    assert html =~ "Create New Project"
-    assert has_element?(view, "#workbench-project-form")
-    refute has_element?(view, ".workbench-window-error")
+  @window "#workbench-project-window"
+  @component "#workbench-project-window-component"
+  @title "#{@window} #workbench-project-window-title"
+  @create_form "#{@window} #workbench-project-form"
+  @location_form "#{@window} #project-location-form"
+  @path_form "#{@window} #project-picker-path-form"
+  @open_button "#{@window} button[phx-click=open]"
+  @async_timeout 30_000
 
-    rendered =
-      view
-      |> with_target("#workbench-project-window-component")
-      |> render_hook("prepare", %{"mode" => "settings"})
+  test "the workbench keeps the project picker without a settings modal or legacy settings trigger",
+       %{conn: conn} do
+    EvoDash.Test.ConfigDir.isolate!("project_window_config")
+    EvoDash.Test.IsolatedVCT.isolate!()
+    EvoGit.Config.VersionState.complete_onboarding()
 
-    # The guard drops the settings mode: the window keeps its default create
-    # mode (no crash, no error, no mode switch).
-    assert rendered =~ "Create New Project"
-    refute rendered =~ "Open Existing Project"
-    refute rendered =~ "Select project"
-    assert has_element?(view, "#workbench-project-form")
-    refute has_element?(view, ".workbench-window-error")
+    repo = temp_directory!()
+    assert {:ok, link} = EvoGit.VCT.link(repo, name: "picker repo")
+
+    assert {:ok, workspace} =
+             EvoGit.VCT.create_workspace(
+               "Picker Workspace",
+               nil,
+               [%{"path" => repo, "point" => link.point}],
+               []
+             )
+
+    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
+
+    assert has_element?(view, ~s(a[data-workbench-project-point="#{workspace.point}"]))
+    assert has_element?(view, "button[data-workbench-project-window=create]")
+    assert has_element?(view, "button[data-workbench-project-window=open]")
+    assert has_element?(view, "#{@component} dialog#{@window}")
+    assert has_element?(view, @create_form)
+    refute has_element?(view, "#workspace-settings-dialog, #workbench-project-settings-window")
+
+    # This marker was the server-rendered opt-in to the hook's settings prepare dispatch.
+    refute has_element?(view, "[data-workbench-project-window=settings]")
+  end
+
+  test "only create keeps a name form when switching picker modes", %{conn: conn} do
+    {:ok, view, _html} = live_isolated(conn, Harness)
+
+    assert has_element?(view, @title, "Create New Project")
+    assert has_element?(view, "#{@create_form}[phx-change=name_project][phx-submit=submit]")
+    assert has_element?(view, "#{@location_form}[phx-change=select_location]")
+    assert has_element?(view, "#{@window} [data-workbench-close-window]", "Cancel")
+
+    assert has_element?(
+             view,
+             "#{@window} button[form=workbench-project-form][disabled]",
+             "Create"
+           )
+
+    refute has_element?(view, @path_form)
+
+    prepare(view, "create")
+    assert has_element?(view, "#{@path_form}[phx-submit=browse_path]")
+    view |> form(@create_form, %{"name" => "Unsaved project"}) |> render_change()
+
+    assert has_element?(
+             view,
+             ~s(#{@create_form} #workbench-project-name[value="Unsaved project"])
+           )
+
+    prepare(view, "open")
+    assert has_element?(view, @title, "Open Existing Project")
+    refute has_element?(view, @create_form)
+    assert has_element?(view, @location_form)
+
+    browse(view, "relative-directory")
+    assert has_element?(view, "#{@window} [role=alert]", "Enter a full directory path.")
+
+    dir = temp_directory!()
+    browse(view, dir)
+    assert has_element?(view, "#{@window} .project-picker-path", dir)
+    assert has_element?(view, "#{@open_button}:not([disabled])", "Open project")
+    refute has_element?(view, "#{@window} [role=alert]")
+
+    prepare(view, "create")
+    assert has_element?(view, @title, "Create New Project")
+    assert has_element?(view, ~s(#{@create_form} #workbench-project-name[value=""]))
+    refute has_element?(view, @open_button)
+  end
+
+  test "assistant selection keeps the path form but locks the current location", %{conn: conn} do
+    {:ok, view, _html} = live_isolated(conn, Harness)
+
+    prepare(view, "select")
+
+    assert has_element?(view, @title, "Select project")
+    assert has_element?(view, "#{@location_form} select#project-location[disabled]")
+    assert has_element?(view, @path_form)
+    assert has_element?(view, @open_button, "Select project")
+    refute has_element?(view, @create_form)
+  end
+
+  defp temp_directory! do
+    dir =
+      Path.join(System.tmp_dir!(), "project_window_#{System.pid()}_#{System.unique_integer()}")
+
+    File.mkdir_p!(dir)
+    on_exit(fn -> EvoDash.Test.FsCleanup.rm_rf!(dir) end)
+    dir
+  end
+
+  defp prepare(view, mode) do
+    view |> with_target(@component) |> render_hook("prepare", %{"mode" => mode})
+    render_async(view, @async_timeout)
+  end
+
+  defp browse(view, path) do
+    view |> form(@path_form, %{"path" => path}) |> render_submit()
+    render_async(view, @async_timeout)
   end
 end
