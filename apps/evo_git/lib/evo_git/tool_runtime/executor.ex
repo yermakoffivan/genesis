@@ -486,6 +486,12 @@ defmodule EvoGit.ToolRuntime.Executor do
   # workspace map's member `"path"`), so the spawned tool task — foreground
   # shells, `run_with_partial/7` background reads and skill scripts alike — gets
   # the member-worktree write grant instead of an ordinary dispatch.
+  #
+  # `:workspace_view` is the agent's workspace directory
+  # (`<vct worktree>/workspaces/<slug>`) inside its git worktree of the VCT root
+  # repository: one directory symlink per member id plus the workspace
+  # `CONTEXT.md`. It is re-installed verbatim so a tool task's `cwd` and the
+  # workspace `CONTEXT.md` anchor stay inside that worktree.
   defp install_workspace_role(role) do
     role = if is_map(role), do: role, else: %{}
 

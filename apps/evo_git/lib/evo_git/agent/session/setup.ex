@@ -252,6 +252,18 @@ defmodule EvoGit.Agent.Session.Setup do
     end
   end
 
+  # The workspace `CONTEXT.md` anchor a re-installed process uses: the agent's
+  # own workspace directory inside its VCT-root worktree (the same value as
+  # `:workspace_view`), so a context write lands on the agent's VCT branch;
+  # only an absent/blank directory (the READ-ONLY, repo-less shape) falls back
+  # to the workspace's physical `"path"`. TOTAL.
+  defp workspace_context_root(ctx) do
+    case ctx.workspace_view do
+      view when is_binary(view) and view != "" -> view
+      _absent -> workspace_map_field(ctx.workspace, "path")
+    end
+  end
+
   # The STRING-keyed workspace facts a process-dictionary entry carries (the
   # spelling the tool layer and the prompt read), or `nil`.
   defp workspace_run_facts(ctx) do
@@ -369,6 +381,11 @@ defmodule EvoGit.Agent.Session.Setup do
 
   `owner_pid` is the AGENT/session pid a background job's lifetime is bound to —
   never a tool-task pid.
+
+  A WORKSPACE run re-installs its facts too, including `:workspace_context_root`
+  — the agent's own `workspaces/<slug>` directory inside its VCT-root worktree —
+  so a context write lands on that agent's VCT branch (the workspace's physical
+  path is only the fallback for the READ-ONLY, repo-less shape).
   """
   def install_process_context(source, task_tmpdir \\ nil, owner_pid \\ self()) do
     ctx = process_context(source)
@@ -413,7 +430,14 @@ defmodule EvoGit.Agent.Session.Setup do
       Process.put(:workspace_view, ctx.workspace_view)
       Process.put(:member_worktrees, ctx.member_worktrees)
       Process.put(:workspace_primary_worktree, ctx.workspace_primary_worktree)
-      Process.put(:workspace_context_root, workspace_map_field(ctx.workspace, "path"))
+
+      # The workspace CONTEXT.md anchor is the agent's OWN workspace directory
+      # inside its VCT-root worktree (`<vct_root>/.genesis/workers/
+      # worker_T<n>_A<m>/workspaces/<slug>`, the SAME value as `:workspace_view`),
+      # so a context write is committed onto THIS agent's VCT branch. Only when
+      # that directory is absent/blank (a READ-ONLY, repo-less session
+      # provisions none) does it fall back to the workspace's physical `"path"`.
+      Process.put(:workspace_context_root, workspace_context_root(ctx))
       Process.put(:workspace_point, workspace_map_field(ctx.workspace, "point"))
       Process.put(:workspace_members, workspace_members_list(ctx.workspace, ctx.member_worktrees))
 
