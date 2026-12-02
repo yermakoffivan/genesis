@@ -24,6 +24,7 @@ A system link never takes over an OS path a user registered as a project: when t
 - `./call.ex` → `EvoGit.VCT.Call` — INTERNAL transport of the facade plus the ONE best-effort `"vct"` broadcast.
 - `./backfill.ex` → `EvoGit.VCT.Backfill` — the boot wrap of unreferenced project links into single-member workspaces.
 - `./workspace_admin.ex` → `EvoGit.VCT.WorkspaceAdmin` — EVERY workspace mutation handler.
+- `./slug_repair.ex` → `EvoGit.VCT.SlugRepair` — the ONE workspace SLUG repair behind `EvoGit.VCT.change_workspace_slug/2` and `mix vct.workspace set-slug`: the slug is the point's last segment and thus the row's PRIMARY KEY, so it replaces ONLY `point` (name/description/members order+roles/last_opened_at verbatim), removes the old `<vct_dir>/workspaces/<old_slug>` directory, materializes the new one, and repoints persisted task references (`tasks.linked_workspace_point` + the `$.vct_point`/`$.workspace_point`/`$.workspace.point` JSON keys) BEST EFFORT after the commit so a task never names a nonexistent workspace.
 - `./workspace_entry.ex` → `EvoGit.VCT.WorkspaceEntry` — the PURE workspace read pass (member normalization, resolution, entries).
 - `./workspaces.ex` → `EvoGit.VCT.Workspaces` — READ-ONLY workspace lookups: roster, resolve, containing, find/forget by name.
 - `./executable_location.ex` → `EvoGit.VCT.ExecutableLocation` — `locate/1`, point → `%{point:, path:, workspace?:}`, behind `EvoGit.VCT.executable_location/1`.
