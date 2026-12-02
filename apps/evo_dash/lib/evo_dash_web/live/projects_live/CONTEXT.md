@@ -75,6 +75,9 @@ The overview loader is off-process and derives recent rows from the workspace's 
 ## Known Issues
 `PhysicalPath` still reads one path per `{node, point}` although no page template consumes the result.
 Native composer attachment picker replies use stable picker IDs, not per-open generations; a dialog reply after returning from Settings cannot be identified if a new pick reuses its ID.
+`projects_live.html.heex` derives `workbench_project` only for a workspace point and `workbench_git_project` only for a non-workspace selection (and nil while `settings?`), so the persistent right dock shows at most one of Git/History and drops Git on a workspace or on the Settings tab, although `Layouts.workbench_chrome/1` and the `WorkbenchGitHubOwner` both accept the pair at once.
+The dock's availability is recomputed client-side from routed-page metadata (`data-workbench-project` in the `Workbench` page snapshot, `syncHistoryPanel`'s `available = !pending && Boolean(this.project)`), so a tab switch re-runs the whole shell sweep and briefly collapses the dock; `WorkbenchSection.updated/0` deliberately bypasses the sync probe for the same reason.
+No UI or API renames a workspace slug: the only in-product way to a different slug is "Forget project" (`delete_workspace`) followed by re-opening a path whose basename sanitizes to the desired segment.
 <!-- genesis:local -->
 ## Test Strategy
 Page and support suites live in `apps/evo_dash/test/evo_dash_web/live/` and its `projects_live/` subtree; see that test context for seams, store fixtures and waiting helpers.
