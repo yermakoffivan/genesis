@@ -1,18 +1,20 @@
 defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
   @moduledoc """
-  The project SETTINGS surface — and a project IS a workspace
-  (`docs/workspace-model.md` §1), so this editor manages ONE workspace:
+  The always-expanded settings panels for ONE project (a workspace, per
+  `docs/workspace-model.md` §1):
 
     * `#project-workspace-details` — the editable display `name` and
       `description` plus the permanent `vct:///workspaces/<slug>` point.
     * `#project-workspace-members` — the ORDERED member repository list
       (first = primary) with move/remove/add controls.
-    * the legacy `genesis.toml` / project-root / dev-command sections, scoped
-      to the PRIMARY member's repository (`@project_root`).
+    * `#project-primary-repo-config` and `#project-dev-commands` — the
+      `genesis.toml` facts and dev commands of the PRIMARY member's repository
+      (`@project_root`).
 
   Public entry point: `body/1` (re-exported as `project_settings_body/1`), the
   ONE live editor markup source, rendered by
   `EvoDashWeb.WorkspaceSettingsComponent` with `target={@myself}`.
+  The host provides the page heading and owns editor state and events.
 
   Every attribute carries a safe default, so a page that has not loaded the
   workspace roster yet renders the disabled "Loading project…" state instead
@@ -40,11 +42,6 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
     target: nil
   ]
 
-  # ---------------------------------------------------------------------------
-  # body/1 — the shared settings body (workspace details, members, legacy repo
-  # facts). Public: the settings component renders it directly.
-  # ---------------------------------------------------------------------------
-
   attr(:active_project, :string, default: nil)
   attr(:workspace, :map, default: nil)
   attr(:workspace_name_input, :string, default: nil)
@@ -63,15 +60,14 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
 
   def body(assigns) do
     assigns = with_defaults(assigns)
+    members = Workspace.members(assigns.workspace)
 
-    # Every derived value is computed ONCE per render: the template only reads
-    # assigns, never re-traverses the member lists or re-sorts the commands.
-    # TOTAL — a nil `workspace` degrades to the disabled loading state and a
-    # nil/non-enumerable `commands` value to no rows.
     assigns =
       assigns
       |> assign(:sorted_commands, sorted_commands(assigns.commands))
-      |> assign(:workspace_members, Workspace.members(assigns.workspace))
+      |> assign(:workspace_point, Workspace.point(assigns.workspace))
+      |> assign(:workspace_members, Enum.with_index(members))
+      |> assign(:member_count, length(members))
       |> assign(
         :workspace_missing,
         Workspace.missing(assigns.workspace) ++ Workspace.nested(assigns.workspace)
@@ -79,317 +75,346 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
       |> assign(:workspace_disabled?, is_nil(assigns.workspace))
 
     ~H"""
-    <!-- Workspace details: display name + description + the permanent point -->
-    <div id="project-workspace-details" class="space-y-2">
-      <h3 class="text-sm font-medium flex items-center gap-2">
-        <.icon name="hero-rectangle-stack" class="size-4 text-secondary" /> {gettext("Project")}
-      </h3>
-
-      <p :if={@workspace_disabled?} role="status" class="text-sm text-base-content/70">
-        {gettext("Loading project…")}
-      </p>
-
-      <.form
-        for={%{}}
-        id="workspace-details-form"
-        phx-change="workspace_details_input"
-        phx-submit="save_workspace_details"
-        phx-target={@target}
-        class="space-y-2"
+    <div class="min-w-0 space-y-4">
+      <.panel
+        id="project-workspace-details"
+        icon="hero-rectangle-stack"
+        title={gettext("Project details")}
       >
-        <div>
-          <label class="label py-1" for="workspace-name-input">
-            <span class="label-text text-sm font-medium">{gettext("Display name")}</span>
-          </label>
-          <input
-            type="text"
-            id="workspace-name-input"
-            name="name"
-            value={@workspace_name_input || Workspace.name(@workspace)}
-            disabled={@workspace_disabled?}
-            class="input input-bordered w-full text-sm"
-          />
-        </div>
+        <p :if={@workspace_disabled?} role="status" class="px-4 py-3 text-sm text-base-content/70">
+          {gettext("Loading project…")}
+        </p>
 
-        <div>
-          <label class="label py-1" for="workspace-description-input">
-            <span class="label-text text-sm font-medium">{gettext("Description")}</span>
-          </label>
-          <textarea
-            id="workspace-description-input"
-            name="description"
-            rows="2"
-            disabled={@workspace_disabled?}
-            placeholder={gettext("Optional short description")}
-            class="textarea textarea-bordered w-full text-sm"
-          >{@workspace_description_input || Workspace.description(@workspace)}</textarea>
-        </div>
-
-        <div
-          :if={Workspace.point(@workspace)}
-          data-workspace-point={Workspace.point(@workspace)}
-          class="bg-base-200/40 rounded-lg p-2.5 border border-base-300"
-        >
-          <p class="text-2xs text-base-content/70 font-medium uppercase tracking-wide">
-            {gettext("VCT point")}
-          </p>
-          <p
-            class="text-xs font-mono mt-0.5 truncate"
-            title={Workspace.point(@workspace)}
-          >
-            {Workspace.point(@workspace)}
-          </p>
-          <p class="text-xs text-base-content/60 mt-1">
-            <%!-- zh_CN: 该链接点（含末段 slug）永久固定，只有显示名称和描述可以修改。 --%>
-            {gettext(
-              "This point (and its slug) is permanent — only the display name and description can change."
-            )}
-          </p>
-        </div>
-
-        <button
-          type="submit"
-          class="btn btn-primary btn-sm gap-1"
-          disabled={@workspace_disabled? or @workspace_saving == :details}
-        >
-          <.icon name="hero-check" class="size-4" />
-          <%= if @workspace_saving == :details do %>
-            {gettext("Saving…")}
-          <% else %>
-            {gettext("Save")}
-          <% end %>
-        </button>
-      </.form>
-    </div>
-
-    <%!-- Ordered member repositories (first = primary) — the workspace's WHOLE
-         codebase. No per-member writability flag and no starting-commit field:
-         every member is writable and starts at its current HEAD. --%>
-    <div id="project-workspace-members" class="border-t border-base-300 pt-3 space-y-2">
-      <h3 class="text-sm font-medium flex items-center gap-2">
-        <.icon name="hero-server-stack" class="size-4 text-secondary" /> {gettext("Repositories")}
-      </h3>
-
-      <%= if not @workspace_disabled? do %>
-        <%= if @workspace_members == [] do %>
-          <div
-            id="workspace-no-members"
-            class="border-2 border-dashed border-base-300 rounded-lg p-4 text-center text-base-content/60"
-          >
-            <.icon name="hero-server-stack" class="size-6 mx-auto mb-1 opacity-30" />
-            <p class="text-xs font-medium">{gettext("No repositories yet")}</p>
-            <p class="text-xs">{gettext("Add a repository to start using this project.")}</p>
-          </div>
-        <% else %>
-          <% last_index = length(@workspace_members) - 1 %>
-          <ul class="space-y-1.5">
-            <%= for {member, index} <- Enum.with_index(@workspace_members) do %>
-              <li
-                data-workspace-member-id={Workspace.member_id(member)}
-                class="bg-base-100 rounded-lg p-2.5 border border-base-300 flex flex-col gap-1"
-              >
-                <div class="flex items-center gap-2 min-w-0">
-                  <span class={[
-                    "badge badge-sm shrink-0",
-                    Workspace.member_role(member) == "primary" && "badge-primary",
-                    Workspace.member_role(member) != "primary" && "badge-ghost"
-                  ]}>
-                    {role_label(member)}
-                  </span>
-                  <span class="text-sm font-medium truncate">
-                    {Workspace.member_label(member)}
-                  </span>
-                  <span class="ml-auto flex items-center gap-0.5 shrink-0">
-                    <button
-                      type="button"
-                      phx-click="move_workspace_member"
-                      phx-target={@target}
-                      phx-value-member-id={Workspace.member_id(member)}
-                      phx-value-direction="up"
-                      disabled={index == 0 or @workspace_saving != nil}
-                      aria-label={gettext("Move up")}
-                      title={gettext("Move up")}
-                      class="btn btn-ghost btn-xs btn-square"
-                    >
-                      <.icon name="hero-arrow-up" class="size-3" />
-                    </button>
-                    <button
-                      type="button"
-                      phx-click="move_workspace_member"
-                      phx-target={@target}
-                      phx-value-member-id={Workspace.member_id(member)}
-                      phx-value-direction="down"
-                      disabled={index == last_index or @workspace_saving != nil}
-                      aria-label={gettext("Move down")}
-                      title={gettext("Move down")}
-                      class="btn btn-ghost btn-xs btn-square"
-                    >
-                      <.icon name="hero-arrow-down" class="size-3" />
-                    </button>
-                    <button
-                      type="button"
-                      phx-click="remove_workspace_member"
-                      phx-target={@target}
-                      phx-value-member-id={Workspace.member_id(member)}
-                      disabled={length(@workspace_members) <= 1 or @workspace_saving != nil}
-                      aria-label={gettext("Remove repository")}
-                      title={gettext("Remove repository")}
-                      class="btn btn-ghost btn-xs btn-square text-error"
-                    >
-                      <.icon name="hero-trash" class="size-3" />
-                    </button>
-                  </span>
-                </div>
-                <%= if detail = Workspace.member_detail(member) do %>
-                  <span class="text-xs font-mono text-base-content/70 truncate" title={detail}>
-                    {detail}
-                  </span>
-                <% end %>
-              </li>
-            <% end %>
-          </ul>
-        <% end %>
-
-        <%= for ref <- @workspace_missing do %>
-          <% ref_text = Workspace.ref_string(ref) %>
-          <div
-            data-workspace-missing={ref_text}
-            class="flex items-center gap-2 min-w-0 bg-base-200/40 rounded-lg px-2.5 py-2 border border-base-300"
-          >
-            <.icon name="hero-question-mark-circle" class="size-4 shrink-0 text-warning" />
-            <span
-              class="text-xs font-mono text-base-content/70 truncate min-w-0 flex-1"
-              title={ref_text}
-            >
-              {ref_text}
-            </span>
-            <span class="badge badge-warning badge-sm shrink-0">
-              <%!-- zh_CN: Repository unavailable → 仓库不可用（该成员引用解析不到任何链接） --%>
-              {gettext("Repository unavailable")}
-            </span>
-          </div>
-        <% end %>
-
-        <form
-          id="workspace-member-add"
-          phx-change="workspace_member_input"
-          phx-submit="add_workspace_member"
+        <.form
+          for={%{}}
+          id="workspace-details-form"
+          phx-change="workspace_details_input"
+          phx-submit="save_workspace_details"
           phx-target={@target}
-          class="flex items-start gap-2"
+          class="divide-y divide-base-300"
         >
-          <div class="flex-1 min-w-0">
-            <label class="label py-1" for="workspace-member-input">
-              <span class="label-text text-sm font-medium">
-                <%!-- zh_CN: 添加仓库：填绝对路径，或已有的 vct:///projects/… 链接点 --%>
-                {gettext("Add repository")}
-              </span>
+          <div class="grid gap-1.5 px-4 py-3 sm:grid-cols-[10rem_minmax(0,1fr)] sm:items-center sm:gap-4">
+            <label class="text-sm font-medium" for="workspace-name-input">
+              {gettext("Display name")}
             </label>
             <input
               type="text"
-              id="workspace-member-input"
-              name="member"
-              value={@workspace_member_input}
-              disabled={@workspace_saving != nil}
-              placeholder={gettext("Absolute path or vct:///projects/…")}
-              class="input input-bordered input-sm w-full font-mono text-sm"
+              id="workspace-name-input"
+              name="name"
+              value={@workspace_name_input || Workspace.name(@workspace)}
+              disabled={@workspace_disabled?}
+              class="input input-bordered input-sm w-full min-w-0 text-sm"
             />
-            <p class="text-xs text-base-content/60 mt-1">
+          </div>
+
+          <div class="grid gap-1.5 px-4 py-3 sm:grid-cols-[10rem_minmax(0,1fr)] sm:items-start sm:gap-4">
+            <label class="text-sm font-medium sm:pt-1.5" for="workspace-description-input">
+              {gettext("Description")}
+            </label>
+            <textarea
+              id="workspace-description-input"
+              name="description"
+              rows="2"
+              disabled={@workspace_disabled?}
+              placeholder={gettext("Optional short description")}
+              class="textarea textarea-bordered textarea-sm w-full min-w-0 resize-y text-sm"
+            >{@workspace_description_input || Workspace.description(@workspace)}</textarea>
+          </div>
+
+          <dl
+            :if={@workspace_point}
+            data-workspace-point={@workspace_point}
+            class="grid gap-1.5 px-4 py-3 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-4"
+          >
+            <dt class="text-sm font-medium">{gettext("VCT point")}</dt>
+            <dd class="min-w-0 space-y-1">
+              <p class="text-xs font-mono leading-5 [overflow-wrap:anywhere]" title={@workspace_point}>
+                {@workspace_point}
+              </p>
+              <p class="text-xs text-base-content/70">
+                <%!-- zh_CN: 该链接点（含末段 slug）永久固定，只有显示名称和描述可以修改。 --%>
+                {gettext(
+                  "This point (and its slug) is permanent — only the display name and description can change."
+                )}
+              </p>
+            </dd>
+          </dl>
+
+          <div class="flex justify-end px-4 py-2.5">
+            <button
+              type="submit"
+              class="btn btn-primary btn-sm rounded-lg gap-1.5"
+              disabled={@workspace_disabled? or @workspace_saving == :details}
+            >
+              <.icon name="hero-check" class="size-4" />
+              <%= if @workspace_saving == :details do %>
+                {gettext("Saving…")}
+              <% else %>
+                {gettext("Save")}
+              <% end %>
+            </button>
+          </div>
+        </.form>
+      </.panel>
+
+      <%!-- Ordered member repositories (first = primary): every member is
+           writable and starts at its current HEAD. --%>
+      <.panel
+        id="project-workspace-members"
+        icon="hero-server-stack"
+        title={gettext("Repositories")}
+        description={gettext("The first repository in the list is the primary repository.")}
+      >
+        <div :if={not @workspace_disabled?} class="divide-y divide-base-300">
+          <%= if @workspace_members == [] do %>
+            <div id="workspace-no-members" class="px-4 py-3 text-sm text-base-content/70">
+              <p class="font-medium">{gettext("No repositories yet")}</p>
+              <p class="mt-0.5 text-xs">{gettext("Add a repository to start using this project.")}</p>
+            </div>
+          <% else %>
+            <ol class="divide-y divide-base-300">
+              <li
+                :for={{member, index} <- @workspace_members}
+                data-workspace-member-id={Workspace.member_id(member)}
+                class="flex items-center gap-2 px-4 py-2.5 sm:gap-4"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span
+                      class="min-w-0 truncate text-sm font-medium"
+                      title={Workspace.member_label(member)}
+                    >
+                      {Workspace.member_label(member)}
+                    </span>
+                    <span class={[
+                      "shrink-0 rounded-full px-2 py-0.5 text-xs font-medium",
+                      if(Workspace.member_role(member) == "primary",
+                        do: "bg-primary/10 text-primary",
+                        else: "bg-base-content/5 text-base-content/80"
+                      )
+                    ]}>
+                      {role_label(member)}
+                    </span>
+                  </div>
+                  <%= if detail = Workspace.member_detail(member) do %>
+                    <p class="mt-0.5 truncate font-mono text-xs text-base-content/70" title={detail}>
+                      {detail}
+                    </p>
+                  <% end %>
+                </div>
+                <div class="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    phx-click="move_workspace_member"
+                    phx-target={@target}
+                    phx-value-member-id={Workspace.member_id(member)}
+                    phx-value-direction="up"
+                    disabled={index == 0 or @workspace_saving != nil}
+                    aria-label={gettext("Move up")}
+                    title={gettext("Move up")}
+                    class="btn btn-ghost btn-sm btn-square rounded-lg"
+                  >
+                    <.icon name="hero-arrow-up" class="size-4" />
+                  </button>
+                  <button
+                    type="button"
+                    phx-click="move_workspace_member"
+                    phx-target={@target}
+                    phx-value-member-id={Workspace.member_id(member)}
+                    phx-value-direction="down"
+                    disabled={index == @member_count - 1 or @workspace_saving != nil}
+                    aria-label={gettext("Move down")}
+                    title={gettext("Move down")}
+                    class="btn btn-ghost btn-sm btn-square rounded-lg"
+                  >
+                    <.icon name="hero-arrow-down" class="size-4" />
+                  </button>
+                  <button
+                    type="button"
+                    phx-click="remove_workspace_member"
+                    phx-target={@target}
+                    phx-value-member-id={Workspace.member_id(member)}
+                    disabled={@member_count <= 1 or @workspace_saving != nil}
+                    aria-label={gettext("Remove repository")}
+                    title={gettext("Remove repository")}
+                    class="btn btn-ghost btn-sm btn-square rounded-lg text-error"
+                  >
+                    <.icon name="hero-trash" class="size-4" />
+                  </button>
+                </div>
+              </li>
+            </ol>
+          <% end %>
+
+          <%= for ref <- @workspace_missing do %>
+            <% ref_text = Workspace.ref_string(ref) %>
+            <div
+              data-workspace-missing={ref_text}
+              class="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2.5"
+            >
+              <.icon name="hero-question-mark-circle" class="size-4 shrink-0 text-warning" />
+              <span
+                class="min-w-0 flex-1 font-mono text-xs text-base-content/80 [overflow-wrap:anywhere]"
+                title={ref_text}
+              >
+                {ref_text}
+              </span>
+              <span class="badge badge-warning badge-soft badge-sm rounded-full">
+                <%!-- zh_CN: Repository unavailable → 仓库不可用（该成员引用解析不到任何链接） --%>
+                {gettext("Repository unavailable")}
+              </span>
+            </div>
+          <% end %>
+
+          <form
+            id="workspace-member-add"
+            phx-change="workspace_member_input"
+            phx-submit="add_workspace_member"
+            phx-target={@target}
+            class="space-y-1.5 px-4 py-3"
+          >
+            <label class="block text-sm font-medium" for="workspace-member-input">
+              <%!-- zh_CN: 添加仓库：填绝对路径，或已有的 vct:///projects/… 链接点 --%>
+              {gettext("Add repository")}
+            </label>
+            <div class="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                id="workspace-member-input"
+                name="member"
+                value={@workspace_member_input}
+                disabled={@workspace_saving != nil}
+                placeholder={gettext("Absolute path or vct:///projects/…")}
+                aria-describedby="workspace-member-input-hint"
+                class="input input-bordered input-sm min-w-0 grow basis-full font-mono text-sm sm:basis-40"
+              />
+              <%!-- zh_CN: 浏览… = open the native directory picker; the hand-typed
+                   input above keeps working and nothing is auto-submitted. --%>
+              <button
+                :if={!@remote}
+                type="button"
+                id="workspace-member-browse"
+                class="btn btn-sm btn-ghost rounded-lg gap-1.5"
+                phx-hook="DirectoryPicker"
+                phx-target={@target}
+                data-picker-id="workspace_member"
+                phx-click="pick_member_directory"
+                phx-value-picker-id="workspace_member"
+                disabled={@workspace_saving != nil}
+              >
+                <.icon name="hero-folder-open" class="size-4" /> {gettext("Browse…")}
+              </button>
+              <button
+                type="submit"
+                class="btn btn-soft btn-sm rounded-lg gap-1.5"
+                disabled={@workspace_saving != nil}
+              >
+                <.icon name="hero-plus" class="size-4" /> {gettext("Add repository")}
+              </button>
+            </div>
+            <p id="workspace-member-input-hint" class="text-xs text-base-content/70">
               <%!-- zh_CN: 新的绝对路径会自动注册为一个仓库链接，并成为本项目的成员。 --%>
               {gettext("A new absolute path is registered automatically.")}
             </p>
-          </div>
-          <%!-- zh_CN: 浏览… = open the native directory picker; the hand-typed
-               input above keeps working and nothing is auto-submitted. --%>
-          <button
-            :if={!@remote}
-            type="button"
-            id="workspace-member-browse"
-            class="btn btn-sm btn-ghost gap-1 shrink-0 self-start mt-6"
-            phx-hook="DirectoryPicker"
-            phx-target={@target}
-            data-picker-id="workspace_member"
-            phx-click="pick_member_directory"
-            phx-value-picker-id="workspace_member"
-            disabled={@workspace_saving != nil}
-          >
-            <.icon name="hero-folder-open" class="size-4" /> {gettext("Browse…")}
-          </button>
-          <button
-            type="submit"
-            class="btn btn-outline btn-sm gap-1 shrink-0 self-start mt-6"
-            disabled={@workspace_saving != nil}
-          >
-            <.icon name="hero-plus" class="size-4" /> {gettext("Add repository")}
-          </button>
-        </form>
-      <% end %>
-    </div>
-
-    <!-- genesis.toml status (primary member) -->
-    <div class="border-t border-base-300 pt-3 space-y-2">
-      <p class="text-sm">
-        <%= if @project_config do %>
-          <span class="text-success flex items-center gap-1">
-            <.icon name="hero-check-circle" class="size-4" /> {gettext(
-              "genesis.toml found — using project settings"
-            )}
-          </span>
-        <% else %>
-          <span class="text-base-content/70 flex items-center gap-1">
-            <.icon name="hero-information-circle" class="size-4" /> {gettext(
-              "No genesis.toml — using global defaults"
-            )}
-          </span>
-        <% end %>
-      </p>
-
-      <!-- Project Root (the PRIMARY member's repository) -->
-      <div class="bg-base-200/40 rounded-lg p-2.5 border border-base-300">
-        <p class="text-2xs text-base-content/70 font-medium uppercase tracking-wide">
-          {gettext("Project Root")}
-        </p>
-        <p class="text-xs font-mono mt-0.5 truncate" title={@project_root}>
-          {@project_root || gettext("Not available")}
-        </p>
-      </div>
-
-      <%= if @worktree_script do %>
-        <div class="bg-base-200/40 rounded-lg p-2.5 border border-base-300">
-          <p class="text-2xs text-base-content/70 font-medium uppercase tracking-wide">
-            {gettext("Worktree Init Script")}
-          </p>
-          <p class="text-xs font-mono mt-0.5">{@worktree_script}</p>
+          </form>
         </div>
-      <% end %>
-    </div>
+      </.panel>
 
-    <!-- Dev Commands -->
-    <%= if @sorted_commands != [] do %>
-      <div class="border-t border-base-300 pt-3">
-        <h3 class="text-base font-semibold flex items-center gap-2 mb-2">
-          <.icon name="hero-terminal" class="size-4 text-secondary" /> {gettext("Dev Commands")}
-          <.tip text={
-            gettext("Quick shortcuts for common development commands. Click Run to execute.")
-          } />
-        </h3>
-        <div class="space-y-1.5">
-          <%= for {name, cmd} <- @sorted_commands do %>
-            <div class="flex items-center gap-2 bg-base-200/40 rounded-lg p-2 border border-base-300 border-l-2 border-l-accent/40">
-              <span class="badge badge-accent badge-sm font-mono">{name}</span>
-              <span class="text-xs font-mono flex-1 truncate">{cmd}</span>
-              <button
-                class="btn btn-ghost btn-sm"
-                phx-click="run_command"
-                phx-target={@target}
-                phx-value-command={name}
-              >
-                <.icon name="hero-play" class="size-3" /> {gettext("Run")}
-              </button>
-            </div>
+      <.panel
+        id="project-primary-repo-config"
+        icon="hero-document-text"
+        title={gettext("Primary repository configuration")}
+      >
+        <p class="flex items-center gap-2 px-4 py-2.5 text-sm">
+          <%= if @project_config do %>
+            <.icon name="hero-check-circle" class="size-4 shrink-0 text-success" />
+            <span>{gettext("genesis.toml found — using project settings")}</span>
+          <% else %>
+            <.icon name="hero-information-circle" class="size-4 shrink-0 text-base-content/70" />
+            <span class="text-base-content/70">
+              {gettext("No genesis.toml — using global defaults")}
+            </span>
           <% end %>
+        </p>
+
+        <dl class="divide-y divide-base-300 border-t border-base-300">
+          <.fact label={gettext("Project Root")} title={@project_root}>
+            {@project_root || gettext("Not available")}
+          </.fact>
+          <.fact :if={@worktree_script} label={gettext("Worktree Init Script")}>
+            {@worktree_script}
+          </.fact>
+        </dl>
+      </.panel>
+
+      <.panel
+        :if={@sorted_commands != []}
+        id="project-dev-commands"
+        icon="hero-terminal"
+        title={gettext("Dev Commands")}
+        description={
+          gettext("Quick shortcuts for common development commands. Click Run to execute.")
+        }
+      >
+        <ul class="divide-y divide-base-300">
+          <li :for={{name, cmd} <- @sorted_commands} class="flex items-center gap-3 px-4 py-2.5">
+            <div class="min-w-0 flex-1">
+              <p class="truncate font-mono text-sm font-medium" title={name}>{name}</p>
+              <p class="mt-0.5 truncate font-mono text-xs text-base-content/70" title={cmd}>{cmd}</p>
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost rounded-lg gap-1.5 shrink-0"
+              phx-click="run_command"
+              phx-target={@target}
+              phx-value-command={name}
+            >
+              <.icon name="hero-play" class="size-4" /> {gettext("Run")}
+            </button>
+          </li>
+        </ul>
+      </.panel>
+    </div>
+    """
+  end
+
+  attr(:id, :string, required: true)
+  attr(:icon, :string, required: true)
+  attr(:title, :string, required: true)
+  attr(:description, :string, default: nil)
+  slot(:inner_block, required: true)
+
+  defp panel(assigns) do
+    ~H"""
+    <section
+      id={@id}
+      aria-labelledby={@id <> "-title"}
+      class="min-w-0 rounded-lg border border-base-300 bg-base-100"
+    >
+      <header class="flex items-start gap-2.5 border-b border-base-300 px-4 py-3">
+        <.icon name={@icon} class="mt-0.5 size-4 shrink-0 text-base-content/70" />
+        <div class="min-w-0">
+          <h2 id={@id <> "-title"} class="text-sm font-semibold leading-5">{@title}</h2>
+          <p :if={@description} class="mt-0.5 text-xs text-base-content/70">{@description}</p>
         </div>
-      </div>
-    <% end %>
+      </header>
+      {render_slot(@inner_block)}
+    </section>
+    """
+  end
+
+  attr(:label, :string, required: true)
+  attr(:title, :string, default: nil)
+  slot(:inner_block, required: true)
+
+  defp fact(assigns) do
+    ~H"""
+    <div class="grid gap-1.5 px-4 py-2.5 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-4">
+      <dt class="text-sm font-medium">{@label}</dt>
+      <dd class="min-w-0 font-mono text-xs leading-5 [overflow-wrap:anywhere]" title={@title}>
+        {render_slot(@inner_block)}
+      </dd>
+    </div>
     """
   end
 

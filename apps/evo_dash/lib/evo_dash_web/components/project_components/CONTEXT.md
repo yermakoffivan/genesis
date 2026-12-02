@@ -28,14 +28,16 @@ Public re-exports: `filter_projects/2`, `project_settings_body/1`.
 
 ### `ProjectSettings` — the workspace editor
 
+- `body/1` (`project_settings_body/1` through the façade) renders one stack of always-expanded, labelled page panels with no modal, disclosure, or page heading of its own.
 - `#project-workspace-details`: `phx-change="workspace_details_input"` + `phx-submit="save_workspace_details"` over the editable display name and description beside the permanent `vct:///workspaces/<slug>` point.
-- `#project-workspace-members`: the ORDERED member list (first = primary) with `move_workspace_member` (up/down) and `remove_workspace_member` (`phx-value-member_id`) controls, plus an add form (`workspace_member_input` + `phx-submit="add_workspace_member"`) whose value is a repository path or member point.
+- `#project-workspace-members`: the ORDERED member list (first = primary) with `move_workspace_member` (up/down) and `remove_workspace_member` (`phx-value-member-id`) controls, plus an add form (`workspace_member_input` + `phx-submit="add_workspace_member"`) whose value is a repository path or member point.
 - `body/1`'s optional `target` attr is the event-routing seam: nil renders NO `phx-target` at all, so every event stays page-owned (`ProjectsLive`), while a `%Phoenix.LiveComponent.CID{}` (`@myself`) stamps `phx-target` on `#workspace-details-form`, `#workspace-member-add`, `#workspace-member-browse`, both `move_workspace_member` buttons, the `remove_workspace_member` button and the dev-command `run_command` buttons, routing them to that LiveComponent.
 - `#workspace-member-browse` (the "Browse…" button inside `#workspace-member-add`) renders ONLY when `remote` is false — a remote node must never pop a wx dialog — and carries `phx-hook="DirectoryPicker"`, `data-picker-id="workspace_member"`, `phx-value-picker-id="workspace_member"` and `phx-click="pick_member_directory"`; the hand-typed member input stays the fallback and nothing is auto-submitted.
   Unlike the hook-only palette buttons, this one also carries `phx-click`, so the `DirectoryPicker` hook still pushes its own `directory_pick` on the same click: only `pick_member_directory` is handled (by `WorkspaceSettingsComponent`), and that clause does not exist on the /projects page.
 - An unloaded roster renders the disabled "Loading project…" state instead of raising; every attribute carries a safe default.
 - The permanent point renders in the `[data-workspace-point]` row of `#project-workspace-details`; there is no separate read-only identity row.
-- The legacy `genesis.toml` status, project-root and dev-command sections (`run_command` + `phx-value-command`) stay scoped to the PRIMARY member's repository.
+- `#project-primary-repo-config` shows `genesis.toml` status, the project root and the optional worktree init script for the PRIMARY repository.
+- `#project-dev-commands` appears only when commands are configured for the PRIMARY repository and lists them in sorted order (`run_command` + `phx-value-command`).
 - There is no foreign-repository editor, no `writable` flag and no per-repo `base_sha` input.
 
 ### `Workspace` — pure readers over one flat entry
