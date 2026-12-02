@@ -29,7 +29,6 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     Notifications,
     Overview,
     PhysicalPath,
-    Project,
     ProjectFlow,
     StatePersistence,
     Workspace
@@ -128,8 +127,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   end
 
   # Debounced reload fired by NodeAware after task broadcasts: refreshes the
-  # sidebar, reloads project settings when the settings panel is open, and
-  # spawns the browser-notification scan for newly finished tasks.
+  # sidebar and spawns the browser-notification scan for newly finished tasks.
   #
   # NOTHING here blocks on the store: the notification scan runs in a
   # supervised task (Notifications.spawn_scan/4 — terminal-id projection + one
@@ -143,19 +141,6 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   # NodeAware.load_running_and_pending_tasks/1 (remote tasks via RPC, empty
   # lists in pending/error remote contexts).
   def handle(:node_aware_reload_tasks, socket) do
-    # Refresh project settings if shown — but only when genesis.toml actually
-    # changed on disk. This debounce fires on the trailing edge of EVERY task
-    # broadcast (continuously while a task runs), so re-parsing TOML here would
-    # be pure churn: the task debounce alone never reloads unchanged settings.
-    # The workspace member roster is owned by the VCT reload, never re-read here.
-    socket =
-      if Map.get(socket.assigns, :show_project_settings, false) and
-           Map.get(socket.assigns, :active_project_path) do
-        Project.refresh_config(socket)
-      else
-        socket
-      end
-
     socket =
       if socket.assigns[:current_node_id] == nil and
            socket.assigns.notified_task_ids_ready? == true do
@@ -407,20 +392,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
              )
            )
            |> EvoDashWeb.LiveHooks.NodeAware.assign_active_tasks()
-           # The prompt is intentionally cleared after a successful launch.
-           # assign_form_defaults/1 resets @task_prompt to "" (so the server
-           # re-seeds data-layout="compact"), and the "clear_prompt" push_event
-           # empties the visible textarea — which morphdom skips under
-           # phx-update="ignore" — and removes the persisted draft, so neither
-           # the DOM nor a reload can resurrect the submitted prompt.
-           |> Assigns.assign_form_defaults()
-           # Staged binary attachments must survive mode changes but NOT a
-           # successful launch — cleared here (after assign_form_defaults,
-           # which keeps a fixed key list and has no knowledge of staging)
-           # rather than inside assign_form_defaults/1.
-           |> assign(:staged_attachments, [])
-           |> StatePersistence.maybe_persist_state()
-           |> push_event("clear_prompt", %{})}
+           |> maybe_reset_launched_task_form()}
 
         {:ok, {:error, :no_task_model}} ->
           {:noreply,
@@ -494,10 +466,9 @@ defmodule EvoDashWeb.ProjectsLive.Info do
 
   # Async node-aware loads spawned by AsyncLoad.maybe_spawn/2 in
   # handle_params/3 (custom agents, canonical model picker reconciliation,
-  # remote project config, the VCT projects list + the
-  # notified-terminal-id seed). The handler drops stale results (wrong node or
-  # active project) in AsyncLoad.handle_result/5, which reports whether it
-  # applied anything, then:
+  # remote task mode, the VCT projects list and the notified-terminal-id seed).
+  # AsyncLoad.handle_result/5 drops stale results (wrong node or active
+  # project) and reports whether it applied anything, then this handler:
   #
   #   * auto-activates the newest-opened project when this was the
   #     no-`?project=` local run (maybe_auto_activate_project/1 — this
@@ -507,7 +478,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     {socket, applied?} = AsyncLoad.handle_result(socket, node, prev_node_id, path, results)
 
     socket =
-      if applied? && Map.has_key?(results, :task_mode),
+      if applied? and socket.assigns[:live_action] != :settings and Map.has_key?(results, :task_mode),
         do: ProjectsLive.use_git_task_mode(socket),
         else: socket
 
@@ -562,6 +533,19 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     else
       {:noreply, reload_vct(socket)}
     end
+  end
+
+  # A launch acknowledged after navigation to Settings still updates the task
+  # list, but must not reset or emit browser events for the absent composer.
+  defp maybe_reset_launched_task_form(%{assigns: %{live_action: :settings}} = socket), do: socket
+
+  defp maybe_reset_launched_task_form(socket) do
+    socket
+    |> Assigns.assign_form_defaults()
+    |> assign(:staged_attachments, [])
+    |> StatePersistence.maybe_persist_state()
+    # The textarea is phx-update="ignore"; clearing the assign isn't enough.
+    |> push_event("clear_prompt", %{})
   end
 
   # A repeat or OLDER generation for the same config dir is not a new change.

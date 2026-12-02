@@ -1,14 +1,16 @@
 defmodule EvoDashWeb.ProjectsLive.Events.Project do
   @moduledoc """
   Project, palette, remote-node, browser-restore and path-picker events of
-  `EvoDashWeb.ProjectsLive`.
+  `EvoDashWeb.ProjectsLive`, plus the task form's Settings navigation bridge.
   `EvoDashWeb.ProjectsLive.Events.handle/3` dispatches these events by name
   from the page's delegating `handle_event/3` clause.
   """
   use Gettext, backend: EvoDashWeb.Gettext
 
   import Phoenix.Component, only: [assign: 3]
-  import Phoenix.LiveView, only: [put_flash: 3, push_event: 3]
+  import Phoenix.LiveView, only: [put_flash: 3, push_event: 3, push_patch: 2]
+
+  alias EvoDashWeb.RemoteGateComponents
 
   alias EvoDash.NodeContext
   alias EvoDash.SafeCall
@@ -16,6 +18,8 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
   alias EvoDashWeb.ProjectsLive.{
     AsyncLoad,
     Attachments,
+    ModelSelectionScope,
+    Overview,
     Palette,
     Project,
     ProjectFlow,
@@ -104,10 +108,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
 
   def handle("toggle_advanced", _params, socket) do
     {:noreply, assign(socket, :show_advanced, !socket.assigns.show_advanced)}
-  end
-
-  def handle("select_config_tab", %{"tab" => tab}, socket) do
-    {:noreply, assign(socket, :config_tab, tab)}
   end
 
   # `ProjectFlow.*` entry points return a BARE socket (they are used inside
@@ -249,7 +249,6 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
       socket =
         socket
         |> StatePersistence.maybe_restore_assign(:task_prompt, params["task_prompt"])
-        |> StatePersistence.maybe_restore_show_project_settings(params["show_project_settings"])
         |> StatePersistence.maybe_restore_task_archive(params["task_archive"])
         |> StatePersistence.maybe_restore_persist_agent_state(params["persist_agent_state?"])
         |> StatePersistence.maybe_restore_show_advanced(params["show_advanced"])
@@ -310,6 +309,22 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
       socket = maybe_restore_compose_task(socket)
 
       {:noreply, socket}
+    end
+  end
+
+  # Compatibility for the shared task form's Add repository button.
+  def handle("toggle_project_settings", _params, %{assigns: %{live_action: :settings}} = socket),
+    do: {:noreply, socket}
+
+  def handle("toggle_project_settings", _params, socket) do
+    assigns = socket.assigns
+
+    with false <- RemoteGateComponents.gate_active?(assigns),
+         false <- ModelSelectionScope.pending_remote?(assigns),
+         path when is_binary(path) <- Overview.settings_path(assigns) do
+      {:noreply, push_patch(socket, to: path)}
+    else
+      _ -> {:noreply, socket}
     end
   end
 

@@ -60,8 +60,10 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   end
 
   @doc """
-  Pushes current form state to the browser for localStorage persistence.
+  Pushes current task form state to the browser, except on Project Settings.
   """
+  def maybe_persist_state(%{assigns: %{live_action: :settings}} = socket), do: socket
+
   def maybe_persist_state(socket) do
     state = %{
       project: draft_path(socket.assigns),
@@ -73,7 +75,6 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
       task_starting_commit: socket.assigns.task_starting_commit,
       task_resume_from: socket.assigns.task_resume_from,
       show_advanced: socket.assigns.show_advanced,
-      show_project_settings: socket.assigns.show_project_settings,
       task_archive: socket.assigns.task_archive,
       persist_agent_state?: socket.assigns[:persist_agent_state?],
       # Per-node storage: the StatePersistence JS hook reads `data-node-id`
@@ -99,7 +100,10 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   dashboard state, preserving the DOM-owned prompt and any pending restore.
   Do not send this through `persist_state`, whose browser handler replaces the
   whole stored object. An empty canonical map is an explicit Auto selection.
+  Project Settings does not write task drafts.
   """
+  def maybe_persist_model_selection(%{assigns: %{live_action: :settings}} = socket), do: socket
+
   def maybe_persist_model_selection(socket) do
     if match?({:ok, _}, ModelSelectionScope.bundle(socket.assigns)) and
          is_map(socket.assigns[:selected_model_spec]) and
@@ -207,9 +211,9 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
   @doc """
   Clears per-node dashboard state when the node context changes (local↔remote
   or between remote targets). Each node has its own sessionStorage state, so
-  switching nodes must reset every persisted/project assign and re-persist the
-  cleared state under the new node key. Returns the socket unchanged when the
-  node did not change.
+  switching nodes resets the persisted/project assigns. Outside Project
+  Settings, it also pushes the cleared state to the browser. Returns the
+  socket unchanged when the node context did not change.
   """
   def maybe_clear_state_on_node_switch(socket, prev_node_id, current_node_id)
       when prev_node_id == current_node_id do
@@ -252,7 +256,6 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
       active_project_path: nil,
       workspace_open_requested: nil,
       remote_project_loading: nil,
-      show_project_settings: false,
       project_palette_open: false,
       palette_mode: :menu,
       palette_search: "",
@@ -312,17 +315,6 @@ defmodule EvoDashWeb.ProjectsLive.StatePersistence do
     do: assign(socket, :quality_level, level)
 
   def maybe_restore_quality_level(socket, _), do: socket
-
-  @doc """
-  Restores the `show_project_settings` assign from a persisted boolean string.
-  """
-  def maybe_restore_show_project_settings(socket, "true"),
-    do: assign(socket, :show_project_settings, true)
-
-  def maybe_restore_show_project_settings(socket, "false"),
-    do: assign(socket, :show_project_settings, false)
-
-  def maybe_restore_show_project_settings(socket, _), do: socket
 
   @doc """
   Restores the `task_archive` assign from a persisted value.

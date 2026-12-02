@@ -169,6 +169,10 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
      |> StatePersistence.maybe_persist_state()}
   end
 
+  # The composer may have queued a submit before the Settings patch landed.
+  def handle("task_submit", _params, %{assigns: %{live_action: :settings}} = socket),
+    do: {:noreply, socket}
+
   def handle("task_submit", %{"prompt" => prompt, "mode" => combined_mode} = params, socket) do
     path = socket.assigns.active_project_path
     selected_agent_id = socket.assigns.selected_agent_id

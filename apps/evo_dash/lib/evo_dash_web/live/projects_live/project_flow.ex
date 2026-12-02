@@ -556,8 +556,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   A workspace point (or the transient raw-path case while a resolution is in
   flight) becomes the page's selection: `active_project_path` is the value,
   `active_project` is `%{name:, point:, path: nil}` (a workspace owns no OS path
-  of its own), the workspace edit drafts reset and every per-checkout fact
-  (project settings) is cleared.
+  of its own), and the project palette resets.
 
   The task mode is settled by the ACTIVATION INTENT:
 
@@ -575,37 +574,27 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
 
   An explicitly CHOSEN genesis mode in the task form is not touched here — that
   path settles through `TaskSubmit.settle_ui_mode/3` in its own event handler.
-  Only when the viewed node is LOCAL and the selected workspace has a primary
-  member path does it re-read that member's `genesis.toml`; nothing else reads
-  the filesystem or blocks.
+  Activation reads no filesystem state.
   """
   @spec activate(Phoenix.LiveView.Socket.t(), term()) :: Phoenix.LiveView.Socket.t()
   def activate(socket, value) when is_binary(value) and value != "" do
     point = if DraftScope.workspace_point?(value), do: value, else: nil
     entry = Workspace.entry(socket.assigns[:projects] || [], point)
 
-    socket =
-      socket
-      |> assign(%{
-        active_project_path: value,
-        active_project: %{
-          name: Workspace.display_name(entry, point || value),
-          point: point,
-          path: nil
-        },
-        project_palette_open: false,
-        palette_mode: :menu,
-        palette_search: "",
-        palette_selected_index: 0,
-        show_project_settings: false
-      })
-      |> settle_task_mode()
-
-    if socket.assigns[:current_node] == node() and is_binary(Workspace.primary_path(entry)) do
-      Project.refresh_config(socket, true)
-    else
-      socket
-    end
+    socket
+    |> assign(%{
+      active_project_path: value,
+      active_project: %{
+        name: Workspace.display_name(entry, point || value),
+        point: point,
+        path: nil
+      },
+      project_palette_open: false,
+      palette_mode: :menu,
+      palette_search: "",
+      palette_selected_index: 0
+    })
+    |> settle_task_mode()
   end
 
   def activate(socket, _value), do: socket
