@@ -36,7 +36,6 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
   alias EvoGit.AgentSpec
   alias EvoGit.Core.ContextNode
   alias EvoGit.Core.Workspace
-  alias EvoGit.Runtime.Workspace.View
 
   @moduletag :tmp_dir
 
@@ -140,7 +139,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
     test "appends the workspace map, view dir, member worktrees and primary worktree" do
       spec = workspace_spec()
       member_worktrees = WorkspaceWorktrees.paths(workspace(), meta(spec), 3)
-      view = View.path("workspace-task", 3)
+      view = planned_view(meta(spec), workspace(), 3)
       meta = meta(spec, member_worktrees: member_worktrees, workspace_view: view)
       plan = Dispatch.resume_plan(meta.id, spec, meta, @physical_dir, 0)
 
@@ -269,10 +268,10 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
   end
 
   describe "WorkspaceDispatch.put_facts/4" do
-    test "records the member worktrees, the view dir and the primary member's worktree" do
+    test "records the member worktrees, the planned workspace dir and the primary worktree" do
       spec = workspace_spec()
       meta = meta(spec)
-      view = View.path(meta.task_id, 3)
+      view = planned_view(meta, workspace(), 3)
 
       assert {recorded, worktree} = WorkspaceDispatch.put_facts(meta, spec, 3, "/view/fallback")
 
@@ -286,6 +285,34 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
       # persists for the single-repo consumers.
       assert worktree == "/home/user/repos/alpha/.genesis/workers/worker_T7_A3"
       assert recorded.worktree == worktree
+    end
+
+    test "the planned workspace dir is a PURE computation: nothing is created on disk" do
+      spec = workspace_spec()
+      meta = meta(spec)
+      planned = planned_view(meta, workspace(), 3)
+
+      # Same meta / task_local_id / workspace on every call, and the one
+      # implementation answers the same path.
+      assert WorkspaceDispatch.view_path(meta, 3) == planned
+      refute File.exists?(planned)
+
+      assert {recorded, _worktree} = WorkspaceDispatch.put_facts(meta, spec, 3, "/unused")
+
+      assert recorded.workspace_view == planned
+      assert WorkspaceDispatch.view_path(recorded, 3) == planned
+
+      # Recording the fact runs NO I/O: the worktree (and its `workspaces/`
+      # child) are created later by the session's workspace arm.
+      refute File.exists?(planned)
+      refute File.exists?(Path.dirname(planned))
+
+      # Defensive: a meta whose spec carries no workspace facts answers the bare
+      # worktree path, never a `workspaces/` child of it.
+      plain = meta(plain_spec())
+
+      assert WorkspaceDispatch.view_path(plain, 3) ==
+               Path.join([EvoGit.VCT.root_dir(), ".genesis", "workers", "worker_T7_A3"])
     end
 
     test "a non-workspace spec gets its meta and worktree back unchanged" do
@@ -371,6 +398,21 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
       refute after_sha == before
       refute Process.get(:workspace_member_commits)
     end
+  end
+
+  # --- fixtures ---
+
+  # The PLANNED cwd of a workspace agent: the `workspaces/<slug>` directory of
+  # its own VCT-root worktree, computed with NO I/O.
+  defp planned_view(meta, workspace, task_local_id) do
+    Path.join([
+      EvoGit.VCT.root_dir(),
+      ".genesis",
+      "workers",
+      "worker_T#{meta.task_number}_A#{task_local_id}",
+      "workspaces",
+      workspace.slug
+    ])
   end
 
   # --- git fixtures ---
