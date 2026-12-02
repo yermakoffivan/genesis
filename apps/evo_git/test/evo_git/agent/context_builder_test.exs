@@ -351,24 +351,19 @@ defmodule EvoGit.Agent.ContextBuilderTest do
     end
 
     test "a workspace run replaces the linked-projects section in the context block" do
-      repo = temp_repo("# View\nview body\n", "# Docs\ndocs body\n")
-
-      workspace_root =
-        Path.join(System.tmp_dir!(), "evogit_ws_#{System.unique_integer([:positive])}")
-
-      File.mkdir_p!(workspace_root)
-      File.write!(Path.join(workspace_root, "CONTEXT.md"), "# Workspace\nworkspace rules\n")
-      on_exit(fn -> File.rm_rf!(workspace_root) end)
+      _repo = temp_repo("# View\nview body\n", "# Docs\ndocs body\n")
+      workspace_root = temp_workspace_dir("# Physical\nphysical rules\n")
+      workspace_dir = temp_workspace_dir("# Workspace\nworktree rules\n")
 
       block =
         ContextBuilder.build_context_block(%{
           node_path: "./",
-          repo_path: repo,
+          repo_path: workspace_dir,
           parent_id: nil,
           repo_less: false,
           vct_point: "vct:///workspaces/acme",
           workspace: %{workspace_facts() | "path" => workspace_root},
-          workspace_view: repo,
+          workspace_view: workspace_dir,
           member_worktrees: %{},
           repo_notes: nil,
           quality_level: nil,
@@ -376,10 +371,13 @@ defmodule EvoGit.Agent.ContextBuilderTest do
         })
 
       assert block =~ "# Workspace\n"
-      assert block =~ "workspace rules"
+      assert block =~ "worktree rules"
+      refute block =~ "physical rules"
       refute block =~ "# Virtual Context Tree"
       refute block =~ "# Linked Projects"
-      assert block =~ "Current Workspace: 'vct:///workspaces/acme' (not a git repository)"
+
+      assert block =~
+               "Current Workspace: 'vct:///workspaces/acme'. Workspace name: 'Acme'. The workspace level itself is a git repository (the VCT root repository), and the current working directory (cwd) is this workspace's directory inside a worktree of it."
 
       # Pinned slot: after the context tree, before the clock.
       {tree_at, _} = :binary.match(block, "# Context Tree")
@@ -387,6 +385,28 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       {clock_at, _} = :binary.match(block, "Current local time:")
       assert tree_at < workspace_at
       assert workspace_at < clock_at
+    end
+
+    test "the workspace stage falls back to the physical dir without a workspace directory" do
+      _repo = temp_repo("# View\nview body\n", "# Docs\ndocs body\n")
+      workspace_root = temp_workspace_dir("# Physical\nphysical rules\n")
+
+      block =
+        ContextBuilder.build_context_block(%{
+          node_path: "./",
+          repo_path: workspace_root,
+          parent_id: nil,
+          repo_less: true,
+          vct_point: "vct:///workspaces/acme",
+          workspace: %{workspace_facts() | "path" => workspace_root},
+          workspace_view: nil,
+          member_worktrees: %{},
+          repo_notes: nil,
+          quality_level: nil,
+          now: ~U[2025-06-14 09:32:00Z]
+        })
+
+      assert block =~ "physical rules"
     end
   end
 
@@ -513,6 +533,21 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       File.write!(Path.join([repo, "docs", "CONTEXT.md"]), docs_md)
       on_exit(fn -> File.rm_rf!(repo) end)
       repo
+    end
+
+    # A temp dir carrying only a CONTEXT.md (a workspace's own stage);
+    # removed in `on_exit`.
+    defp temp_workspace_dir(md) do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "evogit_ws_dir_#{:os.getpid()}_#{System.unique_integer([:positive])}"
+        )
+
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "CONTEXT.md"), md)
+      on_exit(fn -> File.rm_rf!(dir) end)
+      dir
     end
 
     test "reads the CURRENT CONTEXT.md chain and wraps it in <context></context>" do
