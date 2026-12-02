@@ -201,7 +201,14 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
         nested: []
       }
 
-      doc = entry |> overview_doc(point)
+      node_id = "build+east@worker"
+
+      doc =
+        overview_doc(entry, point,
+          current_node_id: node_id,
+          compose_task?: true,
+          task_starting_commit: "release/next"
+        )
 
       # The list is NOT hidden: both stored refs render as honest (non-error)
       # missing rows — resolved rows first, then the missing refs.
@@ -219,12 +226,19 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
       assert refusal =~ "project"
       refute Floki.text(box) =~ "workspace"
 
-      # The box offers the add-a-repository CTA (Project Settings) …
-      [add] = Floki.find(doc, "#overview-add-repository")
-      assert {"phx-click", "toggle_project_settings"} in elem(add, 1)
-      assert {"type", "button"} in elem(add, 1)
+      # Both entry points keep the workspace point and selected node, without
+      # carrying any task composer parameters into Project Settings.
+      params = %{"project" => point, "node" => node_id}
+      assert_settings_link(doc, "#overview-project-settings", "Project Settings", params)
 
-      # … and New task is DISABLED for this blocked project.
+      assert_settings_link(
+        doc,
+        "#overview-no-members #overview-add-repository",
+        "Add a repository",
+        params
+      )
+
+      # New task is still disabled for this blocked project.
       assert Floki.attribute(doc, "button#overview-new-task", "disabled") == ["disabled"]
     end
 
@@ -261,7 +275,7 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
       assert Floki.text(missing_row) =~ "vct:///projects/gone"
 
       assert Floki.find(doc, "#overview-no-members") == []
-      assert Floki.attribute(doc, "button#overview-new-task", "disabled") == []
+      assert [_] = Floki.find(doc, "button#overview-new-task:not([disabled])")
     end
 
     test "a resolved workspace renders no empty state and keeps New task enabled" do
@@ -292,21 +306,39 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
       assert Floki.find(doc, "[data-overview-missing]") == []
       assert Floki.find(doc, "#overview-no-members") == []
       assert Floki.find(doc, "#overview-add-repository") == []
-      assert Floki.attribute(doc, "button#overview-new-task", "disabled") == []
+      assert [_] = Floki.find(doc, "button#overview-new-task:not([disabled])")
+
+      assert_settings_link(doc, "#overview-project-settings", "Project Settings", %{
+        "project" => point
+      })
     end
   end
 
   # ── fixtures ────────────────────────────────────────────────────────────────
 
+  defp assert_settings_link(doc, selector, label, params) do
+    assert [{"a", _, _} = link] = Floki.find(doc, selector)
+    assert String.trim(Floki.text(link)) == label
+    assert Floki.attribute(link, "data-phx-link") == ["patch"]
+    assert Floki.attribute(link, "phx-click") == []
+    assert [href] = Floki.attribute(link, "href")
+    assert %URI{path: "/projects/settings", query: query, fragment: nil} = URI.parse(href)
+    assert URI.decode_query(query) == params
+  end
+
   # Renders the overview from ONE `page` assigns map and parses the result
   # (`render_component/2` answers a binary; Floki needs a parsed document).
-  defp overview_doc(entry, point) do
-    page = %{
-      active_project_path: point,
-      active_project: entry,
-      projects: [entry],
-      current_node_name: "Local"
-    }
+  defp overview_doc(entry, point, overrides \\ []) do
+    page =
+      Map.merge(
+        %{
+          active_project_path: point,
+          active_project: entry,
+          projects: [entry],
+          current_node_name: "Local"
+        },
+        Map.new(overrides)
+      )
 
     render_component(&Overview.overview/1, page: page) |> Floki.parse_document!()
   end
