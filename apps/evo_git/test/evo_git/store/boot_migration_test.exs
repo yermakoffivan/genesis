@@ -647,7 +647,8 @@ defmodule EvoGit.Store.BootMigrationTest do
           {field,
            if(name in ["session_mode", "pause_kind", "linked_workspace_point"],
              do: nil,
-             else: Map.fetch!(seeded, name))}
+             else: Map.fetch!(seeded, name)
+           )}
         end)
 
       assert Map.keys(expected) |> length() == 22

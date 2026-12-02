@@ -329,6 +329,7 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
         assert after_[id]["pause_kind"] == nil
 
         assert after_[id]["linked_workspace_point"] == nil
+
         assert Map.drop(after_[id], ["session_mode", "pause_kind", "linked_workspace_point"]) ==
                  Map.drop(before[id], ["archive_metadata"])
       end
@@ -340,7 +341,13 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
       assert after_[@archived_id]["pause_kind"] == nil
 
       assert after_[@archived_id]["linked_workspace_point"] == nil
-      assert Map.drop(after_[@archived_id], ["result", "session_mode", "pause_kind", "linked_workspace_point"]) ==
+
+      assert Map.drop(after_[@archived_id], [
+               "result",
+               "session_mode",
+               "pause_kind",
+               "linked_workspace_point"
+             ]) ==
                Map.drop(before[@archived_id], ["archive_metadata", "result"])
 
       # No `"z1:"`-prefixed value survives anywhere. v0.13.8 never wrote that
