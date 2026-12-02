@@ -23,7 +23,8 @@ This directory has no child subdirectories.
 - `workspace_editor_test.exs` mounts `/projects/settings` with a workspace point and optional node id, then drives the real `#project-settings-editor` component over private VCT fixtures.
   It covers persisted details, member adds by path and project point, removals, order and primary promotion, unresolved rows, and refusals without persisted writes.
   Conflicting `genesis.toml` fixtures confirm that only the primary repository supplies the displayed project root and Dev Commands.
-  The sidebar Settings link patches to the selected project, explicit `node=local` edits only the selected entry, and an unresolved node cannot fall back to mutating the local registry.
+  Both Settings anchors in the detached `#workbench-shell` sidebar must be LiveView patches to the selected workspace's `/projects/settings` URL; LiveViewTest applies the rendered href to the routed page and verifies its editor loads.
+  Explicit `node=local` edits only the selected entry, and an unresolved node cannot fall back to mutating the local registry.
   Patching back to Overview shows the refreshed project facts without the editor, its unsaved draft, or its error.
   Mutations run off-process inside the component, so tests await `saving == nil` and the applicable page roster refresh before asserting persisted state through `NodeContext.workspace_entries/1`.
 - `overview_test.exs` (8, async) covers the point-safe `Overview.load/2` plus its pure point-model companions (`scope/1`, `member_options/1`, `workspace_slug/1`, `missing_refs/1`): an OS path reads its git snapshot and recent tasks as two independent `EvoDash.SafeCall.run/1` boundaries, while a VCT workspace POINT resolves its physical directory INSIDE that same boundary purely to read recent tasks and reports NO git identity, and a non-binary/blank path reads nothing.
@@ -40,14 +41,15 @@ This directory has no child subdirectories.
 - `config_reload_scope_test.exs` (2, async) pins the config-DIR ownership guard of the `{:config_reloaded, node, dir, generation}` handler: a foreign dir re-spawns nothing (`config_generation` stays nil across a second `await_async_loads/1` drain), while the page's own dir records `{dir, generation}`.
 - `seam_scope_test.exs` (7, async, self-contained) proves `EvoDash.Seam.get/2` precedence (own dictionary → `$callers` → `$ancestors` → app env → default), the dead-pid skip, `EvoDash.Test.Seam.put/2`/`delete/1` reaching only the installing process and its descendants, and a mounted `/projects?project=<workspace point>` whose `:projects_overview_runner` fixture renders while a raw `spawn` sibling resolves the production default with no app-env write.
   The mount MUST carry the workspace point: an absolute-OS-path URL resolves its workspace off-process, so no overview read spawns on that first pass.
-- `github_test.exs` covers the pure issue display and node helpers in `GitHubTest`, and drives issue detection through the local Source Control footer in `GitHubPageTest`.
-  The mounted cases cover selection changes and same-selection reactivation, reject stale in-flight upstream results, and open, filter and dismiss the shared Issues modal on `/tasks`.
-  Connected LiveViewTest selectors target the routed page and its Git footer portal; shell-level tests own the detached topbar and sidebar contract.
+- `github_test.exs` (16) covers pure issue display and node helpers in `GitHubTest` and real checkout selection on the routed `/tasks` page in `GitHubPageTest`.
+  The mounted cases verify the detached shell's Git dock and the routed page's Git footer portal, live-patch between focused tasks, preserve same-checkout detection, and reject a successful stale in-flight result after it reaches the view.
+  The Issues modal tests follow the footer's actual `data-github-push-target` to open, filter and dismiss it; they do not depend on the retired `Layouts.app` test host.
 - `launch_options_test.exs` (10) covers the shared normal/GitHub launch boundary, explicit canonical `model_spec` locking, Auto stripping carried locks, default selection with rules enabled, reasoning omission without an inventory, custom agent/quality options, owned-ready remote launches, and strict stale/unloaded/pending/unowned/unavailable-selection errors.
 - `model_selection_persistence_test.exs` (7) covers canonical-field-only serialization, pending canonical/legacy restore precedence, explicit Auto, invalid input, pending-remote isolation, reconciliation, owned-ready remote persistence and blocked pending/unowned/unavailable bundles, and separate full-state versus node-scoped partial-selection push events.
 - `async_load_selection_test.exs` (8) covers `AsyncLoad.handle_result/5` node/path/target/generation guards, the pending-remote `default_batch/6` early return, canonical bundle projection, late user-choice preservation, pending restore reconciliation and same-node stale-provider removal.
   A dropped/stale result settles instead of returning silently: a socket holding no usable bundle records `:model_selection_superseded` / `:model_selection_pending_remote` with readiness false (never `ready? == false` with no error), a socket holding an applied, owned valid bundle keeps readiness with no error, and a result map lacking the `:model_selection` key lands its other keys while recording `:model_selection_missing`.
 - `inline_settings_test.exs` follows the rendered New Task patch to prove Task Options belong only to the composer, checks mode-specific controls and persistence, and proves the retired foreign-repository events are unroutable.
+  A dedicated Settings URL with a stale `wb_task` flag still renders the project editor without the composer or Task Options.
 - `shared_composer_test.exs` (2, async) follows both rendered overview entry points, checks the task composer and its quality-control persistence event, and changes the Assistant form to prove the unsent project draft survives a remount without a session.
   The mounted Assistant assertions read draft and session transport from `#workbench-page`, and the overview test awaits a rendered Assistant link after the async VCT batch applies its registry row; the placeholder is a disabled button.
 
@@ -72,7 +74,7 @@ The primary is POSITIONAL: any add/reorder write reassigns roles so the member a
 
 ## Coverage Boundaries
 
-The mounted tests drive server-rendered events but do not execute the browser's native `<details>` opening or browser storage hooks.
+The mounted tests drive server-rendered events but do not run the browser hooks that bind the detached shell to the routed view, move the Git portal into the dock, open the sidebar context menu, or persist browser storage.
 The mounted editor suite pins local VCT writes and the unresolved-node no-fallback guard, not successful writes to a connected remote registry.
 `workspaces_test.exs` checks that the palette renders the Open Project by Path and Create New Project actions, but it does not submit either regular-project form.
 The parent `../projects_live_test.exs` owns the legacy `open_project` and `create_project` success submissions, while `../projects_workbench_test.exs` drives the palette's mounted `ProjectWindow` for both modes and asserts navigation to the registered overview and exact `data-workbench-default-draft` equality to the Chat with Assistant href.
