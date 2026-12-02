@@ -295,7 +295,6 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
                 type="button"
                 id="workspace-member-browse"
                 class="btn btn-sm btn-ghost rounded-lg gap-1.5"
-                phx-hook="DirectoryPicker"
                 phx-target={@target}
                 data-picker-id="workspace_member"
                 phx-click="pick_member_directory"
