@@ -347,11 +347,11 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
     case entry do
       # A slug change MOVES the point: the page navigates to the new one and
       # remounts this editor, so no reload here (the old point no longer exists).
+      # The success flash is set by the HOST, on the page the user lands on.
       %{point: new_point} when action == :details and new_point != point ->
         socket
         |> assign(:saving, nil)
         |> after_saved(:details)
-        |> put_flash(:info, gettext("Workspace slug changed."))
         |> notify_slug_changed(new_point)
 
       _entry ->
