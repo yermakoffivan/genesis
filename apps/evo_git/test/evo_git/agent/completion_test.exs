@@ -331,9 +331,9 @@ defmodule EvoGit.Agent.CompletionTest do
   describe "Builder.finalize/2 for a WORKSPACE agent" do
     setup %{repos: repos} do
       ensure_task_tables!()
-      # The agent's cwd is its private VIEW directory — a plain directory of
-      # member symlinks, never a git repository.
-      view = non_git_dir!("workspace_dir")
+      # The agent's cwd is its private WORKSPACE directory — a plain directory
+      # of member symlinks, never a git repository.
+      workspace_dir = non_git_dir!("workspace_dir")
       alpha_repo = copy_repo!(repos, :one)
       beta_repo = copy_repo!(repos, :one)
       branch = "evogit-agent-T1-A1"
@@ -341,12 +341,12 @@ defmodule EvoGit.Agent.CompletionTest do
       beta = member_worktree!(beta_repo, branch, "beta")
       agent_id = unique_agent_id()
       register_agent!(agent_id, "1", 1, 1)
-      Process.put(:repo_path, view)
+      Process.put(:repo_path, workspace_dir)
       Process.put(:workspace, workspace_map(["alpha", "beta"]))
       Process.put(:member_worktrees, %{"alpha" => alpha, "beta" => beta})
 
       %{
-        view: view,
+        workspace_dir: workspace_dir,
         branch: branch,
         alpha: alpha,
         beta: beta,
@@ -357,7 +357,7 @@ defmodule EvoGit.Agent.CompletionTest do
     end
 
     test "commits each changed member on the shared branch and reports member_commits", %{
-      view: view,
+      workspace_dir: workspace_dir,
       branch: branch,
       alpha: alpha,
       beta: beta,
@@ -385,20 +385,20 @@ defmodule EvoGit.Agent.CompletionTest do
       assert result.result == "member report"
       # The per-member commits the scheduler's commit step installed.
       assert result.member_commits == %{"alpha" => alpha_head, "beta" => beta_head}
-      # The reported commit is the PRIMARY member's (alpha), never the view root.
+      # The reported commit is the PRIMARY member's (alpha), never the workspace directory.
       assert result.commit_sha == alpha_head
       assert result.branch == branch
       # ONE branch name across every member: both repositories carry the SAME
       # branch, each pointing at its own member's commit.
       assert git!(alpha_repo, ["rev-parse", "refs/heads/#{branch}"]) == alpha_head
       assert git!(beta_repo, ["rev-parse", "refs/heads/#{branch}"]) == beta_head
-      # The view directory was never turned into a repository.
-      refute File.exists?(Path.join(view, ".git"))
-      assert File.ls!(view) == []
+      # The workspace directory was never turned into a repository.
+      refute File.exists?(Path.join(workspace_dir, ".git"))
+      assert File.ls!(workspace_dir) == []
     end
 
-    test "a clean run finalizes with every member at its own HEAD and no view-root commit", %{
-      view: view,
+    test "a clean run finalizes with every member at its own HEAD and no workspace-dir commit", %{
+      workspace_dir: workspace_dir,
       alpha: alpha,
       beta: beta,
       agent_id: agent_id
@@ -418,7 +418,7 @@ defmodule EvoGit.Agent.CompletionTest do
       assert {:ok, %Result{} = result} = Builder.finalize(state, "collected report")
       assert result.member_commits == %{"alpha" => alpha_head, "beta" => beta_head}
       assert result.commit_sha == alpha_head
-      refute File.exists?(Path.join(view, ".git"))
+      refute File.exists?(Path.join(workspace_dir, ".git"))
     end
 
     test "a workspace finalize carries the workspace CONTEXT.md commit and VCT branch", %{
@@ -1114,8 +1114,8 @@ defmodule EvoGit.Agent.CompletionTest do
   end
 
   # A fresh, empty temp directory that is deliberately NOT a git repository —
-  # the shape of a workspace run's view dir (and the workspace physical dir it
-  # mirrors with one directory symlink per member).
+  # the shape of a workspace run's workspace directory (and the workspace
+  # physical dir it mirrors with one directory symlink per member).
   defp non_git_dir!(label) do
     dir =
       Path.join(

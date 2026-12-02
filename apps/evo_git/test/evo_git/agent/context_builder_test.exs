@@ -241,7 +241,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
     end
 
     # The WRITABLE workspace-run shape: `repo_less: false` plus the
-    # provisioning facts every run agent carries (its view dir and its
+    # provisioning facts every run agent carries (its workspace dir and its
     # per-member worktrees).
     defp workspace_run_state(extra \\ %{}) do
       Map.merge(
@@ -308,7 +308,8 @@ defmodule EvoGit.Agent.ContextBuilderTest do
 
     test "a READ-ONLY repo-less workspace session renders the read-only variant" do
       # The shape `SessionOpts.build_workspace_repo_less_spec/6` builds: the
-      # workspace facts, `repo_less: true`, and NO view dir / member worktrees.
+      # workspace facts, `repo_less: true`, and NO workspace dir / member
+      # worktrees.
       section =
         ContextBuilder.build_workspace_section(%{
           workspace: workspace_facts(),
@@ -340,7 +341,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       refute section =~ "workspace-relative"
     end
 
-    test "an absent view dir / member worktrees also selects the read-only variant" do
+    test "an absent workspace dir / member worktrees also selects the read-only variant" do
       # `:repo_less` is the authoritative flag; a state with the workspace facts
       # but none of the provisioning fields is the same read-only shape.
       run = workspace_run_state()

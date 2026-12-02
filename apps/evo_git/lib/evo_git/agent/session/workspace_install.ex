@@ -18,8 +18,8 @@ defmodule EvoGit.Agent.Session.WorkspaceInstall do
       regular file.
 
   The run's cwd is that `workspaces/<slug>` directory inside a REAL git
-  worktree of the VCT root repository; there is no synthetic, non-git "view"
-  directory anymore.
+  worktree of the VCT root repository; there is no synthetic, non-git
+  workspace directory anymore.
 
   ## Install order
 

@@ -265,7 +265,7 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       # restorable run.
       assert Keyword.get(spec.opts, :persistent_state) == false
 
-      # A workspace run's member worktrees and view dir are computed by the
+      # A workspace run's member worktrees and workspace dir are computed by the
       # dispatch, never carried in from the caller.
       for key <- [:repo_less, :member_worktrees, :workspace_dir] do
         refute Keyword.has_key?(spec.opts, key),

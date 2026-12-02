@@ -90,11 +90,12 @@ defmodule EvoGit.Agent.RunnerAutoCommitTest do
   end
 
   # ---------------------------------------------------------------------------
-  # (b2) WORKSPACE runs: the view root is never a repository
+  # (b2) WORKSPACE runs: the workspace directory is never a repository
   # ---------------------------------------------------------------------------
-  test "a workspace agent commits every member worktree and never the view root", %{repo: repo} do
-    # The agent's `:repo_path` is its VIEW directory — a plain directory of
-    # member symlinks, never a git repository.
+  test "a workspace agent commits every member worktree and never the workspace dir",
+       %{repo: repo} do
+    # The agent's `:repo_path` is its WORKSPACE directory — a plain directory
+    # of member symlinks, never a git repository.
     view = Path.join(System.tmp_dir!(), "evogit-ws-view-#{System.unique_integer([:positive])}")
     File.mkdir_p!(view)
     on_exit(fn -> File.rm_rf!(view) end)
@@ -125,7 +126,7 @@ defmodule EvoGit.Agent.RunnerAutoCommitTest do
     assert git!(clean_member, ["rev-parse", "HEAD"]) == clean_head
     # The PRIMARY member's worktree is the agent's HEAD from now on.
     assert Process.get(:workspace_primary_worktree) == dirty_member
-    # Nothing was ever committed (or initialized) at the view root.
+    # Nothing was ever committed (or initialized) in the workspace directory.
     refute File.exists?(Path.join(view, ".git"))
     assert File.ls!(view) == []
     # The ordinary single-repo fallback is untouched by a workspace run: a repo

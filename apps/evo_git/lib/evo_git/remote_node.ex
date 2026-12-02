@@ -712,7 +712,7 @@ defmodule EvoGit.RemoteNode do
   On the local node, calls `EvoGit.AgentScheduler.RemoteAPI.select_tasks_page/1`
   directly. On a remote node, routes the call through `:erpc` via
   `call_remote/4`. The heavy JSON blobs (`result`, `logs`, `usage`) are never
-  transferred — each row is the 16-key summary projection — and the per-agent
+  transferred — each row is the 19-key summary projection — and the per-agent
   archive lives in its own table (see `list_task_archives/3`).
 
   Returns `%{rows: [map()], total: non_neg_integer}`; `%{rows: [], total: 0}`

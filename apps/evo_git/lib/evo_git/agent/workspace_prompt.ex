@@ -28,8 +28,8 @@ defmodule EvoGit.Agent.WorkspacePrompt do
 
   `:workspace_dir` names the run agent's workspace DIRECTORY — the
   `workspaces/<slug>` subdirectory of its own worktree of the VCT root
-  repository — not a view of anything: it is the agent's cwd, and the whole of
-  this module's writable variant describes working there.
+  repository — not a view onto the members: it IS the agent's cwd, and the
+  whole of this module's writable variant describes working there.
 
   The teaching wording lives in `EvoGit.Agents.PromptFragments`; this module
   only interpolates the facts and keeps the member order.

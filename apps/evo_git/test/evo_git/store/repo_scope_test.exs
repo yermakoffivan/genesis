@@ -11,7 +11,7 @@ defmodule EvoGit.Store.RepoScopeTest do
   path, on a raise, and across nesting.
 
   Each instance's database file starts as a byte copy of the module's
-  schema-complete template (`EvoGit.TestSupport.StoreTemplate`), so the eleven
+  schema-complete template (`EvoGit.TestSupport.StoreTemplate`), so the twelve
   migrations' DDL is paid once per module instead of once per test.
 
   The default binding of a fresh test process is the canonical NAMED instance

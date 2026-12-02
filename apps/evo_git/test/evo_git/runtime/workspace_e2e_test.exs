@@ -39,7 +39,7 @@ defmodule EvoGit.Runtime.WorkspaceE2ETest do
   DIRECTORY SYMLINK per member, named by member `id` and pointing at that
   member's own worktree, plus the workspace's own `CONTEXT.md` COPIED in as a
   REGULAR file (so its commit lands on the agent's VCT branch). There is no
-  synthetic, non-git "view" directory anymore.
+  synthetic, non-git workspace directory anymore.
 
   The VCT-root worktree is REMOVED when the session ends normally
   (`EvoGit.Agent.Session.terminate/3` → `WorkspaceWorktree.destroy/2`) while its

@@ -6,10 +6,11 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
   worktree per member repository plus its OWN worktree of the VCT root
   repository (`EvoGit.AgentScheduler.WorkspaceWorktree`). The agent's cwd is
   that worktree's `workspaces/<slug>` directory — one directory symlink per
-  reached member plus the workspace's own `CONTEXT.md` — so nothing runs in a
-  member repository and no non-git view directory exists anymore. This module
-  owns every fact and git operation that shape needs, so `Dispatch` only has to
-  ask it three questions:
+  reached member plus the workspace's own `CONTEXT.md` — so nothing runs
+  directly in a member repository and the workspace directory lives inside the
+  agent's own worktree of the VCT root repository. This module owns every fact
+  and git operation that shape needs, so `Dispatch` only has to ask it three
+  questions:
     * `spec/1` — the `%EvoGit.Core.Workspace{}` facts of a workspace spec, or
       `nil` for every other spec (the ONE predicate the callers branch on);
     * `put_facts/4` — the `%SchedMeta{}` facts (member worktrees + workspace

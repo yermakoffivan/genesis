@@ -335,7 +335,7 @@ defmodule EvoGit.TaskRegistry do
   end
 
   @doc """
-  LIGHTWEIGHT paginated task read: one page of the 16-key summary projection
+  LIGHTWEIGHT paginated task read: one page of the 19-key summary projection
   plus the filtered total, `%{rows: [summary_map], total: non_neg_integer}`.
 
   Delegates to `EvoGit.Store.select_tasks_page/2` — the heavy JSON blobs

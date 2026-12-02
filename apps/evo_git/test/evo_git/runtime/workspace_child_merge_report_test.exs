@@ -24,7 +24,7 @@ defmodule EvoGit.Runtime.WorkspaceChildMergeReportTest do
 
   The process-dictionary facts mirror what `EvoGit.Agent.Session.Setup` installs
   for a writable workspace run (`:workspace`, `:workspace_dir`,
-  `:member_worktrees`, `:repo_path` = the view directory).
+  `:member_worktrees`, `:repo_path` = the agent's workspace directory).
 
   `async: false` — it seeds ONE row in the app-owned `:evogit_sched_meta` /
   `:evogit_agent_summary` ETS tables (under a per-test unique agent id, deleted
@@ -50,7 +50,7 @@ defmodule EvoGit.Runtime.WorkspaceChildMergeReportTest do
     tmp_dir = scratch_dir!()
     member_a = init_repo!(Path.join(tmp_dir, "member_a"), "member_a")
     member_b = init_repo!(Path.join(tmp_dir, "member_b"), "member_b")
-    view = dir!(Path.join(tmp_dir, "view"))
+    workspace_path = dir!(Path.join(tmp_dir, "workspace_path"))
 
     base_a = rev_parse!(member_a)
     base_b = rev_parse!(member_b)
@@ -62,11 +62,12 @@ defmodule EvoGit.Runtime.WorkspaceChildMergeReportTest do
     parent_b = worktree!(member_b, base_b, @branch, "parent_b")
     child_a = worktree!(member_a, base_a, @child_branch, "child_a")
 
-    workspace = workspace_fixture([{"a", "primary", member_a}, {"b", "member", member_b}], view)
+    workspace =
+      workspace_fixture([{"a", "primary", member_a}, {"b", "member", member_b}], workspace_path)
 
     %{
       tmp_dir: tmp_dir,
-      view: view,
+      workspace_path: workspace_path,
       member_a: member_a,
       member_b: member_b,
       parent_a: parent_a,
@@ -183,7 +184,7 @@ defmodule EvoGit.Runtime.WorkspaceChildMergeReportTest do
   # --- The real chain: merge → auto-commit → completion → report ---
 
   defp merge_and_report!(ctx, children) do
-    install!(ctx.view, ctx.workspace, %{"a" => ctx.parent_a, "b" => ctx.parent_b})
+    install!(ctx.workspace_path, ctx.workspace, %{"a" => ctx.parent_a, "b" => ctx.parent_b})
 
     # 1. The per-member merge of the child's commits into the parent's member
     #    worktree(s), recording the merged HEADs on the parent process.
@@ -220,9 +221,9 @@ defmodule EvoGit.Runtime.WorkspaceChildMergeReportTest do
 
   # Installs the process-dictionary facts a writable workspace run carries (the
   # shape `EvoGit.Agent.Session.Setup` puts on the agent process).
-  defp install!(view, %Workspace{} = workspace, member_worktrees) do
-    Process.put(:repo_path, view)
-    Process.put(:workspace_dir, view)
+  defp install!(workspace_path, %Workspace{} = workspace, member_worktrees) do
+    Process.put(:repo_path, workspace_path)
+    Process.put(:workspace_dir, workspace_path)
     Process.put(:workspace, Workspace.to_map(workspace))
     Process.put(:member_worktrees, member_worktrees)
 
@@ -300,13 +301,13 @@ defmodule EvoGit.Runtime.WorkspaceChildMergeReportTest do
   end
 
   # `[{"<id>", "<role>", "<member repo path>"}]` → the workspace struct.
-  defp workspace_fixture(members, view) do
+  defp workspace_fixture(members, workspace_path) do
     %Workspace{
       point: "vct:///workspaces/child-merge-demo",
       slug: "child-merge-demo",
       name: "Child Merge Demo",
       description: "two member repositories",
-      path: view,
+      path: workspace_path,
       members:
         Enum.map(members, fn {id, role, path} ->
           %Workspace.Member{

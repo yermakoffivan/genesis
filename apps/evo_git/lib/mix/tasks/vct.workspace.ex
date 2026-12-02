@@ -2,7 +2,7 @@ defmodule Mix.Tasks.Vct.Workspace do
   @moduledoc """
   Create, inspect and edit Virtual Context Tree (VCT) workspaces in the task database.
 
-  A **workspace** is the VCT's project unit: one immutable `slug`, one editable
+  A **workspace** is the VCT's project unit: one `slug`, one editable
   display `name`, an optional `description` and an ORDERED member list of at
   least one git repository. Its point is `vct:///workspaces/<slug>` — the slug
   is pinned at creation and changes ONLY through `set-slug`, the repair path for
@@ -81,9 +81,10 @@ defmodule Mix.Tasks.Vct.Workspace do
   never probes a member's target, and workspaces never nest, so a workspace
   point is refused as a member.
 
-  `--slug` pins the immutable point segment; without it the slug is the
+  `--slug` pins the point segment AT CREATION; without it the slug is the
   slugified display name (`create "Web / App"` writes
-  `vct:///workspaces/Web - App` while the display name stays as typed).
+  `vct:///workspaces/Web - App` while the display name stays as typed), and a
+  later change is the `set-slug` repair path.
   `remove-member` takes a member id, a point or an absolute path; `reorder`
   takes the COMPLETE set of member ids as an exact permutation, comma separated,
   and never changes an id.

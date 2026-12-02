@@ -6,19 +6,20 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
     * `%EvoGit.AgentSpec{workspace, workspace_dir}` — promoted from the
       `:workspace` / `:workspace_dir` opts, `nil` for every ordinary spec;
     * `EvoGit.AgentScheduler.SpawnFacts.build_dispatch_ctx/6` — a workspace spec
-      appends the STRING-keyed workspace map, its private view directory, its
-      `member_id => worktree_path` map and the primary member's worktree;
+      appends the STRING-keyed workspace map, its private workspace directory,
+      its `member_id => worktree_path` map and the primary member's worktree;
     * `EvoGit.AgentScheduler.Dispatch.resume_plan/5` — short-circuits to the plain
       first-attempt plan (no durable restore, no git call, no base);
     * `EvoGit.AgentScheduler.Dispatch.resolve_agent_repo_root/2` — a workspace
       spec resolves to the workspace's PHYSICAL directory (one level above the
       members), never to a member's repo root;
     * `EvoGit.AgentScheduler.WorkspaceDispatch.put_facts/4` — the member
-      worktrees, the view directory and the primary member's worktree a
+      worktrees, the workspace directory and the primary member's worktree a
       workspace dispatch records on `%SchedMeta{}`;
     * `commit_pending_members/0` / `Dispatch.commit_pending_in_worktree/0` — the
       auto-commit fallback commits EVERY changed member repository (never the
-      view directory), and a non-workspace run keeps its single-worktree path;
+      workspace directory), and a non-workspace run keeps its single-worktree
+      path;
     * `commit_pending_context/0` — the workspace's OWN `CONTEXT.md` committed on
       the agent's branch in its worktree of the VCT root repository (only that
       file, `:not_workspace` for a plain process, and ONE warning plus `:ok` on
@@ -142,7 +143,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatchTest do
   end
 
   describe "SpawnFacts.build_dispatch_ctx/6 for a workspace run" do
-    test "appends the workspace map, view dir, member worktrees and primary worktree" do
+    test "appends the workspace map, workspace dir, member worktrees and primary worktree" do
       spec = workspace_spec()
       member_worktrees = WorkspaceWorktrees.paths(workspace(), meta(spec), 3)
       view = planned_view(meta(spec), workspace(), 3)

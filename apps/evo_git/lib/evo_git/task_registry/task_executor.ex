@@ -11,10 +11,10 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   workspace runtime (the root agent works one level above every member
   repository) — ONE-SHOT by default, and INTERACTIVE when the task opts carry
   `session_mode: "interactive"`, which drives the session phase
-  `EvoGit.Runtime.WorkspaceSession` with the same spec shape, worktrees, view
-  directory and per-member report. `:genesis` and `:extract_skills` stay
-  repository-scoped by running in the PRIMARY member. Both evolve branches share
-  ONE context helper, so
+  `EvoGit.Runtime.WorkspaceSession` with the same spec shape, worktrees,
+  workspace directory and per-member report. `:genesis` and `:extract_skills`
+  stay repository-scoped by running in the PRIMARY member. Both evolve branches
+  share ONE context helper, so
   `:merge_from` / `:resume_from` seed a continued workspace task's per-member
   starting commits (`:workspace_bases`) exactly like an ordinary evolve task.
   """
@@ -197,10 +197,10 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # The run is ONE-SHOT by default and INTERACTIVE when the task opts say so:
   # `session_mode: "interactive"` drives the session phase
   # (`EvoGit.Runtime.WorkspaceSession`), which dispatches the same kind of agent
-  # — same spec facts, worktrees, per-agent view directory and per-member report
-  # — but keeps it alive across exchanges instead of blocking on one run. The
-  # selector reads the RAW task opts (`interactive_session?/1`), exactly like the
-  # repo-less `:reflect` clause: `session_mode` is a STRING at the data plane.
+  # — same spec facts, worktrees, per-agent workspace directory and per-member
+  # report — but keeps it alive across exchanges instead of blocking on one run.
+  # The selector reads the RAW task opts (`interactive_session?/1`), exactly like
+  # the repo-less `:reflect` clause: `session_mode` is a STRING at the data plane.
   defp do_execute_workspace(opts, task_id) do
     register_task_process(task_id)
     {objective, runtime_opts} = build_evolve_context(opts, task_id)
