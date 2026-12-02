@@ -219,7 +219,7 @@ defmodule EvoDashWeb.ProjectsLive.FixIssueTest do
             Map.delete(assigns(), :active_project_path)
           ] do
         assert FixIssue.start(assigns, "Broken login", "Body line") ==
-                 {:error, "Select a project before starting a task."}
+                 {:error, "Select a workspace before starting a task."}
       end
 
       refute_received {:registry_start_task, _id, _type, _opts}

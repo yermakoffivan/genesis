@@ -75,8 +75,8 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
 
       settings_link = "a#task-project-settings[data-phx-link=patch]"
 
-      wait_until("the composer offers Project Settings", fn ->
-        has_element?(view, settings_link, "Project Settings")
+      wait_until("the composer offers Workspace Settings", fn ->
+        has_element?(view, settings_link, "Workspace Settings")
       end)
 
       view |> element(settings_link) |> render_click()
@@ -122,7 +122,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
                "#{@editor}, #workspace-details-form, #workspace-settings-error, #workspace-settings-load-error"
              )
 
-      refute render(view) =~ "Enter a project name."
+      refute render(view) =~ "Enter a workspace name."
       refute render(view) =~ "This draft must not leak"
     end
 
@@ -254,7 +254,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
     assert {:error, :invalid_name} =
              WorkspaceEdit.save_details(node(), point, "   ", "nope", before.name)
 
-    assert Workspace.error_message(:invalid_name) == "Enter a project name."
+    assert Workspace.error_message(:invalid_name) == "Enter a workspace name."
     assert persisted_entry(point) == before
     assert has_element?(view, ~s{#{@editor} #workspace-name-input[value="   "]})
     assert has_element?(view, "#{@editor} #workspace-description-input", "nope")
@@ -400,7 +400,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       await_error(view, :last_member)
 
       assert {:error, :last_member} = NodeContext.remove_workspace_member(node(), point, alpha.id)
-      assert Workspace.error_message(:last_member) == "A project needs at least one repository."
+      assert Workspace.error_message(:last_member) == "A workspace needs at least one repository."
       assert persisted_entry(point) == before
     end
   end

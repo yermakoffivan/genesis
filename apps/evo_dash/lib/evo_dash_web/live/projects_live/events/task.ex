@@ -53,7 +53,7 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
 
         _ ->
           {:noreply,
-           put_flash(socket, :info, gettext("Nothing to run here — select a project first."))}
+           put_flash(socket, :info, gettext("Nothing to run here — select a workspace first."))}
       end
     end
   end
@@ -187,10 +187,14 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
          put_flash(socket, :error, gettext("Connect to the remote node before starting a task."))}
 
       # All task modes now require an active project (reflect mode was
-      # removed) — keep the existing "No project selected" guard.
+      # removed) — keep the existing "No workspace selected" guard.
       is_nil(path) ->
         {:noreply,
-         put_flash(socket, :error, gettext("No project selected. Please open a project first."))}
+         put_flash(
+           socket,
+           :error,
+           gettext("No workspace selected. Please open a workspace first.")
+         )}
 
       # Custom Agent mode must run a user-defined custom agent as the root
       # agent (the cross-app contract requires the :agent opt) — nil/""/"Auto

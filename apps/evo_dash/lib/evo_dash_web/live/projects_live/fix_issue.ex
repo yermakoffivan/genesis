@@ -54,7 +54,7 @@ defmodule EvoDashWeb.ProjectsLive.FixIssue do
   end
 
   def start(_assigns, _title, _markdown) do
-    {:error, gettext("Select a project before starting a task.")}
+    {:error, gettext("Select a workspace before starting a task.")}
   end
 
   defp admission(assigns) do
@@ -67,7 +67,7 @@ defmodule EvoDashWeb.ProjectsLive.FixIssue do
         end
 
       _ ->
-        {:error, gettext("Select a project before starting a task.")}
+        {:error, gettext("Select a workspace before starting a task.")}
     end
   end
 
