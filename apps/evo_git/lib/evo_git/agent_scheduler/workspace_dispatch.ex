@@ -3,13 +3,16 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
   The WORKSPACE-run half of `EvoGit.AgentScheduler.Dispatch`.
   A workspace run is one root agent above the member repositories of a VCT
   workspace point (`docs/workspace-model.md` §3): it owns ONE ordinary git
-  worktree per member repository plus a private VIEW directory
-  (`EvoGit.Runtime.Workspace.View`) that serves as its cwd. This module owns
-  every fact and git operation that shape needs, so `Dispatch` only has to ask
-  it three questions:
+  worktree per member repository plus its OWN worktree of the VCT root
+  repository (`EvoGit.AgentScheduler.WorkspaceWorktree`). The agent's cwd is
+  that worktree's `workspaces/<slug>` directory — one directory symlink per
+  reached member plus the workspace's own `CONTEXT.md` — so nothing runs in a
+  member repository and no non-git view directory exists anymore. This module
+  owns every fact and git operation that shape needs, so `Dispatch` only has to
+  ask it three questions:
     * `spec/1` — the `%EvoGit.Core.Workspace{}` facts of a workspace spec, or
       `nil` for every other spec (the ONE predicate the callers branch on);
-    * `put_facts/4` — the `%SchedMeta{}` facts (member worktrees + view
+    * `put_facts/4` — the `%SchedMeta{}` facts (member worktrees + workspace
       directory) and the worktree value a workspace dispatch records (nothing
       for a repo-less spec, which provisions no worktrees);
     * `commit_pending_members/0` — the auto-commit fallback over the member
@@ -21,6 +24,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
   require Logger
 
   alias EvoGit.Adapters.Git
+  alias EvoGit.AgentScheduler.WorkspaceWorktree
   alias EvoGit.Core.Workspace
 
   @doc """
@@ -41,8 +45,13 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
   @doc """
   Records a workspace run's durable facts on the `%SchedMeta{}` row: the
   task-scoped path inside EVERY member repository (in member order) and the
-  private view directory, with `worktree` naming the PRIMARY member's worktree
-  (the value every single-repo consumer reads).
+  agent's PLANNED workspace directory inside its own VCT-root worktree, with
+  `worktree` naming the PRIMARY member's worktree (the value every single-repo
+  consumer reads).
+
+  The planned workspace directory is computed with NO I/O —
+  `<vct_root>/.genesis/workers/worker_T<n>_A<m>/workspaces/<slug>` — because the
+  worktree itself is created by the session's workspace arm, not here.
 
   Answers `{meta, worktree}`; a non-workspace spec AND a repo-less spec get
   their meta and worktree back unchanged (a repo-less session provisions
@@ -52,7 +61,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
           {map(), String.t() | nil}
   def put_facts(meta, spec, task_local_id, worktree_path) do
     # A repo-less spec provisions nothing, so it records NO member worktree map /
-    # view dir, while `spec/1` still classifies it as a workspace so
+    # workspace dir, while `spec/1` still classifies it as a workspace so
     # `Dispatch.resolve_agent_repo_root/2` resolves the workspace's PHYSICAL dir.
     if repo_less?(spec) do
       {meta, worktree_path}
@@ -66,7 +75,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
               task_local_id
             )
 
-          workspace_view = view_path(meta, task_local_id)
+          workspace_view = planned_workspace_dir(meta, task_local_id, workspace.slug)
           primary_worktree = primary_member_worktree(workspace, member_worktrees)
 
           meta = %{
@@ -90,15 +99,42 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
   defp repo_less?(_spec), do: false
 
   @doc """
-  The ONE view-directory path of a workspace run:
-  `<data_dir>/workspace_views/<task_id>/<task_local_id>`.
+  The ONE planned cwd of a workspace run:
+  `<vct_root>/.genesis/workers/worker_T<n>_A<m>/workspaces/<slug>`.
 
-  The run's cwd is this directory of member symlinks, never anything under a
-  member repository.
+  The run's cwd is that directory inside its OWN worktree of the VCT root
+  repository — one member symlink per reached member plus the workspace's own
+  `CONTEXT.md` — never anything under a member repository. It is a PURE
+  computation: the worktree is created later by the session's workspace arm.
+
+  A meta whose spec carries no workspace facts (defensive only — the dispatch
+  classifies a workspace spec before it records anything) falls back TOTALly to
+  the bare worktree path, so the caller never gets a half-built
+  `workspaces/` child of a path that is not a workspace run.
   """
   @spec view_path(map(), pos_integer()) :: String.t()
   def view_path(meta, task_local_id),
-    do: EvoGit.Runtime.Workspace.View.path(meta.task_id, task_local_id)
+    do: planned_workspace_dir(meta, task_local_id, meta_workspace_slug(meta))
+
+  # The planned workspace directory of one agent: its VCT-root worktree joined
+  # with `workspaces/<slug>`, or the bare worktree when there is no slug.
+  defp planned_workspace_dir(meta, task_local_id, slug) do
+    worktree = WorkspaceWorktree.path(meta, task_local_id)
+
+    case slug do
+      slug when is_binary(slug) and slug != "" -> WorkspaceWorktree.workspace_dir(worktree, slug)
+      _absent -> worktree
+    end
+  end
+
+  defp meta_workspace_slug(meta) when is_map(meta) do
+    case spec(Map.get(meta, :spec)) do
+      %Workspace{slug: slug} -> slug
+      _none -> nil
+    end
+  end
+
+  defp meta_workspace_slug(_meta), do: nil
 
   @doc """
   A workspace run's physical directory: the workspace's own materialized
@@ -123,11 +159,10 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
     * a process that is not a workspace run at all answers `:not_workspace`, so
       the caller keeps its ordinary single-worktree behaviour;
     * a WORKSPACE process (`:workspace` / `:workspace_view` installed) that
-      tracks NO member worktree is a HARD NO-OP answering `:ok` — a workspace
-      run owns no repository of its own, and its cwd is a VIEW directory of
-      member symlinks, so an `add --all` there would have git walk UP to an
-      enclosing repository and commit THAT (a fixture inside the project
-      checkout once committed the whole working tree this way).
+      tracks NO member worktree is a HARD NO-OP answering `:ok` — its cwd is
+      the `workspaces/<slug>` directory of its own VCT-root worktree, so an
+      `add --all` there would commit the VCT tree (member entries are symlinks,
+      ignored by the VCT root `.gitignore`) instead of any member's work.
   """
   @spec commit_pending_members() :: :ok | :not_workspace
   def commit_pending_members do
