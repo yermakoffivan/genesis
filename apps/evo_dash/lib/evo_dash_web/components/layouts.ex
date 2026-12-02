@@ -30,8 +30,8 @@ defmodule EvoDashWeb.Layouts do
 
     ~H"""
     <div
-      id="app-layout"
       class="flex h-dvh overflow-hidden flex-col bg-base-200 transition-colors duration-300"
+      id="app-layout"
       data-desktop={if @desktop?, do: "true"}
       data-workbench-new-task={gettext("New task")}
       data-workbench-new-chat={gettext("New conversation")}
@@ -146,8 +146,8 @@ defmodule EvoDashWeb.Layouts do
   def app(%{simple_nav: true} = assigns) do
     ~H"""
     <div
-      id="app-layout"
       class="flex h-dvh overflow-hidden flex-col bg-base-200 transition-colors duration-300"
+      id="app-layout"
       data-desktop={if @desktop?, do: "true"}
       data-accent-color={@accent_color}
       data-workbench-accent-default={@accent_color}
