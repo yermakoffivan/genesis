@@ -117,27 +117,25 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceShellTest do
     assert {:ok, %{point: point}} =
              EvoGit.VCT.create_workspace("Local workspace", [%{"point" => link.point}])
 
-    {page, shell} = WorkbenchClient.mount(conn, ~p"/projects")
+    # Use an explicit idle workspace so auto-activation cannot replace the
+    # page's scope token while the shell is confirming its binding.
+    path = ~p"/projects?#{%{project: point, wb_home: "1"}}"
+    {page, shell} = WorkbenchClient.mount(conn, path)
     WorkbenchClient.bind_shell(page, shell)
 
     # Make sure this is the bound projection of a configured target, not the
     # shell's initial local-only state before it has heard from the routed page.
     assert {:ok, %{assigns: %{chrome: %{remote_targets: [%{id: ^id}]}}}} = Debug.socket(shell.pid)
 
-    local =
-      ~s(#workbench-projects[data-workbench-projects-loading=false] ) <>
-        ~s(.workbench-project-link[data-workbench-project-point="#{point}"][data-workbench-node=""])
-
     sidebar =
       WorkbenchClient.await_html(shell, "settled local workspace row", fn html ->
-        Floki.find(Floki.parse_fragment!(html), local) != []
+        match?([_], sidebar_rows(Floki.parse_fragment!(html), point, "Local workspace", 1))
       end)
 
-    assert [] =
-             Floki.find(
-               Floki.parse_fragment!(sidebar),
-               ~s(#workbench-projects [data-workbench-node="#{id}"])
-             )
+    document = Floki.parse_fragment!(sidebar)
+    assert [row] = sidebar_rows(document, point, "Local workspace", 1)
+    assert Floki.attribute(row, "data-workbench-node") == [""]
+    assert Floki.find(document, ~s(#workbench-projects [data-workbench-node="#{id}"])) == []
   end
 
   defp join_root(transport, html, selector, url) do
