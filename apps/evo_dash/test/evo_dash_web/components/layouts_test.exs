@@ -129,13 +129,12 @@ defmodule EvoDashWeb.LayoutsTest do
       # offers the section-level settings action.
       assert [recent] = Floki.find(section, "#workbench-recent-projects")
       assert [href] = Floki.attribute(recent, "href")
-      assert href =~ "wb_open=1"
+      assert %URI{path: "/projects", query: query} = URI.parse(href)
+      assert URI.decode_query(query) == %{"project" => point, "wb_open" => "1"}
       assert [_] = Floki.find(section, "#workbench-open-directory")
       assert [_] = Floki.find(section, "#workbench-new-project")
-
-      assert [settings] = Floki.find(section, "#workbench-project-settings")
-      assert Floki.attribute(settings, "data-workbench-project-window") == ["settings"]
-      assert Floki.attribute(settings, "data-workbench-project-point") == [point]
+      assert [settings] = Floki.find(section, "a#workbench-project-settings[data-phx-link=patch]")
+      assert_project_settings_href(settings, %{"project" => point})
 
       # The current workspace is FORCED into the list with no registry data.
       assert [row] = Floki.find(section, "[data-workbench-project-row]")
@@ -162,14 +161,8 @@ defmodule EvoDashWeb.LayoutsTest do
       # open-view list, so the sidebar never grows a per-workspace window list.
       assert Floki.find(row, "[data-workbench-project-windows]") == []
 
-      # Every row carries a real, focusable project-settings edit button that
-      # opens the global settings dialog through the shared window marker.
-      assert [edit] = Floki.find(row, "button.workbench-project-edit")
-      assert Floki.attribute(edit, "type") == ["button"]
-      assert Floki.attribute(edit, "data-workbench-project-window") == ["settings"]
-      assert Floki.attribute(edit, "data-workbench-project-point") == [point]
-      assert Floki.attribute(edit, "data-workbench-project-name") == ["my-workspace"]
-      assert Floki.attribute(edit, "data-workbench-node") == [""]
+      assert [edit] = Floki.find(row, "a.workbench-project-edit[data-phx-link=patch]")
+      assert_project_settings_href(edit, %{"project" => point})
       assert Floki.attribute(edit, "aria-label") == ["Project settings"]
       assert Floki.attribute(edit, "title") == ["Project settings"]
 
@@ -289,36 +282,37 @@ defmodule EvoDashWeb.LayoutsTest do
       refute contains?(tree, "[data-workbench-project-point='vct:///projects/evo']")
     end
 
-    test "the active workspace is forced in, named by its point's slug" do
+    test "the active remote workspace is forced in and settings follows each shortcut's node" do
+      remote_point = "vct:///workspaces/current"
+      local_point = "vct:///workspaces/alpha"
+      node_id = "remote-elsewhere"
+
       tree =
         render_workbench_projects(
-          project: "vct:///workspaces/current",
-          result: %{nil => [workspace_entry("vct:///workspaces/alpha")]}
+          project: remote_point,
+          node_id: node_id,
+          result: %{nil => [workspace_entry(local_point)]}
         )
         |> parse()
 
-      assert project_row_points(tree) == [
-               "vct:///workspaces/current",
-               "vct:///workspaces/alpha"
-             ]
-
-      assert current_row_points(tree) == ["vct:///workspaces/current"]
+      assert project_row_points(tree) == [remote_point, local_point]
+      assert current_row_points(tree) == [remote_point]
 
       [current, other] = project_links(tree)
-      # No registry entry for it, so the name falls back to the point's slug.
+      # With no registry entry, the name falls back to the point's slug.
       assert Floki.attribute(current, "data-workbench-project-name") == ["current"]
-      # The member count lives on the row wrapper, not on the link.
-      assert [forced_row, _other_row] = Floki.find(tree, "[data-workbench-project-row]")
+      assert [forced_row, other_row] = Floki.find(tree, "[data-workbench-project-row]")
       assert Floki.attribute(forced_row, "data-workbench-project-members") == ["0"]
-      assert [server] = Floki.find(current, ".workbench-project-server")
+      assert [server] = Floki.find(other, ".workbench-project-server")
       assert Floki.text(server) == "Local"
 
-      # The synthesized row carries the same edit affordance as a fetched one.
-      assert [edit] = Floki.find(forced_row, "button.workbench-project-edit")
-
-      assert Floki.attribute(edit, "data-workbench-project-point") == [
-               "vct:///workspaces/current"
-             ]
+      for {row, query} <- [
+            {forced_row, %{"project" => remote_point, "node" => node_id}},
+            {other_row, %{"project" => local_point}}
+          ] do
+        assert [edit] = Floki.find(row, "a.workbench-project-edit[data-phx-link=redirect]")
+        assert_project_settings_href(edit, query)
+      end
 
       assert Floki.attribute(current, "aria-current") == ["page"]
       assert Floki.attribute(other, "aria-current") == []
@@ -356,12 +350,8 @@ defmodule EvoDashWeb.LayoutsTest do
         render_workbench_projects(project: "vct:///workspaces/alpha", result: %{nil => []})
         |> parse()
 
-      assert [button] = Floki.find(open, "#workbench-project-settings")
-      assert Floki.attribute(button, "data-workbench-project-window") == ["settings"]
-
-      assert Floki.attribute(button, "data-workbench-project-point") == [
-               "vct:///workspaces/alpha"
-             ]
+      assert [settings] = Floki.find(open, "a#workbench-project-settings[data-phx-link=redirect]")
+      assert_project_settings_href(settings, %{"project" => "vct:///workspaces/alpha"})
 
       closed = render_workbench_projects([]) |> parse()
       assert Floki.find(closed, "#workbench-project-settings") == []
@@ -383,7 +373,8 @@ defmodule EvoDashWeb.LayoutsTest do
                  "settings"
                ]
 
-        assert match?({"button", _, _}, settings_item)
+        assert match?({"a", _, _}, settings_item)
+        assert Floki.attribute(settings_item, "href") == ["#"]
         assert Floki.attribute(open_item, "data-workbench-project-menu-action") == ["open"]
         assert Floki.attribute(open_item, "href") == ["#"]
         assert match?({"a", _, _}, open_item)
@@ -476,17 +467,11 @@ defmodule EvoDashWeb.LayoutsTest do
 
       assert element_children(rail) == [heading, tabs, create, overflow]
 
-      # The rail rendered by `EvoDashWeb.WorkbenchTabRail` keeps exactly that
-      # child list, and the top bar is the rail plus the actions cluster — the
-      # cluster is its LAST child, holding the recent-projects switcher and the
-      # ONE GitHub owner (never separate top-bar buttons).
+      # Recent projects stay in the sidebar, and GitHub Issues in the Git pane.
       assert [top] = Floki.find(tree, "header.workbench-top")
       assert Floki.attribute(top, "class") == ["workbench-top"]
-      actions = top |> element_children() |> List.last()
-      assert has_id?(actions, "workbench-top-actions")
-      assert_classes(actions, ["workbench-top-actions"])
-      assert [_recent] = Floki.find(actions, "details#workbench-recent")
-      assert [_owner] = Floki.find(actions, "div#workbench-github-owner")
+      assert Floki.find(top, "#workbench-recent, #workbench-github-button") == []
+      assert Floki.find(top, "[phx-click=open_github_issues]") == []
     end
 
     test "a scoped project uses its display name and falls back to the path basename" do
@@ -567,10 +552,10 @@ defmodule EvoDashWeb.LayoutsTest do
     test "the Git panel starts closed and its portal host is a sibling of the main scroll region" do
       path = "/repos/active"
 
-      # The layout feeds the pane no GitHub status: `EvoDashWeb.WorkbenchGitHub`
-      # (the top bar's ONE owner) pushes it on a connected socket, so a dead
-      # render may only show the pane's own shell.
+      # The shared GitHub owner pushes status only on a connected socket, so a
+      # dead render may only show the pane's own shell.
       tree = render_app(workbench_project: path, workbench_git_project: path) |> parse()
+      assert [_owner] = Floki.find(tree, "#workbench-github-owner")
 
       assert [_] =
                Floki.find(
@@ -583,11 +568,8 @@ defmodule EvoDashWeb.LayoutsTest do
       assert [content] = Floki.find(pane, "#workbench-git-content[phx-hook=WorkbenchSection]")
       assert Floki.attribute(content, "data-workbench-git-target") == [Atom.to_string(node())]
       assert Floki.attribute(content, "h2", "title") == [path]
-      # The pane's GitHub footer is a PUSH-ONLY entry point: `WorkbenchGitHub`'s
-      # hook forwards the click to the ONE owner in the top bar
-      # (`#workbench-github-owner`), so the footer carries no `phx-click` for
-      # that action. The status reaches the footer from that owner only on a
-      # connected socket, so it is rendered directly here.
+      # The pane's push-only Issues row forwards to the shared GitHub owner.
+      # Supply the upstream status directly because this is a dead render.
       footer =
         render_component(
           EvoDashWeb.ProjectGit,
@@ -1083,6 +1065,12 @@ defmodule EvoDashWeb.LayoutsTest do
       "path" => Keyword.get(opts, :path, "/p/#{id}"),
       "point" => Keyword.get(opts, :point, "vct:///projects/#{id}")
     }
+  end
+
+  defp assert_project_settings_href(link, expected_query) do
+    assert [href] = Floki.attribute(link, "href")
+    assert %URI{path: "/projects/settings", query: query, fragment: nil} = URI.parse(href)
+    assert URI.decode_query(query) == expected_query
   end
 
   defp project_links(tree),
