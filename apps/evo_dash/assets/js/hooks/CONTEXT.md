@@ -275,7 +275,9 @@ Alt+ArrowRight / Alt+ArrowLeft cycles this project's tabs (wrapping) ONLY from i
 `workbench_navigation.js` coordinates the pending intent and its exact href across LiveView mounts and patches; loading-stop is not confirmation, and delayed keyboard focus requires an owned confirmed destination with no intervening user focus or navigation.
 A default draft opens only on an eligible confirmed overview (the server exposes its exact same-origin Assistant draft URL as `data-workbench-default-draft` on `#workbench-page`), after restoration shows no tab for its project scope.
 The auto-open is one-shot for that entry, respects existing/restorable rail tabs, explicit routes, Back/Forward and deliberate last-tab close, and opens an unsent draft without creating a server session.
-The left sidebar does not enumerate open tabs; project shortcuts' `is-current`/`aria-current` are SERVER-rendered and the hook only resolves a remembered tab when a shortcut is clicked.
+The left sidebar does not enumerate open tabs; project shortcuts' `is-current`/`aria-current` are SERVER-rendered and an unmodified click normally restores a safe active (or last) scoped tab.
+From Project Settings or the row's own overview URL, the shortcut excludes Settings from restoration: it can restore another scoped tab, otherwise the real overview link owns navigation (including its same-root patch) and an exact unchanged overview does not navigate again.
+The pinned Settings tab remains available in the rail after leaving it via a workspace shortcut.
 
 ### Workbench settings window — global settings, not a project tab
 

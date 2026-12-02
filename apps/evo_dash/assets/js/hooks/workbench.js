@@ -2,7 +2,8 @@ import {projectPreview} from "./workbench_project_preview"
 import {windowMethods, forwardSettingsEscape} from "./workbench_windows"
 import {createPanelHost} from "./workbench_panel_dom"
 import {initialPanelState, PANEL_OPEN} from "./workbench_panel"
-import {closeTab as closeTabIn, restore as restoreTabs, safeHref as safeHrefBase, sameScope} from "./workbench_tabs"
+import {closeTab as closeTabIn, restore as restoreTabs, safeHref as safeHrefBase, sameScope,
+  PROJECT_SETTINGS_PATH} from "./workbench_tabs"
 import {link, railMethods, TAB_KEY} from "./workbench_rail"
 import {historyMethods} from "./workbench_history"
 import {defaultDraftHref, exactHref, historyKey, navigationKind, navigationState, sameTabClick} from "./workbench_navigation"
@@ -917,19 +918,25 @@ const Workbench = {
     }
     if (trigger.matches("a.workbench-project-link") && sameTabClick(event, trigger)) {
       const {workbenchNode, workbenchProject, workbenchProjectPoint} = trigger.dataset
-      const tabs = this.tabsForProject(workbenchNode, workbenchProjectPoint || workbenchProject, this.visibleProjectMapping())
+      const href = currentHref()
+      const onOverview = navigationHref(trigger.getAttribute("href")) === href
+      const scoped = this.tabsForProject(workbenchNode, workbenchProjectPoint || workbenchProject, this.visibleProjectMapping())
+      // A pinned Settings tab must not trap the shortcut in Settings or reopen
+      // it when the row already shows its overview. Other tabs remain eligible.
+      const tabs = location.pathname === PROJECT_SETTINGS_PATH || onOverview
+        ? scoped.filter(tab => tab.kind !== "settings") : scoped
       const active = tabs.find(tab => tab.active) || tabs.at(-1)
       // A legacy conversation can be open without its server-side project.
       // Let an explicit project click open that project's home in this case.
-      const alreadyHere = active && active.key === this.currentTab && active.href === currentHref() && !navigation.moving
+      const alreadyHere = active && active.key === this.currentTab && active.href === href && !navigation.moving
       if (alreadyHere && !this.project) return
       const navigating = Boolean(this.previewTab)
       const canRestore = safeHref(active?.href)
       this.switchProject(canRestore ? active : undefined)
-      if (canRestore) {
+      if (canRestore || (onOverview && !navigation.moving)) {
         event.preventDefault()
         event.stopPropagation()
-        if (!alreadyHere || navigating) this.navigate(active.href, {key: active.key})
+        if (canRestore && (!alreadyHere || navigating)) this.navigate(active.href, {key: active.key})
         else if (this.gitDiff) this.closeGitDiff()
         return
       }

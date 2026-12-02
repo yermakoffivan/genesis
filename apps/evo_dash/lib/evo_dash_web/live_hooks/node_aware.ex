@@ -7,15 +7,110 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   and exposes the current node context (`@current_node`, `@current_node_name`,
   `@current_node_id`, `@remote_status`) to every LiveView and the shared layout.
 
-  Active Tasks is a cross-project feed scoped to the viewed target and BEAM
-  node. Available scopes seed their exact `EvoDash.ActiveTasks` snapshot; a
-  known pending target can also retain its exact mount seed, but cannot load
-  tasks or apply results. Transitions to a gated scope clear the previous
-  rows. One async loader catches up on connected mounts and available scope
-  transitions, and task broadcasts refresh it through the existing debounce.
-  A result applies only to the matching scope and latest request.
-  Conversations has its own loader and scope guard in
-  `EvoDashWeb.HomeLive.SessionList`.
+  The domain foundation lives in `EvoDash.NodeContext` — this module only calls
+  it, never modifies it.
+
+  ## Unified sidebar "Active Tasks" loader (ASYNC + hub-seeded)
+
+  This module is the SINGLE implementation of the sidebar Active Tasks loading
+  for the whole dashboard (ProjectsLive's old `Assigns.assign_running_and_pending_tasks/1`
+  duplicate was removed). The load is ASYNC so a remote node's `:erpc`-routed
+  fetch (up to 30s) never blocks the LiveView process, and the in-memory
+  `EvoDash.ActiveTasks` hub (keyed `{node_id, node}` per node context) makes
+  page navigation blink-free: every remounting LiveView can seed
+  `:running_tasks`/`:pending_tasks` synchronously from the hub's last-known
+  snapshot for its node context instead of flashing empty.
+
+  On mount (`on_mount/4`), the seed is selected from `params["node"]`, before
+  `handle_params` → `assign_node/2` resolves the page's assigns. Explicit local
+  mounts use `{nil, node()}`, connected remote mounts use `{node_param, remote_node}`,
+  and known pending targets may display their exact `{node_param, node()}` mount
+  seed, but cannot fetch tasks or apply results. Unresolved targets do not seed
+  from the local key; `assign_node/2` decides whether they fall back to local.
+  Scope changes replace the displayed seed, clearing the prior scope's rows if
+  the destination is gated.
+
+  The connected-mount LOCAL fetch is UNCONDITIONAL for explicitly local pages.
+  Requested targets defer fetching until `assign_node/2` resolves an available
+  scope; a known pending target still does not fetch. A warm page renders the
+  hub's last-known snapshot first (blink-free) — the fetch then corrects any
+  staleness: terminal task broadcasts are one-shot fire-and-forget (no replay,
+  no polling backstop), so a LiveView generation that missed the terminal
+  event leaves the hub warm-but-stale, and the connected refresh is the catch-up
+  that heals the sidebar (stale-guarded apply + hub write-back).
+
+  The fetch machinery: `load_running_and_pending_tasks/1` / `assign_active_tasks/1` /
+  `reload_tasks/1` capture the view pid, the available scope, and the next
+  `:tasks_load_seq` value, bump the `:tasks_load_seq` assign, and spawn a
+  supervised fetch on `EvoDash.TaskSupervisor` without replacing the sidebar
+  content (no loading indicator). The spawned task runs
+  `fetch_active_tasks/2` → `partition_active_tasks/1` (pure) inside
+  `EvoDash.SafeCall.run/1` and sends
+  `{:node_aware_active_tasks, seq, node_id, node, {:ok, {running, pending}} | {:error, reason}}`
+  back to the view — ALWAYS, including for a `GenServer.call` timeout or a
+  dead store/RPC target (an EXIT, which a `rescue` cannot catch). The attached
+  `:handle_info` hook (installed by `on_mount/4` via
+  `attach_hook(:node_aware_active_tasks, :handle_info, &handle_info/2)`) routes
+  the message through `handle_tasks_result/2`, which DROPS the result unless
+  it matches the available scope and latest seq, and otherwise clears
+  `:tasks_reload_pending` while keeping the last-known same-scope sidebar state
+  on `{:error, _}`. An applied success writes the hub (`EvoDash.ActiveTasks.put/4`,
+  keyed by the message's own node context) before assigning
+  `:running_tasks`/`:pending_tasks`; stale/dropped results never write. The list
+  stays push-based: task PubSub events → 300ms debounce → fetch → apply (→ hub write).
+
+  ## Sidebar "Conversations" list (also owned here)
+
+  The shared layout's Conversations section — the Genesis Assistant's session
+  list, rendered on EVERY page under "Active Tasks" and built by
+  `EvoDashWeb.HomeLive.SessionList` — seeds from the same transport's exact
+  resolved context while refreshing asynchronously. This hook synchronizes
+  the scope on the connected local mount, after `assign_node/2` resolves it,
+  and after connection gate updates. The task debounce and Assistant actions
+  share `SessionList.refresh/1`. The attached `:handle_info` hook routes the
+  nested result to `SessionList.applied/4`. No polling.
+
+  ## Exit safety
+
+  Store and connection calls are guarded with `EvoDash.SafeCall`: the target
+  (task store, registry, connection manager, remote daemon) can be dead, busy,
+  or slower than the call timeout — and a timed-out call EXITS the caller
+  instead of returning an error, so a `rescue`-only boundary is NOT enough.
+  Concretely:
+
+    * the sidebar load (`request_tasks_load/1`) runs `fetch_active_tasks/2`
+      inside `EvoDash.SafeCall.run/1` in the spawned task and sends its tagged
+      result (`{:ok, {running, pending}} | {:error, reason}`). A request settles
+      at least once: when the spawn itself fails on both attempts the caller
+      settles it immediately with `{:error, {:spawn_failed, reason}}` and logs
+      one warning. The spawn is re-attempted once, so a transient `:noproc`/timeout
+      can recover; a first spawn call that TIMED OUT may still have started its
+      child (a `GenServer.call` timeout does not cancel the request), so a
+      timed-out-then-retried spawn can deliver two results for one `seq`;
+    * the node-INDEPENDENT connection bookkeeping (`:remote_targets` from the
+      saved-targets TOML, `:connection_statuses` from the local connection
+      managers) seeds from the transport cache or `[]`/`%{}` on the dead render,
+      and the connected mount spawns ONE `request_remote_context_load/1` whose
+      result (`{:node_aware_remote_context, seq, node_id, node, {:ok, {targets,
+      statuses}} | {:error, reason}}`) lands through the same attached
+      `:handle_info` hook, seq-stale-guarded, under the same spawn contract;
+    * inline lookups on the resolution path (`get_target/1`, `connection_status/1`)
+      are guarded with safe fallbacks (`:local` / `:disconnected`), so a dead
+      registry or manager cannot crash the mount or `handle_params/3`;
+    * `initiate_remote_connect/2` guards both the spawn and the connect call,
+      so a connect-call exit surfaces as the documented
+      `{:remote_connect_result, target_id, {:error, reason}}` self-message
+      instead of killing the spawned task silently.
+
+  An accepted failed task load keeps the last-known same-scope sidebar state
+  and clears the `:tasks_reload_pending` debounce flag — a wedged flag would
+  stop every later broadcast from scheduling a reload.
+
+  `load_running_and_pending_tasks/1` is the delegating public entry point used
+  by `on_mount/4`, `assign_node/2`, `reload_tasks/1`, and ProjectsLive's
+  task-mutation event handlers. `show_review_button?/1` is public and
+  summary/map-based (reads `status`/`type`, never `result`), so summary maps
+  are NEVER read for `result`.
   """
 
   import Phoenix.Component, only: [assign: 3, assign_new: 3]
@@ -30,8 +125,18 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   @remote_connections_topic "remote_connections"
   @tasks_topic "tasks"
 
-  # Includes idle interactive sessions and resumable paused tasks; :completed
-  # supplies the review bucket. The store uses these statuses as its SQL filter.
+  # The only statuses that can appear in the sidebar: running/pending/finalizing/
+  # cancelling tasks (cancelling tasks stay visible while they wind down),
+  # `:awaiting_input` interactive sessions (a non-terminal idle session waiting
+  # for the next user message — it holds no worker and no LLM/tool slot, so it
+  # is only picked up because this list is passed to the store's SQL
+  # `WHERE status IN (...)` filter), the pause pair (`:pausing` is a pause
+  # request still DRAINING the task's agents — busy, and a wrapper is alive;
+  # `:paused` is a genuinely stopped but NON-terminal task whose state is
+  # durable and resumable, so it must stay listed and survive
+  # `clear_finished_tasks`) and completed tasks (the source of review
+  # candidates). `:blocked` is deliberately absent: it is a subagent scheduling
+  # state, not a task status.
   @active_statuses [
     :running,
     :pending,
@@ -44,12 +149,31 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   ]
 
   @doc """
-  Seeds the sidebar synchronously and starts the connected-only catch-up loads.
+  On-mount hook — sets initial node-context assigns, seeds the sidebar Active
+  Tasks lists synchronously from the `EvoDash.ActiveTasks` hub (see the moduledoc),
+  attaches the async-loader `:handle_info` hook, and subscribes to
+  connection-status and task broadcasts when the LiveView socket is connected.
 
-  Explicitly local mounts catch up here; requested remote scopes defer the load
-  until `assign_node/3` knows whether the page preserves an unresolved target.
+  On the dead render, `:remote_targets`/`:connection_statuses` seed from the
+  transport cache or `[]`/`%{}` and the sidebar lists render the hub snapshot.
+  On the connected mount:
+
+    * ONE `request_remote_context_load/1` fetch loads the saved targets +
+      connection statuses (async, `EvoDash.SafeCall`-guarded) for EVERY node
+      context — they are node-independent bookkeeping;
+    * a sidebar fetch ALWAYS fires for explicitly LOCAL pages (see the moduledoc —
+      the staleness catch-up for one-shot terminal broadcasts). Requested targets
+      defer this fetch until `assign_node/3` resolves an available scope.
+
+  Both loads are async on `EvoDash.TaskSupervisor`; the page renders the hub's
+  last-known state first (blink-free) and the fresh results arrive later through
+  the attached `:handle_info` hook (see `handle_info/2` →
+  `handle_tasks_result/2` / `handle_remote_context_result/2`).
   """
   def on_mount(:default, params, _session, socket) do
+    # on_mount runs BEFORE handle_params, so these seeds use the requested
+    # context, not the default local assigns. A requested target never seeds
+    # from the local hub key, even if assign_node/3 may later fall back to local.
     local? = params["node"] in [nil, "", "local"]
     seed = mount_tasks_seed(params["node"], local?)
     {targets, statuses} = WorkbenchSidebarCache.get(socket, :remote_context) || {[], %{}}
@@ -60,6 +184,8 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
       |> assign_new(:current_node_name, fn -> "Local" end)
       |> assign_new(:current_node_id, fn -> nil end)
       |> assign_new(:remote_status, fn -> nil end)
+      # A replacement LiveView can paint the last-known targets from its own
+      # transport. The async refresh and connection broadcasts stay authoritative.
       |> assign_new(:remote_targets, fn -> targets end)
       |> assign_new(:connection_statuses, fn -> statuses end)
       |> assign_new(:remote_context_seq, fn -> 0 end)
@@ -68,16 +194,27 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
       |> assign(:node_aware_mounted, true)
       |> assign(:tasks_node_loaded, if(local?, do: {nil, node()}))
       |> seed_active_tasks(seed)
+      # Layout sidebar "Conversations" list: SessionList owns scope, caching
+      # and loading; the hook supplies the node context and routes results.
       |> assign_new(:session_list, fn -> [] end)
       |> assign_new(:session_list_loading, fn -> false end)
       |> assign_new(:session_list_error, fn -> nil end)
       |> assign_new(:session_list_seq, fn -> 0 end)
+      # Attached on BOTH the dead-render and connected paths (same pattern as
+      # `EvoDashWeb.LiveHooks.DesktopQuit`). Consumes loader results before the
+      # LiveView's own handle_info; see `handle_info/2`.
       |> attach_hook(:node_aware_active_tasks, :handle_info, &handle_info/2)
 
     socket =
       if Phoenix.LiveView.connected?(socket) do
         Phoenix.PubSub.subscribe(EvoGit.PubSub, @remote_connections_topic)
         Phoenix.PubSub.subscribe(EvoGit.PubSub, @tasks_topic)
+
+        # Connected-mount node-context load — ONE async, exit-safe fetch of the
+        # saved targets + connection statuses. It is node-INDEPENDENT
+        # bookkeeping, so it runs for every context (local, remote, pending)
+        # and its result is seq-stale-guarded only — a node switch mid-flight
+        # must not throw the target list away.
         socket = request_remote_context_load(socket)
 
         # The hub supplies first paint, not freshness: task broadcasts do not
@@ -95,16 +232,50 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   end
 
   @doc """
-  Refreshes the current available Active Tasks scope asynchronously without
-  replacing the displayed snapshot until a successful result arrives.
+  Loads active tasks from the current available scope ASYNCHRONOUSLY.
+
+  The single unified entry point for the sidebar "Active Tasks" loading, used
+  by `on_mount/4`, `assign_node/2`, `reload_tasks/1`, and ProjectsLive's
+  task-mutation event handlers. Spawns a supervised fetch on
+  `EvoDash.TaskSupervisor` — the previous sidebar content stays visible until
+  the fresh result arrives via the attached `:handle_info` hook and passes the
+  `handle_tasks_result/2` stale guard. The spawned fetch is `fetch_active_tasks/2`
+  → `partition_active_tasks/1` (see their docs for the node-aware fetch semantics).
+  Every load request settles at least once: either the child's own tagged
+  result, or — when the spawn fails on both attempts — an immediate
+  `{:error, {:spawn_failed, reason}}` result.
   """
   def load_running_and_pending_tasks(socket), do: request_tasks_load(socket)
 
   @doc """
-  Reads status-filtered summaries and returns `{running, pending}`.
+  Fetches the active-task summaries from the given node context as
+  `{running, pending}`. Context-based (no socket I/O) so it can run inside the
+  spawned async load task.
 
-  A selected remote target on the local BEAM never reads the local store.
-  This may exit and must run inside `EvoDash.SafeCall.run/1`.
+  Node-aware: `current_node` is the BEAM node to query, `current_node_id` is
+  the selected connection-target id. Local node →
+  `TaskRegistry.list_tasks_summary(@active_statuses)`; remote node →
+  `EvoDash.NodeContext.list_tasks_summary(current_node, @active_statuses)`
+  (RPC).
+
+  `@active_statuses` is the SQL `WHERE status IN (...)` filter. It carries
+  the in-flight statuses (running/pending/finalizing/cancelling) plus
+  `:awaiting_input` — the NON-TERMINAL idle state of an interactive agent
+  session parked until the next user message (no worker, no LLM/tool slot, no
+  timer, yet the task is still live and must stay visible) — plus the pause
+  pair (`:pausing` while the task's agent tree is being frozen, and `:paused`
+  while it rests frozen but still resumable) plus `:completed`, which feeds the
+  sidebar's review candidates.
+
+  Pending-remote guard: when a remote context was requested
+  (`current_node_id != nil`) but `current_node` still points at the local BEAM
+  node (connection pending/connecting/error), returns `{[], []}` — local tasks
+  must NEVER appear in the sidebar while the user is in a remote context.
+
+  The summaries are passed through `partition_active_tasks/1`.
+
+  May EXIT (store `GenServer.call` timeout / dead remote node) — callers MUST
+  run it inside `EvoDash.SafeCall.run/1`; the async sidebar spawner does exactly that.
   """
   def fetch_active_tasks(current_node, current_node_id) do
     if current_node_id != nil and current_node == node() do
@@ -131,10 +302,26 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   end
 
   @doc """
-  Partitions status-filtered summaries into live tasks and review candidates.
+  Partitions active-task summaries into `{running, pending}` (PURE — no I/O).
 
-  Review candidates are unreviewed, completed tasks with a review route, sorted
-  newest first with a Unix epoch fallback when both timestamps are absent.
+  Running = status in `[:running, :pending, :finalizing, :cancelling,
+  :awaiting_input, :pausing, :paused]`. `:awaiting_input` belongs with the
+  in-flight statuses: it is a NON-TERMINAL idle interactive agent session
+  waiting for the next user message, so it must render in the sidebar's active
+  list (and its later transitions still arrive as `"tasks"` broadcasts, which
+  reload the lists through the debounce). The pause pair belongs here too: a
+  `:pausing` task is still WORKING (its agent tree is being frozen, with
+  in-flight tool batches getting a bounded chance to finish, and a wrapper plus
+  lease are alive), and a `:paused` task is stopped but
+  NON-TERMINAL — its state is durable and resumable, `finished_at` stays nil and
+  it survives `clear_finished_tasks`, so it renders in the active list (that is
+  the "active" in the loose sense of "live, not finished": the user must be able
+  to find it to resume it). `:blocked` is unrelated — it is a subagent
+  scheduling state, not a task status. Pending (review candidates) = status
+  `:completed`, `review_status` nil, and `show_review_button?/1` true, sorted
+  `{:desc, DateTime}` by `finished_at || started_at` (nil-safe: both-nil
+  timestamps fall back to the Unix epoch so the DateTime module sorter never
+  compares nil).
   """
   def partition_active_tasks(summaries) do
     running_tasks =
@@ -232,8 +419,20 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
 
   def initiate_remote_connect(socket, nil), do: socket
 
-  # The bookkeeping load is independent of the viewed node; the sequence alone
-  # guards its result. Like the task loader, even two failed spawns settle.
+  # Async, exit-safe spawner for the connected-mount node-context load
+  # (`:remote_targets` + `:connection_statuses`). Captures the view pid, the
+  # observed node context, and the next `:remote_context_seq` BEFORE spawning
+  # (so only the latest request's result is ever applied). The spawned task
+  # runs BOTH lookups inside one `EvoDash.SafeCall.run/1` (a dead connection
+  # manager exits instead of raising) and ALWAYS sends its tagged result, which
+  # the attached `:handle_info` hook applies via
+  # `handle_remote_context_result/2`.
+  #
+  # Like the task loader, when the spawn itself fails on both attempts the
+  # caller settles the request immediately with `{:error, {:spawn_failed, reason}}`
+  # and logs one warning — the seq-guarded `handle_remote_context_result/2` then
+  # keeps the last-known `:remote_targets`/`:connection_statuses` exactly like
+  # any other failed load.
   defp request_remote_context_load(socket) do
     view_pid = self()
     current_node = socket.assigns[:current_node] || node()
@@ -264,6 +463,9 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
     end
   end
 
+  # Shared async sidebar-load spawner for `load_running_and_pending_tasks/1`,
+  # `assign_active_tasks/1`, and `reload_tasks/1` (via the former). Gated scopes
+  # do not start a request.
   defp request_tasks_load(socket) do
     case tasks_loader_scope(socket) do
       nil -> socket
@@ -284,8 +486,22 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   # The public load and apply helpers also support bare sockets with no scope sync.
   defp tasks_loader_scope(socket), do: tasks_node_context(socket.assigns)
 
-  # The one async task loader: exits settle through SafeCall, and failure to
-  # start either attempt settles via the same result handler.
+  # Captures the view pid, available scope, and the next `:tasks_load_seq`
+  # BEFORE spawning, then bumps the seq assign (so only the latest request's
+  # result is ever applied). The previous sidebar content stays visible until the
+  # fresh result arrives via the attached `:handle_info` hook.
+  #
+  # EXIT-SAFE: the fetch runs inside `EvoDash.SafeCall.run/1`, so a
+  # `GenServer.call` timeout / dead store / dead remote node (an EXIT, which a
+  # `rescue` cannot catch) becomes an `{:error, reason}` VALUE and the child's
+  # result message reports it.
+  #
+  # A failed spawn is re-attempted immediately; when both attempts fail the
+  # request still settles with `{:error, {:spawn_failed, reason}}` — the
+  # stale-guarded `handle_tasks_result/2` then keeps the last-known lists and
+  # clears `:tasks_reload_pending` exactly like any other failed load.
+  # A timed-out first spawn may still have started its child, so the retry can
+  # produce two results with the same seq.
   defp request_tasks_load(socket, {current_node_id, current_node}) do
     view_pid = self()
     seq = Map.get(socket.assigns, :tasks_load_seq, 0) + 1
@@ -379,11 +595,32 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   defp normalize_spawn({:error, reason}), do: {:error, reason}
 
   @doc """
-  Applies an async task result only for the latest request and available scope.
+  Stale-guarded application of an async sidebar-load result (the testable seam
+  of the attached `:handle_info` hook).
 
-  A matching result clears the debounce flag. Successful lists are sanitized,
-  written to the hub, and assigned; errors retain the same-scope snapshot.
-  The legacy bare `{running, pending}` payload is also accepted.
+  Drops the result (returns the socket unchanged) when ANY of the following
+  holds:
+    * `{node_id, node}` no longer matches the available sidebar scope (the
+      viewed node changed or became gated), or
+    * `seq` != the current `:tasks_load_seq` assign (a newer load was spawned).
+
+  An APPLIED result always clears `:tasks_reload_pending` (both outcomes — the
+  fetch is over, so a still-set flag would suppress every later broadcast's
+  debounced reload). Then:
+
+    * `{:ok, {running, pending}}` sanitizes and assigns `:running_tasks`/
+      `:pending_tasks` AND records the lists in the `EvoDash.ActiveTasks` hub
+      (keyed by the message's own `node_id`/`node` — the authoritative context
+      of the fetch) so a remounting LiveView seeds last-known state instantly.
+    * `{:error, reason}` is a NO-OP for the lists: the last-known sidebar state
+      (and hub snapshot) is KEPT — a timed-out store/RPC call must never wipe
+      the sidebar.
+    * any other payload shape is ignored (defensive: this seam must be TOTAL,
+      a malformed message can never crash the hook).
+
+  A bare `{running, pending}` payload is accepted as well (legacy/defensive
+  shape) and treated like `{:ok, {running, pending}}`. Stale/dropped results
+  never write the hub.
   """
   def handle_tasks_result(socket, {:node_aware_active_tasks, seq, node_id, node, result}) do
     scope = {node_id, node}
@@ -496,10 +733,19 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   # keep the last-known sidebar state — a failed load never wipes the lists.
   defp apply_active_tasks(socket, _node_id, _node, _result), do: socket
 
-  # Keep malformed rows out of both the hub and the renderer.
   defp write_active_tasks(socket, node_id, node, running, pending) do
+    # Applied. Drop non-map entries BEFORE the hub write AND the assign —
+    # `EvoDash.ActiveTasks` is shape-agnostic (stores whatever it is given)
+    # and lives outside this node, so a malformed payload must be made safe
+    # here: neither rendered by `Layouts.app/1` (which would crash with a
+    # `BadMapError` in `group_tasks_by_project/2`) nor allowed to poison the
+    # hub for later mounts.
     running = sanitize_tasks(running)
     pending = sanitize_tasks(pending)
+
+    # Record the snapshot in the hub FIRST (keyed by the message's own node
+    # context — the authoritative context of the fetch) so a remounting
+    # LiveView for this node context seeds instantly; then assign.
     EvoDash.ActiveTasks.put(node_id, node, running, pending)
 
     socket
@@ -562,11 +808,27 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   def show_review_button?(_), do: false
 
   @doc """
-  Resolves `?node=` and synchronizes the scoped task and conversation sidebars.
+  Resolves the `?node=` query param into node-context assigns.
 
-  Known disconnected targets keep their id and remain gated. Unknown targets
-  fall back to local unless `:preserve_unresolved?` is enabled. Sidebar reads
-  are asynchronous; the scope and its warm seed are assigned synchronously.
+  Called by each LiveView at the top of `handle_params/3`. When `node` is nil
+  or `"local"`, the context falls back to the local BEAM node. When a target id
+  is given, it is looked up via `EvoDash.NodeContext.get_target/1`; if the
+  target exists AND is currently connected, the context is set to that target.
+  If the target exists but is not yet connected, the context is "pending" —
+  `@current_node_id` is preserved so that `handle_connection_status/2` can
+  re-resolve once the connection completes. Active Tasks cannot fetch while
+  the context is pending.
+  Unknown ids fall back to local unless `:preserve_unresolved?` is enabled.
+  Pages that open a saved project or session use the retained id to gate local operations.
+
+  The sidebar reload this triggers is ASYNC (spawn → `:node_aware_active_tasks`
+  message → `handle_tasks_result/2` stale guard — see
+  `load_running_and_pending_tasks/1`); the node-context assigns and any new
+  sidebar seed are set synchronously. The RESOLUTION is exit-safe: `get_target/1`
+  and `connection_status/1` run inside `EvoDash.SafeCall`, so a failed lookup
+  falls back to an unresolved id or a disconnected target instead of crashing
+  `handle_params/3`. `"remote_connections"` broadcasts keep
+  `@connection_statuses` fresh afterwards (no polling).
   """
   def assign_node(socket, params, opts \\ []) do
     node_param = params["node"]
@@ -592,6 +854,10 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
           |> assign(:remote_status, nil)
 
         {:remote, target, remote_node, status} ->
+          # The remote BEAM node name is resolved from the connection manager's
+          # status map (`:node` field, e.g. "genesis_remote@127.0.0.1"). We store
+          # it as an atom so `EvoDash.NodeContext.list_agents(@current_node)`
+          # routes `:erpc.call/5` to the correct node.
           socket
           |> assign(:current_node, remote_node)
           |> assign(:current_node_name, target.name)
@@ -599,6 +865,10 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
           |> assign(:remote_status, status)
 
         {:pending, target, status} ->
+          # A known target that exists but isn't connected yet (e.g. a
+          # connection was just initiated). Preserve the target id in
+          # `@current_node_id` so that `handle_connection_status/2` can match it
+          # later and re-resolve `@current_node` to the remote BEAM node.
           socket
           |> assign(:current_node, node())
           |> assign(:current_node_name, target.name)
@@ -611,6 +881,14 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
     |> SessionList.sync_context(previous_assigns)
   end
 
+  # Resolves a node param string into `:local`, `{:remote, target_map,
+  # remote_node_atom, status}`, or `{:pending, target_map, status}`.
+  #
+  # Falls back to `:local` for nil, "", "local", and unknown ids.
+  # Returns `{:pending, ...}` for known-but-disconnected targets so the
+  # caller can preserve the target id until the connection completes.
+  # Returns `{:remote, ...}` for connected targets whose connection manager has
+  # reported a node name (the `:node` field is nil until distribution completes).
   defp resolve_node_context(node_param) when node_param in [nil, "", "local"], do: :local
 
   defp resolve_node_context(node_param) do
@@ -708,6 +986,11 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
     |> assign(:pending_tasks, pending)
   end
 
+  # Reads the hub's last-known `{running, pending}` snapshot for a node
+  # context, defaulting to `{[], []}` when the seed has no context or the hub
+  # has no snapshot for it (`:empty`). Both lists are run through
+  # `sanitize_tasks/1` so a malformed stored snapshot cannot hand a non-map
+  # entry to `Layouts.app/1`.
   defp hub_snapshot(nil), do: {[], []}
   defp hub_snapshot({:pending, key}), do: hub_snapshot(key)
 
@@ -718,8 +1001,21 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
     end
   end
 
-  # Both the hub and async payloads can contain malformed rows.
-  defp sanitize_tasks(tasks) when is_list(tasks), do: Enum.filter(tasks, &is_map/1)
+  # Sanitizer for the sidebar task lists. Returns a LIST containing only the
+  # `is_map/1` entries of a term, and `[]` when the term is not a list. The
+  # sidebar assigns `:running_tasks`/`:pending_tasks` are consumed by
+  # `Layouts.app/1` via `group_tasks_by_project/2`, which dot-accesses
+  # `project_path` on each entry — a non-map entry there raises `BadMapError`.
+  # `EvoDash.ActiveTasks` is deliberately shape-agnostic (it stores whatever
+  # `{running, pending}` lists it is given, verbatim) and lives outside this
+  # node, so this loader sanitizes at BOTH of its boundaries: the hub read
+  # (`hub_snapshot/1`) and the async apply (`handle_tasks_result/2`, before
+  # both the hub write and the assign) — a bad payload is neither rendered nor
+  # allowed to poison the hub. Only non-map entries are dropped; well-formed
+  # summary maps pass through byte-identically.
+  defp sanitize_tasks(tasks) when is_list(tasks) do
+    Enum.filter(tasks, &is_map/1)
+  end
 
   defp sanitize_tasks(_), do: []
 
@@ -804,11 +1100,31 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   end
 
   @doc """
-  Refreshes connection status and the selected target's sidebar availability.
+  Handles a `{:remote_connection_status, _target_id, _status}` broadcast by
+  refreshing the `@connection_statuses` assign. When the status change is for
+  the currently selected node AND represents a connection or BEAM identity
+  transition, it triggers a `push_patch` to the current path (preserving the
+  `?node=` param) so that `handle_params/3` re-runs and reloads all
+  page-specific node data (remote agents, remote config, remote paused state,
+  etc.).
 
-  An actual connect, disconnect or BEAM identity change for the selected target
-  patches the current URL so the page can re-resolve all its node-specific data.
-  Duplicate and non-selected statuses do not trigger a patch.
+  Only actual transitions trigger a `push_patch`:
+    * `:connected` with a node name → local→remote or a different remote BEAM
+      node. This is a transition when `@current_node` is local (`node()`) or
+      no longer matches the advertised node name.
+    * `:disconnected` / `:error` → remote→local (the node was remote but is
+      now gone). Only a transition when `@current_node` is currently NOT
+      local, i.e. the page was showing remote data.
+
+  Non-transition statuses (`:connecting`, `:bootstrapping`, or a status for a
+  node already in the correct state, or a status for a non-selected node) do
+  NOT reload page data. Sidebar availability still follows the refreshed
+  selected-target status. Returns `{:noreply, socket}`.
+
+  EXIT-SAFE: the status refresh (`EvoDash.NodeContext.connection_status/0`) and
+  the `:remote_status` recomputation both run inside `EvoDash.SafeCall`, so a
+  hung/dead connection manager cannot crash the LiveView on a
+  `"remote_connections"` broadcast.
   """
   def handle_connection_status(
         socket,
@@ -901,7 +1217,33 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
     {:noreply, socket}
   end
 
-  @doc "Schedules a debounced sidebar reload for task broadcasts from the viewed node."
+  @doc """
+  Handles task-related PubSub messages by scheduling a debounced reload of
+  running/pending tasks. Returns `{:noreply, socket}`.
+
+  The `:evo_git` app emits the node-identity contract on the `"tasks"` topic:
+  `{:task_updated, task_id, status, node}` (status = the task status atom
+  `:pending|:running|:finalizing|:cancelling|:awaiting_input|:pausing|:paused|:completed|:failed|:cancelled`,
+  or `nil` for review-only mutations) and `{:task_deleted, task_id, node}`.
+  Every event carries the BEAM node atom of the publishing node.
+  `:awaiting_input` is the NON-TERMINAL idle interactive-session status, so a
+  transition into or out of it reloads the lists exactly like any other status
+  change — the session leaves the sidebar only once the task reaches a terminal
+  status. The pause pair behaves the same way: `:running → :pausing → :paused`
+  are all non-terminal, so every one of those transitions reloads the lists and
+  a paused task stays in the sidebar until it is resumed or terminated.
+
+  Node filtering: an event only schedules a reload when its `node` matches the
+  currently-viewed node identity (`event_from_current_node?/2` — local viewing
+  → `node()`, remote viewing → the remote daemon's BEAM node atom). Foreign-
+  node events are dropped BEFORE the debounce is scheduled, so they can never
+  leak into another node's UI updates (page reloads, ProjectsLive's browser-
+  notification diff).
+
+  Uses a trailing-edge debounce (300ms via `:node_aware_reload_tasks`) to
+  coalesce broadcast bursts into a single reload: intermediate broadcasts
+  while a reload is already pending are dropped.
+  """
   def handle_task_info(socket, {:task_updated, _task_id, _status, node}) do
     if event_from_current_node?(socket.assigns, node) do
       {:noreply, debounce_task_reload(socket)}
@@ -922,15 +1264,37 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
     end
   end
 
-  @doc "Returns whether a broadcast belongs to the viewed BEAM node (default: local)."
+  @doc """
+  Returns `true` when a PubSub event's `node` matches the currently-viewed node
+  identity.
+
+  `@current_node` is resolved by `assign_node/2` (see `resolve_node_context/1`):
+  local viewing → `node()` (the dashboard's own BEAM node atom); remote viewing
+  → the remote daemon's BEAM node atom (the third element of the
+  `{:remote, target, remote_node, status}` tuple, flattened into the assign); a
+  pending/disconnected target → `node()`. The helper therefore compares the
+  event's publishing node with the node identity the user is currently viewing.
+
+  Used by consumers of the `"tasks"` PubSub topic to drop foreign-node events
+  before any UI update. Falls back to `node()` when the `:current_node` assign
+  is absent.
+  """
   def event_from_current_node?(assigns, event_node) when is_atom(event_node) do
     event_node == Map.get(assigns, :current_node, node())
   end
 
   @doc """
-  Schedules `:node_aware_reload_tasks` once per debounce window.
+  Trailing-edge debounce for task reloads. When a reload is already scheduled
+  (`:tasks_reload_pending` is truthy), intermediate broadcasts are dropped and
+  the socket is returned unchanged. Otherwise schedules
+  `:node_aware_reload_tasks` after the debounce window and sets
+  `:tasks_reload_pending`. LiveViews handle the `:node_aware_reload_tasks`
+  message by calling `reload_tasks/1`. Returns the socket.
 
-  The delay is `:node_aware_reload_debounce_ms` (default 300 ms).
+  The debounce window is read AT CALL TIME from the
+  `:node_aware_reload_debounce_ms` app-env seam (test seam; default 300 ms is
+  the production behaviour), so tests can shrink it at boot via
+  `Application.put_env/3`.
   """
   def debounce_task_reload(socket) do
     if Map.get(socket.assigns, :tasks_reload_pending, false) do
@@ -945,7 +1309,13 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
     end
   end
 
-  @doc "Executes the debounced sidebar refresh and clears the pending flag."
+  @doc """
+  Executes the debounced task reload: starts an async sidebar load when the
+  scope is available and clears the `:tasks_reload_pending` flag. The previous
+  sidebar content stays visible until the fresh result arrives via the
+  attached `:handle_info` hook. LiveViews call this from their
+  `handle_info(:node_aware_reload_tasks, socket)` clause.
+  """
   def reload_tasks(socket) do
     socket
     |> load_running_and_pending_tasks()

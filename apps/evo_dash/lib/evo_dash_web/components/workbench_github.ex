@@ -50,6 +50,16 @@ defmodule EvoDashWeb.WorkbenchGitHub do
     doc: "the project whose Source-Control pane renders this status"
   )
 
+  attr(:scope_pending?, :boolean,
+    default: false,
+    doc: "the last checkout is retained only as a candidate while the page resolves its scope"
+  )
+
+  attr(:detection_pending?, :boolean,
+    default: false,
+    doc: "the workspace registry lookup has not yet confirmed the detection path"
+  )
+
   attr(:detection_path, :string,
     default: nil,
     doc:
@@ -93,10 +103,17 @@ defmodule EvoDashWeb.WorkbenchGitHub do
        socket.assigns[:detection_path], GitHub.usable_node?(socket.assigns)}
 
     socket =
-      if socket.assigns.identity != identity or assigns[:refresh] == true do
-        socket |> reset_state() |> assign(:identity, identity)
-      else
-        socket
+      cond do
+        socket.assigns.identity != identity or assigns[:refresh] == true ->
+          socket |> reset_state() |> assign(:identity, identity)
+
+        confirmation_pending?(socket.assigns) ->
+          # Invalidate list and Fix requests without discarding upstream state
+          # that still applies if the checkout and primary path are unchanged.
+          close_modal(socket)
+
+        true ->
+          socket
       end
 
     {:ok, socket |> maybe_check() |> maybe_load_launch_bundle()}
@@ -169,6 +186,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
           node_id={@current_node_id}
           target={@current_node}
           project={@git_project}
+          scope_pending?={assigns[:scope_pending?] == true}
           github_status={footer_status(assigns)}
         />
       </Phoenix.Component.portal>
@@ -199,10 +217,15 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   end
 
   defp github_available?(%{github_status: %{state: :ok, owner: owner, repo: repo}} = assigns) do
-    present?(owner) and present?(repo) and detection_ready?(assigns)
+    not confirmation_pending?(assigns) and present?(owner) and present?(repo) and
+      detection_ready?(assigns)
   end
 
   defp github_available?(_assigns), do: false
+
+  defp confirmation_pending?(assigns) do
+    assigns[:scope_pending?] == true or assigns[:detection_pending?] == true
+  end
 
   # --- upstream detection ---------------------------------------------------
 
@@ -214,8 +237,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   end
 
   defp maybe_check(socket) do
-    if connected?(socket) and is_nil(socket.assigns.github_status) and
-         detection_ready?(socket.assigns) do
+    if connected?(socket) and not confirmation_pending?(socket.assigns) and
+         is_nil(socket.assigns.github_status) and detection_ready?(socket.assigns) do
       socket
       |> assign(:github_status, %{state: :checking, owner: nil, repo: nil})
       |> start_status_request(socket.assigns.detection_path)

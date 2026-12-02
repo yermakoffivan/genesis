@@ -102,6 +102,7 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
   let preview;
   const api = load('workbench', '{Workbench, navigation, attach: hook => { mountedWorkbench = hook; bindNavigation() }}', {
     ...rail, ...helpers, ...page, ...windows, ...globals, historyMethods, safeHrefBase: store.safeHref, sameScope: store.sameScope,
+    PROJECT_SETTINGS_PATH: store.PROJECT_SETTINGS_PATH,
     projectPreview: {forget() {}, remember() {}, release() {},
       show(_layout, tab, onTimeout) {
         preview = tab;
@@ -723,6 +724,70 @@ test('a project shortcut restores its focused Agents route and does not navigate
   anchor.href = '/projects?project=' + encodeURIComponent('vct:///workspaces/bar');
   assert.equal(click(), false, 'an explicit project with no remembered tab follows its own link');
   assert.deepEqual(navigated, [agents]);
+});
+
+const workspacePoint = 'vct:///workspaces/shortcut';
+const workspaceOverview = '/projects?project=' + encodeURIComponent(workspacePoint);
+const workspaceSettings = workspaceOverview.replace('/projects?', '/projects/settings?');
+const workspacePage = (workbenchPage, workbenchRoute) => ({
+  workbenchPage, workbenchRoute, workbenchProject: '/repo', workbenchProjectPoint: workspacePoint,
+});
+
+function clickCurrentWorkspace(f, shell) {
+  const anchor = f.element('a');
+  anchor.className = 'workbench-project-link';
+  anchor.href = workspaceOverview;
+  anchor.setAttribute('aria-current', 'page');
+  Object.assign(anchor.dataset, {workbenchNode: '', workbenchProject: workspacePoint,
+    workbenchProjectPoint: workspacePoint, phxLink: 'patch', phxLinkState: 'push'});
+  anchor.closest = selector => selector === 'button, a' ? anchor : null;
+  let prevented = false;
+  shell.delegate('click', anchor, {button: 0, preventDefault() { prevented = true; }, stopPropagation() {}});
+  // Model the server-rendered link's LiveView action only if Workbench left it alone.
+  if (!prevented) anchor.click();
+  return prevented;
+}
+
+test('the current sidebar row patches a fresh direct Project Settings visit back to its overview', () => {
+  const f = fixture({initial: workspaceSettings});
+  const shell = f.mount('project_settings', {detached: true, pageData: workspacePage('project_settings', workspaceSettings)});
+  const settings = shell.live.tabs[0];
+  assert.equal(settings.kind, 'settings');
+  assert.equal(shell.live.currentTab, settings.key, 'the direct route captured and selected its pinned Settings tab');
+
+  assert.equal(clickCurrentWorkspace(f, shell), false, 'the original overview link keeps ownership');
+  assert.deepEqual(f.navigated, [workspaceOverview]);
+  assert.deepEqual(f.navigationModes, ['patch']);
+
+  f.at(workspaceOverview);
+  shell.putPage(workspacePage('dashboard', workspaceOverview));
+  f.emit('phx:navigate', {href: workspaceOverview});
+  f.flush();
+  assert.equal(shell.live.currentTab, null);
+  assert.equal(shell.live.tabs[0].key, settings.key, 'leaving Settings does not close its tab');
+  clickCurrentWorkspace(f, shell);
+  assert.deepEqual(f.navigated, [workspaceOverview], 'an unchanged overview does not reopen Settings or patch itself');
+  assert.deepEqual(shell.pushed, []);
+  shell.live.destroyed();
+});
+
+test('the current sidebar row can restore a different remembered tab from Project Settings', () => {
+  const compose = workspaceOverview + '&wb_task=1';
+  const agents = '/agents?task=task-1&agent=agent-2#graph';
+  const f = fixture({initial: workspaceSettings, tabs: [
+    {...saved('project', '', compose), projectPath: workspacePoint, active: true},
+    saved('task', 'task-1', agents),
+  ]});
+  const shell = f.mount('project_settings', {detached: true, pageData: workspacePage('project_settings', workspaceSettings)});
+  const settings = shell.live.tabs.find(tab => tab.kind === 'settings');
+  assert.equal(shell.live.currentTab, settings.key);
+  assert.equal(settings.active, true);
+  clickCurrentWorkspace(f, shell);
+  assert.deepEqual(f.navigated, [agents], 'the last eligible scoped tab is used when Settings was active');
+  assert.deepEqual(f.navigationModes, ['redirect']);
+  assert.equal(shell.live.navigation.pending.key, taskKey('task-1'));
+  assert.deepEqual(shell.pushed, []);
+  shell.live.destroyed();
 });
 
 test('closing the last tab takes the explicit home route without starting a new draft', () => {
