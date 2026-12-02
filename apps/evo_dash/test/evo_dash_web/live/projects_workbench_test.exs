@@ -19,7 +19,6 @@
 # `EvoDashWeb.ProjectsLiveTest.Helpers`: a helper module defined in another
 # `.exs` only exists once that file loads, and this file must run alone with
 # `mix test apps/evo_dash/test/evo_dash_web/live/projects_workbench_test.exs`.
-Code.require_file("workbench_client.exs", __DIR__)
 
 defmodule EvoDashWeb.ProjectsWorkbenchTest.HistoryHost do
   # Hosts the real `WorkbenchComponent` history panel for a project path, so its
