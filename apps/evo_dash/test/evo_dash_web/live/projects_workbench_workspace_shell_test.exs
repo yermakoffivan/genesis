@@ -140,8 +140,8 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceShellTest do
     # Binding can finish before the page's async remote-context load. Wait for
     # the configured target to reach the bound shell before checking its rows.
     WorkbenchClient.wait_for("configured target #{id} in the bound shell", fn ->
-      state = :sys.get_state(shell.pid, 30_000)
-      match?(%{workbench_project: ^point, remote_targets: [%{id: ^id}]}, state.socket.assigns.chrome)
+      %{socket: %{assigns: %{chrome: chrome}}} = :sys.get_state(shell.pid, 30_000)
+      match?(%{workbench_project: ^point, remote_targets: [%{id: ^id}]}, chrome)
     end)
 
     # Drain the projection's diff so a previously settled local-only sidebar
