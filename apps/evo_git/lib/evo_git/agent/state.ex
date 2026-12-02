@@ -58,8 +58,8 @@ defmodule EvoGit.Agent.State do
 
   `agent_id`, `agent_module`, `task_id`, `depth`, `parent_id`, `node_path`,
   `context_node`, `repo_id`, `repo_root`, `repo_less`,
-  `vct_point`, `linked_roots`, `linked_missing`, `workspace` (the string-keyed
-  facts of a WRITABLE WORKSPACE run), `workspace_view` (its private view
+  `vct_point`, `workspace` (the string-keyed facts of a WRITABLE WORKSPACE run),
+  `workspace_view` (its cwd, the VCT-root worktree's `workspaces/<slug>`
   directory), `member_worktrees` (`member_id => worktree_path`),
   `custom_agent_id`,
   `mode`, `archive`, `persistent_state`, `worktree`, plus the durable run facts
@@ -121,8 +121,6 @@ defmodule EvoGit.Agent.State do
   - `repo_root` — absolute filesystem path to the repo root (for display/grouping), or `nil` before assignment
   - `repo_less` — `true` when this agent runs without a git worktree (chatbot-style self-reflective agent). Gates the authority/quality sections + attachments off in the `<context>` block.
   - `vct_point` — the canonical `vct:///…` point this agent was started from (for a workspace point `vct:///workspaces/<slug>`), or `nil`. Handed to a child spec unchanged.
-  - `linked_roots` — the read-only linked project roots of this agent, ordered (plain maps), handed to a child spec unchanged. NOTHING renders this list — the only extra-root prompt section a run has is a workspace run's `# Workspace` section. Empty for an ordinary agent.
-  - `linked_missing` — member point strings that resolved to nothing (reported to the agent, never silently dropped). Empty for an ordinary agent.
   - `custom_agent_id` — the custom agent definition's id when this agent was created from `<config_dir>/agents.toml`, else `nil`
   - `mode` — `:oneshot` (today's agents) or `:interactive` (opt-in sessions); decides only what a tool-free reply means
   - `archive` — whether task archiving is enabled for this agent (writes git refs + a `task_agent_archives` row on completion)
@@ -197,14 +195,13 @@ defmodule EvoGit.Agent.State do
     repo_root: nil,
     repo_less: false,
     # The VCT point this agent was started from (a workspace point for a
-    # workspace run) and the read-only linked-project roster its prompt renders.
+    # workspace run).
     vct_point: nil,
-    linked_roots: [],
-    linked_missing: [],
     # WORKSPACE run (docs/workspace-model.md §3): the string-keyed workspace
     # facts scope-limited to the members THIS agent may touch (`nil` for an
-    # ordinary agent), the agent's private view directory, and the
-    # `member_id => worktree_path` map of its own member worktrees.
+    # ordinary agent), the agent's cwd (the VCT-root worktree's
+    # `workspaces/<slug>` directory), and the `member_id => worktree_path` map
+    # of its own member worktrees.
     workspace: nil,
     workspace_view: nil,
     member_worktrees: %{},
@@ -283,8 +280,6 @@ defmodule EvoGit.Agent.State do
           repo_root: String.t() | nil,
           repo_less: boolean(),
           vct_point: String.t() | nil,
-          linked_roots: [map()],
-          linked_missing: [String.t()],
           workspace: map() | nil,
           workspace_view: String.t() | nil,
           member_worktrees: %{optional(String.t()) => String.t()},
