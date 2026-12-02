@@ -318,10 +318,10 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
       assert Process.get(:workspace_view) == workspace_dir
       assert Process.get(:member_worktrees) == member_worktrees
       assert Process.get(:workspace_primary_worktree) == "/never/one/worktree"
-      # The re-install projection anchors the workspace CONTEXT.md at the
-      # workspace facts' own `path` (its physical directory), unlike the install
-      # path which anchors at the VCT worktree's `workspaces/<slug>` directory.
-      assert Process.get(:workspace_context_root) == workspace.path
+      # Both install paths anchor the workspace CONTEXT.md at the agent's own
+      # workspace directory inside its VCT-root worktree (`workspace_dir`), the
+      # same value as `:workspace_view` — never the workspace's physical path.
+      assert Process.get(:workspace_context_root) == workspace_dir
       assert Process.get(:workspace_point) == workspace.point
       assert Enum.sort(Enum.map(Process.get(:workspace_members), & &1.id)) == ["one", "two"]
       assert Process.get(:genesis_repo_root) == EvoGit.VCT.root_dir()

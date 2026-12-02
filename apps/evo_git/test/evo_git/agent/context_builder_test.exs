@@ -274,7 +274,14 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       {docs_at, _} = :binary.match(section, "| `docs` |")
       assert genesis_at < docs_at
 
-      assert section =~ "NOT itself a git repository"
+      assert section =~ "a worktree of the VCT root repository"
+
+      assert section =~
+               "`./CONTEXT.md` is the workspace's own context, a regular file tracked by that repository"
+
+      assert section =~
+               "`./<member-id>` are directory symlinks into your own worktrees of the real member repositories"
+
       assert section =~ "git -C <member-id>/..."
       assert section =~ "context tools write the WORKSPACE's own `CONTEXT.md`"
       assert section =~ "ROOT agent"
@@ -318,7 +325,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
 
       # The read-only teaching: reads through the symlinks, no code writes,
       # changes delegated by starting tasks, the workspace CONTEXT.md writable.
-      assert section =~ "NOT itself a git repository"
+      assert section =~ "inside the VCT root repository"
       assert section =~ "./<member-id>/..."
       assert section =~ "READ-ONLY"
       assert section =~ "delegate every change by starting a task"
