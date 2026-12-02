@@ -63,8 +63,10 @@ defmodule EvoGit.VCT.BackfillTest do
 
       assert [spec] = Backfill.plan([link])
 
-      assert spec.slug == "alpha"
-      assert spec.point == "vct:///workspaces/alpha"
+      # ONE identity feeds BOTH: the repository basename, so the slug follows the
+      # directory the link actually points at.
+      assert spec.slug == "alpha-repo"
+      assert spec.point == "vct:///workspaces/alpha-repo"
       assert spec.name == "alpha-repo"
 
       assert [
@@ -77,16 +79,38 @@ defmodule EvoGit.VCT.BackfillTest do
              ] = spec.members
     end
 
-    test "the display name falls back to the link name, then to the point segment" do
+    test "the identity falls back to the link name, then to the point segment" do
       no_path = %Link{point: "vct:///projects/beta", path: nil, name: "Beta Display", kind: "git"}
       assert [spec] = Backfill.plan([no_path])
       assert spec.name == "Beta Display"
+      # The slug is that SAME identity through `Table.point_segment/1`.
+      assert spec.slug == "Beta Display"
+      assert spec.point == "vct:///workspaces/Beta Display"
       assert [%{"id" => "Beta Display", "path" => nil}] = spec.members
 
       blank_name = %Link{point: "vct:///projects/gamma", path: nil, name: "  ", kind: "git"}
       assert [spec] = Backfill.plan([blank_name])
       assert spec.name == "gamma"
+      assert spec.slug == "gamma"
       assert [%{"id" => "gamma", "point" => "vct:///projects/gamma"}] = spec.members
+    end
+
+    test "a point and an OS path that DISAGREE derive ONE identity (the repo basename)" do
+      # The user-visible bug: `vct:///projects/foobar` bound to
+      # `/home/bill/Source/genesis` used to backfill a workspace POINTED at
+      # `foobar` but NAMED `genesis`. Both now come from the basename.
+      link = project("foobar", path: "/home/bill/Source/genesis")
+
+      assert [spec] = Backfill.plan([link])
+
+      assert spec.slug == "genesis"
+      assert spec.name == "genesis"
+      assert spec.point == "vct:///workspaces/genesis"
+
+      assert [%{"id" => "genesis", "point" => "vct:///projects/foobar", "path" => path}] =
+               spec.members
+
+      assert path == "/home/bill/Source/genesis"
     end
 
     test "the member id is the SANITIZED repository basename" do
@@ -95,8 +119,9 @@ defmodule EvoGit.VCT.BackfillTest do
       assert [spec] = Backfill.plan([link])
 
       # The display name is the raw basename; the STABLE member id is sanitized
-      # exactly once, here.
+      # exactly once, here, and the slug is the SAME sanitizer applied to it.
       assert spec.name == "del\u0007ta"
+      assert spec.slug == "delta"
       assert [%{"id" => "delta"}] = spec.members
     end
 
@@ -131,14 +156,52 @@ defmodule EvoGit.VCT.BackfillTest do
       assert Backfill.plan([reserved]) == []
     end
 
-    test "an existing workspace already holding the project's segment skips the project" do
-      link = project("alpha", path: "/repos/alpha-repo")
+    test "an existing workspace already holding the derived slug DEDUPES the project" do
+      link = project("alpha", path: "/repos/alpha")
       occupied = workspace("alpha", [%{"point" => "vct:///projects/somewhere-else"}])
 
-      assert Backfill.plan([link, occupied]) == []
+      # No project is ever skipped: the same identity lands on `alpha-2`.
+      assert [spec] = Backfill.plan([link, occupied])
+      assert spec.slug == "alpha-2"
+      assert spec.name == "alpha"
+      assert spec.point == "vct:///workspaces/alpha-2"
 
-      {links, false} = Backfill.apply([link, occupied])
-      assert links == [link, occupied]
+      {links, true} = Backfill.apply([link, occupied])
+      assert List.last(links).point == "vct:///workspaces/alpha-2"
+      assert Backfill.apply(links) == {links, false}
+    end
+
+    test "every colliding project gets its OWN workspace (-2, -3, …)" do
+      # Three distinct repositories that share one directory basename.
+      alpha = project("alpha", path: "/repos/one/shared")
+      beta = project("beta", path: "/repos/two/shared")
+      gamma = project("gamma", path: "/repos/three/shared")
+      # …plus a workspace already sitting on the base slug.
+      occupied = workspace("shared", [%{"point" => "vct:///projects/elsewhere"}])
+
+      assert [first, second, third] = Backfill.plan([alpha, beta, gamma, occupied])
+
+      assert {first.slug, first.name, first.point} ==
+               {"shared-2", "shared", "vct:///workspaces/shared-2"}
+
+      assert {second.slug, second.point} == {"shared-3", "vct:///workspaces/shared-3"}
+      assert {third.slug, third.point} == {"shared-4", "vct:///workspaces/shared-4"}
+      assert Enum.all?([first, second, third], &(&1.name == "shared"))
+
+      # EVERY project is covered: the planned member refs name each source point.
+      member_points =
+        [first, second, third] |> Enum.flat_map(& &1.members) |> Enum.map(& &1["point"])
+
+      assert Enum.sort(member_points) ==
+               ["vct:///projects/alpha", "vct:///projects/beta", "vct:///projects/gamma"]
+
+      # The deduped slugs are still LEGAL workspace slugs, and a second pass over
+      # the applied table is the strict no-op.
+      assert Enum.all?([first, second, third], &(Table.point_segment(&1.slug) == &1.slug))
+
+      assert {links, true} = Backfill.apply([alpha, beta, gamma, occupied])
+      assert length(links) == 7
+      assert Backfill.apply(links) == {links, false}
     end
 
     test "a non-list link table plans nothing" do
@@ -169,7 +232,7 @@ defmodule EvoGit.VCT.BackfillTest do
       covering = workspace("team", [%{"path" => "/repos/alpha"}])
 
       assert [spec] = Backfill.plan([link, covering])
-      assert spec.slug == "alpha"
+      assert spec.slug == "Alpha"
     end
 
     test "a project whose OS path is MISSING on disk is still wrapped (metadata-only)" do
@@ -185,7 +248,7 @@ defmodule EvoGit.VCT.BackfillTest do
 
       assert {links, true} = Backfill.apply([link])
       workspace = List.last(links)
-      assert workspace.point == "vct:///workspaces/ghost"
+      assert workspace.point == "vct:///workspaces/" <> Path.basename(missing)
 
       assert [%{"point" => "vct:///projects/ghost", "path" => ^missing}] =
                workspace.members
@@ -213,7 +276,7 @@ defmodule EvoGit.VCT.BackfillTest do
 
       assert {[kept, added], true} = Backfill.apply([link])
       assert kept == link
-      assert added.point == "vct:///workspaces/alpha"
+      assert added.point == "vct:///workspaces/alpha-repo"
       assert added.kind == "workspace"
       assert added.path == nil
       assert added.name == "alpha-repo"
@@ -232,6 +295,48 @@ defmodule EvoGit.VCT.BackfillTest do
       # No row, name or member churn on the second pass.
       assert Backfill.apply([kept, added]) == {[kept, added], false}
       assert Backfill.apply([kept, added] |> Enum.reverse()) == {[added, kept], false}
+    end
+
+    test "carries the source project link's last_opened_at (nil stays nil)" do
+      opened = %DateTime{
+        year: 2026,
+        month: 1,
+        day: 2,
+        hour: 3,
+        minute: 4,
+        second: 5,
+        microsecond: {0, 0},
+        time_zone: "Etc/UTC",
+        zone_abbr: "UTC",
+        utc_offset: 0,
+        std_offset: 0
+      }
+
+      stale = %Link{project("beta") | last_opened_at: opened}
+      fresh = project("gamma", path: "/repos/gamma")
+
+      {links, true} = Backfill.apply([stale, fresh])
+      by_point = Map.new(links, &{&1.point, &1})
+
+      # A backfilled workspace sorts by the recency of the project it wraps…
+      assert by_point["vct:///workspaces/beta"].last_opened_at == opened
+      # …and a never-opened project stays nil instead of being stamped now.
+      assert by_point["vct:///workspaces/gamma"].last_opened_at == nil
+    end
+
+    test "a divergent identity is still COVERED by the normalized OS path" do
+      # The generated workspace is named after the repository, not the point, so
+      # only PATH coverage can keep the second pass a strict no-op.
+      link = project("foobar", path: "/home/bill/Source/genesis")
+
+      {links, true} = Backfill.apply([link])
+      assert Backfill.plan(links) == []
+      assert Backfill.apply(links) == {links, false}
+
+      # The same holds for a hand-written member naming only the trailing-slash
+      # spelling of the path.
+      covering = workspace("team", [%{"path" => "/home/bill/Source/genesis/"}])
+      assert Backfill.plan([link, covering]) == []
     end
 
     test "appends one workspace per uncovered project, in project-link order" do

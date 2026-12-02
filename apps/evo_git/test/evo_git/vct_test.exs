@@ -109,7 +109,7 @@ defmodule EvoGit.VCTTest do
       assert row["kind"] == "git"
       assert row["name"] == "Second"
       assert row["last_opened_at"] == ms(third.last_opened_at)
-      assert backfilled == backfilled_workspace_row("vct:///projects/renamed", path)
+      assert backfilled == backfilled_workspace_row("vct:///projects/renamed", path, ms(old))
     end
 
     test "dedupes points for different paths sharing a basename", %{tmp_dir: tmp} do
@@ -752,7 +752,9 @@ defmodule EvoGit.VCTTest do
       assert [row, backfilled] = EvoGit.Store.list_vct_links(stack.store)
       assert row["point"] == "vct:///projects/genesis"
       assert row["path"] == path
-      assert backfilled == backfilled_workspace_row(project.point, path)
+
+      assert backfilled ==
+               backfilled_workspace_row(project.point, path, ms(project.last_opened_at))
 
       refute_receive {:vct_updated, _node}, 100
     end
@@ -1374,21 +1376,21 @@ defmodule EvoGit.VCTTest do
 
   # `EvoGit.VCT.Backfill` runs at `EvoGit.VCT.init/1`: a PROJECT link that no
   # workspace member covers yet becomes ONE single-member workspace whose slug
-  # is the project point's last segment, whose display name is the repository
-  # directory basename, and whose only member carries the project's point and
-  # path as the `"primary"` member. A store holding one project link therefore
-  # holds TWO rows after boot, and re-running the backfill appends nothing.
-  defp backfilled_workspace_row(project_point, path) do
-    slug = EvoGit.VCT.Path.last_segment(project_point)
+  # AND display name are the repository directory basename (one identity), and
+  # whose only member carries the project's point and path as the `"primary"`
+  # member. It keeps the source project link's `last_opened_at`. A store holding
+  # one project link therefore holds TWO rows after boot, and re-running the
+  # backfill appends nothing.
+  defp backfilled_workspace_row(project_point, path, last_opened_at) do
     base = Path.basename(path)
 
     %{
-      "point" => "vct:///workspaces/#{slug}",
+      "point" => "vct:///workspaces/#{base}",
       "path" => nil,
       "name" => base,
       "kind" => "workspace",
       "description" => nil,
-      "last_opened_at" => nil,
+      "last_opened_at" => last_opened_at,
       "members" => [
         %{"id" => base, "role" => "primary", "point" => project_point, "path" => path}
       ]

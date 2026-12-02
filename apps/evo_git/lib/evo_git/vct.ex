@@ -243,6 +243,12 @@ defmodule EvoGit.VCT do
   `{:vct_updated, node()}`, and a persist failure is logged and leaves the
   LOADED table in state, so memory and the database never disagree.
 
+  A boot that cannot READ the table is UNKNOWN, never empty: the merge, the
+  backfill, the persist and the materialization are all skipped, `links` stays
+  `[]` for reads, the state carries `loaded?: false`, and every mutation
+  answers `{:error, :store_unavailable}` until a boot reads it again.
+  A store row the decoder cannot understand is PRESERVED verbatim (it rides the
+  state and is written back on every persist), never deleted.
   ONE carve-out: a system link NEVER takes over an OS path owned by a PROJECT
   link — such an entry is skipped (logged at info, expected host state), while
   a reserved→reserved move is still performed.
@@ -853,13 +859,23 @@ defmodule EvoGit.VCT do
     store = Keyword.get(opts, :store, EvoGit.Store)
     pubsub = Keyword.get(opts, :pubsub, EvoGit.PubSub)
 
-    loaded = Links.load_links(store)
+    # A FAILED read is UNKNOWN, never "no links": `loaded?: false` skips the
+    # merge, the backfill, the persist AND the reconcile, and every mutation
+    # then answers `{:error, :store_unavailable}` — persisting the empty cache
+    # would delete rows that were never read.
+    {loaded, preserved, loaded?} =
+      case Links.load_table(store) do
+        {:ok, links, preserved} ->
+          {links, preserved, true}
 
-    {links, merged?} =
-      Links.merge_system_links(loaded, Keyword.get(opts, :system_links, []))
+        {:error, reason} ->
+          Logger.warning(
+            "VCT: the link table is UNKNOWN this boot (#{inspect(reason)}); " <>
+              "skipping the backfill, the persist and the materialization"
+          )
 
-    # Legacy single-repo projects become single-member workspaces, idempotently.
-    {links, backfilled?} = Backfill.apply_safe(links)
+          {[], [], false}
+      end
 
     state = %{
       name: name,
@@ -867,36 +883,52 @@ defmodule EvoGit.VCT do
       vct_dir: vct_dir,
       store: store,
       pubsub: pubsub,
-      links: links
+      links: loaded,
+      preserved: preserved,
+      loaded?: loaded?
     }
 
-    # ONE persist + ONE broadcast per boot, only when the table actually
-    # changed. A failed persist reverts the cache to the LOADED table: memory
-    # and the database must never disagree, and boot must never fail.
-    state =
-      if merged? or backfilled? do
-        case Links.persist(state.store, links) do
-          :ok ->
-            Links.broadcast_link_change(state.pubsub)
-            state
-
-          {:error, reason} ->
-            Logger.warning("VCT: could not persist the link table: #{inspect(reason)}")
-            %{state | links: loaded}
-        end
-      else
-        state
-      end
+    state = if loaded?, do: boot_sync(state, opts), else: state
 
     # The link TABLE is authoritative; the tree under the root is a derived
-    # best-effort mirror, so ONE reconcile brings it in line with `state.links`.
-    Materialize.reconcile(state.links, vct_dir)
+    # best-effort mirror, so ONE reconcile brings it in line with `state.links` —
+    # but only when that list IS the successfully loaded table.
+    if loaded?, do: Materialize.reconcile(state.links, vct_dir)
 
     # A global context already on disk (a restored backup) may lack its lazy git
     # repository: sync it now instead of waiting for `put_global_context/1`.
     GlobalContext.sync_boot(GlobalContext.path_for(vct_dir))
 
     {:ok, state}
+  end
+
+  # The `:system_links` merge followed by the legacy-project backfill, with ONE
+  # persist + ONE broadcast, only when the table actually changed. A failed
+  # persist reverts the cache to the LOADED table: memory and the database must
+  # never disagree, and boot must never fail.
+  defp boot_sync(state, opts) do
+    loaded = state.links
+
+    {links, merged?} = Links.merge_system_links(loaded, Keyword.get(opts, :system_links, []))
+
+    # Legacy single-repo projects become single-member workspaces, idempotently.
+    {links, backfilled?} = Backfill.apply_safe(links)
+
+    state = %{state | links: links}
+
+    if merged? or backfilled? do
+      case Links.persist(state.store, links, state.preserved) do
+        :ok ->
+          Links.broadcast_link_change(state.pubsub)
+          state
+
+        {:error, reason} ->
+          Logger.warning("VCT: could not persist the link table: #{inspect(reason)}")
+          %{state | links: loaded}
+      end
+    else
+      state
+    end
   end
 
   @impl true
@@ -982,8 +1014,13 @@ defmodule EvoGit.VCT do
     do: {:reply, Links.link_target(state.links, key), state}
 
   def handle_call(:reconcile, _from, state) do
-    # Best effort: materialization NEVER changes the table or broadcasts.
-    Materialize.reconcile(state.links, state.vct_dir)
+    # Best effort: materialization NEVER changes the table or broadcasts. An
+    # UNKNOWN table (`loaded?: false`) is never reconciled — pruning against an
+    # empty list would wipe the derived tree of rows that were never read.
+    if Map.get(state, :loaded?, true) do
+      Materialize.reconcile(state.links, state.vct_dir)
+    end
+
     {:reply, :ok, state}
   end
 
