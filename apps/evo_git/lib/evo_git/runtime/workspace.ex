@@ -3,7 +3,7 @@ defmodule EvoGit.Runtime.Workspace do
   Workspace runtime — executes a task on a VCT WORKSPACE point as a WRITABLE
   multi-repository run (`docs/workspace-model.md` §3).
 
-  A workspace is the PROJECT UNIT: an ordered list of real git repositories
+  A workspace GROUPS one or more projects: an ordered list of real git repositories
   (`EvoGit.Core.Workspace`). The workspace LEVEL is itself a git repository —
   the VCT root (`EvoGit.VCT.root_dir/0`) — so the root agent runs in a REAL
   worktree of that repository, `EvoGit.AgentScheduler.WorkspaceWorktree`:

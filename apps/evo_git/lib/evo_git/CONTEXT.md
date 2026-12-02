@@ -2,7 +2,7 @@
 
 ## Intent
 Core source of `:evo_git`: the Agent system (LLM tool loops), AgentScheduler (scheduling, ETS, slots; worktrees owned by `AgentScheduler.WorktreeManager`), core types (ContextNode, PhyloGraphNode, Workspace), the Git adapter and the runtime phases (Genesis, Evolution, workspace, repo-less Reflect).
-Multi-repo: a VCT WORKSPACE (a project = one or more real git repositories) is the project unit and every MEMBER is writable; a workspace run gives each member its own worktree on ONE shared branch and runs the agent in a worktree of the VCT root repository whose `workspaces/<slug>` directory links the members.
+Multi-repo: a VCT WORKSPACE GROUPS one or more projects (each member = one real git repository) and every MEMBER is writable; a workspace run gives each member its own worktree on ONE shared branch and runs the agent in a worktree of the VCT root repository whose `workspaces/<slug>` directory links the members.
 This file is the module index plus cross-cutting contracts; each section names the child CONTEXT.md owning its detail.
 
 ## Routing Table

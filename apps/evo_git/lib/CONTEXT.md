@@ -29,7 +29,7 @@ No tests live here — the ExUnit suite is `./apps/evo_git/test/`.
 ## Constraints
 - This is the standard Elixir `lib/` directory for the `:evo_git` child app.
 - All source modules live under `./evo_git/` subdirectory following Elixir convention.
-- A workspace is the project unit: one IMMUTABLE `slug` (`vct:///workspaces/<slug>` never recomputed from `name`), an editable display `name`, an optional `description` and an ORDERED member list of >=1 real git repo whose member `id`s are stable for the life of the membership.
+- A workspace GROUPS one or more projects (each member one real git repository): one IMMUTABLE `slug` (`vct:///workspaces/<slug>` never recomputed from `name`), an editable display `name`, an optional `description` and an ORDERED member list of >=1 real git repo whose member `id`s are stable for the life of the membership.
 - Workspace member refs live in the existing `members` JSON column as 4-key string maps (`id`, `role`, `point`, `path`) — no migration; a legacy ref without `id`/`role` is read LENIENTLY with deterministically derived ids in stored order.
 - Every workspace mutation persists through the ONE `EvoGit.VCT.Links.commit/4` funnel, re-materializes the workspace directory and broadcasts exactly ONE `{:vct_updated, node}`; a no-op or failed persist broadcasts nothing.
 - `remote_api.ex` and `remote_node.ex` are intentionally long cohesive RPC wrappers — do NOT split them; add new RPC pairs there.

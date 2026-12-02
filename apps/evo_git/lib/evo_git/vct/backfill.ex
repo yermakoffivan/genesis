@@ -2,10 +2,10 @@ defmodule EvoGit.VCT.Backfill do
   @moduledoc """
   Idempotent BOOT backfill of legacy project links into single-member workspaces.
 
-  Under the workspace model a project IS a workspace, while `vct:///projects/<n>`
-  links stay the canonical registration of one repository. This module bridges
-  the two: every PROJECT link that no workspace references yet becomes a
-  SINGLE-MEMBER workspace.
+  Under the workspace model `vct:///projects/<n>` links stay the canonical
+  registration of one PROJECT (a single git repository), while a workspace
+  GROUPS one or more projects. This module bridges the two: every PROJECT link
+  that no workspace references yet becomes a SINGLE-MEMBER workspace.
 
   ONE identity function feeds BOTH the slug and the display name — the
   repository directory basename (`Path.basename/1` of the link's OS path), else

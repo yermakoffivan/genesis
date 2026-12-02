@@ -623,7 +623,7 @@ defmodule EvoGit.Agent.Tools do
   #      refused, byte-identically to before the workspace work landed.
   #   2. The READ-ONLY PROJECT-SCOPED Assistant — a repo-less
   #      `EvoGit.Agents.SelfReflective` session started on a VCT workspace point.
-  #      It still owns the PROJECT's context, so the workspace's OWN
+  #      It still owns the WORKSPACE's context, so the workspace's OWN
   #      `CONTEXT.md` stays writable through `write_context`/`edit_context` (the
   #      ONE exception, see `read_only_workspace_context_write?/1`). EVERY member
   #      write stays refused — `@write_tools` (including `run_git` and the shell,
@@ -673,7 +673,7 @@ defmodule EvoGit.Agent.Tools do
   # The ONE write exception for a repo-less agent: updating the workspace's OWN
   # `CONTEXT.md` from a READ-ONLY PROJECT-SCOPED Assistant session (a repo-less
   # `SelfReflective` started on a VCT workspace point). Such an agent still owns
-  # the project's context but no member worktree, so this is the only tool pair
+  # the workspace's context but no member worktree, so this is the only tool pair
   # it may run and only when the process dictionary actually carries workspace
   # facts (`:workspace_context_root` + a non-empty `:workspace` map). Everything
   # else — member writes, `run_git`, the shell in every mode, custom write tools

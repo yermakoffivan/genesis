@@ -774,7 +774,7 @@ defmodule EvoGit.Store do
   ## Public API — task → workspace annotation (`tasks.linked_workspace_point`)
 
   @doc """
-  Annotates legacy project tasks with the workspace that represents their
+  Annotates legacy project tasks with the workspace that groups their
   repository — `pairs` is `[{os_path, workspace_point}]`.
 
   A legacy task is keyed by its OS `project_path` and carries NO workspace key

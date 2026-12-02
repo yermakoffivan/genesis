@@ -184,7 +184,9 @@ defmodule EvoGit.Store.Codec do
   end
 
   # Extracts the :path value from opts for denormalization into the project_path
-  # column. Returns nil if opts is nil or doesn't contain a :path key.
+  # column — the legacy column name for the task's RESOLVED execution path (the
+  # workspace directory for a workspace run).
+  # Returns nil if opts is nil or doesn't contain a :path key.
   # Public (`@doc false`) so Operations.Tasks can share this rule instead of
   # keeping a verbatim private copy: the denormalization must stay byte-identical
   # on both the encode and the write-helper path.
