@@ -32,16 +32,7 @@ defmodule EvoDashWeb.WorkbenchGitHubTest.Host do
       >
         {phase}
       </button>
-      <aside :if={@owner.git_project} id="workbench-git">
-        <%!-- A nil target skips the unrelated Git HEAD lookup. --%>
-        <.live_component
-          module={EvoDashWeb.ProjectGit}
-          id="workbench-git-content"
-          node_id={@owner.current_node_id}
-          target={nil}
-          project={@owner.git_project}
-        />
-      </aside>
+      <aside :if={@owner.git_project} id="workbench-git"></aside>
       <.live_component module={EvoDashWeb.WorkbenchGitHub} id="workbench-github-owner" {@owner} />
     </div>
     """
@@ -52,12 +43,12 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
   @moduledoc """
   Component contracts for the Git pane's Issues footer and its modal owner.
 
-  The private host exercises status publication from `WorkbenchGitHub` into
-  `ProjectGit`, the footer's push to the owner, and modal filters and errors.
+  The private host exercises the `WorkbenchGitHub` owner's portaled `ProjectGit`
+  pane, the footer's push to the owner, and modal filters and errors.
   Unit sockets pin the request guards that drop stale results; the host also
   covers detection and modal lifecycle across selection and path changes.
 
-  The GitHub runners use per-test seams, and the pane skips unrelated Git RPCs.
+  The GitHub runners use per-test seams.
   """
 
   use EvoDashWeb.ConnCase, async: true
@@ -77,7 +68,9 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
 
   # The detected repository OS path (never a `vct:` point).
   @repo "/repos/workbench-github"
-  @issues_button "#workbench-git #workbench-git-github-issues"
+  @git_portal "template#workbench-git-portal[data-phx-portal='#workbench-git']"
+  @git_slug "#{@git_portal} .workbench-git-github-slug"
+  @issues_button "#{@git_portal} #workbench-git-github-issues"
   @issues_modal "#workbench-github-owner #github-issues-modal"
 
   # `LaunchOptions.apply/2` -> `ModelSelectionScope.bundle/1` -> `FixIssue.start/3`
@@ -183,7 +176,7 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
     %{owner: "acme", repo: "widgets", gh_available: true, url: "https://github.com/acme/widgets"}
   end
 
-  # --- item 5: the owner renders NOTHING ------------------------------------
+  # --- item 5: the owner renders no GitHub UI --------------------------------
 
   describe "an owner with nothing to show" do
     test "renders an empty div.contents when no selection exists at all", %{conn: conn} do
@@ -199,6 +192,7 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
         })
 
       assert_owner_empty(view)
+      refute has_element?(view, @git_portal)
     end
 
     test "renders nothing for a selection with no detection path (an unresolvable workspace)",
@@ -329,14 +323,14 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
       # Pre-fix this second check never ran: `put_github_status(nil)` took its
       # unchanged-status fast path without clearing `detect_key`, so the latch
       # `{identity, @repo}` survived the nil publish and `maybe_check/2` refused
-      # to dispatch — this `assert_receive` timed out and the owner stayed an
-      # EMPTY `div.contents` forever.
+      # to dispatch — this `assert_receive` timed out and the pane never offered
+      # Issues again.
       assert_receive {:github_runner_called, @repo, second}, @await_ms
       send(second, :release_github_runner)
       await_task_down(second)
 
-      await_rendered(view, "#workbench-git .workbench-git-github-slug", "acme/widgets")
-      assert has_element?(view, @issues_button, "Issues")
+      await_git_element(view, @git_slug, "acme/widgets")
+      assert has_git_element?(view, @issues_button, "Issues")
     end
   end
 
@@ -580,7 +574,7 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
       )
 
       {:ok, view, _html} = mount_owner(conn, %{})
-      await_rendered(view, "#workbench-git .workbench-git-github-slug", "acme/widgets")
+      await_git_element(view, @git_slug, "acme/widgets")
       assert_receive {:status_fetch, @repo}, @await_ms
       refute has_element?(view, "#workbench-github-owner button")
       refute has_element?(view, @issues_modal)
@@ -633,7 +627,7 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
 
       view |> element("#github-owner-phase-next") |> render_click()
       refute has_element?(view, @issues_modal)
-      await_rendered(view, "#workbench-git .workbench-git-github-slug", "acme/next")
+      await_git_element(view, @git_slug, "acme/next")
 
       open_issues(view)
       assert_receive {:issues_in_flight, ^next_repo, current}, @await_ms
@@ -746,9 +740,10 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
   # LiveViewTest does not run the footer hook. Send the same event to the
   # actual selector published by the Git pane, rather than a test-only button.
   defp open_issues(view) do
-    await_present(view, @issues_button)
+    await_git_element(view, @issues_button)
 
     doc = view |> render() |> Floki.parse_document!()
+    assert [_pane] = Floki.find(doc, "#workbench-git-content")
     assert [target] = Floki.attribute(doc, @issues_button, "data-github-push-target")
     assert has_element?(view, target)
 
@@ -765,9 +760,10 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
 
     assert [owner] = Floki.find(doc, "#workbench-github-owner")
     assert Floki.attribute(owner, "class") == ["contents"]
-    assert Floki.children(owner, include_text: false) == []
+    # LiveViewTest leaves the Git pane in its portal template instead of moving it.
+    assert owner |> Floki.children(include_text: false) |> Floki.filter_out(@git_portal) == []
 
-    refute has_element?(view, @issues_button)
+    assert Floki.find(doc, @issues_button) == []
     refute has_element?(view, @issues_modal)
     refute has_element?(view, "#github-fix-error")
     refute has_element?(view, "#flash-error")
@@ -775,8 +771,21 @@ defmodule EvoDashWeb.WorkbenchGitHubTest do
     refute html =~ "Could not load GitHub issues"
   end
 
-  defp await_present(view, selector) do
-    await(view, fn -> has_element?(view, selector) end, "element #{inspect(selector)}")
+  # LiveViewTest selectors do not descend into template contents.
+  defp has_git_element?(view, selector, text) do
+    view
+    |> render()
+    |> Floki.parse_document!()
+    |> Floki.find(selector)
+    |> Enum.any?(fn node -> is_nil(text) or String.contains?(Floki.text(node), text) end)
+  end
+
+  defp await_git_element(view, selector, text \\ nil) do
+    await(
+      view,
+      fn -> has_git_element?(view, selector, text) end,
+      "portal element #{inspect(selector)} with text #{inspect(text)}"
+    )
   end
 
   defp await_rendered(view, selector, text) do
