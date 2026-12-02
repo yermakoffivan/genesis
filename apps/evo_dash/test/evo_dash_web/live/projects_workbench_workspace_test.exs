@@ -485,10 +485,13 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
   # checkout (Git). An unresolved primary keeps the Git slot EMPTY — a `vct:`
   # value must never appear there.
   defp expect_dock_scope(view, point, git_project) do
-    assert has_element?(
-             view,
-             ~s(#workbench-page[data-workbench-project="#{point}"][data-workbench-git-project="#{git_project}"])
-           )
+    selector =
+      ~s(#workbench-page[data-workbench-project="#{point}"][data-workbench-git-project="#{git_project}"])
+
+    # The primary checkout comes from the loaded roster, so a freshly mounted
+    # tab fills the Git slot as the async batch lands.
+    wait_for(view, fn -> has_element?(view, selector) end)
+    assert has_element?(view, selector)
 
     [published] =
       Floki.attribute(parse!(render(view)), "#workbench-page", "data-workbench-git-project")
