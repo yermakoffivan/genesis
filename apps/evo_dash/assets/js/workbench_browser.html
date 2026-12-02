@@ -53,6 +53,7 @@
     <a data-workbench-open href="${taskHref}">Running task</a></li>${"<li>Older event</li>".repeat(10)}`
   const row = $("[data-workbench-open]")
   const taskTab = () => rail.querySelector(`a[href="${taskHref}"]`)
+  const settingsTabs = () => rail.querySelectorAll('a.workbench-tab-link[href^="/projects/settings?"]')
   const current = () => rail.querySelector('[aria-current="page"]')
   const marker = () => outlet.querySelector("[data-workbench-page]")
 
@@ -60,7 +61,7 @@
     const settings = url.pathname === "/projects/settings"
     const page = document.createElement("section")
     Object.assign(page.dataset, {
-      workbenchPage: settings ? "project-settings" : "tasks",
+      workbenchPage: settings ? "project_settings" : "tasks",
       workbenchNode: url.searchParams.get("node"),
       workbenchProject: settings ? url.searchParams.get("project") : project,
       workbenchTitle: settings ? "Project settings" : "Running task",
@@ -108,12 +109,20 @@
       arrival?.reject(event.error)
       arrival = null
     })
+    const nextArrival = () => new Promise((resolve, reject) => { arrival = {resolve, reject} })
     function clickLink(link) {
-      const promise = new Promise((resolve, reject) => { arrival = {resolve, reject} })
+      const promise = nextArrival()
       let click
       link.addEventListener("click", event => { click = event }, {once: true})
       link.click() // Actual anchor default action; neither the fixture nor this helper calls pushState().
       check(click && !click.defaultPrevented, "Workbench prevented the settings link's native action")
+      return promise
+    }
+    function closeCurrentTab() {
+      const close = current()?.closest(".workbench-tab")?.querySelector("[data-workbench-close-tab]")
+      check(close, "current tab has no close control")
+      const promise = nextArrival()
+      close.click()
       return promise
     }
 
@@ -150,40 +159,65 @@
     }
     function inSettings() {
       check(location.pathname + location.search === settingsHref, "settings URL did not retain exact project/node parameters")
-      check(marker()?.dataset.workbenchPage === "project-settings", "settings marker was not installed")
+      check(marker()?.dataset.workbenchPage === "project_settings", "settings marker was not installed")
+      const settings = settingsTabs()
+      check(settings.length === 1, `expected one settings tab, found ${settings.length}`)
+      const [link] = settings
+      const item = link.closest(".workbench-tab")
+      check(link.getAttribute("href") === settingsHref, "settings tab does not link to the exact route")
+      check(link === current() && item?.classList.contains("is-current"), "settings tab is not current")
+      const stored = JSON.parse(sessionStorage.getItem("genesis-workbench.tabs.v1"))
+        .filter(tab => tab.kind === "settings")
+      check(stored.length === 1 && stored[0].key === item.dataset.tabKey && stored[0].preview === false &&
+        !item.hasAttribute("data-preview"), "settings tab is not uniquely stored as pinned")
       check(!taskTab()?.hasAttribute("aria-current") && !row.hasAttribute("aria-current"),
         "departed task still marked current on settings")
-      preserved()
     }
     function inTask() {
-      check(location.pathname + location.search === taskHref, "browser Back did not land on the task URL")
+      check(location.pathname + location.search === taskHref, "did not land on the task URL")
       check(current() && current() === taskTab() && row.getAttribute("aria-current") === "page",
-        "restored task marker did not reactivate the tab and History row")
-      preserved()
+        "task tab and History row are not current")
     }
     stage = "native settings link, marker replacement, and Back/Forward"
     const first = marker()
     await clickLink(settingsLinks[0])
     check(marker() !== first && !first.isConnected, "fixture did not replace the actual marker element")
     inSettings()
+    preserved()
     await navigation.back().finished
     inTask()
+    check(settingsTabs().length === 1, "Back did not leave one settings tab open")
+    preserved()
     await navigation.forward().finished
     inSettings()
+    preserved()
     await navigation.back().finished
     inTask()
+    preserved()
     stage = "sidebar edit link"
     await clickLink(settingsLinks[1])
     inSettings()
+    preserved()
+
+    stage = "closing current settings falls back to the task tab"
+    await closeCurrentTab()
+    inTask()
+    check(settingsTabs().length === 0, "closed settings tab is still open")
+
+    stage = "closing current task falls back to the settings tab"
+    await clickLink(settingsLinks[0])
     await navigation.back().finished
     inTask()
+    await closeCurrentTab()
+    inSettings()
+    check(!taskTab(), "closed task tab is still open")
 
     stage = "destroyed hook ignores later page mutations"
     hook.destroyed()
     marker().dataset.workbenchTitle = "Do not repaint"
     await observed()
-    check(taskTab()?.textContent === "Running task", "destroyed hook repainted the rail")
-    await send(true, "Workbench descendant mutations, native settings links, Back/Forward and shell state")
+    check(settingsTabs()[0]?.textContent === "Project settings", "destroyed hook repainted the rail")
+    await send(true, "Workbench descendant mutations, pinned settings tab, Back/Forward, close fallback and shell state")
   } catch (error) {
     await send(false, `${stage}: ${error.stack || error}`)
   }
