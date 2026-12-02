@@ -118,8 +118,8 @@ test('pinning is one-way and immune to preview replacement', () => {
   assert.equal(JSON.stringify(pinTab(tabs, 'nope')), before);
 });
 
-test('draft, project, assistant and diff tabs are always pinned', () => {
-  for (const kind of ['draft', 'project', 'assistant', 'diff']) {
+test('draft, project, settings, assistant and diff tabs are always pinned', () => {
+  for (const kind of ['draft', 'project', 'settings', 'assistant', 'diff']) {
     assert.equal(alwaysPinned(kind), true, kind);
   }
   for (const kind of ['task', 'chat']) assert.equal(alwaysPinned(kind), false, kind);
@@ -326,6 +326,78 @@ test('restore round-trips a persisted list', () => {
   assert.equal(restored[2].projectPath, PROJECT, 'a project tab keys off its href');
   // A JSON string (rather than an already-parsed list) is the same input.
   assert.deepEqual(keys(restore(JSON.stringify(persisted), safeHref)), keys(tabs));
+});
+
+test('project settings use a pinned canonical key per URL project and node', () => {
+  const project = 'vct:///projects/repo + tools';
+  const encoded = encodeURIComponent(project);
+  const firstHref = `/projects/settings?project=${encoded}&node=local#section`;
+  const lastHref = `/projects/settings?wb_workspace=legacy&project=${encoded.replace('%20', '+')}#config`;
+  const remoteHref = `/projects/settings?node=remote&project=${encoded}`;
+  const otherHref = '/projects/settings?project=another';
+  const key = tabKey('', project, 'settings', '');
+  const stale = href => ({...task('stale'), href, preview: true});
+
+  const oldTabs = openTab(openTab([], draft('draft')), task('t', {projectPath: project}), {preview: true});
+  let tabs = openTab(oldTabs, stale(firstHref), {preview: true});
+  assert.equal(tabs[1].preview, true, 'settings does not replace an existing task preview');
+  tabs = openTab(tabs, stale(lastHref), {preview: true});
+  tabs = openTab(tabs, stale(remoteHref));
+  tabs = openTab(tabs, stale(otherHref));
+
+  const restored = restore([...oldTabs, stale(firstHref), {href: lastHref, preview: true}, stale(remoteHref), stale(otherHref)]);
+  for (const list of [tabs, restored]) {
+    assert.equal(kinds(list), 'draft,task,settings,settings,settings');
+    assert.deepEqual(keys(list).slice(0, 2), keys(oldTabs));
+    const [local, remote, other] = list.slice(2);
+    assert.equal(local.href, lastHref, 'the last exact href wins, including legacy-looking query and hash');
+    assert.equal(local.key, key);
+    assert.equal(local.node, '');
+    assert.equal(local.projectPath, project);
+    assert.equal(local.id, '');
+    assert.equal(remote.href, remoteHref);
+    assert.equal(remote.node, 'remote');
+    assert.equal(remote.key, tabKey('remote', project, 'settings', ''));
+    assert.equal(other.key, tabKey('', 'another', 'settings', ''));
+    for (const entry of [local, remote, other]) assert.equal(entry.preview, false);
+    assert.equal(kinds(tabsForProject(list, '', project)), 'settings,task');
+    assert.equal(kinds(tabsForProject(list, 'remote', project)), 'settings');
+    assert.equal(count(tabsForProject(list, '', '')), 0);
+    assert.equal(count(tabsForProject(list, '', 'vct:///workspaces/pair')), 0);
+  }
+  assert.equal(tabKey('local', project, 'settings', 'stale'), key);
+  assert.equal(kinds(openTab(tabs, task('new-preview', {projectPath: project}), {preview: true})), kinds(tabs));
+  assert.equal(JSON.stringify(restore(JSON.stringify(restored))), JSON.stringify(restored));
+});
+
+test('settings reject malformed or ambiguous URL identities, even with stale stored metadata', () => {
+  for (const href of [
+    '/settings?project=repo',
+    '/projects/settings/other?project=repo',
+    '/projects/settings?node=remote#project=repo',
+    '/projects/settings?project=',
+    '/projects/settings?project=%20+',
+    '/projects/settings?project=%E0',
+    '/projects/settings?project=repo%00',
+    '/projects/settings?project=repo&%70roject=repo',
+    '/projects/settings?project=repo&project%5B%5D=other',
+    '/projects/settings?project=repo&node=',
+    '/projects/settings?project=repo&node=%FF',
+    '/projects/settings?project=repo&node=remote&node=other',
+    '/projects/settings?project=repo&node%5Bid%5D=remote',
+    '/projects/settings?project=vct%3A%2F%2F%2Fworkspaces%2Fpair',
+    '//evil.test/projects/settings?project=repo',
+  ]) {
+    assert.equal(safeHref(href), false, href);
+    const forged = {...projectTab(), kind: 'settings', href};
+    assert.equal(count(restore([forged])), 0, href);
+    assert.equal(count(restore([forged], () => true)), 0, href);
+    assert.equal(count(openTab([], forged)), 0, href);
+  }
+  const wrongKind = {kind: 'draft', href: '/projects/settings?node=remote'};
+  assert.equal(count(restore([wrongKind], () => true)), 0);
+  assert.equal(count(openTab([], wrongKind)), 0);
+  assert.equal(count(restore([{kind: 'settings', href: '/projects?project=repo'}])), 0);
 });
 
 test('restore migrates the legacy wb_workspace scope and rebuilds stale keys', () => {

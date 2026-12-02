@@ -1,12 +1,12 @@
 import {alwaysPinned, openTab, pinTab, cycleTab, tabKey, tabGroup,
   tabsForProject} from "./workbench_tabs"
-import {exactHref, historyKey, routeTab} from "./workbench_navigation"
+import {exactHref, historyKey, navigationKind, routeTab} from "./workbench_navigation"
 
 export const TAB_KEY = "genesis-workbench.tabs.v1"
 const GIT_DIFF_TAB = "workbench-git-diff"
 const TAB_ICONS = {
   task: "hero-clipboard-document", chat: "hero-chat-bubble-left", draft: "hero-chat-bubble-left",
-  assistant: "hero-chat-bubble-left", project: "hero-folder", diff: "hero-document-text",
+  assistant: "hero-chat-bubble-left", project: "hero-folder", settings: "hero-cog-6-tooth", diff: "hero-document-text",
 }
 
 function element(tag, className, label) {
@@ -16,12 +16,17 @@ function element(tag, className, label) {
   return el
 }
 
-export function link(href, label, className) {
+export function link(href, label, className, mode = "redirect") {
   const anchor = element("a", className, label)
   anchor.href = href
-  anchor.dataset.phxLink = "redirect"
+  anchor.dataset.phxLink = mode
   anchor.dataset.phxLinkState = "push"
   return anchor
+}
+
+function linkModes(tabs) {
+  const from = location.href
+  return tabs.map(tab => tab.href && navigationKind(from, tab.href))
 }
 
 function markTab(el, tab, previous) {
@@ -41,8 +46,7 @@ function markPending(item, anchor, pending) {
 }
 
 export const railMethods = {
-  captureTab() {
-    const data = this.el.dataset
+  captureTab(data = this.el.dataset) {
     const url = new URL(location.href)
     const compose = Boolean(this.el.querySelector('#dashboard-root[data-workbench-compose="true"] #task-form'))
     const tab = this.navigation.moving ? undefined : routeTab(url, data, compose)
@@ -56,9 +60,9 @@ export const railMethods = {
       return
     }
 
-    tab.node = this.node
+    tab.node ??= this.node
     const scope = tab.draftScope || tab.projectScope
-    tab.key = tabKey(this.node, scope || "", tab.kind, tab.id)
+    tab.key = tabKey(tab.node, scope || "", tab.kind, tab.id)
     if (this.navigation.isClosed(exactHref(url), tab.key)) {
       this.currentTab = null
       return
@@ -124,7 +128,8 @@ export const railMethods = {
     if (!rail) return
     const activeKey = this.railActiveKey()
     const tabs = this.railTabs()
-    const signature = JSON.stringify([activeKey, tabs])
+    const modes = linkModes(tabs)
+    const signature = JSON.stringify([activeKey, tabs, modes])
     if (rail.dataset.signature === signature) return
     rail.dataset.signature = signature
     const focused = document.activeElement
@@ -135,7 +140,7 @@ export const railMethods = {
       const item = element("div", "workbench-tab")
       item.dataset.tabKey = tab.key
       markTab(item, tab, tabs[i - 1])
-      const anchor = tab.kind === "diff" ? element("span", "workbench-tab-link") : link(tab.href, "", "workbench-tab-link")
+      const anchor = tab.kind === "diff" ? element("span", "workbench-tab-link") : link(tab.href, "", "workbench-tab-link", modes[i])
       const icon = element("span", `${TAB_ICONS[tab.kind] || TAB_ICONS.project} workbench-tab-icon`)
       icon.setAttribute("aria-hidden", "true")
       anchor.append(icon, element("span", "truncate", tab.title))
@@ -202,11 +207,12 @@ export const railMethods = {
     if (!list) return
     const activeKey = this.railActiveKey()
     const tabs = this.railTabs().filter(tab => tab.kind !== "diff")
-    const signature = JSON.stringify([activeKey, tabs])
+    const modes = linkModes(tabs)
+    const signature = JSON.stringify([activeKey, tabs, modes])
     if (list.dataset.signature === signature) return
     list.dataset.signature = signature
     list.replaceChildren(...tabs.map((tab, i) => {
-      const anchor = link(tab.href, "", "workbench-row")
+      const anchor = link(tab.href, "", "workbench-row", modes[i])
       const icon = element("span", `${TAB_ICONS[tab.kind] || TAB_ICONS.project} workbench-tab-icon`)
       icon.setAttribute("aria-hidden", "true")
       anchor.dataset.workbenchTabOverflowKey = tab.key
