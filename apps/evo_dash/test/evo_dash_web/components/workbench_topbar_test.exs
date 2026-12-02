@@ -24,12 +24,16 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
   @async_wait_budget_ms 30_000
 
   defmodule LayoutHost do
-    use EvoDashWeb, :live_view
+    # NodeAware expects router params, which live_isolated does not supply.
+    # Render the real layout without the dashboard's router-only mount hooks.
+    use Phoenix.LiveView
 
     @impl true
     def mount(_params, %{"checkout" => checkout, "project" => point, "seed" => seed}, socket) do
-      hosts = EvoDashWeb.WorkbenchComponent.hosts([], %{})
-      :ok = WorkbenchSidebarCache.put(socket, :project_registry, {hosts, %{nil => seed}})
+      if connected?(socket) do
+        hosts = EvoDashWeb.WorkbenchComponent.hosts([], %{})
+        :ok = WorkbenchSidebarCache.put(socket, :project_registry, {hosts, %{nil => seed}})
+      end
 
       {:ok, assign(socket, checkout: checkout, project: point)}
     end
@@ -199,6 +203,8 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
       # just because upstream detection was skipped or failed.
       assert [issues] = Floki.find(tree, selector)
       assert Floki.attribute(issues, "data-github-push-target") == ["#workbench-github-owner"]
+      assert [slug] = Floki.find(tree, "#workbench-git .workbench-git-github-slug")
+      assert Floki.text(slug) =~ "acme/widgets"
       assert [_] = Floki.find(tree, "#workbench-github-owner")
       assert_header_controls(tree, [:history, :git])
     end
