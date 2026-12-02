@@ -420,15 +420,25 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest do
     path: path,
     point: point
   } do
-    Seam.put(:github_issues_runner, fn _node, _path, _opts ->
+    test_pid = self()
+
+    Seam.put(:github_issues_runner, fn node, checkout, opts ->
+      send(test_pid, {:fetching_issue_list_error, node, checkout, opts})
       {:error, {:gh, 1, "gh auth login required"}}
     end)
 
     view = mount_git!(conn, path, point)
     open_issues(view)
-    await_element(view, "#{@modal} [role='alert']", "gh auth login required")
+
+    local_node = node()
+    assert_receive {:fetching_issue_list_error, ^local_node, ^path, [state: "open"]}, @budget
+
+    # The Git footer is portaled to the shell; its target still renders the
+    # issues modal in the page alongside (not inside) the page flash group.
+    modal = "#workbench-github-owner #{@modal}"
+    await_element(view, "#{modal} [role='alert']", ~r/\Agh auth login required\z/)
     refute has_element?(view, "#flash-error")
-    refute has_element?(view, "#{@modal} .loading.loading-spinner")
+    refute has_element?(view, "#{modal} .loading.loading-spinner")
   end
 
   test "a failed markdown fetch keeps the issue modal open and re-enables Fix", %{
