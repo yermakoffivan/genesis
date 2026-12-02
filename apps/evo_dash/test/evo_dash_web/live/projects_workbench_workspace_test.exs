@@ -349,22 +349,36 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
   test "the workspace sidebar link leaves Project Settings by patching the same routed view",
        %{conn: conn, workspace: workspace} do
-    {:ok, view, _html} = live(conn, ~p"/projects/settings?#{%{project: workspace.point}}")
-    assert_settings_editor(view, workspace.point, workspace.name)
-    shell = mount_shell(conn, view)
-
+    conn = get(conn, ~p"/projects/settings?#{%{project: workspace.point}}")
+    document = conn |> html_response(200) |> parse!()
     row = ~s(a.workbench-project-link[data-workbench-project-point="#{workspace.point}"])
-    link = element(shell, row)
-    document = link |> render() |> parse!()
-    assert [href] = Floki.attribute(document, "href")
-    assert %URI{path: "/projects", query: query} = URI.parse(href)
+    assert [link] = Floki.find(document, "#workbench-shell #workbench-projects #{row}")
+    assert [href] = Floki.attribute(link, "href")
+    assert %URI{path: "/projects", query: query, fragment: nil} = URI.parse(href)
     assert URI.decode_query(query) == %{"project" => workspace.point}
-    assert Floki.attribute(document, "data-phx-link") == ["patch"]
+
+    # LiveViewTest attaches to the routed root, not the sibling shell. Exercise
+    # the URL emitted by the shipped shell on that already-mounted page.
+    {:ok, view, _html} = live(conn)
+    assert view.module == EvoDashWeb.ProjectsLive
+    assert_settings_editor(view, workspace.point, workspace.name)
+    assert assigns(view).live_action == :settings
 
     render_patch(view, href)
     assert_patch(view, href)
-    assert has_element?(view, "#workbench-project-overview")
+
+    wait_for(view, fn ->
+      has_element?(view, "#workbench-project-overview [data-overview-point]", workspace.point)
+    end)
+
     refute has_element?(view, "#project-settings-editor")
+    assert %{live_action: :index, active_project_path: point} = assigns(view)
+    assert point == workspace.point
+
+    # A successful routed patch is not proof that clicking the sidebar link
+    # would preserve the page; the shell must also advertise a patch.
+    assert Floki.attribute(link, "data-phx-link") == ["patch"]
+    assert Floki.attribute(link, "data-phx-link-state") == ["push"]
   end
 
   defp assert_settings_patch(page, owner, selector, point) do
