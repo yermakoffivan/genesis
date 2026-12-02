@@ -1,15 +1,13 @@
 defmodule EvoDashWeb.PageControllerTest do
-  # async: false — the "malformed ActiveTasks hub" test writes JUNK SENTINEL
-  # SHAPES into the boot-created, process-global `EvoDash.ActiveTasks` hub under
-  # the `{nil, node()}` LOCAL key, and every connected whole-page mount seeds
-  # its sidebar from exactly that key (`NodeAware.hub_snapshot/2`). An
-  # `async: true` page-mounting peer (`agents_live_test`, `desktop_quit_test`)
-  # would seed the junk list into `Layouts.group_tasks_by_project/2` mid-run,
-  # which is the crash this suite pins. The config directory is NOT a reason to
-  # stay sync any more: it is isolated PER PROCESS through the test-only
-  # `:config_dir_fun` seam (`EvoDash.Test.ConfigDir.isolate!/1`, installed by
-  # test/test_helper.exs), never through a BEAM-global `XDG_CONFIG_HOME` write.
+  # This suite seeds the process-global ActiveTasks hub under the local key,
+  # which other page mounts could replace or clear if run concurrently.
   use EvoDashWeb.ConnCase, async: false
+
+  alias Phoenix.LiveView.Channel
+  alias Phoenix.LiveViewTest.Diff
+  alias Phoenix.Socket.{Message, Reply}
+
+  @shell_timeout 5_000
 
   # ProjectsLive (GET /) and HomeLive (GET /assistant) both redirect first-time
   # users to /welcome via server-based detection
@@ -54,50 +52,116 @@ defmodule EvoDashWeb.PageControllerTest do
     assert heading == "Genesis Assistant"
   end
 
-  # Regression: the sidebar "Active Tasks" hub (`EvoDash.ActiveTasks`) is a
-  # process-wide, shape-agnostic ETS table, so a non-map entry left in it by
-  # another suite (e.g. `put(nil, node(), [:c], [])`) used to be seeded into
-  # `@running_tasks`/`@pending_tasks` on mount and crash the whole page in
-  # `Layouts.group_tasks_by_project/2` with
-  # `** (BadMapError) expected a map, got: :c`. The mount hook now sanitizes
-  # hub snapshots (`NodeAware.hub_snapshot/2`), so a polluted hub must not break
-  # whole-page renders. The hub is a shared named table, so clear it before and
-  # after this test to keep the junk from leaking to other suites.
-  test "sidebar renders while the ActiveTasks hub holds malformed entries",
-       %{conn: conn} do
-    EvoDash.ActiveTasks.reset()
+  for {path, running_junk, pending_junk} <- [
+        {"/", [:c], []},
+        {"/assistant", [], ["junk"]},
+        {"/tasks", [:c], ["junk"]}
+      ] do
+    @tag :capture_log
+    test "the detached sidebar on #{path} renders with malformed ActiveTasks entries",
+         %{conn: conn} do
+      path = unquote(path)
 
-    on_exit(fn -> EvoDash.ActiveTasks.reset() end)
+      # Keep the seeded snapshot in use until the shell binds: the connected
+      # page's normal async reload would race the assertion and replace it.
+      EvoDash.Test.Seam.put(:node_aware_task_supervisor, :page_test_no_sidebar_supervisor)
 
-    # Sanity check that the seeded snapshot actually reaches the dead-render
-    # path: a well-formed local snapshot makes the sidebar render its
-    # "Active Tasks" section (proves `NodeAware.on_mount/4` seeds from the hub
-    # on a plain HTTP render, not only on the connected mount).
-    EvoDash.ActiveTasks.put(
-      nil,
-      node(),
-      [
-        %{
-          id: "seeded-hub-task",
-          status: :running,
-          project_path: "/tmp/seeded_hub_project",
-          started_at: DateTime.utc_now()
-        }
-      ],
-      []
-    )
+      task = %{
+        id: "seeded-hub-task",
+        status: :running,
+        project_path: "/tmp/seeded_hub_project",
+        started_at: DateTime.utc_now()
+      }
 
-    assert html_response(get(conn, ~p"/"), 200) =~ "Active Tasks"
+      EvoDash.ActiveTasks.put(nil, node(), [task | unquote(running_junk)], unquote(pending_junk))
 
-    # Non-map entry in running_tasks — the exact shape that used to crash.
-    EvoDash.ActiveTasks.put(nil, node(), [:c], [])
+      conn = conn |> Plug.Test.init_test_session(%{}) |> get(path)
+      dom = conn |> html_response(200) |> Floki.parse_document!()
 
-    assert html_response(get(conn, ~p"/"), 200)
+      # The HTTP shell has only route metadata. Join the two real roots on a
+      # shared transport and forward the scope token just as the browser does.
+      transport = %Phoenix.Socket{
+        endpoint: @endpoint,
+        transport_pid: self(),
+        serializer: Phoenix.ChannelTest.NoopSerializer,
+        private: %{connect_info: %{session: get_session(conn)}}
+      }
 
-    # Mixed case: a non-map entry in pending_tasks.
-    EvoDash.ActiveTasks.put(nil, node(), [], [:c])
+      page =
+        join_root(transport, dom, "[data-phx-main][data-phx-session]", @endpoint.url() <> path)
 
-    assert html_response(get(conn, ~p"/assistant"), 200)
-    assert html_response(get(conn, ~p"/tasks"), 200)
+      shell = join_root(transport, dom, "#workbench-shell[data-phx-session]", nil)
+
+      assert [token] =
+               Floki.attribute(
+                 rendered_dom(page.rendered),
+                 "#workbench-page",
+                 "data-workbench-shell-scope"
+               )
+
+      assert token != ""
+
+      topic = shell.topic
+      ref = "bind-#{path}"
+
+      send(shell.pid, %Message{
+        topic: topic,
+        ref: ref,
+        event: "event",
+        payload: %{"type" => "hook", "event" => "workbench_scope", "value" => %{"token" => token}}
+      })
+
+      assert_receive %Reply{topic: ^topic, ref: ^ref, status: :ok}, @shell_timeout
+
+      # HTTP success or an empty shell alone would not exercise the regression.
+      # The valid task must survive sanitization and reach the detached sidebar.
+      assert await_sidebar_links(shell) == ["/agents?task=seeded-hub-task"]
+    end
+  end
+
+  defp join_root(transport, dom, selector, url) do
+    assert [root] = Floki.find(dom, selector)
+    assert [id] = Floki.attribute(root, "id")
+    assert [session] = Floki.attribute(root, "data-phx-session")
+    assert [static] = Floki.attribute(root, "data-phx-static")
+
+    topic = "lv:#{id}"
+    payload = %{"session" => session, "static" => static, "params" => %{"_mounts" => 0}}
+    payload = if url, do: Map.put(payload, "url", url), else: payload
+    join = %Message{event: "phx_join", topic: topic, ref: "join-#{id}", payload: payload}
+    starter = fn _, _, spec -> start_supervised(%{spec | id: topic, restart: :temporary}) end
+
+    assert {:ok, %{rendered: diff}, pid} =
+             Phoenix.Channel.Server.join(transport, Channel, join, starter: starter)
+
+    %{pid: pid, topic: topic, rendered: Diff.merge_diff(%{}, diff)}
+  end
+
+  defp await_sidebar_links(shell) do
+    deadline = System.monotonic_time(:millisecond) + @shell_timeout
+    await_sidebar_links(shell.topic, shell.rendered, deadline)
+  end
+
+  defp await_sidebar_links(topic, rendered, deadline) do
+    case Floki.attribute(rendered_dom(rendered), "#sidebar [data-sidebar-task-link]", "href") do
+      [] ->
+        receive do
+          %Message{topic: ^topic, event: "diff", payload: diff} ->
+            await_sidebar_links(topic, Diff.merge_diff(rendered, diff), deadline)
+        after
+          max(deadline - System.monotonic_time(:millisecond), 0) ->
+            flunk("#{topic} did not render the seeded Active Tasks row")
+        end
+
+      links ->
+        links
+    end
+  end
+
+  defp rendered_dom(rendered) do
+    rendered
+    |> Phoenix.LiveView.Diff.to_iodata()
+    |> IO.iodata_to_binary()
+    |> Floki.parse_fragment!()
   end
 end
