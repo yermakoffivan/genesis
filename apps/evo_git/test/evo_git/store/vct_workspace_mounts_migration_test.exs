@@ -254,6 +254,7 @@ defmodule EvoGit.Store.VctWorkspaceMountsMigrationTest do
       build_old_db!(path, @fixture_rows, @applied_versions ++ [@vct_links_version])
 
       pid = start_repo!(path)
+
       assert Boot.run_migrations(pid) ==
                [@workspace_version, @linked_workspace_point_version]
 
