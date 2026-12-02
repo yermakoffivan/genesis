@@ -35,6 +35,7 @@ The LiveView orchestrates the surfaces, while `EvoDashWeb.WorkspaceSettingsCompo
 The name, description and slug are editable, and views use `Workspace.display_name/2` for fallback text.
 `Workspace.slug/1` is the point's last segment (an entry map or a bare point; nil/non-binary/blank → nil) and `Workspace.valid_slug?/1` is the ONE slug rule: one canonical VCT segment, trimmed, no `/` or `\`, no whitespace, not `.`/`..`, no control characters.
 The display name never moves the point; a slug change moves it only through `WorkspaceEdit.save_details_with_slug/6` → `NodeContext.change_workspace_slug/3` (name/description are saved first against the CURRENT point, and an unchanged slug answers that result).
+The slug rules apply to a slug the user actually CHANGES only: a missing draft or a trimmed value equal to the current slug is never validated, so a legacy workspace whose slug carries spaces (creation derives the slug from the display name) stays editable; a real change is validated before any write.
 `ProjectFlow.open_workspace/2` checks the loaded roster; `request_open/3` handles an OS path or project point through a supervised `WorkspaceEdit.resolve_open/2` call.
 `WorkspaceEdit.resolve_open/2` finds the owning workspace before linking a repository or creating a workspace; it returns `{:ok, entry}` or `{:error, reason}`, never a socket.
 `ProjectFlow.activate/2` assigns the workspace point, display identity and settled task mode without reading the primary member's config.

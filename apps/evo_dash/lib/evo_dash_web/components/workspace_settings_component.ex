@@ -218,20 +218,23 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
     } = socket.assigns
 
     current = Workspace.display_name(entry, point)
+    current_slug = Workspace.slug(entry)
     name = name || current
     description = description || text_of(Map.get(entry, :description))
     # An untouched slug draft keeps the workspace's current slug.
-    slug = slug_input || Workspace.slug(entry)
+    slug = slug_input || current_slug
 
-    if Workspace.valid_slug?(slug) do
+    # The slug rules apply to a CHANGE only: an untouched draft is spawned
+    # without pre-validation, so a legacy spaced slug stays editable.
+    if slug_changed?(slug, current_slug) and not Workspace.valid_slug?(slug) do
+      # Never spawn a save the core would refuse: report the localized slug
+      # rule immediately and keep every draft.
+      {:noreply, put_error(socket, Workspace.error_message(:invalid_slug))}
+    else
       {:noreply,
        spawn_save(socket, :details, fn node ->
          WorkspaceEdit.save_details_with_slug(node, point, name, description, current, slug)
        end)}
-    else
-      # Never spawn a save the core would refuse: report the localized slug
-      # rule immediately and keep every draft.
-      {:noreply, put_error(socket, Workspace.error_message(:invalid_slug))}
     end
   end
 
@@ -535,6 +538,17 @@ defmodule EvoDashWeb.WorkspaceSettingsComponent do
 
   defp text_of(value) when is_binary(value), do: value
   defp text_of(_value), do: ""
+
+  # True only when `slug` asks for a DIFFERENT slug than `current`: a blank or
+  # trimmed-equal draft is untouched and never validated.
+  defp slug_changed?(slug, current) when is_binary(slug) do
+    case String.trim(slug) do
+      "" -> false
+      trimmed -> trimmed != current
+    end
+  end
+
+  defp slug_changed?(_slug, _current), do: false
 
   defp platform do
     case :os.type() do
