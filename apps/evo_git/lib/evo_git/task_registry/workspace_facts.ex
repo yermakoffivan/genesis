@@ -4,11 +4,10 @@ defmodule EvoGit.TaskRegistry.WorkspaceFacts do
 
   A task is a WORKSPACE RUN exactly when its `:workspace` task opt normalizes to
   an `%EvoGit.Core.Workspace{}`; `EvoGit.Core.Workspace.run?/1` is that ONE
-  predicate, and every task-registry reader funnels through it here.
-  `EvoGit.TaskRegistry.RuntimeOpts`, `EvoGit.TaskRegistry.Pause`,
-  `EvoGit.TaskRegistry.PrevTaskRepos` and
-  `EvoGit.TaskRegistry.TaskExecutor` no longer keep private copies — a private
-  copy treated `:workspace => false` (or a pointless map) as a run.
+  predicate, and every task-registry reader funnels through it here
+  (`EvoGit.TaskRegistry.RuntimeOpts`, `Pause`, `PrevTaskRepos`,
+  `MergeContext`, `ResumeContext` and `TaskExecutor` keep no predicate of their
+  own), so `:workspace => false`, `nil` and a pointless map are never a run.
 
   This module also owns the raw `:workspace` opt accessor (atom or string key)
   and the SHARED `:workspace_bases` seeding that

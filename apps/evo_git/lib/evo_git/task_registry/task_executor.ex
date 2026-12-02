@@ -267,8 +267,8 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # A WORKSPACE RUN is the ONE predicate `EvoGit.Core.Workspace.run?/1` applied
   # to the `:workspace` task opt (either key spelling, via `WorkspaceFacts`): a
   # value that normalizes to an `%EvoGit.Core.Workspace{}` — so `:workspace =>
-  # false`, `nil` and a pointless map are NOT runs (the old private copy treated
-  # any non-nil value, `false` included, as one).
+  # false`, `nil` and a pointless map are NOT runs, while a malformed present
+  # value is a spec error (`single_repo_workspace?/1`).
   defp workspace_task?(opts) do
     EvoGit.TaskRegistry.WorkspaceFacts.workspace_run?(opts)
   end
