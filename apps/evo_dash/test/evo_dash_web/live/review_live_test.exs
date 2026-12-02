@@ -4668,6 +4668,11 @@ defmodule EvoDashWeb.ReviewLiveChromeTest do
       assert merged =~ "All repositories merged."
       assert completion_back_href(merged) == back_url
 
+      # The banner's action names WORKSPACES (the `/projects` palette).
+      assert Floki.text(Floki.parse_document!(merged)) =~ "Back to workspaces"
+      refute merged =~ "Back to projects"
+      refute merged =~ "Back to Projects"
+
       rejected =
         render_component(&EvoDashWeb.ReviewComponents.repo_cards/1, %{
           repos: repos,
@@ -5123,6 +5128,103 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
     end
   end
 
+  describe "completed with an UNCHANGED member reporting commit_sha == base_sha" do
+    # Zero-diff regression: a workspace run whose unchanged member reports the
+    # SAME non-nil commit/base SHA (nil branch) used to reach the deleted-branch
+    # from-SHAs reader, which answers an all-zero metadata map — rendering a
+    # `+0 −0 0 files` stat row beside the "No code changes" body. The fallback
+    # is now change-gated, so that member loads NO metadata and NO commits.
+    test "renders the no-changes body with no zero stat line and no diff affordance", %{
+      conn: conn
+    } do
+      {_primary_dir, _member_dir, task_id, primary_base_sha} =
+        seed_equal_sha_unchanged_member_task!()
+
+      {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
+      html = flush_review_load(view)
+      settle_debounced_task_reload(view)
+
+      assert assigns(view)[:outcome] == :completed
+      # A sibling member DID produce commits, so the review stays NORMAL/OPEN.
+      assert assigns(view)[:is_no_changes] == false
+
+      # The loaded entry is HONEST: an equal-SHA unchanged member never asks git
+      # for a from-SHAs snapshot.
+      web = Enum.find(assigns(view)[:review_repos], &(&1.repo_id == "web"))
+      assert web.changed? == false
+      assert web.review_data == nil
+      assert web.commits == []
+      assert web.commit_sha == primary_base_sha
+      assert web.base_sha == primary_base_sha
+
+      card = repo_card_html(html, "web")
+      assert Floki.text(Floki.parse_document!(card)) =~ "No code changes in this repository."
+      # NO zero stat line: neither the signed spans (U+2212 for deletions, as
+      # rendered by repo_cards.ex) nor the file-count label.
+      refute card =~ "+0"
+      refute card =~ "−0"
+      refute card =~ "0 files"
+      # NO diff affordance and NO merge/reject row for that member.
+      refute card =~ ~s(phx-click="open_repo_diff")
+      refute card =~ "View diff"
+      refute card =~ ~s(id="merge-form-web")
+      refute card =~ ~s(phx-click="reject")
+
+      # The CHANGED member keeps its OWN stat row, diff button and merge form,
+      # so the absent fragments above are the per-member gate — not a page-wide
+      # omission.
+      member = repo_card_html(html, "api")
+      member_doc = Floki.parse_document!(member)
+      assert Floki.find(member_doc, "span.font-mono.text-success") != []
+      assert Floki.find(member_doc, "span.font-mono.text-error") != []
+      assert member =~ ~s(phx-click="open_repo_diff")
+      assert member =~ "View diff"
+      assert member =~ ~s(id="merge-form-api")
+    end
+  end
+
+  describe "completed with EVERY member unchanged at commit_sha == base_sha" do
+    test "the page states 0 commits / 0 files changed and renders no +0 / −0 spans", %{
+      conn: conn
+    } do
+      {task_id, primary_base_sha, member_base_sha} =
+        seed_all_equal_sha_unchanged_workspace_task!()
+
+      {:ok, view, _html} = live(conn, ~p"/review/#{task_id}")
+      html = flush_review_load(view)
+
+      # No member produced a branch: the task-level "no changes" dismissal.
+      assert assigns(view)[:is_no_changes] == true
+
+      # EVERY entry stayed snapshot-free, whatever base it reported.
+      for {repo, base_sha} <- [
+            {Enum.find(assigns(view)[:review_repos], &(&1.repo_id == "web")), primary_base_sha},
+            {Enum.find(assigns(view)[:review_repos], &(&1.repo_id == "api")), member_base_sha}
+          ] do
+        assert repo.changed? == false
+        assert repo.review_data == nil
+        assert repo.commits == []
+        assert repo.commit_sha == base_sha
+        assert repo.base_sha == base_sha
+      end
+
+      # The page header keeps the honest counts and omits the signed spans.
+      header = page_header_html(html)
+      assert header =~ "0 commits"
+      assert header =~ "0 files changed"
+      refute header =~ "+0"
+      refute header =~ "−0"
+
+      # The conversation tab's diff-stats bar does the same. An empty bar would
+      # make the refutes vacuous, so the counts are asserted FIRST.
+      bar = stats_bar_text(html)
+      assert bar =~ "0 commits"
+      assert bar =~ "0 files changed"
+      refute bar =~ "+0"
+      refute bar =~ "−0"
+    end
+  end
+
   describe "failed" do
     test "states the failure record, links the diagnostics and withholds every action", %{
       conn: conn
@@ -5353,6 +5455,17 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
 
       header = page_header_html(html)
       assert header =~ "No project path"
+
+      # The back affordance names WORKSPACES — the `/projects` route is the
+      # workspace palette, never a repository/project list.
+      [back_link] =
+        header |> Floki.parse_document!() |> Floki.find(~s(a[href="/projects"]))
+
+      assert Floki.attribute(back_link, "title") == ["Back to workspaces"]
+      assert Floki.attribute(back_link, "aria-label") == ["Back to workspaces"]
+      refute header =~ "Back to projects"
+      refute header =~ "Back to Projects"
+
       # The node chip is part of the same identity line.
       assert Floki.find(Floki.parse_document!(header), "span.hero-server-stack") != []
       assert Floki.text(header) =~ "Local"
@@ -5436,6 +5549,72 @@ defmodule EvoDashWeb.ReviewLiveOutcomeTest do
       )
 
     {primary_dir, member_dir, task_id}
+  end
+
+  # A completed WORKSPACE run whose PRIMARY member reports the SAME non-nil
+  # commit/base SHA (both non-nil and EQUAL) with a nil branch — the shape a
+  # workspace run records for a member that produced nothing. The from-SHAs
+  # snapshot reader is CHANGE-gated, so this member must stay metadata-free
+  # instead of rendering an all-zero `+0 −0 0 files` row. A second member keeps
+  # a REAL change, so the review itself stays open.
+  defp seed_equal_sha_unchanged_member_task! do
+    {primary_dir, _primary_sha, primary_base_sha} =
+      copy_review_template!("evogit_outcome_equal_", "main", nil)
+
+    {member_dir, member_sha, _member_base_sha} =
+      copy_review_template!("evogit_outcome_equal_member_", "main", nil)
+
+    task_id =
+      seed_workspace_task!(
+        [
+          workspace_member("web", "web", primary_dir, role: "primary"),
+          workspace_member("api", "api", member_dir)
+        ],
+        %{
+          "web" => %{
+            "commit_sha" => primary_base_sha,
+            "branch_name" => nil,
+            "base_sha" => primary_base_sha
+          },
+          "api" => %{"commit_sha" => member_sha, "branch_name" => "task-branch"}
+        },
+        base_sha: primary_base_sha
+      )
+
+    {primary_dir, member_dir, task_id, primary_base_sha}
+  end
+
+  # EVERY member unchanged, each reporting `commit_sha == base_sha` (non-nil and
+  # EQUAL): the task-level zero-diff case — four real SHAs that name no change.
+  defp seed_all_equal_sha_unchanged_workspace_task! do
+    {primary_dir, _primary_sha, primary_base_sha} =
+      copy_review_template!("evogit_outcome_zero_", "main", nil)
+
+    {member_dir, _member_sha, member_base_sha} =
+      copy_review_template!("evogit_outcome_zero_member_", "main", nil)
+
+    task_id =
+      seed_workspace_task!(
+        [
+          workspace_member("web", "web", primary_dir, role: "primary"),
+          workspace_member("api", "api", member_dir)
+        ],
+        %{
+          "web" => %{
+            "commit_sha" => primary_base_sha,
+            "branch_name" => nil,
+            "base_sha" => primary_base_sha
+          },
+          "api" => %{
+            "commit_sha" => member_base_sha,
+            "branch_name" => nil,
+            "base_sha" => member_base_sha
+          }
+        },
+        base_sha: primary_base_sha
+      )
+
+    {task_id, primary_base_sha, member_base_sha}
   end
 
   # --- Page scrapers --------------------------------------------------------

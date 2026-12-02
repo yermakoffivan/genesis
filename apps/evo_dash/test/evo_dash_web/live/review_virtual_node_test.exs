@@ -41,8 +41,9 @@ defmodule EvoDashWeb.ReviewLiveWorkspaceTest.Fixtures do
     * `"api"` — a real repo with the template change PLUS one commit of its own
       (`"api: add endpoint"`), so the Commits tab can prove it lists THAT
       member's history;
-    * `"docs"` — a real repo whose result entry carries a nil branch (NO
-      CHANGES);
+    * `"docs"` — a real repo whose result entry carries a nil branch but the
+      SAME non-nil commit/base SHA (NO CHANGES): the zero-diff shape a workspace
+      run records for a member that produced nothing;
     * `"legacy"` — an UNRESOLVED member (nil path, no `repos` entry at all).
 
   A roster that sorted by id would render `api, docs, legacy, web`; the page
@@ -51,7 +52,7 @@ defmodule EvoDashWeb.ReviewLiveWorkspaceTest.Fixtures do
   def build_workspace! do
     {web_dir, web_sha, web_base} = copy_review_template!("evogit_ws_web_", "main", nil)
     {api_dir, _template_sha, api_base} = copy_review_template!("evogit_ws_api_", "main", nil)
-    {docs_dir, _docs_sha, _docs_base} = copy_review_template!("evogit_ws_docs_", "main", nil)
+    {docs_dir, _docs_sha, docs_base} = copy_review_template!("evogit_ws_docs_", "main", nil)
 
     git!(api_dir, ["checkout", "task-branch"])
     File.write!(Path.join(api_dir, "endpoint.txt"), "endpoint\n")
@@ -70,7 +71,11 @@ defmodule EvoDashWeb.ReviewLiveWorkspaceTest.Fixtures do
     repos = %{
       "web" => %{"commit_sha" => web_sha, "branch_name" => "task-branch", "base_sha" => web_base},
       "api" => %{"commit_sha" => api_sha, "branch_name" => "task-branch", "base_sha" => api_base},
-      "docs" => %{"commit_sha" => nil, "branch_name" => nil, "base_sha" => nil}
+      "docs" => %{
+        "commit_sha" => docs_base,
+        "branch_name" => nil,
+        "base_sha" => docs_base
+      }
     }
 
     %{
@@ -80,7 +85,8 @@ defmodule EvoDashWeb.ReviewLiveWorkspaceTest.Fixtures do
       api_dir: api_dir,
       web_sha: web_sha,
       web_base: web_base,
-      api_sha: api_sha
+      api_sha: api_sha,
+      docs_base: docs_base
     }
   end
 
@@ -263,7 +269,14 @@ defmodule EvoDashWeb.ReviewLiveWorkspaceRunTest do
       docs = Enum.find(loaded.review_repos, &(&1.repo_id == "docs"))
       assert docs.member_name == "docs"
       assert docs.branch_name == nil
-      assert docs.commit_sha == nil
+      # The unchanged member reports the SAME non-nil commit/base SHA. The
+      # from-SHAs snapshot reader is CHANGE-gated, so neither a metadata map nor
+      # a commit list is derived from that equal pair.
+      assert docs.commit_sha == fx.docs_base
+      assert docs.base_sha == fx.docs_base
+      assert docs.commit_sha == docs.base_sha
+      assert docs.review_data == nil
+      assert docs.commits == []
       assert docs.changed? == false
       assert docs.resolution == nil
       # The unchanged member still OWNS a resolved repository path.
@@ -323,6 +336,21 @@ defmodule EvoDashWeb.ReviewLiveWorkspaceRunTest do
       end
 
       assert Floki.text(card(html, "docs")) =~ "No code changes in this repository."
+
+      # Zero-diff regression: the equal-SHA unchanged member renders NO zero
+      # stat line (`+0` / `−0` U+2212 / `0 files`) and NO diff affordance, and
+      # every change-bearing member keeps its own.
+      docs_html = Floki.raw_html(card(html, "docs"))
+      refute docs_html =~ "+0"
+      refute docs_html =~ "−0"
+      refute docs_html =~ "0 files"
+      assert Floki.find(card(html, "docs"), "[phx-click='open_repo_diff']") == []
+      refute docs_html =~ "View diff"
+
+      for id <- ["web", "api"] do
+        assert Floki.find(card(html, id), "[phx-click='open_repo_diff']") != []
+      end
+
       assert Floki.text(card(html, "legacy")) =~ "Repository path unavailable"
     end
 
