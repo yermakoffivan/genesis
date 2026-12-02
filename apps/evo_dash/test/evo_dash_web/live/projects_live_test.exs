@@ -2513,7 +2513,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ ~s(phx-value-point="#{link.point}")
       assert html =~ ~s(phx-stop-propagation)
       assert html =~ "hero-trash"
-      assert html =~ "Forget project"
+      assert html =~ "Forget workspace"
       assert html =~ ~s(aria-label="Forget #{Path.basename(project_a)}")
     end
 

@@ -99,7 +99,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
           node_id: nil
         )
 
-      assert html =~ "Loading project…"
+      assert html =~ "Loading workspace…"
       refute html =~ "workspace-details-form"
       refute html =~ workspace.name
     end
@@ -138,7 +138,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
     test "a blank point leaves the editor unselected", %{conn: conn} do
       view = mount_editor(conn, " \t")
 
-      assert has_element?(view, "#{@editor} [role=status]", "Select a project first.")
+      assert has_element?(view, "#{@editor} [role=status]", "Select a workspace first.")
       refute has_element?(view, "#workspace-settings-load-error")
       refute has_element?(view, "#workspace-details-form")
     end
@@ -316,9 +316,9 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
 
       try do
         select_scope(view, first.point)
-        assert has_element?(view, "#{@editor} [role=status]", "Loading project…")
+        assert has_element?(view, "#{@editor} [role=status]", "Loading workspace…")
         select_scope(view, second.point)
-        assert has_element?(view, "#{@editor} [role=status]", "Loading project…")
+        assert has_element?(view, "#{@editor} [role=status]", "Loading workspace…")
         refute has_element?(view, "#workspace-details-form")
       after
         :ok = :sys.resume(vct)
