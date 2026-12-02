@@ -57,21 +57,6 @@ defmodule EvoDashWeb.Layouts do
     """
   end
 
-  @workbench_scope_keys [
-    :current_page,
-    :current_node_id,
-    :current_session_id,
-    :workbench_project,
-    :workbench_context_name,
-    :workbench_task,
-    :workbench_history_scope_pending?,
-    :workbench_new_conversation?,
-    :workbench_git_project
-  ]
-
-  @doc "Selects the route-scoped inputs the page layout authenticates for the shell."
-  def workbench_scope_assigns(assigns), do: Map.take(assigns, @workbench_scope_keys)
-
   @doc "Renders the page-owned app frame, or a standalone window or onboarding frame."
   attr(:flash, :map, required: true, doc: "the map of flash messages")
   attr(:current_page, :atom, default: nil)
@@ -188,7 +173,7 @@ defmodule EvoDashWeb.Layouts do
     assigns =
       assigns
       |> assign_workbench_target()
-      |> assign(:workbench_shell_scope, Scope.token(workbench_scope_assigns(assigns)))
+      |> assign(:workbench_shell_scope, Scope.token(Scope.route_scope(assigns)))
 
     ~H"""
     <div
