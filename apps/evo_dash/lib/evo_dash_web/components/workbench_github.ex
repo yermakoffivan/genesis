@@ -107,8 +107,9 @@ defmodule EvoDashWeb.WorkbenchGitHub do
         socket.assigns.identity != identity or assigns[:refresh] == true ->
           socket |> reset_state() |> assign(:identity, identity)
 
-        socket.assigns[:scope_pending?] ->
-          # Do not let a list or Fix request complete for an unresolved task.
+        confirmation_pending?(socket.assigns) ->
+          # Invalidate list and Fix requests without discarding upstream state
+          # that still applies if the checkout and primary path are unchanged.
           close_modal(socket)
 
         true ->
@@ -216,11 +217,15 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   end
 
   defp github_available?(%{github_status: %{state: :ok, owner: owner, repo: repo}} = assigns) do
-    assigns[:scope_pending?] != true and present?(owner) and present?(repo) and
+    not confirmation_pending?(assigns) and present?(owner) and present?(repo) and
       detection_ready?(assigns)
   end
 
   defp github_available?(_assigns), do: false
+
+  defp confirmation_pending?(assigns) do
+    assigns[:scope_pending?] == true or assigns[:detection_pending?] == true
+  end
 
   # --- upstream detection ---------------------------------------------------
 
@@ -232,9 +237,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   end
 
   defp maybe_check(socket) do
-    if connected?(socket) and socket.assigns[:scope_pending?] != true and
-         socket.assigns[:detection_pending?] != true and is_nil(socket.assigns.github_status) and
-         detection_ready?(socket.assigns) do
+    if connected?(socket) and not confirmation_pending?(socket.assigns) and
+         is_nil(socket.assigns.github_status) and detection_ready?(socket.assigns) do
       socket
       |> assign(:github_status, %{state: :checking, owner: nil, repo: nil})
       |> start_status_request(socket.assigns.detection_path)
