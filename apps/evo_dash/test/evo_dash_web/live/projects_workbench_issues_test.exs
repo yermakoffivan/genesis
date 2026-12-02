@@ -1,6 +1,7 @@
 defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest.Host do
   @moduledoc false
   use Phoenix.LiveView
+  on_mount(EvoDashWeb.LiveHooks.WorkbenchPage)
 
   # A workspace point scopes History and task admission; a checkout-scoped
   # surface supplies a separate OS path to Source Control. The workspace
@@ -25,9 +26,15 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest.Host do
   @impl true
   def render(assigns) do
     ~H"""
+    <%!-- The test proxy exposes nested LiveViews, not the routed root layout's
+         sibling root. Nest the real shell without seeding its scope so the
+         connected page must still bind it over the same transport. --%>
+    {live_render(@socket, EvoDashWeb.WorkbenchShell, id: "workbench-shell")}
     <EvoDashWeb.Layouts.app
       flash={@flash}
+      current_page={:dashboard}
       workbench_project={@selection}
+      workbench_context_name={Path.basename(@selection)}
       active_project_path={@selection}
       workbench_git_project={@checkout}
       workbench_launch={@launch}
@@ -50,7 +57,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest.Harness do
 
   @endpoint EvoDashWeb.Endpoint
   @budget 30_000
-  @panel "#workbench-git"
+  @panel "#workbench-git-content"
   @issues "#{@panel} #workbench-git-github-issues"
   @modal "#github-issues-modal"
 
@@ -79,24 +86,57 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest.Harness do
   def mount_git!(conn, path, point, extra_session \\ %{}) do
     session = Map.merge(%{"checkout" => path, "selection" => point}, extra_session)
     {:ok, view, _html} = live_isolated(conn, Host, session: session)
-    refresh_git(view)
+    refresh_git(view, point)
     view
   end
 
-  def refresh_git(view) do
-    await_element(view, ".workbench-top #workbench-git-toggle", "Git")
-    # The browser-owned toggle sends git_refresh, also bound to the refresh button.
-    view |> element("#{@panel} #workbench-git-refresh") |> render_click()
+  defp bind_shell!(view, point) do
+    assert shell = find_live_child(view, "workbench-shell")
+
+    assert [token] =
+             view
+             |> element("#workbench-page")
+             |> render()
+             |> Floki.parse_fragment!()
+             |> Floki.find("#workbench-page")
+             |> Floki.attribute("data-workbench-shell-scope")
+
+    shell |> render_hook("workbench_scope", %{"token" => token})
+
+    # Observe the projected selection, not only a toggle that might still
+    # be present from the previous binding.
+    await_element(shell, ".workbench-context-title", Path.basename(point))
+    shell
+  end
+
+  def refresh_git(view, point) do
+    shell = bind_shell!(view, point)
+    assert has_element?(shell, ".workbench-top #workbench-git-toggle", "Git")
+    assert has_element?(shell, "#workbench-git[hidden]")
+
+    # The browser's toggle asks the PAGE's Git component for a snapshot. Read
+    # the same event and target from its rendered refresh control in the portal.
+    assert [refresh] = git_nodes(view, "#{@panel} #workbench-git-refresh:not([disabled])")
+    assert ["git_refresh"] = Floki.attribute(refresh, "phx-click")
+    assert [target] = Floki.attribute(refresh, "phx-target")
+    view |> with_target(target) |> render_hook("git_refresh", %{})
+  end
+
+  defp git_nodes(view, selector) do
+    view
+    |> element("template#workbench-git-portal[data-phx-portal='#workbench-git']")
+    |> render()
+    |> Floki.parse_fragment!()
+    |> Floki.find(selector)
   end
 
   def open_issues(view) do
-    await_element(view, @issues, "Issues")
+    await_git_element(view, @issues, "Issues")
 
-    # Exercise the hook route declared by the rendered footer, not a removed
-    # top-bar button or an untargeted event to the parent view.
-    html = view |> element(@issues) |> render() |> Floki.parse_fragment!()
-    assert Floki.attribute(html, "phx-hook") == ["WorkbenchGitHub"]
-    assert [target] = Floki.attribute(html, "data-github-push-target")
+    # Follow the rendered footer's hook and page-owned target.
+    assert [footer] = git_nodes(view, @issues)
+    assert Floki.attribute(footer, "phx-hook") == ["WorkbenchGitHub"]
+    assert [target] = Floki.attribute(footer, "data-github-push-target")
     assert has_element?(view, target)
     view |> with_target(target) |> render_hook("open_github_issues", %{})
   end
@@ -105,22 +145,36 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest.Harness do
     view |> element("#{@modal} button[phx-click='close_github_modal']") |> render_click()
   end
 
-  def await_element(view, selector, text) do
-    deadline = System.monotonic_time(:millisecond) + @budget
-    await_element(view, selector, text, deadline)
+  def has_git_element?(view, selector, text \\ nil) do
+    Enum.any?(git_nodes(view, selector), fn node ->
+      is_nil(text) or String.contains?(Floki.text(node), text)
+    end)
   end
 
-  defp await_element(view, selector, text, deadline) do
+  def await_element(view, selector, text) do
+    await_rendered(fn -> has_element?(view, selector, text) end, selector, text)
+  end
+
+  def await_git_element(view, selector, text) do
+    await_rendered(fn -> has_git_element?(view, selector, text) end, selector, text)
+  end
+
+  defp await_rendered(matches?, selector, text) do
+    deadline = System.monotonic_time(:millisecond) + @budget
+    assert await_match(matches?, deadline), "expected #{inspect(selector)} with #{inspect(text)}"
+  end
+
+  defp await_match(matches?, deadline) do
     cond do
-      has_element?(view, selector, text) ->
-        :ok
+      matches?.() ->
+        true
 
       System.monotonic_time(:millisecond) >= deadline ->
-        assert has_element?(view, selector, text)
+        false
 
       true ->
         Process.sleep(2)
-        await_element(view, selector, text, deadline)
+        await_match(matches?, deadline)
     end
   end
 
@@ -193,7 +247,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest do
   alias EvoDash.Test.Seam
 
   @budget 30_000
-  @panel "#workbench-git"
+  @panel "#workbench-git-content"
   @issues "#{@panel} #workbench-git-github-issues"
   @modal "#github-issues-modal"
 
@@ -208,13 +262,18 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest do
     conn: conn,
     point: point
   } do
-    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: point}}")
-    render_async(view, @budget)
+    conn = get(conn, ~p"/projects?#{%{project: point}}")
+    dom = conn |> html_response(200) |> Floki.parse_document!()
+    assert [_] = Floki.find(dom, "#workbench-shell .workbench-top #workbench-history-toggle")
+    assert [] = Floki.find(dom, "#workbench-shell .workbench-top #workbench-git-toggle")
+    assert [] = Floki.find(dom, "#workbench-shell .workbench-top #workbench-recent")
+    refute Floki.text(Floki.find(dom, "#workbench-shell .workbench-top")) =~ "GitHub Issues"
 
-    assert has_element?(view, ".workbench-top #workbench-history-toggle")
-    refute has_element?(view, ".workbench-top #workbench-git-toggle")
-    refute has_element?(view, ".workbench-top #workbench-recent")
-    refute has_element?(view, ".workbench-top", "GitHub Issues")
+    # The routed root's connected handle is for the page, not its sibling shell.
+    {:ok, view, _html} = live(conn)
+    render_async(view, @budget)
+    assert has_element?(view, "#workbench-page[data-workbench-project='#{point}']")
+    refute has_element?(view, "#workbench-git-portal")
     refute has_element?(view, "#workbench-github-button")
     refute has_element?(view, @modal)
   end
@@ -230,24 +289,39 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest do
     git!(path, ~w(branch --set-upstream-to=origin/main main))
 
     view = mount_git!(conn, path, point)
-    await_element(view, @issues, "Issues")
-    await_element(view, "#{@panel} .workbench-git-summary [title='origin/main']", "origin/main")
+    await_git_element(view, @issues, "Issues")
 
-    html = render(view) |> Floki.parse_fragment!()
+    await_git_element(
+      view,
+      "#{@panel} .workbench-git-summary [title='origin/main']",
+      "origin/main"
+    )
 
-    assert html |> Floki.find(".workbench-top > button") |> Floki.attribute("id") |> Enum.sort() ==
+    shell = find_live_child(view, "workbench-shell")
+
+    topbar =
+      shell
+      |> render()
+      |> Floki.parse_fragment!()
+      |> Floki.find("header.workbench-top")
+      |> Floki.filter_out(".workbench-tab-rail")
+
+    controls = Floki.find(topbar, "a, button, summary")
+    assert length(controls) == 2
+
+    assert controls |> Floki.attribute("id") |> Enum.sort() ==
              ["workbench-git-toggle", "workbench-history-toggle"]
 
-    assert Floki.find(html, ".workbench-top #workbench-top-actions") == []
-    assert Floki.find(html, ".workbench-top [phx-click='open_github_issues']") == []
-    refute has_element?(view, ".workbench-top", "Recent projects")
-    refute has_element?(view, ".workbench-top", "GitHub Issues")
-    refute has_element?(view, ".workbench-top #workbench-git-github-issues")
+    assert Floki.find(topbar, "#workbench-top-actions") == []
+    assert Floki.find(topbar, "[phx-click='open_github_issues']") == []
+    refute has_element?(shell, ".workbench-top", "Recent projects")
+    refute has_element?(shell, ".workbench-top", "GitHub Issues")
+    refute has_element?(shell, ".workbench-top #workbench-git-github-issues")
     refute has_element?(view, "#workbench-github-button")
 
-    assert has_element?(view, "#{@panel} .workbench-git-eyebrow", "Source control")
-    assert has_element?(view, "#{@panel} .workbench-git-branchbar button", "main")
-    assert has_element?(view, "#{@panel} .workbench-git-github-slug", "acme/widgets")
+    assert has_git_element?(view, "#{@panel} .workbench-git-eyebrow", "Source control")
+    assert has_git_element?(view, "#{@panel} .workbench-git-branchbar button", "main")
+    assert has_git_element?(view, "#{@panel} .workbench-git-github-slug", "acme/widgets")
     refute has_element?(view, @modal)
   end
 
@@ -292,7 +366,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest do
 
     close_issues(view)
     refute has_element?(view, @modal)
-    assert has_element?(view, @issues)
+    assert has_git_element?(view, @issues)
   end
 
   test "Open, Closed and All refetch with canonical state options and replace the rows", %{
@@ -476,24 +550,40 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest do
 
     view = mount_git!(conn, path, point, %{"other" => {other_path, other_point}})
     assert_receive {:detected, ^path, _worker}, @budget
-    await_element(view, "#{@panel} .workbench-git-github-slug", "acme/widgets")
+    await_git_element(view, "#{@panel} .workbench-git-github-slug", "acme/widgets")
     open_issues(view)
     assert_receive {:fetching_for, ^path, issue_worker}, @budget
 
     view |> element("button", "Switch checkout") |> render_click()
-    refresh_git(view)
+    refresh_git(view, other_point)
 
     assert_receive {:detected, ^other_path, detection_worker}, @budget
-    refute has_element?(view, @issues)
+    refute has_git_element?(view, @issues)
     refute has_element?(view, @modal)
 
+    # Witness the old success reaching the owner while the new detection is
+    # still parked; worker exit alone is not proof the LiveView processed it.
+    owner = view.pid
+    assert 1 = :erlang.trace(owner, true, [:receive])
     release_worker(issue_worker, :release_issues)
+
+    assert_receive {:trace, ^owner, :receive,
+                    {:phoenix, :async_result,
+                     {:start,
+                      {_, _, {:github_issues_result, ^path, _, "open", _},
+                       {:ok, {:github_request, _, {:ok, [%{number: 42}]}}}}}}},
+                   @budget
+
+    :erlang.trace(owner, false, [:receive])
+    :sys.get_state(owner, @budget)
+    refute has_element?(view, @modal)
+
     release_worker(detection_worker, :release_detection)
     render_async(view, @budget)
 
-    assert has_element?(view, "#{@panel} h2", "other")
-    refute has_element?(view, @issues)
-    refute has_element?(view, "#{@panel} .workbench-git-github-slug")
+    assert has_git_element?(view, "#{@panel} h2", "other")
+    refute has_git_element?(view, @issues)
+    refute has_git_element?(view, "#{@panel} .workbench-git-github-slug")
     refute has_element?(view, @modal)
     refute has_element?(view, "#flash-error")
   end
@@ -510,8 +600,8 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest do
     assert_receive {:detected, ^path}, @budget
     render_async(view, @budget)
 
-    assert has_element?(view, "#{@panel} .workbench-git-eyebrow", "Source control")
-    refute has_element?(view, @issues)
+    assert has_git_element?(view, "#{@panel} .workbench-git-eyebrow", "Source control")
+    refute has_git_element?(view, @issues)
     refute has_element?(view, @modal)
     refute has_element?(view, "#flash-error")
   end
@@ -613,6 +703,9 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesLaunchTest do
       end
 
       {:ok, next_view, _html} = live(conn, destination)
+      render_async(next_view, @budget)
+      assert has_element?(next_view, "#dashboard-root[data-task-draft-scope='#{point}']")
+      assert has_element?(next_view, "#task-launch-button")
       refute has_element?(next_view, @modal)
     end
   end
