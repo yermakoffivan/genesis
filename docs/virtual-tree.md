@@ -14,7 +14,7 @@ The VCT provides six things and nothing more:
 
 1. A canonical, parseable **namespace** for repositories (`vct:///projects/<name>`) — `EvoGit.VCT.Path`.
 2. A machine-local **link registry** (SQLite `vct_links` in the task store) binding those points to absolute OS paths — `EvoGit.VCT`, `EvoGit.VCT.Link`, `EvoGit.VCT.Links`, `EvoGit.VCT.Table`.
-3. A **materialized root** at `<data_dir>/vct/` — always a git repository (`EvoGit.VCT.Root`), never a code repository — where every point has a physical path, synced by `EvoGit.VCT.Materialize` (`vct-links.md` §3–§5).
+3. A **materialized root** at `<data_dir>/vct/` — always a git repository (`EvoGit.VCT.Root`), never a code repository — where every point has a physical path, synced by `EvoGit.VCT.Materialize` (`vct-links.md` §3–§5); its tracked content stays context-only, and its WORKTREES are where workspace runs execute (§9.3).
 4. A **spatial-dimension annotation** (`%EvoGit.Core.ContextNode{}.vct_path`) and an optional **global context level** rendered ahead of the in-repo context chain.
 5. One **reserved system link** at `vct:///genesis-source`, giving Genesis's own source checkout a VCT identity (§8).
 6. One **project unit** above project links — a workspace at `vct:///workspaces/<slug>` with an ordered member list of real git repositories, materialized as a real directory and executed as ONE writable multi-repository task (§9, `workspace-model.md` §1/§3).
@@ -23,9 +23,9 @@ Everything else that the word "virtual tree" might suggest is out of scope.
 
 ## 2. Invariants (verify before touching any of these)
 
-- A `vct:///` point is RESOLVED at task admission (`RuntimeOpts.admit_task_path/1`): a project or reserved link point becomes that project's absolute OS path and runs an ordinary task there, a workspace point becomes a **workspace run** in the workspace's own physical directory, and only a point that names nothing is refused (`{:error, :vct_link_unresolvable}`, §9.3).
+- A `vct:///` point is RESOLVED at task admission (`RuntimeOpts.admit_task_path/1`): a project or reserved link point becomes that project's absolute OS path and runs an ordinary task there, a workspace point is admitted as a **workspace run** (§9.3), and only a point that names nothing is refused (`{:error, :vct_link_unresolvable}`, §9.3).
 - An **ordinary** task runs in one concrete repo worktree; `opts[:path]` is still the primary repo and the worktree/branch layout is untouched.
-  A workspace run is the multi-repository case: one ordinary worktree and one branch per member, never a checkout of the workspace directory itself (§9.3).
+  A workspace run is the multi-repository case: its root agent works in its OWN git worktree of the VCT root repository — cwd `<worktree>/workspaces/<slug>`, whose member entries are directory symlinks — beside one ordinary worktree and one branch per reached member, so member code is never checked out in the workspace directory itself (§9.3).
 - **Foreign repositories are gone**: there is no `%EvoGit.Core.ForeignRepo{}`, no `EvoGit.AgentScheduler.ForeignWorktree` and no `:foreign_repos` task opt; a workspace's ordered members are the one extra-roots mechanism, and a `genesis.toml` `[foreign_repos]` section is read and IGNORED with ONE warning per config path (`workspace-model.md` §4).
 - **In-repo references stay relative**: a node is still `"./src/auth"`, byte-identical to before; no `vct:///` URL is ever written where a node path is expected.
 - **The link list stays project-only**: the reserved system link `vct:///genesis-source` never appears in `projects/1` / `search/2`, and a workspace point appears there only with `:include_workspaces`; the dashboard's project palette reads workspaces through `workspace_entries/1,2` instead (§9.5).
@@ -84,7 +84,11 @@ The **link registry is relational state in the task store** (`<data_dir>/tasks.s
   workspaces/foobar/                 # a real directory; only its context file is tracked
     CONTEXT.md                       # the workspace's own context (committed)
     genesis -> /home/me/Source/genesis                 # a member symlink (ignored)
+  .genesis/workers/worker_T<n>_A<m>/ # a workspace agent's worktree of this root (ignored, created on demand)
+    workspaces/foobar/               # that agent's cwd: the member symlinks plus a tracked CONTEXT.md
 ```
+
+A workspace agent's worktree is an ordinary git worktree of the VCT root repository, so its `workspaces/<slug>` directory holds one directory symlink per reached member (each pointing at that member's own worktree) plus the workspace's own `CONTEXT.md` as a regular file committed on that agent's branch.
 
 ### 4.1 The link table — `vct_links`
 
@@ -115,6 +119,7 @@ The root repository exists from boot — the VCT child creates it (idempotent, a
 
 - non-blank content is staged and committed as `Update global context`; a clean tree commits nothing;
 - the `.gitignore` excludes `projects/`, `genesis-source` and `workspaces/*/*`, re-including `workspaces/*/CONTEXT.md`, so the tree stays context-only and portable;
+- `.genesis/` is APPENDED as its own line by `EvoGit.AgentScheduler.WorkspaceWorktree.ensure/5` the first time a workspace worktree is needed, preserving every existing line byte-for-byte, so workspace worktrees never appear as committed content;
 - git failures are logged and never lose the written file;
 - blank content is written verbatim and commits nothing.
 
@@ -146,8 +151,9 @@ Its output is: the **global level first** (when the VCT global context is non-em
 - Every stage whose `CONTEXT.md` is absent or blank **after front-matter stripping** is skipped, so no empty fenced code block is ever rendered.
 - If nothing renders (no global context and no non-blank in-repo stage), only the location block is emitted — `build_context/2` still returns `{:ok, location_info}`.
 - A workspace run renders the workspace's own tracked `CONTEXT.md` first, then the in-repo chain of every member its node path reaches, each read from that member's worktree; a member's chain is never duplicated per repository.
+- The workspace stage is read from the AGENT's workspace directory (`<vct_worktree>/workspaces/<slug>`, where its tracked `CONTEXT.md` lives), falling back to the workspace's physical directory for the READ-ONLY repo-less session that provisions no worktree.
 - The rest of the `<context>` block is unchanged: authority paragraph, repo notes, quality guidance, background-job snapshot and clock are all injected by `EvoGit.Agent.ContextBuilder` as before, and a workspace run adds the ONE `# Workspace` section (§9.3) in the single extra-root slot.
-- The location block gains ONE line for an ordinary task on a link point — `VCT point: '<point>'. This task runs in that point's project repository, not inside the VCT tree.` — while a workspace run replaces the worktree claim with `Current Workspace: '<point>' (not a git repository)` plus its view directory.
+- The location block gains ONE line for an ordinary task on a link point — `VCT point: '<point>'. This task runs in that point's project repository, not inside the VCT tree.` — while a workspace run renders `Current Workspace: '<point>'`, `Current Assigned Node: '<node_path>'` and `Current Workspace Directory: '<dir>'` in place of the worktree claim: that directory is a git worktree of the VCT root repository, its `./CONTEXT.md` is tracked by it, and `./<member-id>` is a symlink to that member's worktree.
 - The message-#1 byte-identity / refresh contract is unchanged: dynamic context is assembled into the first user message, compression refreshes append a runtime-context message rather than rewriting `[system, first_user]`.
 
 The VCT therefore changes **what can appear at the top of the tree** and **what location a task may run in**, not how context is assembled or refreshed.
@@ -249,15 +255,19 @@ A member is a repository, never another workspace: creation and `add_workspace_m
 Resolution additionally reports such a stored member as `:nested` and never expands it.
 Nesting is therefore exactly one level deep, and cyclic workspaces are structurally impossible rather than merely forbidden.
 
-### 9.3 Workspace execution — writable, one worktree per member
+### 9.3 Workspace execution — a VCT-root worktree, one worktree per member
 
 A task may start on a workspace point, and it runs as a **workspace run**: the root agent sits one directory above every member repository and is responsible for all of them.
-`EvoGit.TaskRegistry.RuntimeOpts.admit_workspace_point/2`, called from `admit_task_path/1` in `start_task`, sets `:path` to the workspace's own physical directory and carries `:workspace_point`, `:vct_point` and the string-keyed `:workspace` map (`"point"`, `"slug"`, `"name"`, `"description"`, `"path"`, `"members"` — each member `"id"`, `"role"`, `"name"`, `"path"`, `"point"`), and forces `persistent_state: false`.
+`EvoGit.TaskRegistry.RuntimeOpts.admit_workspace_point/2`, called from `admit_task_path/1` in `start_task`, sets `:path` to the workspace's resolved own path and carries `:workspace_point`, `:vct_point` and the string-keyed `:workspace` map (`"point"`, `"slug"`, `"name"`, `"description"`, `"path"`, `"members"` — each member `"id"`, `"role"`, `"name"`, `"path"`, `"point"`), and forces `persistent_state: false`.
 It refuses a point that does not resolve and a workspace with zero resolved members with `{:error, :vct_link_unresolvable}`.
-The run creates ONE ordinary worktree per member inside that member's own repository (`<member_root>/.genesis/workers/worker_T<n>_A<m>`), on ONE branch name shared across that agent's members (`evogit-agent-T<n>-A<m>`), so a real repository working tree is never written.
-The root agent's cwd is a private per-agent view directory — `<data_dir>/workspace_views/<task_id>/<agent_local_id>` — holding one directory symlink per reached member (named by member `id`) plus the workspace's own `CONTEXT.md`; it is not a git repository, so every git command runs per member.
-Members are writable at both the tool-dispatch layer and the sandbox layer, with writes landing in the agent's own member worktrees and the workspace context file reachable only through the context tools.
-Completion commits each member worktree and reports `repos: %{member_id => %{commit_sha, branch_name, base_sha}}` beside the primary member's facts mirrored at the top level, plus `vct: %{point, commit_sha}` for the workspace-context commit; review renders one card per member.
+A GENESIS task on a workspace point is NOT a workspace run: it is admitted and executed in the workspace's PRIMARY member repository as an ordinary single-repository task, so its row stays persistent and pausable.
+`EvoGit.Agent.Session.WorkspaceInstall.install/5` then provisions the run: ONE ordinary worktree per reached member inside that member's own repository (`<member_root>/.genesis/workers/worker_T<n>_A<m>`) on ONE branch name shared across that agent's members (`evogit-agent-T<n>-A<m>`), registered with the `WorktreeManager` as `keep_on_exit` deliverables, then the agent's OWN worktree of the VCT root repository (`<vct_root>/.genesis/workers/worker_T<n>_A<m>`, `EvoGit.AgentScheduler.WorkspaceWorktree.ensure/5`), registered separately with a nil branch so no teardown deletes the branch that carries the workspace `CONTEXT.md` commits.
+That VCT worktree is created through the ordinary single-repository pipeline on the agent's task-scoped branch, after ensuring `.genesis/` is a line in the VCT root `.gitignore` and that the repository has at least one commit (ONE empty `vct: initialize workspace tree` commit when it has none).
+The root agent's cwd is `<worktree>/workspaces/<slug>`: one directory symlink per reached member (named by member `id`, pointing at that member's own worktree) plus the workspace's own `CONTEXT.md` as a regular file tracked by the VCT repository, so every git command on member content runs in that member's worktree.
+Members are writable at both the tool-dispatch layer and the sandbox layer (`EvoGit.Sandbox.workspace_spec_opts/0`): `write_roots` are the member worktrees plus the agent's workspace directory, `git_metadata_dir` lists every member's metadata dirs plus the VCT root's, and `workspace_write_paths` is the agent's workspace directory (the macOS genesis-scoped grant) — so a write through a member symlink lands in that agent's member worktree while every real repository working tree stays read-only, and the workspace context file stays reachable through the context tools.
+The context chain reads the workspace's own `CONTEXT.md` from that same workspace directory, falling back to the workspace's physical directory for the read-only repo-less session (§6).
+Completion commits each member worktree and reports `repos: %{member_id => %{commit_sha, branch_name, base_sha}}` beside the primary member's facts mirrored at the top level, plus `vct: %{point, commit_sha, branch_name}` for the workspace-context commit (`EvoGit.Runtime.Helpers.workspace_report/4`); review renders one card per member.
+On a NORMAL session end `EvoGit.Agent.Session.terminate/3` calls `WorkspaceWorktree.destroy/2`, which removes only a strict descendant of `<vct_root>/.genesis/workers` and NEVER deletes the branch; a crash, kill or shutdown reclaims the worktree through the `WorktreeManager`, and `framework_root?/2` refuses the VCT root, its ancestors and any non-worker path under `.genesis`, so a failed run reclaims its worktree without ever touching the VCT repository.
 A workspace run is NOT pausable (`{:error, :not_pausable}`) and not persistent, and it is not resumable in the dashboard.
 `EvoGit.Runtime.VirtualNode`, the `:virtual_node` opt and read-only virtual-node execution are all gone: a workspace point is an executable project, not a described one.
 The full model — member scope per agent, the context chain, write authority and the sandbox spec — is `workspace-model.md` §3.
@@ -267,6 +277,8 @@ The full model — member scope per agent, the context chain, write authority an
 A workspace's physical path `<data_dir>/vct/workspaces/<slug>` is a REAL directory holding one symlink per RESOLVED member, named by member `id`, in stored order.
 `:missing` and `:nested` members are skipped, their stale symlinks are pruned, and nothing here is ever deleted except a symlink the materializer owns.
 The VCT root `.gitignore` ignores `workspaces/*/*` and re-includes `!workspaces/*/CONTEXT.md`, so the only tracked workspace content is its own context file; commits come from the global-context writer and from the runtime's completion-time context commit, never from the run's member worktrees.
+`.genesis/` is appended as its own line by `WorkspaceWorktree.ensure/5` (§4.2), so the worktree machinery of a run is never tracked either.
+Materialization writes the VCT ROOT working tree; an agent's context commit lands on that agent's branch in its OWN worktree of that root, never in the materialized directory.
 Materialization stays additive and never destructive: membership, kind and target are always read from `vct_links`, never from the tree (`vct-links.md` §4–§5).
 
 Migration `20260815000011_vct_workspace_mounts` rebuilds the link table with a NULLABLE `path` plus `members` (JSON array, order significant) and `description`, and preserves every existing git-point row byte-identically.
@@ -274,21 +286,23 @@ Migration `20260815000011_vct_workspace_mounts` rebuilds the link table with a N
 Workspaces are **uncapped**: `max_projects/0` bounds project links only, so no cap, eviction or count ever touches a workspace.
 A workspace is never an OS-path owner either — `link_for_path/1` ignores it (a link without a path can never be a path prefix), and one OS path still never belongs to two links.
 
-**Boot backfill.** `EvoGit.VCT.Backfill`, called only from `VCT.init/1`, turns every `vct:///projects/<n>` link that no workspace already covers into the primary member of a single-member workspace: the slug is the sanitized last segment of that point and the name is the repository directory basename (falling back to the link name, then to the point's last segment).
+**Boot backfill.** `EvoGit.VCT.Backfill`, called only from `VCT.init/1`, turns every `vct:///projects/<n>` link that no workspace already covers into the primary member of a single-member workspace: ONE identity — the repository directory basename, else the normalized link name, else the point's last segment — feeds BOTH the slug (through the sanitizer) and the display name, an occupied slug is DEDUPED to `<slug>-2`, `-3`, … instead of skipped, and the source link's `last_opened_at` is carried over.
 The backfill is idempotent — a project already covered by any workspace member is never covered twice — and a failed persist reverts that workspace and retries on the next boot.
 A repository linked while the node runs backfills at the NEXT boot.
 
 ### 9.5 API, RPC and entry points
 
-Workspace management is a first-class core surface on `EvoGit.VCT`: `create_workspace/2,3,4` (slug-keyed idempotent upsert, in both the `(name, members[, opts])` and the `(name, description, members[, opts])` shapes, with `opts[:slug]` pinning the immutable slug), the membership edits `rename_workspace/2`, `set_workspace_description/2`, `add_workspace_member/3`, `remove_workspace_member/2`, `reorder_workspace_members/2` and `delete_workspace/1`, and the reads `workspaces/1`, `workspace_members/1`, `workspace_entries/1,2`, `workspace_for_path/1`, `workspaces_for/1` and `workspace_point?/1`.
+Workspace management is a first-class core surface on `EvoGit.VCT`: `create_workspace/2,3,4` (slug-keyed idempotent upsert, in both the `(name, members[, opts])` and the `(name, description, members[, opts])` shapes, with `opts[:slug]` pinning the immutable slug), the membership edits `rename_workspace/2`, `set_workspace_description/2`, `add_workspace_member/3`, `remove_workspace_member/2`, `reorder_workspace_members/2` and `delete_workspace/1`, the reads `workspaces/1`, `workspace_members/1`, `workspace_entries/1,2`, `workspace_for_path/1`, `workspaces_for/1` and `workspace_point?/1`, and the one repair `change_workspace_slug/2`.
 No mutation ever moves the point or its slug, and every membership edit re-materializes the workspace directory; `:include_workspaces` on `projects/1`/`search/2` stays `false` by default so existing callers are unchanged, and `forget/1` also accepts a workspace point or a bare workspace name.
+The slug changes ONLY through `EvoGit.VCT.SlugRepair`, the single repair path behind `change_workspace_slug/2` and `mix vct.workspace set-slug`: it replaces the point alone (name, description, member ids/order/roles and `last_opened_at` verbatim), persists the row BEFORE repointing persisted task references, and treats the task rewrite as best effort.
 The node-aware RPC twins are `EvoGit.AgentScheduler.RemoteAPI` (`workspaces/0`, `create_workspace/3,4`, `workspace_members/1`, `workspace_entries/0,1`, `workspaces_for/1`, `workspace_for_path/1`, `rename_workspace/2`, `set_workspace_description/2`, `add_workspace_member/3`, `remove_workspace_member/2`, `reorder_workspace_members/2`, `delete_workspace/1`), mirrored by `EvoGit.RemoteNode` (same names, node first) and by `EvoDash.NodeContext`.
 The dashboard's projects surface lists workspaces only — one row per project, labelled by `name` — and opening a repository resolves (or creates) the workspace that owns it through `workspace_for_path/1`; a repository link stays an implementation detail of membership.
-Operators have the same operations from the CLI: `mix vct.workspace list|show|create|rename|add-member|remove-member|reorder|delete`, idempotent like the API, for example
+Operators have the same operations from the CLI: `mix vct.workspace list|show|create|rename|set-slug|add-member|remove-member|reorder|delete`, idempotent like the API, for example
 
 ```
 mix vct.workspace create genesis --member vct:///projects/genesis --description "…"
 mix vct.workspace add-member genesis vct:///projects/genesis-doc
+mix vct.workspace set-slug genesis core-runtime
 ```
 
 ### 9.6 The worked example
@@ -324,6 +338,7 @@ The supervised GenServer owns I/O (the store-backed table, materialization, broa
 | `create_workspace(name, members, opts \\ [])` | slug-keyed idempotent create-or-upsert at `vct:///workspaces/<slug>`, in both the `(name, members[, opts])` and the `(name, description, members[, opts])` shapes, with an ORDERED member list and `opts[:slug]` pinning the immutable slug; `{:error, :no_members}`, `{:error, {:member_is_workspace, point}}`, `{:error, {:invalid_member, ref}}`, `{:error, :invalid_members}`, `{:error, :invalid_name}`, `{:error, :invalid_slug}` |
 | `rename_workspace(key, name)` | display name ONLY (point, slug, members and `last_opened_at` untouched); `{:ok, entry}` or `{:error, :not_found \| :not_a_workspace \| :invalid_point \| :invalid_name}` |
 | `set_workspace_description(key, description)` | sets (blank → `nil`) the description only; `{:ok, entry}` or an error |
+| `change_workspace_slug(key, slug)` | the ONE slug repair (`EvoGit.VCT.SlugRepair`), keyed by workspace point, bare name or `%Path{}`: replaces the point alone, preserving `name`, `description`, members (ids, order, positional primary role) and `last_opened_at`; persists the row, removes the old materialized directory, materializes the new one and then repoints persisted task references best effort; a same-slug request is a no-op; `{:error, :not_found \| :not_a_workspace \| :reserved_point \| :invalid_slug \| :slug_taken}` |
 | `add_workspace_member(key, ref, opts \\ [])` | appends ONE member (or inserts at `opts[:position]`) with a fresh id; a repository already present — the same non-nil point, the same normalized absolute path, or a point resolving to another member's path (identity, not point+path equality) — is `{:error, :member_exists}` |
 | `remove_workspace_member(key, member_id_or_ref)` | removes a member by id, point, path or ref map, promoting the first survivor when the primary goes; `{:error, :member_not_found \| :last_member}` |
 | `reorder_workspace_members(key, member_ids)` | `member_ids` must be an exact permutation of the current ids (order only, roles kept); `{:error, :invalid_member_order}` |
@@ -356,17 +371,20 @@ Tests start isolated instances with a unique name, data dir and store (an isolat
 - The migration is self-contained Elixir (the point rules are inlined so an applied migration stays frozen history), runs its statements in body order and asserts post-conditions: the exact table shape and the absence of `projects`.
 - **The workspace columns come from a separate, guarded rebuild.** `…000011_vct_workspace_mounts` rebuilds the table (SQLite cannot drop `NOT NULL` in place) only while the old shape is present, copies every existing row's five legacy columns verbatim and leaves `members`/`description` NULL; a re-run asserts the current seven-column shape and is otherwise a no-op, and a missing table is an `Ecto.MigrationError` rather than a silently empty registry. Migration version 10 is retired and must not be reused.
 - **Migration 12 is a pure rename** of the table to `vct_links`: same seven columns, same indexes, same rows, no data copy. It is the only place the old table name survives, alongside the frozen file names `…000007_vct_mounts` and `…000011_vct_workspace_mounts`, which never change.
+- **Migration 13 (`…000013_task_workspace_linkage`) adds an ANNOTATION only**: a probe-guarded nullable `tasks.linked_workspace_point` column plus its non-unique index, with no backfill and no execution change — it is not a `TaskInfo` field and not in `Store.Codec.task_columns/0`. `EvoGit.VCT.TaskLinkage.link_all_safe/2` fills it at boot from `VCT.init/1` in ONE `EvoGit.Store.link_tasks_to_workspaces/2` call that skips an already workspace-scoped task, so re-running is idempotent.
 - The VCT child starts **after** `EvoGit.Store` (its table lives there) and **before** `EvoGit.TaskRegistry` (so every later reader finds a ready list); at start it ensures the root repository and reconciles materialization.
 - Tests are `async: true` and touch only pure modules or isolated instances:
   - `vct/path_test.exs` — parsing, normalization, rejection of non-local authorities / dot / control segments, and the parse/format round-trip, including that no accepted point can escape the VCT root when joined.
   - `vct/link_test.exs`, `vct/table_workspace_test.exs` and `vct/workspace_api_test.exs` — the pure member/link rules and the workspace mutations: member normalization and validation, `{:member_is_workspace, point}`, one-level nesting, `:missing`/`:nested` resolution, slug immutability across a rename, the primary-role rules (create, add, reorder, remove), `:no_members` / `:last_member` / `:member_exists` / `:invalid_member_order`, `project_links/1` and the workspace namespace predicates.
-  - `vct/backfill_test.exs` — the boot backfill: one single-member workspace per uncovered project link, the slug/name fallbacks, idempotence, and a failed persist reverting.
+  - `vct/backfill_test.exs` — the boot backfill: one single-member workspace per uncovered project link, the one identity feeding both slug and name, the `-N` slug dedupe, idempotence, and a failed persist reverting.
   - `task_registry/vct_path_admission_test.exs` — `admit_task_path/1`: a workspace point admitted as a workspace run (`:path` = the workspace directory, `:workspace` facts, `persistent_state` forced off), a point resolving to a project admitted as an ordinary task in that project's repository, `:vct_link_unresolvable` for an absent row, an unparseable `"vct:garbage"` or a sub-path, and ordinary paths admitted unchanged.
   - `store/vct_workspace_mounts_migration_test.exs` — the guarded rebuild: legacy rows preserved, new columns NULL, the current shape asserted, and the no-op re-run.
   - `store/vct_links_migration_test.exs` — the legacy→link-table move + drop + cap, the fresh-database path with no `projects` table, and the rename migration applied twice against both shapes.
   - `vct_test.exs` — link idempotency and dedup, portability re-pointing, resolution, newest-first ordering, search, the cap/oldest-eviction rule, reserved system links (boot seeding, point-addressed no-op / re-point / move, exclusion from `projects/1` and `search/2`, exemption from the cap, `{:error, :reserved_point}` on forget), broadcasts, global-context git initialization, degradation with an unavailable store or dead server, and durability across a server restart.
   - Materialization behaviour: idempotent create, a re-point replacing a stale symlink, a real file at a physical path never deleted, a workspace directory holding one member symlink per resolved member in stored order, a member removed from a workspace losing its symlink, a `:missing`/`:nested` ref getting none, and degraded mode on a host without symlinks leaving the table authoritative.
-  - Workspace-run behaviour: one worktree and one branch per member, a view directory holding one symlink per reached member, per-member commits recorded in the result `repos` map, a sandbox spec whose writable roots are the member worktrees, and `{:error, :not_pausable}` on a pause.
+  - Workspace-run behaviour (`runtime/workspace_e2e_test.exs`, `agent/session/workspace_setup_test.exs`, `agent_scheduler/workspace_worktree_test.exs`, `sandbox/workspace_spec_test.exs`): one worktree and one branch per reached member PLUS the agent's own VCT-root worktree, whose `workspaces/<slug>` directory holds one member symlink per reached member and a tracked `CONTEXT.md`; the report's `repos` map and `vct: %{point, commit_sha, branch_name}`; a sandbox grant whose write roots are the member worktrees plus the workspace directory with the member and VCT git metadata writable; `{:error, :not_pausable}` on a pause; and the VCT worktree destroyed on a normal end while its branch survives.
+  - `vct/task_linkage_test.exs` — the boot task→workspace annotation: one pair per covered project task, the dedupe/first-workspace rule, the already-workspace-scoped skip, and idempotence.
+  - `vct/slug_repair_test.exs` — the slug repair: point-only replacement with name/description/member order+roles and `last_opened_at` preserved, the same-slug no-op, `:slug_taken` / `:invalid_slug` / `:not_a_workspace` / `:reserved_point`, the old directory removed and the new one materialized, and the best-effort task repoint after the persist.
   - `store/operations/vct_links_test.exs` — newest-first ordering, string-keyed entries with a loaded `DateTime`, the atomic replace-all write (including a rolled-back failure) and disk-full mapping.
 - **Equivalence expectation**: with an empty global context and an unlinked repo, every rendered context chain, node `path`, `repo_id`, worktree path and prompt is byte-identical to before the VCT, apart from the ONE `VCT point: '<point>'` line the location block gains for a link-point task.
 
@@ -386,3 +404,4 @@ Open questions:
 2. When remote links arrive, is the authority a host identity or a named connection, and how does a link point stay stable across hosts?
 3. Should `kind` grow beyond `"git"`/`"workspace"` in the in-memory model before any other kind exists, or only when the first one is built?
 4. Should `forget/1` become `unlink/1` so the API matches the link vocabulary?
+5. Should a workspace run's VCT branch be reclaimed after review/merge — today it is never deleted, so the branches carrying workspace `CONTEXT.md` commits accumulate?
