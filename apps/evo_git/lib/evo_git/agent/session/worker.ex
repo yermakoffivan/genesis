@@ -123,7 +123,7 @@ defmodule EvoGit.Agent.Session.Worker do
         # A repo-less agent is an `:ok` no-op inside
         # `commit_pending_in_worktree/0` (see `Dispatch`): it has no repository
         # of its own. A WORKSPACE agent commits its member worktrees, one
-        # repository at a time, and never the view directory.
+        # repository at a time, and never its own workspace directory.
         EvoGit.AgentScheduler.Dispatch.commit_pending_in_worktree()
       end
 

@@ -239,7 +239,7 @@ An abnormal owner exit (crash, kill, shutdown) reclaims EVERY tracked worktree t
 | `:evogit_agent_pid` | EVERY tool task (durable AGENT/session pid) | `BackgroundJobs.current_owner_pid/0` |
 | `:evogit_agent_depth` | `session/setup.ex` | `AgentScheduler.current_depth/0` |
 | `:evogit_started_at` | `session/setup.ex` | `Completion` — ISO-8601 |
-| `:genesis_repo_root` | `session/setup.ex` (incl. repo-less override) | `ToolDispatch` — REAL repo root (the VIEW dir or `VCT.root_dir/0` for a writable workspace run) |
+| `:genesis_repo_root` | `session/setup.ex` (incl. repo-less override) | `ToolDispatch` — REAL repo root (the workspace directory inside the VCT worktree, whose repo root is `VCT.root_dir/0`, for a writable workspace run) |
 | `:evogit_repo_id` | `session/setup.ex` | `Tools.execute/5`, `Completion` — `"primary"` or a workspace member id |
 | `:custom_agent_id` | `session/setup.ex` — twice: transiently by `build_initial_state/3` (restored after construction) and per-exchange by `install_process_context/3` | `EvoGit.Agents.Custom` (root only) |
 | `:attachments`, `:quality_level` | `session/setup.ex` | root media parts / quality level |
