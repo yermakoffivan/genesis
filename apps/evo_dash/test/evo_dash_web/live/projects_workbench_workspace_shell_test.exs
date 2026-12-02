@@ -1,5 +1,3 @@
-Code.require_file("workbench_client.exs", __DIR__)
-
 defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceShellTest do
   use EvoDashWeb.ConnCase, async: true
 

@@ -94,8 +94,6 @@ defmodule EvoDashWeb.HomeLiveTest.ScriptedAgent do
   def available_tools, do: []
 end
 
-Code.require_file("workbench_client.exs", __DIR__)
-
 defmodule EvoDashWeb.HomeLiveTest do
   use EvoDashWeb.ConnCase, async: false
   import Phoenix.LiveViewTest

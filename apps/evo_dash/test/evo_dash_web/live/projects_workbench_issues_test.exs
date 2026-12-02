@@ -1,5 +1,3 @@
-Code.require_file("workbench_client.exs", __DIR__)
-
 defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest.Host do
   @moduledoc false
   use Phoenix.LiveView
