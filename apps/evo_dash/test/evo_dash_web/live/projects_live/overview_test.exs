@@ -219,12 +219,12 @@ defmodule EvoDashWeb.ProjectsLive.OverviewTest do
       assert Floki.find(doc, "[data-overview-member]") == []
 
       # The neutral empty state carries the SAME canonical sentence the launch
-      # refusal flashes — "project", never "workspace".
+      # refusal flashes — "workspace", never "project".
       [box] = Floki.find(doc, "#overview-no-members")
       refusal = Workspace.launch_error_message(:no_resolved_members)
       assert Floki.text(box) =~ refusal
-      assert refusal =~ "project"
-      refute Floki.text(box) =~ "workspace"
+      assert refusal =~ "workspace"
+      refute Floki.text(box) =~ "project"
 
       # Both entry points keep the workspace point and selected node, without
       # carrying any task composer parameters into Project Settings.
