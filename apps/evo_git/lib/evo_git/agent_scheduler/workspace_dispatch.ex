@@ -290,9 +290,9 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
   defp context_status(dir),
     do: Git.run(["status", "--porcelain", "--", @workspace_context_file], dir)
 
-  # The commit is recorded only when it produced a NEW commit (HEAD moved): an
-  # unrelated dirty file in the workspace directory yields a tolerated empty
-  # commit, and that must not be reported as the workspace's context commit.
+  # The commit is recorded only when it produced a NEW commit (HEAD moved), so a
+  # tolerated no-op commit never reports a sha the workspace context did not
+  # produce.
   defp commit_context_file_only(dir) do
     previous = head_sha(dir)
 
