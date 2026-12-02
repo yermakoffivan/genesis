@@ -1,8 +1,8 @@
 // The Settings window's horizontal-overflow contract, as a source-level test.
 //
 // Contract (detail: assets/css/CONTEXT.md, "In-shell height contract"):
-//   * the in-place Settings popup is `#workbench-settings-frame`, an iframe
-//     inside `dialog.workbench-window`, so it scrolls its OWN document.
+//   * the independent chrome mounts `dialog.workbench-window`; inside it,
+//     `#workbench-settings-frame` loads and scrolls its OWN Settings document.
 //   * its header picker (`#workbench-settings-server-form`,
 //     `.workbench-settings-server-picker`) is a SHRINKABLE flex row: the
 //     "Settings server" label keeps its nowrap wording while the `<select>`
@@ -29,10 +29,12 @@ const APP_DIR = join(__dirname, "..", "..");
 // Comments are blanked, not deleted, so reported line numbers stay true.
 const css = readFileSync(join(__dirname, "workbench.css"), "utf8")
   .replace(/\/\*[\s\S]*?\*\//g, comment => comment.replace(/[^\n]/g, " "));
-const settingsLive = readFileSync(
-  join(APP_DIR, "lib", "evo_dash_web", "live", "settings_live.ex"),
-  "utf8"
-);
+function markup(file) {
+  return readFileSync(join(APP_DIR, "lib/evo_dash_web", file), "utf8")
+    .replace(/<%!--[\s\S]*?--%>/g, "");
+}
+
+const settingsLive = markup("live/settings_live.ex");
 
 const PICKER = ".workbench-settings-server-picker";
 
@@ -89,12 +91,28 @@ function windowHeader() {
 }
 
 function pickerInput(header) {
-  const start = header.indexOf("<.input");
-  assert.notEqual(start, -1, "settings_live.ex: the window header renders no <.input> picker");
-  const end = header.indexOf("/>", start);
-  assert.notEqual(end, -1, "settings_live.ex: the window header picker input is unclosed");
-  return header.slice(start, end);
+  const form = header.match(/<\.form\b([^>]*\sid="workbench-settings-server-form"[^>]*)>([\s\S]*?)<\/\.form>/);
+  assert.ok(form, "settings_live.ex: the server form is missing from the Settings window header");
+  assert.match(form[1], /\sclass="workbench-settings-server-picker"/, "the picker form lost its CSS class");
+  const input = form[2].match(/<\.input\b[\s\S]*?\/>/);
+  assert.ok(input, "settings_live.ex: the server form has no <.input> picker");
+  return input[0];
 }
+
+test("persistent chrome mounts the Settings dialog with its own iframe", () => {
+  const chrome = markup("components/layouts/chrome_frame.html.heex");
+  assert.equal([...chrome.matchAll(/<\.settings_window\b/g)].length, 1, "chrome must mount one Settings window");
+
+  const popup = markup("components/workbench_settings_window.ex");
+  const dialog = popup.match(/<dialog\b([^>]*\sid="workbench-settings-window"[^>]*)>([\s\S]*?)<\/dialog>/);
+  assert.ok(dialog, "the popup must be a native dialog");
+  const dialogClasses = dialog[1].match(/\sclass="([^"]*)"/)?.[1].split(/\s+/) ?? [];
+  assert.ok(dialogClasses.includes("workbench-window"), "the dialog must use the shared native window class");
+  const panel = dialog[2].match(/<div\b([^>]*\sid="workbench-settings-window-panel"[^>]*)>([\s\S]*?)<\/div>/);
+  assert.ok(panel, "the Settings dialog must contain its client-owned panel");
+  assert.match(panel[1], /\sphx-update="ignore"/, "chrome patches must not replace the iframe");
+  assert.match(panel[2], /<iframe\b[^>]*\sid="workbench-settings-frame"/, "Settings must load its own iframe document");
+});
 
 test("the Settings-server picker is a shrinkable flex row", () => {
   const picker = declarationsOf(PICKER);
@@ -130,8 +148,6 @@ test("the picker's label and select shrink instead of demanding their full width
 test("the window header renders the server picker with a shrinking heading", () => {
   const header = windowHeader();
   assert.match(header, /<h1 class="[^"]*\bmin-w-0\b[^"]*\bflex-1\b[^"]*"/, "the heading must shrink (min-w-0 flex-1)");
-  assert.match(header, /id="workbench-settings-server-form"/, "the picker form is missing from the window header");
-  assert.match(header, /class="workbench-settings-server-picker"/, "the picker form lost its CSS class");
   // The form lives INSIDE the header (it is the header's second flex item).
   const input = pickerInput(header);
   assert.match(input, /type="select"/, "the window header picker must be a select");
