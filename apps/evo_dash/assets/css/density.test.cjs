@@ -534,8 +534,13 @@ test("the history list is the ONE scroller and the header stays put", () => {
 test("history chrome follows the DOM and keeps controls and two-line rows readable", () => {
   const css = source["workbench.css"];
   for (const rule of leafRules(css).filter(rule => /workbench-history/.test(rule.selectorText))) {
-    assert.doesNotMatch(rule.body, /(?:^|;)\s*(?:order|grid-(?:area|row|column)(?:-start|-end)?|grid-template-areas)\s*:/,
-      `history's paint and focus order must agree: ${rule.selectorText}`);
+    // The standalone root's grid area places the aside, not the controls inside it.
+    const isStandalonePanel = rule.selectorText === "#workbench-chrome #workbench-history";
+    for (const [property] of declarations(rule.body)) {
+      if (isStandalonePanel && property === "grid-area") continue;
+      assert.doesNotMatch(property, /^(?:order|grid-(?:area|row|column)(?:-start|-end)?|grid-template-areas)$/,
+        `history's paint and focus order must agree: ${rule.selectorText}`);
+    }
   }
 
   const [filters] = rulesWith(".workbench-history-filters");
