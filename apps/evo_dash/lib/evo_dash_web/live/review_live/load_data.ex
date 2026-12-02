@@ -433,6 +433,18 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
         nil
       end
 
+    # The from-SHAs fallback is the DELETED-BRANCH snapshot reader, so it only
+    # applies to a change-bearing member. TRAP: `git diff <sha> <sha>` answers
+    # an all-zero but NON-NIL metadata map (0 files, 0 additions, 0 deletions),
+    # and a workspace run reports an UNCHANGED member as `commit_sha ==
+    # base_sha` with a nil branch — so an unchanged member must never reach
+    # these branches, or it renders a `+0 −0 0 files` row beside the "No code
+    # changes" body. A merged/rejected branch keeps its recorded non-blank
+    # `branch_name`, so it still gets its preserved read-only snapshot.
+    from_shas? =
+      not branch_exists && is_binary(branch_name) && String.trim(branch_name) != "" &&
+        repo_path && fallback_base_sha && commit_sha && commit_sha != fallback_base_sha
+
     review_data =
       cond do
         # Normal case: branch still exists
@@ -442,10 +454,10 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
             _ -> nil
           end
 
-        # Post-merge/reject case: branch gone but SHAs persisted. Primary uses
+        # Post-merge/reject case: branch gone, SHAs persisted. Primary uses
         # task.base_sha (existing behavior); the other members use their per-repo
         # base_sha (skipped when nil — no starting commit was persisted).
-        not branch_exists && repo_path && fallback_base_sha && commit_sha ->
+        from_shas? ->
           case EvoDash.NodeContext.load_review_metadata_from_shas(
                  node,
                  repo_path,
@@ -490,7 +502,10 @@ defmodule EvoDashWeb.ReviewLive.LoadData do
             _ -> []
           end
 
-        not branch_exists && repo_path && fallback_base_sha && commit_sha ->
+        # Same deleted-branch snapshot as `review_data` above, and the same
+        # change signal: `list_commits_from_shas` on a pair of equal SHAs can
+        # only answer an empty log, so an unchanged member never asks.
+        from_shas? ->
           case EvoDash.NodeContext.list_commits_from_shas(
                  node,
                  repo_path,
