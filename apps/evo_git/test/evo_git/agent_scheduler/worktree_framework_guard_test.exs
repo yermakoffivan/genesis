@@ -203,7 +203,7 @@ defmodule EvoGit.AgentScheduler.WorktreeFrameworkGuardTest do
       assert [%{worktree_path: ^normal}] = WorktreeRegistry.all(mixed)
     end
 
-    test "register/3 tracks nothing for a framework-only registration", %{vct_root: vct_root} do
+    test "register/3 refuses a framework-only registration entirely", %{vct_root: vct_root} do
       agent_id = unique_agent_id()
 
       assert :ok =
@@ -235,8 +235,9 @@ defmodule EvoGit.AgentScheduler.WorktreeFrameworkGuardTest do
                  owner
                )
 
-      # Registration DROPS the element (item 4 above): nothing is tracked, so
-      # no teardown can start on the framework path.
+      # Registration REFUSES the element (item 4 above): nothing is tracked
+      # (and, because every element was dropped, no worktree-less entry is even
+      # created), so no teardown can start on the framework path.
       info = manager_agent_info(agent_id)
       assert info == nil or WorktreeRegistry.all(info) == []
 

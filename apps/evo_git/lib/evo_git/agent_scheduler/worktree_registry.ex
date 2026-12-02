@@ -193,6 +193,10 @@ defmodule EvoGit.AgentScheduler.WorktreeRegistry do
   answer tracks the worktrees anyway, so a later teardown still reclaims them,
   with `status: :live` and `monitor_ref: nil` (the agent's own process is not
   known here — every teardown path tolerates an absent monitor ref).
+
+  A registration whose EVERY element the framework filter drops (see `put/2`)
+  tracks NOTHING, so an absent entry is not created at all: a worktree-less
+  entry would only be a monitor with nothing to reclaim.
   """
   @spec register(map(), term(), term()) :: map()
   def register(agents, agent_id, worktrees) when is_map(agents) do
@@ -201,7 +205,9 @@ defmodule EvoGit.AgentScheduler.WorktreeRegistry do
         agents
 
       {[_ | _] = entries, nil} ->
-        Map.put(agents, agent_id, put(%{status: :live, monitor_ref: nil, base_sha: nil}, entries))
+        entry = put(%{status: :live, monitor_ref: nil, base_sha: nil}, entries)
+
+        if all(entry) == [], do: agents, else: Map.put(agents, agent_id, entry)
 
       {[_ | _] = entries, info} ->
         Map.put(agents, agent_id, append(info, entries))
