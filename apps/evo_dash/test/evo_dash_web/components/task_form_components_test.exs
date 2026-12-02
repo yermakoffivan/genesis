@@ -282,7 +282,7 @@ defmodule EvoDashWeb.TaskFormComponentsTest do
         refute html =~
                  ~s(placeholder="Optional — leave empty and click Launch to initialize an existing codebase")
 
-        assert html =~ "Open a project to get started"
+        assert html =~ "Open a workspace to get started"
         assert data_placeholder(html) in [nil, ""]
       end
     end

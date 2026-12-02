@@ -4545,7 +4545,7 @@ defmodule EvoDashWeb.HomeLiveTest do
       # The refused-send flash (and the rollback) land with the ASYNC
       # `{:chat_send_result, seq}` answer, so settle before reading them.
       html = await_send_settled(view)
-      assert html =~ "project selection changed in another view"
+      assert html =~ "workspace selection changed in another view"
       assert assigns(view).chat_draft == "keep this draft"
       assert assigns(view).transcript == []
       assert assigns(view).session_id == 987_653

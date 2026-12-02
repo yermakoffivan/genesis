@@ -921,7 +921,7 @@ defmodule EvoDashWeb.TaskFormComponents do
                   <.icon name="hero-sparkles" class="size-6 mx-auto mb-1 text-base-content/40" />
                 </div>
                 <p class="text-sm font-medium text-base-content/70">
-                  {gettext("Open a project to get started")}
+                  {gettext("Open a workspace to get started")}
                 </p>
                 <p class="text-xs text-base-content/60">
                   {gettext("Use the project picker in the top bar to open or create one.")}

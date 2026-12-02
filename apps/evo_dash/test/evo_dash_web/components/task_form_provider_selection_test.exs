@@ -205,7 +205,7 @@ defmodule EvoDashWeb.TaskFormProviderSelectionTest do
       assert Floki.find(doc, "[name=provider_profile_id], [name=model], [name=reasoning_effort]") ==
                []
 
-      assert text(doc, "#task-form") =~ "Open a project to get started"
+      assert text(doc, "#task-form") =~ "Open a workspace to get started"
       assert attr(doc, "#prompt", "placeholder") == [""]
       # The LIVE hint channel is suppressed too (phx-update="ignore" only
       # re-merges data-* attributes; AdaptiveInput mirrors this one).
