@@ -176,7 +176,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
       refute_received {:github_upstream_called, _path}
     end
 
-    test "an in-flight upstream result from the previous selection is dropped", %{
+    test "a successful stale upstream result cannot replace the settled checkout's repository", %{
       conn: conn,
       tmp_dir: root
     } do
@@ -191,9 +191,11 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
 
       patch_checkout(view, current_task, current)
       current_pid = await_upstream_started(view, current)
+      answer_upstream(current_pid, "beta", "gadgets")
+      await_rendered(view, @repo_label, "beta/gadgets")
 
-      # Keep B parked until the view receives A's successful result. A monitor
-      # on the worker alone only tells us when it exited, not what the view saw.
+      # Only release the old checkout after the new repository is visible.
+      # Trace the successful result reaching the view, not just the worker exit.
       view_pid = view.pid
       assert 1 = :erlang.trace(view_pid, true, [:receive])
 
@@ -218,11 +220,8 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
       # it enqueued on the same view is also visible to the assertion.
       _ = :sys.get_state(view_pid, @async_wait_budget_ms)
       refute rendered?(view, @repo_label, "acme/widgets")
-      refute rendered?(view, @issues_button)
-
-      answer_upstream(current_pid, "beta", "gadgets")
-      await_rendered(view, @repo_label, "beta/gadgets")
-      refute rendered?(view, @repo_label, "acme/widgets")
+      assert rendered?(view, @repo_label, "beta/gadgets")
+      assert rendered?(view, @issues_button, "Issues")
     end
   end
 
