@@ -8,12 +8,14 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   `@current_node_id`, `@remote_status`) to every LiveView and the shared layout.
 
   Active Tasks is a cross-project feed scoped to the viewed target and BEAM
-  node. Mount and context transitions seed the exact `EvoDash.ActiveTasks`
-  snapshot (or clear both lists when gated/cold). One async loader catches up
-  on every connected mount and available scope transition, and task broadcasts
-  refresh it through the existing debounce. A result applies only to the
-  matching scope and latest request. Conversations has its own loader and
-  scope guard in `EvoDashWeb.HomeLive.SessionList`.
+  node. Available scopes seed their exact `EvoDash.ActiveTasks` snapshot; a
+  known pending target can also retain its exact mount seed, but cannot load
+  tasks or apply results. Transitions to a gated scope clear the previous
+  rows. One async loader catches up on connected mounts and available scope
+  transitions, and task broadcasts refresh it through the existing debounce.
+  A result applies only to the matching scope and latest request.
+  Conversations has its own loader and scope guard in
+  `EvoDashWeb.HomeLive.SessionList`.
   """
 
   import Phoenix.Component, only: [assign: 3, assign_new: 3]
@@ -49,7 +51,7 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   """
   def on_mount(:default, params, _session, socket) do
     local? = params["node"] in [nil, "", "local"]
-    seed_scope = mount_tasks_scope(params["node"], local?)
+    seed = mount_tasks_seed(params["node"], local?)
     {targets, statuses} = WorkbenchSidebarCache.get(socket, :remote_context) || {[], %{}}
 
     socket =
@@ -63,8 +65,9 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
       |> assign_new(:remote_context_seq, fn -> 0 end)
       |> assign_new(:tasks_reload_pending, fn -> false end)
       |> assign_new(:tasks_load_seq, fn -> 0 end)
+      |> assign(:node_aware_mounted, true)
       |> assign(:tasks_node_loaded, if(local?, do: {nil, node()}))
-      |> seed_active_tasks(seed_scope)
+      |> seed_active_tasks(seed)
       |> assign_new(:session_list, fn -> [] end)
       |> assign_new(:session_list_loading, fn -> false end)
       |> assign_new(:session_list_error, fn -> nil end)
@@ -261,19 +264,25 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
     end
   end
 
-  defp request_tasks_load(%{assigns: %{active_tasks_scope: scope}} = socket) do
-    # A real dead render only reads the hub; bare sockets still support the
-    # public load helpers without a LiveView lifecycle.
-    if scope && scope == available_tasks_scope(socket.assigns) &&
-         (Phoenix.LiveView.connected?(socket) or not Map.has_key?(socket.private, :lifecycle)) do
-      request_tasks_load(socket, scope)
-    else
-      socket
+  defp request_tasks_load(socket) do
+    case tasks_loader_scope(socket) do
+      nil -> socket
+      scope -> request_tasks_load(socket, scope)
     end
   end
 
-  defp request_tasks_load(socket),
-    do: request_tasks_load(socket, tasks_node_context(socket.assigns))
+  # A mounted dead render is seed-only. Sockets driven through assign_node/3
+  # outside a mount still exercise the scoped loader in isolation.
+  defp tasks_loader_scope(%{assigns: %{active_tasks_seed: seed} = assigns} = socket) do
+    scope = available_tasks_scope(assigns)
+
+    if scope == seed and
+         (not Map.has_key?(assigns, :node_aware_mounted) or Phoenix.LiveView.connected?(socket)),
+       do: scope
+  end
+
+  # The public load and apply helpers also support bare sockets with no scope sync.
+  defp tasks_loader_scope(socket), do: tasks_node_context(socket.assigns)
 
   # The one async task loader: exits settle through SafeCall, and failure to
   # start either attempt settles via the same result handler.
@@ -379,7 +388,7 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   def handle_tasks_result(socket, {:node_aware_active_tasks, seq, node_id, node, result}) do
     scope = {node_id, node}
 
-    if seq == Map.get(socket.assigns, :tasks_load_seq, 0) and task_result_in_scope?(socket, scope) do
+    if seq == Map.get(socket.assigns, :tasks_load_seq, 0) and tasks_loader_scope(socket) == scope do
       socket
       |> assign(:tasks_reload_pending, false)
       |> apply_active_tasks(node_id, node, result)
@@ -387,12 +396,6 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
       socket
     end
   end
-
-  defp task_result_in_scope?(%{assigns: %{active_tasks_scope: scope} = assigns}, result_scope),
-    do: scope == result_scope and available_tasks_scope(assigns) == result_scope
-
-  defp task_result_in_scope?(socket, result_scope),
-    do: tasks_node_context(socket.assigns) == result_scope
 
   @doc """
   Applies an async node-context load result (`:remote_targets` +
@@ -569,9 +572,10 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
     node_param = params["node"]
     preserve_unresolved? = Keyword.get(opts, :preserve_unresolved?, false)
     previous_assigns = socket.assigns
+    context = resolve_node_context(node_param)
 
     socket =
-      case resolve_node_context(node_param) do
+      case context do
         :local
         when preserve_unresolved? and is_binary(node_param) and node_param not in ["", "local"] ->
           socket
@@ -603,7 +607,7 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
       end
 
     socket
-    |> sync_active_tasks()
+    |> sync_active_tasks(match?({:pending, _, _}, context))
     |> SessionList.sync_context(previous_assigns)
   end
 
@@ -612,13 +616,11 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   defp resolve_node_context(node_param) do
     case safe_get_target(node_param) do
       {:ok, target} ->
-        case remote_status(target.id) do
-          %{phase: :connected, node: remote_node} = status
-          when is_binary(remote_node) and remote_node != "" ->
-            {:remote, target, String.to_atom(remote_node), status}
+        status = remote_status(target.id)
 
-          status ->
-            {:pending, target, status}
+        case advertised_remote_node(status) do
+          nil -> {:pending, target, status}
+          beam -> {:remote, target, String.to_atom(beam), status}
         end
 
       {:error, _reason} ->
@@ -637,11 +639,18 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
     end
   end
 
-  defp mount_tasks_scope(_node_param, true), do: {nil, node()}
+  defp advertised_remote_node(%{phase: :connected, node: beam})
+       when is_binary(beam) and beam != "",
+       do: beam
 
-  defp mount_tasks_scope(node_param, false) do
+  defp advertised_remote_node(_status), do: nil
+
+  defp mount_tasks_seed(_node_param, true), do: {nil, node()}
+
+  defp mount_tasks_seed(node_param, false) do
     case resolve_node_context(node_param) do
       {:remote, _, beam, _} when beam != node() -> {node_param, beam}
+      {:pending, _, _} -> {:pending, {node_param, node()}}
       _ -> nil
     end
   end
@@ -665,30 +674,42 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
 
   defp available_tasks_scope(_assigns), do: nil
 
-  defp sync_active_tasks(socket) do
+  defp sync_active_tasks(socket, pending?) do
     scope = available_tasks_scope(socket.assigns)
     node_context = tasks_node_context(socket.assigns)
-    scope_changed? = Map.fetch(socket.assigns, :active_tasks_scope) != {:ok, scope}
+    previous_seed = Map.fetch(socket.assigns, :active_tasks_seed)
+
+    # Keep an exact pending mount seed only while still on that same pending
+    # target. Compare with the displayed seed, not re-derived old availability:
+    # the connection status can already have changed before params re-resolve.
+    seed =
+      case previous_seed do
+        {:ok, {:pending, ^node_context} = seed} when pending? -> seed
+        _ -> scope
+      end
+
+    seed_changed? = previous_seed != {:ok, seed}
     node_changed? = socket.assigns[:tasks_node_loaded] != node_context
 
     socket = assign(socket, :tasks_node_loaded, node_context)
-    socket = if scope_changed?, do: seed_active_tasks(socket, scope), else: socket
+    socket = if seed_changed?, do: seed_active_tasks(socket, seed), else: socket
 
     # The mount seed and the mount fetch are separate: a warm remote mount
     # already has its rows, but still needs its first resolved connected read.
-    if scope_changed? or node_changed?, do: request_tasks_load(socket), else: socket
+    if seed_changed? or node_changed?, do: request_tasks_load(socket), else: socket
   end
 
-  defp seed_active_tasks(socket, scope) do
-    {running, pending} = hub_snapshot(scope)
+  defp seed_active_tasks(socket, seed) do
+    {running, pending} = hub_snapshot(seed)
 
     socket
-    |> assign(:active_tasks_scope, scope)
+    |> assign(:active_tasks_seed, seed)
     |> assign(:running_tasks, running)
     |> assign(:pending_tasks, pending)
   end
 
   defp hub_snapshot(nil), do: {[], []}
+  defp hub_snapshot({:pending, key}), do: hub_snapshot(key)
 
   defp hub_snapshot({node_id, node}) do
     case EvoDash.ActiveTasks.get(node_id, node) do
@@ -738,7 +759,7 @@ defmodule EvoDashWeb.LiveHooks.NodeAware do
   defp assign_remote_status(socket, status) do
     socket
     |> assign(:remote_status, status)
-    |> sync_active_tasks()
+    |> sync_active_tasks(is_nil(advertised_remote_node(status)))
     |> SessionList.sync_context(socket.assigns)
   end
 
