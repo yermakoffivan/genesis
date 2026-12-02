@@ -936,7 +936,7 @@ const Workbench = {
 
   closeTab(key, restoreFocus) {
     // The store decides everything about a close, including where attention goes.
-    const {tabs, closed, focus} = closeTabIn(this.tabs, key)
+    const {tabs, closed, focus} = closeTabIn(this.tabs, key, this.visibleProjectMapping())
     if (!closed) return
     navigation.cancelPending(key)
     projectPreview.forget(closed)

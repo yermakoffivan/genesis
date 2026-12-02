@@ -1,10 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {load, store, url, taskKey, DRAFT, OVERVIEW, timers} = require('./workbench_test_support.cjs');
-const settingsRoutes = load('workbench_tabs', '{PROJECT_SETTINGS_PATH, settingsRoute}');
-const helpers = load('workbench_navigation',
-  '{routeTab, exactHref, historyKey, defaultDraftHref, navigationKind, navigationState, sameTabClick}',
-  {...store, ...settingsRoutes});
+const {load, store, helpers, url, taskKey, DRAFT, OVERVIEW, timers} = require('./workbench_test_support.cjs');
 const PAGE_MARKER = '[data-workbench-page]';
 
 function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOpen = false} = {}) {
@@ -267,6 +263,8 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     }
     const entries = options.rows ? putRows(options.rows) : {};
     const rail = addRail(), control = addOverflow(), left = addHandle('left'), right = addHandle('right');
+    const overflowList = element('div');
+    nodes.set('#workbench-tabs-overflow-list', overflowList);
     activeLayout = layout;
     // LiveView always hands a hook the server-push surface; the harness supplies
     // the same shape the sibling hook tests use so `mounted()` runs unmodified.
@@ -288,7 +286,7 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     });
     live.mounted();
     return {live, layout, rail, control, left, right, panel, center, inline, addOverflow, addHandle, addRail,
-      historyContent, toggle, historyClose, fallback, overlay: nodes.get('#workbench-history-overlay'),
+      historyContent, toggle, historyClose, fallback, overflowList, overlay: nodes.get('#workbench-history-overlay'),
       putRows, clearRows, putPage, mutate, ...entries, ...gitUI, captured, pushed, events,
       section(target) { sections.get('workbench:section')?.({target}); },
       dispatchPush(name, payload) { for (const fn of handlers.get(name) || []) fn(payload); },
@@ -665,8 +663,9 @@ test('independent page metadata confirms settings only after matching the URL an
   f.flush();
   assert.deepEqual(f.navigated, [], 'the old default draft is not inherited');
 
-  const href = '/projects/settings?project=%2Frepo&node=remote&panel=rules';
-  const settings = {workbenchPage: 'project_settings', workbenchNode: 'remote', workbenchProject: '/repo',
+  const point = 'vct:///workspaces/repo';
+  const href = `/projects/settings?project=${encodeURIComponent(point)}&node=remote&panel=rules`;
+  const settings = {workbenchPage: 'project_settings', workbenchNode: 'remote', workbenchProject: point,
     workbenchTitle: 'Project settings', workbenchRoute: href};
   const page = putPage({...settings, workbenchNode: 'old-node'}, {wrapped: true});
   assert.equal(live.routeConfirmed, false, 'destination metadata ahead of the URL is provisional');
@@ -677,7 +676,7 @@ test('independent page metadata confirms settings only after matching the URL an
   page.dataset.workbenchProject = '/old';
   section(page);
   assert.equal(live.routeConfirmed, false, 'the URL alone cannot confirm an old project');
-  page.dataset.workbenchProject = '/repo';
+  page.dataset.workbenchProject = point;
   page.dataset.workbenchRoute = href.replace('&panel=rules', '');
   section(page);
   assert.equal(live.routeConfirmed, false, 'a different query cannot confirm even on the right project');
@@ -687,7 +686,7 @@ test('independent page metadata confirms settings only after matching the URL an
   mutate([{type: 'attributes', target: page, attributeName: 'data-workbench-route'}]);
   assert.equal(live.routeConfirmed, true, 'the independent attribute mutation rescans without root updated');
   assert.deepEqual(Array.from(live.tabs, tab => [tab.kind, tab.node, tab.projectPath, tab.href, tab.title]),
-    [['settings', 'remote', '/repo', href, 'Project settings']]);
+    [['settings', 'remote', point, href, 'Project settings']]);
   delete page.dataset.workbenchRoute;
   section(page);
   assert.equal(live.routeConfirmed, true, 'an omitted optional route guard is valid');
@@ -730,6 +729,52 @@ test('canonical local and remote settings links pin a distinct tab beside the pr
   }
 });
 
+test('a confirmed page pairs the exact point rail with ordinary checkout tabs for overflow, cycling and close', () => {
+  const point = 'vct:///workspaces/repo';
+  const other = 'vct:///workspaces/other';
+  const settingsHref = (scope, suffix = '') => `/projects/settings?project=${encodeURIComponent(scope)}${suffix}`;
+  const draftHref = scope => `/assistant?wb_project=${encodeURIComponent(scope)}&wb_draft=draft`;
+  const href = settingsHref(point, '#members');
+  const task = '/tasks?task=task-1';
+  const tabs = [saved('task', 'task-1', task), saved('draft', 'draft', draftHref(point)),
+    saved('draft', 'draft', draftHref(other)), saved('settings', '', settingsHref(other)),
+    saved('task', 'task-1', task + '&node=remote'), saved('settings', '', settingsHref(point, '&node=remote'))];
+  const f = fixture({initial: href, tabs});
+  const settings = {workbenchPage: 'project_settings', workbenchProject: point, workbenchTitle: 'Project settings'};
+  const {live, rail, overflowList, putPage, mutate, pushed} = f.mount('project_settings', {pageData: settings});
+  const settingsKey = store.tabKey('', point, 'settings', '');
+  const draftKey = store.tabKey('', point, 'draft', 'draft');
+  const railKeys = () => rail.children.map(tab => tab.dataset.tabKey);
+  assert.deepEqual(railKeys(), [settingsKey, draftKey], 'stored checkout paths are not evidence of a mapping');
+
+  const page = putPage({...settings, workbenchProject: '/repo', workbenchProjectPoint: point,
+    workbenchRoute: settingsHref(other)});
+  assert.deepEqual(railKeys(), [settingsKey, draftKey], 'a mismatched route cannot widen the rail');
+  page.dataset.workbenchRoute = href.split('#')[0];
+  mutate([{type: 'attributes', target: page, attributeName: 'data-workbench-route'}]);
+  assert.deepEqual(railKeys(), [settingsKey, taskKey('task-1'), draftKey]);
+  live.renderOverflowTabs();
+  assert.deepEqual(overflowList.children.map(link => link.href), [href, task, draftHref(point)]);
+  assert.equal(overflowList.children[0].attrs['aria-current'], 'page');
+  assert.deepEqual(Array.from(live.tabs.slice(0, tabs.length), tab => [tab.href, tab.projectPath]),
+    Array.from(store.restore(tabs), tab => [tab.href, tab.projectPath]), 'the combined rail never rekeys or relabels siblings');
+
+  const anchor = overflowList.children[0];
+  anchor.closest = selector => selector.startsWith('#workbench-tabs') ? overflowList : null;
+  assert.equal(live.cycleTabWithKey({target: anchor, altKey: true, key: 'ArrowRight', preventDefault() {}, stopPropagation() {}}), true);
+  assert.deepEqual(f.navigated, [task]);
+  f.at(task);
+  const taskPage = {workbenchPage: 'tasks', workbenchTask: 'task-1', workbenchProject: '/repo', workbenchRoute: task};
+  putPage(taskPage);
+  f.emit('phx:navigate', {href: task});
+  assert.deepEqual(railKeys(), [taskKey('task-1')], 'an ordinary page without the pair keeps its existing path rail');
+  putPage({...taskPage, workbenchProjectPoint: point});
+  assert.deepEqual(railKeys(), [settingsKey, taskKey('task-1'), draftKey]);
+  live.closeTab(taskKey('task-1'), false);
+  assert.deepEqual(f.navigated, [task, draftHref(point)], 'close chooses the same next neighbour as the visible rail');
+  assert.ok(!pushed.some(event => /draft/.test(event.name)), 'switching to an existing draft does not mutate any draft');
+});
+
 test('a scoped page observer handles insertion/removal, while clean patches leave the rail alone', () => {
   const f = fixture({initial: '/tasks?task=task-1'});
   const {live, layout, putPage, mutate, section, addRail, historyContent} = f.mount('tasks');
@@ -769,7 +814,7 @@ test('a scoped page observer handles insertion/removal, while clean patches leav
 });
 
 test('synthetic settings navigation patches a Projects shell and redirects across roots', () => {
-  const href = '/projects/settings?project=%2Frepo';
+  const href = '/projects/settings?project=vct%3A%2F%2F%2Fworkspaces%2Frepo';
   const f = fixture();
   const {live} = f.mount('dashboard', {pageData: {workbenchPage: 'dashboard', workbenchProject: '/repo'}});
   live.navigate(href);

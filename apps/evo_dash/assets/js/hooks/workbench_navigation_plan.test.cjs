@@ -1,9 +1,6 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {load, store, url, taskKey, DRAFT, OVERVIEW, timers} = require('./workbench_test_support.cjs');
-const settingsRoutes = load('workbench_tabs', '{PROJECT_SETTINGS_PATH, settingsRoute}');
-const helpers = load('workbench_navigation', '{routeTab, historyKey, defaultDraftHref, navigationState, navigationKind}',
-  {...store, ...settingsRoutes});
+const {load, store, helpers, url, taskKey, DRAFT, OVERVIEW, timers} = require('./workbench_test_support.cjs');
 
 const TASKS = '/tasks?node=remote&status=running&task=task-1';
 const AGENTS = '/agents?node=remote&task=task-1&agent=agent-3#tree';
@@ -88,8 +85,31 @@ test('settings require a usable URL identity, with an omitted node identifying l
   }
 });
 
+test('only a confirmed page with an exact, usable point and checkout may combine scopes', () => {
+  const point = 'vct:///workspaces/pair';
+  const other = 'vct:///workspaces/other';
+  const project = scope => `project=${encodeURIComponent(scope)}`;
+  const data = {workbenchPage: 'dashboard', workbenchNode: 'remote', workbenchProject: 'C:\\checkout',
+    workbenchProjectPoint: point};
+  const mapping = (href, overrides = {}) => {
+    const page = {...data, ...overrides};
+    const route = url(href);
+    return helpers.confirmedProjectMapping(route, page, helpers.routeTab(route, page, false));
+  };
+  const overview = `/projects?node=remote&${project(point)}`;
+  assert.deepEqual({...mapping(overview)}, {node: 'remote', path: 'C:\\checkout', point});
+  assert.equal(mapping('/projects?node=remote&' + project(other)), null, 'same checkout does not identify a different point');
+  assert.equal(mapping(overview + '&' + project(other)), null, 'an ambiguous query cannot authorize a join');
+  assert.equal(mapping(overview, {workbenchNode: 'other'}), null);
+  assert.equal(mapping(overview, {workbenchProjectPoint: undefined}), null);
+  assert.equal(mapping(overview, {workbenchProject: point}), null, 'the point is not a resolved checkout');
+  const draft = `/assistant?node=remote&wb_draft=draft&wb_${project(other)}`;
+  assert.equal(mapping(draft, {workbenchPage: 'assistant', workbenchDraft: 'draft'}), null,
+    'a different point draft cannot borrow the active checkout mapping');
+});
+
 test('only navigation within the Projects root uses a LiveView patch', () => {
-  const settings = '/projects/settings?node=remote&project=%2Frepo#config';
+  const settings = '/projects/settings?node=remote&project=vct%3A%2F%2F%2Fworkspaces%2Frepo#config';
   for (const [from, page] of [['/', 'dashboard'], [OVERVIEW, 'dashboard'], [settings, 'project_settings']]) {
     for (const to of ['/', '/projects?project=%2Fother&wb_task=1', settings]) {
       assert.equal(helpers.navigationKind(url(from), to, page), 'patch', `${from} → ${to}`);
@@ -108,7 +128,7 @@ test('only navigation within the Projects root uses a LiveView patch', () => {
 });
 
 test('generated rail and overflow links update their LiveView mode as the source root changes', () => {
-  const href = '/projects/settings?node=remote&project=repo#config';
+  const href = '/projects/settings?node=remote&project=vct%3A%2F%2F%2Fworkspaces%2Frepo#config';
   const location = {href: url(OVERVIEW).href};
   const element = () => ({dataset: {}, classList: {toggle() {}}, setAttribute() {}, contains: () => false,
     querySelector: () => null, append(...children) { this.children = children; },

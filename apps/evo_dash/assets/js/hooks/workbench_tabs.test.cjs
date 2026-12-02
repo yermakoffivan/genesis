@@ -379,22 +379,27 @@ test('project settings use a pinned canonical key per URL project and node', () 
 });
 
 test('settings reject malformed or ambiguous URL identities, even with stale stored metadata', () => {
+  const encoded = encodeURIComponent('vct:///workspaces/pair');
   for (const href of [
+    '/projects/settings?project=%2Frepo',
+    '/projects/settings?project=repo',
     '/settings?project=repo',
     '/projects/settings/other?project=repo',
     '/projects/settings?node=remote#project=repo',
     '/projects/settings?project=',
     '/projects/settings?project=%20+',
     '/projects/settings?project=%E0',
-    '/projects/settings?project=repo%00',
-    '/projects/settings?project=repo&%70roject=repo',
-    '/projects/settings?project=repo&project%5B%5D=other',
-    '/projects/settings?project=repo&node=',
-    '/projects/settings?project=repo&node=%FF',
-    '/projects/settings?project=repo&node=remote&node=other',
-    '/projects/settings?project=repo&node%5Bid%5D=remote',
-    '/projects/settings?project=vct%3A%2F%2F%2Fworkspaces%2Fpair%00',
-    '//evil.test/projects/settings?project=repo',
+    `/projects/settings?project=${encoded}%00`,
+    `/projects/settings?project=${encoded}&%70roject=${encoded}`,
+    `/projects/settings?project=${encoded}&project%5B%5D=other`,
+    `/projects/settings?project=${encoded}&node=`,
+    `/projects/settings?project=${encoded}&node=%FF`,
+    `/projects/settings?project=${encoded}&node=remote&node=other`,
+    `/projects/settings?project=${encoded}&node%5Bid%5D=remote`,
+    '/projects/settings?project=vct:///workspaces/',
+    '/projects/settings?project=vct:///workspaces//pair',
+    '/projects/settings?project=vct:///workspaces/../pair',
+    `//evil.test/projects/settings?project=${encoded}`,
   ]) {
     assert.equal(safeHref(href), false, href);
     const forged = {...projectTab(), kind: 'settings', href};

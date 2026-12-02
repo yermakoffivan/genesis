@@ -107,6 +107,14 @@ function taskRoute(url) {
   return id ? {kind: "task", id, node: nodeScope(url.searchParams.get("node"))} : null
 }
 
+// Keep points opaque (including their spelling); a checkout path is never a
+// settings identity. Both registry namespaces have named project points.
+function isProjectPoint(value) {
+  return typeof value === "string" && /^vct:\/\/\/(?:projects|workspaces)\//.test(value) &&
+    value.slice("vct:///".length).split("/").every(part => part.trim() && part !== "." && part !== ".." &&
+      !/[\x00-\x1f\x7f]/.test(part))
+}
+
 // URLSearchParams silently repairs malformed encodings and takes the first
 // duplicate; neither is safe for the identity of a project-owned tab.
 function settingsRoute(url) {
@@ -125,9 +133,8 @@ function settingsRoute(url) {
   } catch {
     return null
   }
-  // Project identities are opaque; Projects uses vct:///workspaces/<slug>.
   const projectPath = identity.get("project")
-  if (!projectPath) return null
+  if (!isProjectPoint(projectPath)) return null
   return {kind: "settings", id: "", node: nodeScope(identity.get("node")), projectPath}
 }
 
@@ -141,9 +148,16 @@ function projectTabs(tabs, node, projectPath) {
   return safeList(tabs).filter(tab => tab && sameScope(tab, scoped))
 }
 
-// Rail order groups types; stable sort preserves insertion order within each.
-function tabsForProject(tabs, node, projectPath) {
-  return projectTabs(tabs, node, projectPath).sort((left, right) =>
+// This optional mapping is for display only; preview reuse, activation and
+// eviction still operate on each tab's own exact storage scope.
+function tabsForProject(tabs, node, projectPath, mapping) {
+  const {point, path} = mapping || {}
+  const scopeNode = nodeScope(node)
+  const pairs = point && path && scopeNode === nodeScope(mapping.node) && (projectPath === point || projectPath === path)
+  const scoped = pairs ? safeList(tabs).filter(tab => tab && nodeScope(tab.node) === scopeNode &&
+    (tab.projectPath === point || (tab.projectPath === path && tab.kind !== "settings")))
+    : projectTabs(tabs, node, projectPath)
+  return scoped.sort((left, right) =>
     TAB_GROUP_ORDER.indexOf(tabGroup(left.kind)) - TAB_GROUP_ORDER.indexOf(tabGroup(right.kind)))
 }
 
@@ -365,23 +379,20 @@ function pinTab(tabs, key) {
 // neighbour in the same project, else the LEFT one, else `null` (the caller
 // falls back to the project home). Closing is a view operation only — it never
 // cancels the task or ends the session behind the tab.
-function closeTab(tabs, key) {
+function closeTab(tabs, key, mapping) {
   const list = copyList(tabs)
   const index = list.findIndex(entry => entry.key === key)
   if (index < 0) return {tabs: list, closed: null, focus: null}
   const closed = list[index]
-  const position = tabsForProject(list, closed.node, closed.projectPath)
-    .findIndex(entry => entry.key === key)
-  const remaining = list.filter((entry, at) => at !== index)
-  const siblings = tabsForProject(remaining, closed.node, closed.projectPath)
-  return {tabs: remaining, closed, focus: siblings[position] || siblings[position - 1] || null}
+  const siblings = tabsForProject(list, closed.node, closed.projectPath, mapping)
+  const position = siblings.findIndex(entry => entry.key === key)
+  return {tabs: list.filter((_, at) => at !== index), closed, focus: siblings[position + 1] || siblings[position - 1] || null}
 }
 
-// Alt+Arrow tab cycling: PROJECT-scoped (the rail only ever shows one project)
-// and wrapping. `direction` is 1 for next and -1 for previous; an empty project
-// yields `null`, and an unknown current key starts at the near end.
-function cycleTab(tabs, node, projectPath, currentKey, direction) {
-  const mine = tabsForProject(tabs, node, projectPath)
+// Alt+Arrow cycles the displayed rail in order and wraps. `direction` is 1
+// for next and -1 for previous; an empty rail yields `null`.
+function cycleTab(tabs, node, projectPath, currentKey, direction, mapping) {
+  const mine = tabsForProject(tabs, node, projectPath, mapping)
   if (!mine.length) return null
   const step = direction < 0 ? -1 : 1
   const index = mine.findIndex(tab => tab.key === currentKey)
@@ -392,4 +403,4 @@ function cycleTab(tabs, node, projectPath, currentKey, direction) {
 // binding; the functions above own every tab decision.
 
 export {MAX_TABS_PER_PROJECT, TAB_BASE_URL, PROJECT_SETTINGS_PATH, alwaysPinned, sameScope, tabKey,
-  tabGroup, tabsForProject, safeHref, settingsRoute, restore, openTab, pinTab, closeTab, cycleTab, activate}
+  tabGroup, tabsForProject, isProjectPoint, safeHref, settingsRoute, restore, openTab, pinTab, closeTab, cycleTab, activate}
