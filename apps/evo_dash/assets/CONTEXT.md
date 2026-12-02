@@ -22,10 +22,12 @@ Single source of truth for client-side code, compiled by **esbuild** (JS) and **
   The server marks the page with `data-workbench-page="project_settings"`, and the tab uses the standard `.workbench-tab` with a gear icon.
   App `/settings` is a separate route, not a project tab or a Workbench iframe.
   The sidebar's `.workbench-project-edit` and its context-menu counterpart are native LiveView links; tab links patch within the Projects LiveView (`/`, `/projects`, `/projects/settings`) and redirect across LiveView roots.
-- **Workbench page refresh** — the first server-rendered descendant `[data-workbench-page]` supplies the whole page snapshot, falling back to `#app-layout` only when there is no marker.
-  Missing page fields clear stale values; shell controls and labels still come from the root.
-  Root updates, `WorkbenchSection` notifications and a layout-scoped, attribute-filtered observer refresh the snapshot through the sync probe, including when a marker is inserted, changed or removed without a root update.
-  Shell persistence is server-side; the hook reads the route state and does not simulate a persistent shell.
+- **Persistent Workbench** — the hook mounts on `#workbench-chrome` inside the independent `#workbench-shell` LiveView; its shared layout ancestor is `#app-layout`.
+  The sibling `#workbench-page-host` contains the routed LiveView with its `#workbench-page[data-workbench-page]` marker; missing page metadata never inherits from the shell.
+  The hook observes the routed host for committed marker mounts and patches, and sends each new `data-workbench-shell-scope` token to its own shell as `workbench_scope` with `{token}`.
+  The shared CSS grid aligns the routed host with the chrome's `#workbench-page-slot`, including dock resize and mobile drawers, without moving either LiveView root or measuring page placement in JavaScript.
+  The client routes page, page-owned component, and shell events to their respective owners, and keeps `#main-scroll` inert during either mobile drawer, a Git diff, or a project preview.
+  The hook and CSS contracts are indexed in `js/CONTEXT.md` and `css/CONTEXT.md`.
 - **Shared composer skin** — `assistant.css` styles `.workbench-composer[data-composer-kind]` for Assistant (`assistant`) and New Task (`task`), using the visible `.workbench-composer-surface`, `.workbench-composer-editor` and `.workbench-composer-toolbar` roles for the resting fill, hairline, focus ring and flat toolbar triggers.
   The New Task surface sits inside its AdaptiveInput layout rather than wrapping the entire form; the two composers still own independent drafts, events and controls.
 - **Task card chrome (`.task-card*`)** — markup (owned by `../lib/evo_dash_web/components/task_card_components.ex`) renders `div.task-card[data-variant="flat"|"raised"][data-selected]`, `div.task-card-accent`, `span.task-card-status` and `div.task-card-panel`; `./css/surfaces.css` styles them as the sanctioned consumers — flat = canvas + no shadow + hidden accent bar, raised = `--surface-raised` + `--elev-1` + visible accent bar, panel = recessed `--surface-rail` with no shadow, and hover (`--surface-hover` + `--border-strong`) / selected (`--surface-selected` + accent hairline + 2px accent inline-start bar) / `:focus-visible` (accent outline, no fill) stay three distinct treatments.
