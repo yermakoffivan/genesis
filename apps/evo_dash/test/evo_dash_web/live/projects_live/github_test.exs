@@ -86,54 +86,12 @@ defmodule EvoDashWeb.ProjectsLive.GitHubTest do
   end
 end
 
-defmodule EvoDashWeb.ProjectsLive.GitHubPageTest.CheckoutHost do
-  @moduledoc false
-  use Phoenix.LiveView
-
-  @impl true
-  def mount(_params, session, socket) do
-    {:ok,
-     assign(socket,
-       point: Map.fetch!(session, "point"),
-       checkout: Map.fetch!(session, "checkout"),
-       launch_ready?: false
-     )}
-  end
-
-  @impl true
-  def handle_event("activate_checkout", %{"point" => point, "checkout" => checkout}, socket) do
-    # Re-activation can change launch readiness without changing the selection.
-    # Pass that change to the real layout so even the same scope is re-rendered.
-    {:noreply,
-     assign(socket,
-       point: point,
-       checkout: checkout,
-       launch_ready?: !socket.assigns.launch_ready?
-     )}
-  end
-
-  @impl true
-  def render(assigns) do
-    ~H"""
-    <EvoDashWeb.Layouts.app
-      flash={@flash}
-      active_project_path={@point}
-      workbench_project={@point}
-      workbench_git_project={@checkout}
-      workbench_launch={%{model_selection_ready?: @launch_ready?}}
-    >
-      <p>Checkout-scoped view</p>
-    </EvoDashWeb.Layouts.app>
-    """
-  end
-end
-
 defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
   @moduledoc """
-  Source Control's GitHub lifecycle through mounted views. Selection tests
-  feed a workspace point and explicit checkout to the real layout: the
-  `/projects` workspace overview selects no checkout. Modal tests use a real
-  focused `/tasks` page, which supplies the task's checkout to the same panel.
+  Source Control's GitHub lifecycle on the routed `/tasks` page. Focused task
+  URLs select real checkouts, and live patches exercise checkout changes in
+  the same GitHub owner. The page owns the Git portal and Issues modal; the
+  detached WorkbenchShell supplies the portal's persistent dock.
   """
 
   use EvoDashWeb.ConnCase, async: false
@@ -141,11 +99,12 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
   import Phoenix.LiveViewTest
 
   alias EvoDash.Test.{ConfigDir, IsolatedVCT, Seam}
-  alias EvoDashWeb.ProjectsLive.GitHubPageTest.CheckoutHost
   alias EvoGit.TaskInfo
 
-  @repo_label "#workbench-git-content .workbench-git-github-slug"
-  @issues_button "#workbench-git-content #workbench-git-github-issues"
+  @git_portal "template#workbench-git-portal[data-phx-portal='#workbench-git']"
+  @git_pane "#{@git_portal} #workbench-git-content"
+  @repo_label "#{@git_pane} .workbench-git-github-slug"
+  @issues_button "#{@git_pane} #workbench-git-github-issues"
   @modal "#github-issues-modal"
   @async_wait_budget_ms 30_000
   @poll_interval_ms 5
@@ -161,18 +120,20 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
   describe "selection changes in Source Control" do
     test "a selection change clears the resolved owner/repo and switching back re-resolves it",
          %{conn: conn, tmp_dir: root} do
-      {first, point_first} = seed_checkout!(root, "first")
-      {second, point_second} = seed_checkout!(root, "second")
+      first = seed_checkout!(root, "first")
+      second = seed_checkout!(root, "second")
+      first_task = seed_scoped_task!(first)
+      second_task = seed_scoped_task!(second)
 
       # Park each detection so we can read the footer before any result lands.
       put_github_seams(github_runner: answering_upstream_runner())
-      view = mount_checkout!(conn, first, point_first)
+      view = mount_task!(conn, first_task)
 
       first_pid = await_upstream_started(view, first)
       answer_upstream(first_pid, "acme", "widgets")
       await_rendered(view, @repo_label, "acme/widgets")
 
-      activate_checkout(view, second, point_second)
+      patch_checkout(view, second_task, second)
       second_pid = await_upstream_started(view, second)
       refute rendered?(view, @issues_button)
       refute rendered?(view, @repo_label, "acme/widgets")
@@ -180,7 +141,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
       answer_upstream(second_pid, "beta", "gadgets")
       await_rendered(view, @repo_label, "beta/gadgets")
 
-      activate_checkout(view, first, point_first)
+      patch_checkout(view, first_task, first)
       back_pid = await_upstream_started(view, first)
       refute rendered?(view, @issues_button)
       refute rendered?(view, @repo_label, "beta/gadgets")
@@ -191,7 +152,9 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
 
     test "re-activating the same selection keeps the resolved owner/repo and asks the runner once",
          %{conn: conn, tmp_dir: root} do
-      {repo, point} = seed_checkout!(root, "same")
+      repo = seed_checkout!(root, "same")
+      first_task = seed_scoped_task!(repo)
+      second_task = seed_scoped_task!(repo)
       test_pid = self()
 
       put_github_seams(
@@ -201,14 +164,13 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
         end
       )
 
-      view = mount_checkout!(conn, repo, point)
+      view = mount_task!(conn, first_task)
       await_rendered(view, @repo_label, "acme/widgets")
       assert_receive {:github_upstream_called, ^repo}, @async_wait_budget_ms
 
-      # Unlike a scope change, the browser does not refresh Git on a re-render
-      # of the same checkout. Check the label both before and after async work.
-      reselect_checkout(view, repo, point)
-      assert rendered?(view, @repo_label, "acme/widgets")
+      # Change the focused task, but not the checkout. Wait for the new task's
+      # checkout to settle before asserting that the resolved status is reused.
+      patch_checkout(view, second_task, repo)
       render_async(view, @async_wait_budget_ms)
       assert rendered?(view, @repo_label, "acme/widgets")
       refute_received {:github_upstream_called, _path}
@@ -218,32 +180,39 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
       conn: conn,
       tmp_dir: root
     } do
-      {stale, point_stale} = seed_checkout!(root, "stale")
-      {current, point_current} = seed_checkout!(root, "current")
+      stale = seed_checkout!(root, "stale")
+      current = seed_checkout!(root, "current")
+      stale_task = seed_scoped_task!(stale)
+      current_task = seed_scoped_task!(current)
 
       put_github_seams(github_runner: answering_upstream_runner())
-      view = mount_checkout!(conn, stale, point_stale)
+      view = mount_task!(conn, stale_task)
       stale_pid = await_upstream_started(view, stale)
 
-      activate_checkout(view, current, point_current)
+      patch_checkout(view, current_task, current)
       current_pid = await_upstream_started(view, current)
 
       # Keep B parked until the view receives A's successful result. A monitor
       # on the worker alone only tells us when it exited, not what the view saw.
       view_pid = view.pid
       assert 1 = :erlang.trace(view_pid, true, [:receive])
-      answer_upstream(stale_pid, "acme", "widgets")
 
-      assert_receive {:trace, ^view_pid, :receive,
-                      {:phoenix, :async_result,
-                       {:start, {_, _, {:github_status_result, ^stale, _, _}, result}}}},
-                     @async_wait_budget_ms
+      try do
+        answer_upstream(stale_pid, "acme", "widgets")
+        local = node()
 
-      :erlang.trace(view_pid, false, [:receive])
+        assert_receive {:trace, ^view_pid, :receive,
+                        {:phoenix, :async_result,
+                         {:start, {_, _, {:github_status_result, ^stale, ^local, scope}, result}}}},
+                       @async_wait_budget_ms
 
-      assert {:ok,
-              {:github_request, _, {:ok, %{gh_available: true, owner: "acme", repo: "widgets"}}}} =
-               result
+        assert {:ok,
+                {:github_request, ^scope,
+                 {:ok, %{gh_available: true, owner: "acme", repo: "widgets"}}}} =
+                 result
+      after
+        :erlang.trace(view_pid, false, [:receive])
+      end
 
       # Wait for the handler to return before rendering so any footer update
       # it enqueued on the same view is also visible to the assertion.
@@ -259,14 +228,13 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
 
   describe "the Source Control Issues modal on /tasks" do
     setup %{conn: conn, tmp_dir: root} do
-      {repo, _point} = seed_checkout!(root, "task-checkout")
-      task = seed_scoped_task!(repo)
-      {:ok, conn: conn, repo: repo, path: ~p"/tasks?#{[task: task]}"}
+      repo = seed_checkout!(root, "task-checkout")
+      {:ok, conn: conn, repo: repo, task: seed_scoped_task!(repo)}
     end
 
     test "the Git footer opens the modal and lists issues for the task's checkout", %{
       conn: conn,
-      path: path,
+      task: task,
       repo: repo
     } do
       test_pid = self()
@@ -279,7 +247,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
         end
       )
 
-      view = mount_task!(conn, path)
+      view = mount_task!(conn, task)
       refute has_element?(view, @modal)
 
       open_issues(view)
@@ -289,9 +257,9 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
       assert has_element?(view, @modal, "Fix the thing")
     end
 
-    test "closing the modal with its close control removes it", %{conn: conn, path: path} do
+    test "closing the modal with its close control removes it", %{conn: conn, task: task} do
       put_github_seams(github_runner: ok_upstream_runner(), github_issues_runner: issues_runner())
-      view = mount_task!(conn, path)
+      view = mount_task!(conn, task)
       open_issues(view)
       await_rendered(view, @modal, "#42")
 
@@ -300,9 +268,9 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
       refute has_element?(view, @modal)
     end
 
-    test "Escape closes the modal", %{conn: conn, path: path} do
+    test "Escape closes the modal", %{conn: conn, task: task} do
       put_github_seams(github_runner: ok_upstream_runner(), github_issues_runner: issues_runner())
-      view = mount_task!(conn, path)
+      view = mount_task!(conn, task)
       open_issues(view)
       await_rendered(view, @modal, "#42")
 
@@ -313,7 +281,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
 
     test "the modal's own filter re-fetches the issues with the new state", %{
       conn: conn,
-      path: path
+      task: task
     } do
       test_pid = self()
 
@@ -326,7 +294,7 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
         end
       )
 
-      view = mount_task!(conn, path)
+      view = mount_task!(conn, task)
       open_issues(view)
       assert_receive {:issues_fetched, "open"}, @async_wait_budget_ms
       await_rendered(view, @modal, "Issue for open")
@@ -339,37 +307,30 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
     end
   end
 
-  defp mount_checkout!(conn, checkout, point) do
-    {:ok, view, _html} =
-      live_isolated(conn, CheckoutHost, session: %{"checkout" => checkout, "point" => point})
+  defp task_path(task), do: ~p"/tasks?#{[task: task]}"
 
-    refresh_git(view)
+  defp mount_task!(conn, task) do
+    # The HTTP response includes the detached shell; the connected test view
+    # below owns the portal, not its dock. Check that the real dock exists.
+    conn = get(conn, task_path(task))
+    document = conn |> html_response(200) |> Floki.parse_document!()
+    assert [_dock] = Floki.find(document, "#workbench-shell #workbench-git")
+
+    {:ok, view, _html} = live(conn)
+    assert view.module == EvoDashWeb.TasksLive
     view
   end
 
-  defp mount_task!(conn, path) do
-    {:ok, view, _html} = live(conn, path)
-    refresh_git(view)
-    view
-  end
+  defp patch_checkout(view, task, checkout) do
+    render_patch(view, task_path(task))
 
-  defp activate_checkout(view, checkout, point) do
-    reselect_checkout(view, checkout, point)
-    refresh_git(view)
-  end
-
-  defp reselect_checkout(view, checkout, point) do
-    render_click(view, "activate_checkout", %{"checkout" => checkout, "point" => point})
-  end
-
-  defp refresh_git(view) do
-    # The Workbench hook sends this event when Git opens or its checkout
-    # changes. Use the rendered control's component target: LiveViewTest
-    # does not move the Git portal into the persistent dock.
-    refresh = "#workbench-git-content #workbench-git-refresh:not([disabled])"
-    await_rendered(view, refresh)
-    assert [target] = view |> rendered_nodes(refresh) |> Floki.attribute("phx-target")
-    view |> with_target(target) |> render_hook("git_refresh", %{})
+    # A missing footer is meaningful only after the new checkout's Git pane
+    # mounts. Don't mistake the brief no-checkout state during the load for a
+    # cleared GitHub result.
+    await_rendered(
+      view,
+      ~s(#workbench-page[data-workbench-task="#{task}"] #{@git_pane} h2[title="#{checkout}"])
+    )
   end
 
   defp open_issues(view) do
@@ -379,26 +340,21 @@ defmodule EvoDashWeb.ProjectsLive.GitHubPageTest do
     # actual target rather than dispatching the event to the page or top bar.
     assert [_footer] = footer = rendered_nodes(view, @issues_button)
     assert Floki.attribute(footer, "phx-hook") == ["WorkbenchGitHub"]
+    assert Floki.attribute(footer, "phx-click") == []
     assert [target] = Floki.attribute(footer, "data-github-push-target")
+    assert target == "#workbench-github-owner"
     assert has_element?(view, target)
     view |> with_target(target) |> render_hook("open_github_issues", %{})
   end
 
-  # Use a real registered checkout, separately from the workspace selection
-  # point. The GitHub traffic is intercepted before gh by the runner seams.
+  # Git reads require a registered checkout; the runner seams intercept gh.
   defp seed_checkout!(root, name) do
     path = Path.join(root, name)
     File.mkdir_p!(path)
     {output, status} = System.cmd("git", ["init", "--quiet", path], stderr_to_stdout: true)
     assert status == 0, output
-
-    assert {:ok, link} = EvoGit.VCT.link(path, name: name)
-    members = [%{"path" => path, "point" => link.point}]
-
-    assert {:ok, %EvoGit.VCT.Link{point: point}} =
-             EvoDash.NodeContext.create_workspace(node(), name, nil, members, [])
-
-    {path, point}
+    assert {:ok, _link} = EvoGit.VCT.link(path, name: name)
+    path
   end
 
   defp seed_scoped_task!(repo) do
