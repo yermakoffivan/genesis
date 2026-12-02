@@ -6,9 +6,9 @@ defmodule EvoGit.Runtime.WorkspaceSession do
 
   Where `EvoGit.Runtime.Workspace` is the one-shot workspace task, this phase is
   its interactive sibling: it admits the same workspace facts, dispatches the
-  same kind of agent — one root agent working one directory ABOVE every member
-  repository — and then keeps that agent alive across exchanges instead of
-  blocking on a single run.
+  same kind of agent — one root agent working in the `workspaces/<slug>`
+  directory of its own VCT-root worktree — and then keeps that agent alive
+  across exchanges instead of blocking on a single run.
 
   ## Session lifecycle
 
@@ -32,26 +32,26 @@ defmodule EvoGit.Runtime.WorkspaceSession do
 
   ## Where the worktrees come from
 
-  This module creates no worktree and no view directory: the spec facts
-  (`:workspace`, `:workspace_point`, `:vct_point`) reach the scheduler, and
+  This module creates no worktree itself: the spec facts (`:workspace`,
+  `:workspace_point`, `:vct_point`) reach the scheduler, and
   `EvoGit.Agent.Session.Setup` provisions that agent's ONE worktree per required
-  member inside the member's own repository (on ONE shared branch) plus the
-  private per-agent view directory the agent runs in
-  (`EvoGit.Runtime.Workspace.View`). This module creates no worktree and reads
-  no repository itself: the per-member base map comes from the ONE shared
+  member inside the member's own repository (on ONE shared branch) plus its own
+  worktree of the VCT root repository, whose `workspaces/<slug>` directory —
+  one directory symlink per reached member, plus the workspace's own
+  `CONTEXT.md` — is the agent's cwd
+  (`EvoGit.AgentScheduler.WorkspaceWorktree`). The phase reads no repository
+  itself: the per-member base map comes from the ONE shared
   `EvoGit.Runtime.Workspace.member_bases/2` — seeded from
   `opts[:workspace_bases]` (the previous workspace task's per-member commits)
   when such a commit RESOLVES in that member repository, else each member
   repository's HEAD — and that same seed rides the session spec, so the member
   worktrees are created from exactly the commit the report names.
 
-  ## The view directory is reclaimed
+  ## No worktree lifecycle here
 
-  When the session ends (a close, a cancel or a kill) the phase removes the
-  task's whole `<data_dir>/workspace_views/<task_id>` tree
-  (`EvoGit.Runtime.Workspace.View.remove_task/2`) — best effort, after the
-  report and the per-member commits exist. A failed deletion is logged and never
-  changes the outcome.
+  The session's own lifecycle removes its VCT-root worktree (registered
+  `keep_on_exit: false`, so the branch with the workspace `CONTEXT.md` commits
+  survives): the phase never touches a worktree, on a close, a cancel or a kill.
 
   ## The report
 
@@ -61,9 +61,10 @@ defmodule EvoGit.Runtime.WorkspaceSession do
   `EvoGit.Runtime.Helpers.workspace_report/4`. Its shape is the one-shot
   workspace report: `repos: %{member_id => %{commit_sha, branch_name,
   base_sha}}` for EVERY member, top-level `commit_sha`/`branch_name` mirrored
-  from the PRIMARY member, and `vct: %{point, commit_sha}` for the best-effort
-  VCT-root context commit. A start failure or a session that ends without a
-  result returns the error verbatim and performs NO finalization.
+  from the PRIMARY member, and `vct: %{point, commit_sha, branch_name}` carrying
+  the agent's own VCT-root commit facts (`workspace_commit` /
+  `workspace_branch` on the `%Result{}`). A start failure or a session that ends
+  without a result returns the error verbatim and performs NO finalization.
 
   ## Non-persistence
 
@@ -79,7 +80,6 @@ defmodule EvoGit.Runtime.WorkspaceSession do
   alias EvoGit.AgentScheduler.SessionOpts
   alias EvoGit.Core.Workspace
   alias EvoGit.Runtime.Helpers
-  alias EvoGit.Runtime.Workspace.View
 
   require Logger
 
@@ -149,11 +149,7 @@ defmodule EvoGit.Runtime.WorkspaceSession do
           Keyword.get(opts, :workspace_bases)
         )
 
-      # The session's outcome is reported/handled first; the run's private view
-      # directories are reclaimed afterwards, success AND failure.
-      result = dispatch(objective, opts, point, bases, task_id)
-      View.remove_task(task_id)
-      result
+      dispatch(objective, opts, point, bases, task_id)
     else
       nil ->
         Logger.error(
