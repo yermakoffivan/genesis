@@ -964,10 +964,6 @@ const Workbench = {
       event.stopPropagation()
       this.openProjectWindow(trigger)
     }
-    if ("workbenchTaskSettings" in trigger.dataset) {
-      const dialog = this.el.querySelector("#workbench-task-settings")
-      if (dialog && !dialog.open) dialog.showModal()
-    }
     if ("workbenchCloseWindow" in trigger.dataset) this.closeWindow(trigger.closest("dialog"))
     if ("workbenchCloseTab" in trigger.dataset) this.closeTab(trigger.dataset.workbenchCloseTab, event.detail === 0)
   },
