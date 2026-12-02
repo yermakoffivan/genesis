@@ -1,37 +1,10 @@
-# Source Control pane suite (phase-2 workspace-as-project model).
-#
-# UNDER THE PHASE-2 MODEL A REPOSITORY PATH IS NOT A PROJECT SELECTION: the
-# project unit is a workspace (`vct:///workspaces/<slug>`), a workspace owns no
-# OS path of its own, and `projects_live.html.heex` therefore gives the shell's
-# Git pane no project at all for one. Mounting the shell on a raw repository
-# path (`?project=<abs path>`) is ALSO not a way in: `ProjectsLive` resolves a
-# repo path to the workspace that owns it off-process and re-patches the URL,
-# and a production defect in `ProjectsLive.Info`'s `workspace_opened` handler
-# (it matches the DOUBLE-wrapped `EvoDash.SafeCall` envelope `{:ok, {:ok,
-# entry}}` as `{:ok, entry}`, so the resolved point is discarded and the raw
-# path is re-requested) makes that navigation loop without ever settling. See
-# the worker report: this file pins the reachable contract instead.
-#
-# The reachable contract is the PANE ITSELF: `EvoDashWeb.ProjectGit` is the
-# public LiveComponent the shell hands a project (node + OS path) to, and it
-# owns every Source Control read (`EvoDash.ProjectGit.commits/4`, `diff/3`,
-# `snapshot/2`). This suite mounts it through a minimal host LiveView against a
-# REAL local Git repository, so the rendered controls still fetch real Git
-# data: the commit rows come from `ProjectGit.commits/4` and the working-tree
-# diff from `ProjectGit.diff/3`, published into the shell's ONE diff host
-# (`#workbench-git-diff-host`) through the pane's portal.
-#
-# The pane's open/closed state is CLIENT-owned (the `Workbench` hook opens it
-# and asks for a snapshot with a `git_refresh` event), so a server-side suite
-# drives the same event through the pane's own refresh control.
-#
-# `LiveViewTest` pins SERVER markup: the portal template is asserted where the
-# server renders it, not after the browser moves it into the host container.
+# The Projects dashboard selects workspace points, not individual checkouts.
+# Supply a real local checkout to the shared shell just as a checkout-scoped
+# page does, and exercise the Git component through that shell's controls.
+# The browser owns opening the dock and moving the diff portal, so LiveViewTest
+# drives the equivalent refresh event and asserts the server-side markup.
 defmodule EvoDashWeb.ProjectsWorkbenchGitTest.Host do
   @moduledoc false
-  # The pane's host: the shell's ONE diff host container plus the public
-  # `EvoDashWeb.ProjectGit` LiveComponent, mounted exactly as `Layouts.app`
-  # mounts it (same id, same attributes).
   use Phoenix.LiveView
 
   @impl true
@@ -42,18 +15,13 @@ defmodule EvoDashWeb.ProjectsWorkbenchGitTest.Host do
   @impl true
   def render(assigns) do
     ~H"""
-    <div id="git-surface">
-      <div id="workbench-git-diff-host" />
-      <.live_component
-        module={EvoDashWeb.ProjectGit}
-        id="workbench-git-content"
-        node_id={nil}
-        target={node()}
-        project={@project}
-        server="Local"
-        github_status={nil}
-      />
-    </div>
+    <EvoDashWeb.Layouts.app
+      flash={@flash}
+      workbench_project={@project}
+      workbench_git_project={@project}
+    >
+      <p>Checkout-scoped view</p>
+    </EvoDashWeb.Layouts.app>
     """
   end
 end
@@ -108,12 +76,42 @@ defmodule EvoDashWeb.ProjectsWorkbenchGitTest do
     {:ok, conn: Plug.Test.init_test_session(conn, %{}), project: dir, sha: sha}
   end
 
+  test "the shell top bar has only History and local Git outside the tab rail",
+       %{conn: conn, project: project} do
+    {:ok, view, _html} = live_isolated(conn, Host, session: %{"project" => project})
+
+    # Apart from tab navigation, the shell header offers exactly History and
+    # local Git. GitHub Issues is not a top-bar control, nor is Recent Projects.
+    topbar =
+      view
+      |> render()
+      |> Floki.parse_document!()
+      |> Floki.find("header.workbench-top")
+      |> Floki.filter_out(".workbench-tab-rail")
+
+    controls = Floki.find(topbar, "a, button, summary")
+    # Check the count as well: an unexpected control might not have an id.
+    assert length(controls) == 2
+
+    assert controls |> Floki.attribute("id") |> Enum.sort() ==
+             ["workbench-git-toggle", "workbench-history-toggle"]
+  end
+
   test "rendered Source Control controls fetch real commits and a working-tree diff",
        %{conn: conn, project: project, sha: sha} do
     {:ok, view, _html} = live_isolated(conn, Host, session: %{"project" => project})
 
-    # The pane renders its own surface around the shell's diff host.
-    assert has_element?(view, "#workbench-git-content.workbench-git-content")
+    assert has_element?(
+             view,
+             "#workbench-git-toggle[aria-controls=workbench-git][aria-expanded=false]"
+           )
+
+    assert has_element?(
+             view,
+             "#workbench-git[hidden] #workbench-git-content.workbench-git-content"
+           )
+
+    assert has_element?(view, "#workbench-git-diff-host")
 
     # The client hook asks for the FIRST snapshot when the panel opens; the
     # same event comes from the pane's own refresh control.
