@@ -66,7 +66,7 @@ Worked example with `<data_dir> = ~/.local/share/genesis`, project `genesis` at 
 | `vct:///projects/genesis` | `…/vct/projects/genesis` | symlink → `/home/me/Source/genesis` |
 | `vct:///projects/genesis/apps/evo_git` | `…/vct/projects/genesis/apps/evo_git` | not created; reads resolve through the symlink |
 | `vct:///projects/docs` | `…/vct/projects/docs` | symlink → `/home/me/Source/genesis-doc` |
-| `vct:///workspaces/foobar` | `…/vct/workspaces/foobar` | real directory, tracked by git, holds the workspace's `CONTEXT.md` |
+| `vct:///workspaces/foobar` | `…/vct/workspaces/foobar` | real directory created by materialization; its own `CONTEXT.md` is tracked once a context write lands |
 | `vct:///workspaces/foobar/genesis` | `…/vct/workspaces/foobar/genesis` | symlink named by the member `id` `genesis` → `/home/me/Source/genesis` |
 | `vct:///workspaces/foobar/docs` | `…/vct/workspaces/foobar/docs` | symlink named by the member `id` `docs` → `/home/me/Source/genesis-doc` |
 | `vct:///genesis-source` | `…/vct/genesis-source` | symlink → the source checkout (`EvoGit.SelfReflectiveSource.source_dir/0`) |
