@@ -9,9 +9,8 @@
    assistant_motion.test.cjs). */
 @import "./density.css";
 /* The surface + elevation vocabulary (three layers; overlays are the ONLY
-   shadowed surfaces). Right after the scale so both the dashboard shell and the
-   Settings window's own document can consume `var(--surface-*)` / `var(--elev-*)`
-   from any rule below, including the two component sheets. */
+   shadowed surfaces). Right after the scale so the component sheets and shared
+   rules below can consume `var(--surface-*)` / `var(--elev-*)`. */
 @import "./surfaces.css";
 @import "./assistant.css";
 @import "./workbench.css";
@@ -736,9 +735,8 @@ button, a, input, textarea, select, summary,
        but a cap that must account for shell chrome uses `--shell-topbar-h`
        instead of a fresh magic number.
      * Viewport-anchored TOP-LAYER surfaces (native `<dialog>`/`.modal`/
-       `.modal-box`, `position: fixed` popovers, the settings-window iframe
-       document, `.workbench-window*`) legitimately keep `100dvh`: they are
-       positioned against the viewport, not against `#main-content`. */
+       `.modal-box`, `.workbench-window`, `position: fixed` popovers) can size
+       against the viewport, not against `#main-content`. */
 .shell-fill {
   height: 100%;
   min-height: 0;

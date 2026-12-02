@@ -16,13 +16,10 @@
 //   * `max-height` caps — a cap can only shrink a box, never make it taller than
 //     its parent, so it cannot reintroduce page overflow. Only `height` /
 //     `min-height` can.
-//   * TOP-LAYER / viewport-anchored surfaces — native `<dialog>` (and its
-//     `.modal` / `.modal-box` content, the `.workbench-window*` panels and the
-//     settings iframe inside one), `position: fixed` popovers/toasts
-//     (`.agents-legend-tip`) — are detached from the shell's flow by the browser
-//     itself, so measuring their own height against the viewport is legitimate.
-//     (`#workbench-settings-frame` is the iframe INSIDE the native
-//     `<dialog class="workbench-window">`, hence top-layer too.)
+//   * TOP-LAYER / viewport-anchored surfaces — native `<dialog>` (including
+//     `.modal` / `.modal-box` and `.workbench-window` panels) and `position: fixed`
+//     popovers/toasts (`.agents-legend-tip`) — are detached from the shell's flow
+//     by the browser, so measuring their own height against the viewport is legitimate.
 //
 // Pure source text, no browser and no npm dependencies: the shipped CSS/markup is
 // read with `fs.readFileSync`, exactly like motion.test.cjs and
@@ -109,8 +106,7 @@ const TOP_LAYER = [
   /^dialog(?![\w-])/, // a native <dialog> is in the top layer
   /^\.modal(?![\w-])/, // ...and so is its DaisyUI content
   /\.modal-box\b/,
-  /^\.workbench-window/, // .workbench-window, .workbench-window-page, ::backdrop
-  /^#workbench-settings-frame$/, // the iframe INSIDE <dialog class="workbench-window">
+  /^\.workbench-window(?![\w-])/, // the shared native window class
   /^\.agents-legend-tip$/ // a position: fixed element appended to <body>
 ];
 
