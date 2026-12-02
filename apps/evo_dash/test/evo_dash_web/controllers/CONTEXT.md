@@ -3,7 +3,7 @@
 ## Intent
 
 ExUnit suites for the classic (non-LiveView) HTTP controllers, the legacy page redirects and error templates of `EvoDashWeb`: the task-archive JSON export endpoint, the `/health` and `/server/status` probes, the `/help` → `/assistant` redirect and the router/error responses.
-Leaf node — all seven suites live directly here, none of them calls `live/3` (pure HTTP requests plus `render_to_string/4`).
+Leaf node — all seven suites live directly here; PageControllerTest also joins the routed page and WorkbenchShell roots to exercise connected sidebar rendering.
 
 ## Routing Table
 
@@ -16,7 +16,7 @@ Leaf node — all seven suites live directly here, none of them calls `live/3` (
 | File | Module | Lines | Tests | async |
 |------|--------|-------|-------|-------|
 | `task_export_controller_test.exs` | `EvoDashWeb.TaskExportControllerTest` | 487 | 11 | `async: true` (per-test `setup` isolates the config dir PER PROCESS; carries `@moduletag :capture_log`) |
-| `page_controller_test.exs` | `EvoDashWeb.PageControllerTest` | 102 | 2 | `async: false` (explicit — the malformed-hub test writes junk shapes into the `{nil, node()}` `EvoDash.ActiveTasks` key) |
+| `page_controller_test.exs` | `EvoDashWeb.PageControllerTest` | 167 | 4 | `async: false` (the sidebar tests write malformed entries into the `{nil, node()}` `EvoDash.ActiveTasks` key) |
 | `redirect_controller_test.exs` | `EvoDashWeb.RedirectControllerTest` | 54 | 5 | `async: true` (plain GETs only — no LiveView mount, so nothing process-global is written) |
 | `error_html_test.exs` | `EvoDashWeb.ErrorHTMLTest` | 14 | 2 | `async: true` |
 | `error_json_test.exs` | `EvoDashWeb.ErrorJSONTest` | 12 | 2 | `async: true` |
@@ -40,8 +40,9 @@ Two describes: `GET /tasks/:task_id/export` (8 tests) and `... with ?node= param
 
 `async: false` because it writes junk shapes into the shared `EvoDash.ActiveTasks` hub (config isolation is NOT a reason: `setup` isolates the dir per process through the `:config_dir_fun` seam).
 - Setup isolates the config dir PER PROCESS (`EvoDash.Test.ConfigDir.isolate!/1`) and calls `EvoGit.Config.VersionState.complete_onboarding/0` so `/` and `/assistant` render instead of redirecting to `/welcome`.
-- Test 1: `GET /` renders ProjectsLive (palette + `AdaptiveInput`, no `chat-form`) and `GET /assistant` renders HomeLive (`#chat-form`, trimmed `h1` text exactly "Genesis Assistant", matching the HomeLive suite's heading-scoped convention); `/help` is the legacy 302 alias covered by `redirect_controller_test.exs`.
-- Test 2: a whole-page render survives malformed `EvoDash.ActiveTasks` hub entries (`:junk_atom`, a bare binary) — the mount hook's `hub_snapshot/2` sanitizes them, so `Layouts.group_tasks_by_project/2` cannot `BadMapError`; the test clears the shared hub before AND after itself.
+- The HTTP test checks that `GET /` renders the idle Projects workbench and `GET /assistant` renders HomeLive (`#chat-form`, trimmed `h1` text exactly "Genesis Assistant"); `/help` is the legacy redirect covered by `redirect_controller_test.exs`.
+- The sidebar regressions seed the local hub with a valid task alongside malformed running entries, pending entries, or both, then join each routed page (`/`, `/assistant`, `/tasks`) and the real detached shell on one transport and forward the page's scope token.
+- As the disconnected shell receives only route metadata, the assertion checks the connected shell's sidebar DOM for exactly the valid task's link; the test-only supervisor seam prevents an async refresh from replacing the hub seed before binding, and `ConnCase` clears the local key before and after each test.
 
 ## `redirect_controller_test.exs`
 
