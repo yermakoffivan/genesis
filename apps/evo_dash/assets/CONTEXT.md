@@ -18,7 +18,7 @@ Single source of truth for client-side code, compiled by **esbuild** (JS) and **
   `js/hooks/workbench.js` renders the tabs, the italic/dimmed preview (`[data-preview="true"]`, replaced in place or pinned by middle-click), and the rail-end `#workbench-tabs-overflow` menu, which appears only on actual overflow and lists the open tabs for the current project.
   `js/hooks/workbench_tabs.js` gives `/tasks?task=…`, `/agents?task=…`, `/review/:id` and `/review/:id/commit/:sha` one tab identity per node and task id while keeping the exact destination separate; unscoped `/agents` is not a task tab.
   The tab rail yields width without squeezing its Create and overflow controls; only History and local Git sit to its right.
-- **Project Settings** — `/projects/settings?project=<point>&node=<id>` opens one pinned `settings` tab per node and project point, grouped with the project composer but independent of it and its drafts.
+- **Workspace Settings** — `/projects/settings?project=<point>&node=<id>` opens one pinned `settings` tab per node and project point, grouped with the project composer but independent of it and its drafts.
   The server marks the page with `data-workbench-page="project_settings"`, and the tab uses the standard `.workbench-tab` with a gear icon.
   App `/settings` is a separate route, not a project tab or a Workbench iframe.
   The sidebar's `.workbench-project-edit` and its context-menu counterpart are native LiveView links; tab links patch within the Projects LiveView (`/`, `/projects`, `/projects/settings`) and redirect across LiveView roots.

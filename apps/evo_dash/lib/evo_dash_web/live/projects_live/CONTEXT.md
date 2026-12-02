@@ -75,8 +75,8 @@ The overview loader is off-process and derives recent rows from the workspace's 
 ## Known Issues
 `PhysicalPath` still reads one path per `{node, point}` although no page template consumes the result.
 Native composer attachment picker replies use stable picker IDs, not per-open generations; a dialog reply after returning from Settings cannot be identified if a new pick reuses its ID.
-The right dock's two identities come from `Overview.workbench_project/1` and `Overview.git_project/1`, which read the SELECTION only (never the tab, the composer or the draft): the workspace POINT scopes History and the top-bar label, while Git takes the PRIMARY member's checkout, so both controls render together on the overview, composer and Settings tabs and neither ever receives a `vct:` value.
-The dock's availability is recomputed client-side from routed-page metadata (`data-workbench-project`/`data-workbench-git-project` in the `Workbench` page snapshot, `syncHistoryPanel`'s `available = !pending && Boolean(this.project)`); those scalars are now identical on every tab of a selection, so a tab switch no longer changes the dock's scope.
+The right dock's two identities come from `Overview.workbench_project/1` and `Overview.git_project/1`, which read the SELECTION only (never the tab, the composer or the draft): the workspace POINT scopes History and the top-bar label, while Git takes the PRIMARY member's OS checkout, so a workspace offers both controls on every tab (overview, new task, settings) and neither ever receives a `vct:` value.
+The dock's availability is recomputed client-side from routed-page metadata (`data-workbench-project`/`data-workbench-git-project` in the `Workbench` page snapshot, `syncHistoryPanel`'s `available = !pending && Boolean(this.project)`); those scalars are identical on every tab of a selection, so a tab switch never changes the dock's scope.
 No UI or API renames a workspace slug: the only in-product way to a different slug is "Forget workspace" (`delete_workspace`) followed by re-opening a path whose basename sanitizes to the desired segment.
 <!-- genesis:local -->
 ## Test Strategy

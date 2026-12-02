@@ -122,7 +122,7 @@ A stub answering a TERMINAL verdict immediately makes `:waiting` unobservable, s
 
 ## Notes for Agents — system page chart assertions
 
-`/system` mounts the shared app layout, so its rendered HTML also carries ambient sidebar content — Recent projects from the BEAM-global `EvoGit.VCT` link table and the run-wide active-task list — which belongs to other suites.
+`/system` mounts the shared app layout, so its rendered HTML also carries ambient sidebar content — Recent workspaces from the BEAM-global `EvoGit.VCT` link table and the run-wide active-task list — which belongs to other suites.
 Chart assertions therefore scope to ONE card through `chart_card_html/2` (on `EvoDashWeb.SystemLiveTest.Helpers`), never a whole-page `html =~ "<model/pool id>"`; it slices the card by its `<h3>` title between consecutive `@chart_card_open` markers and flunks when the card markup or the title text changes.
 Every `await_*` call in `system_live_test.exs` uses the helper's `@async_wait_budget_ms` (30 s) default — never a small literal budget.
 Per-suite detail for the suites at this node — the ReviewLive suite, the Agents commit-history view, the inspector stream and the Home chat suite — lives in this file's Local scope.
