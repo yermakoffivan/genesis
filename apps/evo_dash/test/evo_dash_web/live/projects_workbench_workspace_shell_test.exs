@@ -98,6 +98,20 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceShellTest do
 
     assert sidebar_rows(dom(shell), point, name, 1) == []
 
+    assert {:ok, %{point: ^point}} = EvoGit.VCT.remove_workspace_member(point, second)
+    {shell, [_]} = await_sidebar_count(shell, point, name, 1)
+    assert sidebar_rows(dom(shell), point, name, 2) == []
+
+    # Rename last: the page can issue a new scope token for the new name, but
+    # this VCT update should refresh the sidebar before any client rebind.
+    renamed = "Renamed sidebar workspace #{slug}"
+    assert {:ok, %{point: ^point}} = EvoGit.VCT.rename_workspace(point, renamed)
+    {shell, [row]} = await_sidebar_count(shell, point, renamed, 1)
+
+    assert [label] = Floki.find(row, ".workbench-project-name")
+    assert Floki.text(label) == renamed
+    assert sidebar_rows(dom(shell), point, name, 1) == []
+
     assert {:ok, %{assigns: %{active_binding: ^binding, pending_binding: nil}}} =
              Debug.socket(shell_pid)
   end
