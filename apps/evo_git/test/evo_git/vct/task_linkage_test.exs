@@ -205,6 +205,70 @@ defmodule EvoGit.VCT.TaskLinkageTest do
       assert Store.count_tasks_linked_to(stack.store, "vct:///workspaces/second") == 0
     end
 
+    test "a task on a workspace MEMBER path with no project link is linked", %{
+      tmp_dir: tmp_dir,
+      copy_db: copy_db
+    } do
+      repo = dir!(Path.join(tmp_dir, "repos/member-only"))
+      stack = seed_and_boot!(tmp_dir, copy_db, [], [task("member-only-task", repo)])
+
+      # NO project link at all: the workspace member path is the only source, so
+      # this pins the MEMBER pass (a hand-built workspace / a member by path).
+      links = [workspace("member-only", [member("member-only", nil, repo)])]
+
+      assert {:ok, 1} = TaskLinkage.link_all(links, stack.store)
+      assert Store.count_tasks_linked_to(stack.store, "vct:///workspaces/member-only") == 1
+
+      assert %{linked: "vct:///workspaces/member-only"} =
+               raw_fields(stack.store, "member-only-task")
+
+      # Idempotence is unchanged: the SAME table again fills nothing.
+      assert {:ok, 0} = TaskLinkage.link_all(links, stack.store)
+    end
+
+    test "a point-only member ref resolved through the link it names counts", %{
+      tmp_dir: tmp_dir,
+      copy_db: copy_db
+    } do
+      repo = dir!(Path.join(tmp_dir, "repos/resolved-member"))
+      stack = seed_and_boot!(tmp_dir, copy_db, [], [task("resolved-member-task", repo)])
+
+      # A RESERVED git link (not a project link, so the PROJECT pass cannot see
+      # it): the member carries NO `"path"`, so its OS path comes from resolving
+      # its `"point"` — the member pass alone must produce the pair.
+      target = %Link{
+        point: "vct:///genesis-source",
+        path: repo,
+        name: "genesis-source",
+        kind: "git"
+      }
+
+      links = [target, workspace("resolved", [member("genesis-source", target.point, nil)])]
+
+      assert {:ok, 1} = TaskLinkage.link_all(links, stack.store)
+      assert Store.count_tasks_linked_to(stack.store, "vct:///workspaces/resolved") == 1
+
+      assert %{linked: "vct:///workspaces/resolved"} =
+               raw_fields(stack.store, "resolved-member-task")
+    end
+
+    test "two workspaces sharing one member path keep the FIRST, one pair", %{
+      tmp_dir: tmp_dir,
+      copy_db: copy_db
+    } do
+      repo = dir!(Path.join(tmp_dir, "repos/shared-member"))
+      stack = seed_and_boot!(tmp_dir, copy_db, [], [task("shared-member-task", repo)])
+
+      links = [
+        workspace("shared-first", [member("shared", nil, repo)]),
+        workspace("shared-second", [member("shared", nil, repo)])
+      ]
+
+      assert {:ok, 1} = TaskLinkage.link_all(links, stack.store)
+      assert Store.count_tasks_linked_to(stack.store, "vct:///workspaces/shared-first") == 1
+      assert Store.count_tasks_linked_to(stack.store, "vct:///workspaces/shared-second") == 0
+    end
+
     test "a non-list table, or one with no matching workspace, plans nothing", %{
       tmp_dir: tmp_dir,
       copy_db: copy_db
@@ -216,11 +280,13 @@ defmodule EvoGit.VCT.TaskLinkageTest do
       assert {:ok, 0} = TaskLinkage.link_all(:nonsense, :evogit_no_such_store)
       assert {:ok, 0} = TaskLinkage.link_all([project("uncovered", repo)], :evogit_no_such_store)
 
+      # A workspace whose ONLY member carries neither a path nor a point
+      # resolves to no OS path, so it plans nothing either.
       assert {:ok, 0} =
                TaskLinkage.link_all(
                  [
                    project("uncovered", repo),
-                   workspace("elsewhere", [member("elsewhere", nil, Path.join(tmp_dir, "nope"))])
+                   workspace("elsewhere", [member("elsewhere", nil, nil)])
                  ],
                  :evogit_no_such_store
                )

@@ -18,16 +18,22 @@ defmodule EvoGit.VCT.TaskLinkage do
   `link_all/2` takes the ALREADY-DECODED `[%EvoGit.VCT.Link{}]` list from
   `EvoGit.VCT` state (`EvoGit.VCT.Links.load_table/1` is the decoding step) and
   plans `{os_path, workspace_point}` pairs without touching a process or the
-  filesystem:
+  filesystem. The pair set is the UNION of two passes:
 
-    1. every WORKSPACE link contributes one `normalized member path =>
-       workspace point` entry, its member paths coming from the stored `"path"`
-       or, when that is absent, from the link the member's `"point"` resolves
-       to (`EvoGit.VCT.Table.member_link/2`);
-    2. every PROJECT link whose normalized OS path is in that map contributes
-       the pair. The map is keyed by `EvoGit.VCT.Table.normalize_os_path/1`
-       (comparison form), while the pair's first element is the project link's
-       STORED path — the spelling the tasks' `project_path` column holds.
+    1. the MEMBER pass — every WORKSPACE link contributes one `stored member
+       path => workspace point` entry per member, the path coming from the
+       stored `"path"` or, when that is absent, from the link the member's
+       `"point"` resolves to (`EvoGit.VCT.Table.member_link/2`). This covers a
+       repository that is a workspace member but was never registered as a
+       project link (a hand-built workspace, a member added by path);
+    2. the PROJECT pass — every PROJECT link whose NORMALIZED OS path is a
+       member path contributes the pair with its STORED path spelling, the
+       spelling the tasks' `project_path` column holds. The lookup map is keyed
+       by `EvoGit.VCT.Table.normalize_os_path/1` (comparison form).
+
+  The passes are deduped by the EXACT SQL value (a `Map` keyed by the stored
+  path, `Map.put_new/3`), so a path named by two workspaces is annotated with
+  the FIRST one only.
 
   `link_all/2` then makes exactly ONE store call. With no pairs it answers
   `{:ok, 0}` and makes NO store call at all.
@@ -105,14 +111,47 @@ defmodule EvoGit.VCT.TaskLinkage do
     coverage = coverage_map(links)
 
     links
+    |> member_pairs()
+    |> add_project_pairs(links, coverage)
+    |> Map.to_list()
+  end
+
+  # The MEMBER pass: every workspace member resolved to an OS path contributes
+  # `{that stored path, workspace point}`. The FIRST workspace naming an EXACT
+  # path wins, so the annotation is deterministic.
+  defp member_pairs(links) do
+    links
+    |> Table.workspace_links()
+    |> Enum.reduce(%{}, fn workspace, acc -> absorb_member_pairs(links, workspace, acc) end)
+  end
+
+  defp absorb_member_pairs(links, %Link{} = workspace, acc) do
+    links
+    |> WorkspaceEntry.normalize_members(workspace.members)
+    |> Enum.reduce(acc, fn ref, map ->
+      put_member_pair(map, member_path(links, ref), workspace.point)
+    end)
+  end
+
+  defp absorb_member_pairs(_links, _workspace, acc), do: acc
+
+  defp put_member_pair(map, path, point) when is_binary(path) do
+    if blank?(path), do: map, else: Map.put_new(map, path, point)
+  end
+
+  defp put_member_pair(map, _path, _point), do: map
+
+  # The PROJECT pass: each project link whose normalized path a workspace
+  # member covers contributes its STORED spelling.
+  defp add_project_pairs(pairs, links, coverage) do
+    links
     |> Table.project_links()
-    |> Enum.reduce([], fn link, acc ->
+    |> Enum.reduce(pairs, fn link, map ->
       case pair(link, coverage) do
-        nil -> acc
-        pair -> [pair | acc]
+        nil -> map
+        {path, point} -> Map.put_new(map, path, point)
       end
     end)
-    |> Enum.reverse()
   end
 
   # `normalized member path => workspace point`. The FIRST workspace naming a
