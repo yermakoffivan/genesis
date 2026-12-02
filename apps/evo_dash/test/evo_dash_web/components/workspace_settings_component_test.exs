@@ -397,6 +397,57 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       refute has_element?(view, "#slug-scope")
       assert persisted_entry(workspace.point).name == "Renamed by name"
     end
+
+    # The slug rules apply to a slug the user CHANGES, never to the slug a
+    # legacy row already carries: a workspace whose display name held a space
+    # was minted at `vct:///workspaces/Original label`, and its slug is not a
+    # valid VCT segment. A DISPLAY-NAME-only edit must still succeed.
+    test "a legacy workspace whose slug has a space still allows a display-name-only edit",
+         %{conn: conn} do
+      test_pid = self()
+      workspace = workspace!(tmp_root!(), ["alpha"], name: "Original label")
+      entry = persisted_entry(workspace.point)
+
+      # The legacy point's last segment contains a space, so it is NOT a
+      # valid one-segment slug.
+      assert entry.point == "vct:///workspaces/Original label"
+      assert entry.slug == "Original label"
+      refute Workspace.valid_slug?(entry.slug)
+
+      install_slug_runner!(fn _node, _key, slug ->
+        send(test_pid, {:slug_runner_called, slug})
+        {:error, :slug_taken}
+      end)
+
+      view = mount_editor(conn, workspace.point)
+      await_loaded(view, workspace)
+
+      # ONLY the display name changes: the slug input keeps its SEEDED legacy
+      # value, exactly as a browser form submit echoes an untouched input.
+      submit_form(view, "#workspace-details-form", %{
+        "name" => "Edited display name",
+        "description" => entry.description || "",
+        "slug" => entry.slug
+      })
+
+      # The plain notify proves the save landed on the SAME point (a slug
+      # change would announce the nested `:slug_changed` tag instead).
+      await(fn ->
+        has_element?(view, "#saved-scope[data-node='#{node()}'][data-point='#{workspace.point}']")
+      end)
+
+      refute_receive {:slug_runner_called, _slug}, 50
+      refute has_element?(view, "#slug-scope")
+      # No slug refusal was rendered for an UNCHANGED legacy slug.
+      refute has_element?(view, "#workspace-settings-error[role=alert]")
+
+      reloaded = persisted_entry(workspace.point)
+      assert reloaded.name == "Edited display name"
+      assert reloaded.point == entry.point
+      assert reloaded.slug == entry.slug
+      assert has_element?(view, "#workspace-name-input[value='Edited display name']")
+      assert has_element?(view, "#workspace-slug-input[name=slug][value='#{entry.slug}']")
+    end
   end
 
   describe "member mutations" do
@@ -666,8 +717,9 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
     links = Enum.map(basenames, &repo!(root, &1))
 
     # The display name doubles as the workspace SLUG in this core, and the new
-    # slug rule refuses whitespace — so the fixture uses a valid one-segment
-    # name.
+    # slug rule refuses whitespace — so the default fixture uses a valid
+    # one-segment name. Passing an explicit `name` (e.g. a spaced legacy label)
+    # mints the historical, not-a-valid-segment slug on purpose.
     name =
       Keyword.get(
         opts,
