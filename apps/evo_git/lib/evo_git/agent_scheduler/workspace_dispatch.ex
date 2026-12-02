@@ -271,10 +271,11 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
     end
   end
 
-  # A clean workspace directory commits nothing; a changed one commits ONLY the
-  # workspace `CONTEXT.md`.
+  # A clean workspace `CONTEXT.md` commits nothing; a changed one commits ONLY
+  # that file. An unrelated dirty file in the workspace directory is not this
+  # step's business, so the status check is narrowed to the file itself.
   defp commit_context_file(dir) do
-    case Git.status(dir) do
+    case context_status(dir) do
       {:ok, ""} ->
         :ok
 
@@ -285,6 +286,9 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
         warn_context_failure(:status, dir, reason)
     end
   end
+
+  defp context_status(dir),
+    do: Git.run(["status", "--porcelain", "--", @workspace_context_file], dir)
 
   # The commit is recorded only when it produced a NEW commit (HEAD moved): an
   # unrelated dirty file in the workspace directory yields a tolerated empty
