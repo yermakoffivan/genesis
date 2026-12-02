@@ -44,9 +44,12 @@ defmodule EvoGit.Core.ContextNode do
   `:member_worktrees` and `:view_dir`, and then renders the WORKSPACE's own
   `CONTEXT.md` first (labelled `File: ./CONTEXT.md`, read from the real
   workspace directory) followed by the chain of every REACHED member read from
-  ITS worktree (labelled `File: <member-id>/CONTEXT.md`). The workspace root is
-  not a git repository, so `is_ignored?/1,2` probes a member's OWN worktree for
-  a member-relative path and never refuses a workspace-level path.
+  ITS worktree (labelled `File: <member-id>/CONTEXT.md`).
+  The workspace level itself is a git repository — the VCT root repository —
+  and the agent's cwd is a worktree of it, so `is_ignored?/1,2` probes a
+  member's OWN worktree for a member-relative path and never refuses a
+  workspace-level path (`"./CONTEXT.md"`, the workspace's own tracked context
+  file).
   """
   require Logger
 
@@ -73,7 +76,7 @@ defmodule EvoGit.Core.ContextNode do
 
   On a node carrying workspace facts (see `build_context/3`) the probe resolves
   the MEMBER's own worktree for a member-relative path, and a workspace-level
-  path (the view directory, which is not a git repository) is never ignored.
+  path (the workspace's own directory, e.g. `"./CONTEXT.md"`) is never ignored.
   An ordinary node keeps the original in-repo probe byte-for-byte.
   A workspace whose facts carry no `"members"` list still resolves a member the
   node's own `:member_worktrees` map names; only a first segment with NO usable
@@ -88,9 +91,9 @@ defmodule EvoGit.Core.ContextNode do
   `opts` may carry `:workspace` (the workspace facts map) and
   `:member_worktrees` (`%{member_id => worktree_path}`), overriding the values
   carried on the node struct. `"./<member-id>/…"` probes the member's own
-  worktree with the member-relative path; `"./"` (the workspace view directory)
-  and an unresolvable member are never ignored, so a workspace member node is
-  never refused as `:path_ignored`.
+  worktree with the member-relative path; `"./"` (the workspace's own
+  directory) and an unresolvable member are never ignored, so a workspace
+  member node is never refused as `:path_ignored`.
   A first segment the workspace facts do not declare is still a member scope
   when `:member_worktrees` (opts first, then the struct) holds a usable worktree
   for it.
@@ -124,8 +127,8 @@ defmodule EvoGit.Core.ContextNode do
         # scope, UNLESS the node's own member worktrees prove otherwise: an
         # `%{member_id => worktree}` entry is the remaining evidence that
         # `"./<member-id>/…"` names a member. Anything else is a
-        # workspace-level path, which is never ignored (the view directory is
-        # not a git repository).
+        # workspace-level path (the workspace's own directory), which is never
+        # ignored.
         :unknown_member ->
           case split_first_segment(node.path) do
             {member_id, relative} -> member_ignore_target(worktrees, member_id, relative)
@@ -373,8 +376,10 @@ defmodule EvoGit.Core.ContextNode do
     * `:member_worktrees` — `%{member_id => worktree_path}`, the worktree THIS
       agent owns for each member. A member with no worktree renders nothing.
       Default `%{}`.
-    * `:view_dir` — the agent's workspace view directory (also `repo_path`),
-      named in the location block. Default `nil`.
+    * `:view_dir` — the agent's workspace DIRECTORY (its cwd, also
+      `repo_path`; a git worktree of the VCT root repository at its
+      `workspaces/<slug>` subdirectory), named in the location block. Default
+      `nil`.
 
   Byte identity is a hard requirement: with no `:vct_point` and no `:workspace`
   the output (and therefore message #1 of every existing prompt) is
@@ -425,7 +430,7 @@ defmodule EvoGit.Core.ContextNode do
 
   # A workspace run reads the WORKSPACE's own CONTEXT.md from the real
   # workspace directory and each REACHED member's chain from THAT member's
-  # worktree — never the real repository, never through the view-directory
+  # worktree — never the real repository, never through the workspace-directory
   # symlink. The workspace stage is the assigned node only for `"./"`;
   # otherwise it is an ancestor and contributes Shared text only.
   defp build_workspace_context(relative_path, repo_path, opts, workspace, vct_point) do
@@ -633,14 +638,15 @@ defmodule EvoGit.Core.ContextNode do
     "IMPORTANT: Subagents you spawn each get their OWN isolated worktree with cwd automatically set correctly. Never include worktree paths or `cd` commands in subagent objectives — just tell them what to do (e.g., \"run `mix test`\")."
   end
 
-  # The workspace location block: the workspace is NOT a git repository, so it
-  # replaces the worktree line with the point + the view directory and keeps
-  # the assigned node line. Every non-workspace line stays byte-identical.
+  # The workspace location block: the workspace level is itself a git
+  # repository (the VCT root repository), and the cwd is a worktree of it, so it
+  # replaces the worktree line with the point + the workspace directory and
+  # keeps the assigned node line. Every non-workspace line stays byte-identical.
   defp workspace_location_info(node_path, workspace, view_dir, vct_point) do
     [
       workspace_line(workspace, vct_point),
       assigned_node_line(node_path),
-      workspace_view_line(view_dir),
+      workspace_directory_line(view_dir),
       workspace_fixed_location_line(),
       workspace_subagent_line()
     ]
@@ -654,11 +660,8 @@ defmodule EvoGit.Core.ContextNode do
 
     base =
       case point do
-        nil ->
-          "Current Workspace: this workspace (not a git repository)."
-
-        point ->
-          "Current Workspace: '#{point}' (not a git repository)."
+        nil -> "Current Workspace: this workspace."
+        point -> "Current Workspace: '#{point}'."
       end
 
     suffix =
@@ -667,21 +670,23 @@ defmodule EvoGit.Core.ContextNode do
         name -> " Workspace name: '#{name}'."
       end
 
-    base <> suffix <> " The current working directory (cwd) is this workspace's view directory."
+    base <>
+      suffix <>
+      " The workspace level itself is a git repository (the VCT root repository), and the current working directory (cwd) is this workspace's directory inside a worktree of it."
   end
 
-  defp workspace_view_line(view_dir) when is_binary(view_dir) and view_dir != "" do
-    "Current Workspace View: '#{view_dir}'. Each member repository appears inside it as a directory symlink named by its member id."
+  defp workspace_directory_line(view_dir) when is_binary(view_dir) and view_dir != "" do
+    "Current Workspace Directory: '#{view_dir}'. The cwd lives inside a git worktree of the VCT root repository, at that worktree's 'workspaces/<slug>' subdirectory. './CONTEXT.md' is this workspace's own context file, tracked by the VCT repository, so edits to it belong on this agent's branch. Each member repository appears inside as a directory symlink named by its member id: './<member-id>' points at this agent's worktree of that member repository, and member source changes are committed in each member repository separately on this same branch."
   end
 
-  defp workspace_view_line(_view_dir), do: nil
+  defp workspace_directory_line(_view_dir), do: nil
 
   defp workspace_fixed_location_line do
-    "IMPORTANT: The workspace view path is fixed for this agent's lifetime and the cwd is set to it. Always use relative paths when referring to files in this workspace."
+    "IMPORTANT: The workspace directory is a git worktree of the VCT root repository whose path is fixed for this agent's lifetime and the cwd is set to it. Always use relative paths when referring to files in this workspace."
   end
 
   defp workspace_subagent_line do
-    "IMPORTANT: Subagents you spawn each get their OWN workspace view with one worktree per member their node path reaches. Never include worktree paths or `cd` commands in subagent objectives — just tell them what to do (e.g., \"run `mix test`\")."
+    "IMPORTANT: Subagents you spawn each get their OWN workspace worktree of the VCT root repository, with one member worktree per member their node path reaches. Never include worktree paths or `cd` commands in subagent objectives — just tell them what to do (e.g., \"run `mix test`\")."
   end
 
   defp workspace_point(%{} = workspace, vct_point) do

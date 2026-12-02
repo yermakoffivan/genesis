@@ -141,6 +141,32 @@ defmodule EvoGit.Core.WorkspaceTest do
     end
   end
 
+  describe "run?/1" do
+    test "is false for nil, false, an empty map and a keyword/opt list" do
+      refute Workspace.run?(nil)
+      refute Workspace.run?(false)
+      refute Workspace.run?(%{})
+      refute Workspace.run?(workspace: false)
+      refute Workspace.run?([])
+    end
+
+    test "is false for a map with no usable point and for junk" do
+      refute Workspace.run?(%{"point" => nil})
+      refute Workspace.run?(%{"point" => "   "})
+      refute Workspace.run?(:garbage)
+    end
+
+    test "is true for a %Workspace{} and for the STRING-keyed map shape" do
+      workspace = Workspace.from_entry(entry())
+      assert Workspace.run?(workspace)
+      assert Workspace.run?(Workspace.to_map(workspace))
+    end
+
+    test "is true for the atom-keyed entry map too" do
+      assert Workspace.run?(entry())
+    end
+  end
+
   describe "primary/1, member/2, member_ids/1" do
     test "primary/1 finds the primary role, else the first member" do
       workspace = Workspace.from_entry(entry())
