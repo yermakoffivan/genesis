@@ -38,7 +38,7 @@ test('focused Agents requires matching page, node and decoded task; global Agent
 });
 
 test('project settings confirm the exact browser route against scoped page metadata', () => {
-  const point = 'vct:///projects/repo + tools=ready';
+  const point = 'vct:///workspaces/repo-tools';
   const href = `/projects/settings?node=remote&project=${encodeURIComponent(point)}&panel=rules#rule-3`;
   const route = href.split('#')[0];
   const data = {
@@ -69,18 +69,23 @@ test('project settings confirm the exact browser route against scoped page metad
 });
 
 test('settings require a usable URL identity, with an omitted node identifying local', () => {
-  const data = {workbenchPage: 'project_settings', workbenchProject: 'repo', workbenchNode: ''};
-  const local = '/projects/settings?project=repo';
-  assert.equal(helpers.routeTab(url(local), data, false).node, '');
-  assert.equal(helpers.routeTab(url(local + '&node=local'), data, false).node, '');
+  const point = 'vct:///workspaces/repo-tools';
+  const data = {workbenchPage: 'project_settings', workbenchProject: point, workbenchNode: ''};
+  const encoded = encodeURIComponent(point);
+  const local = `/projects/settings?project=${encoded}`;
+  const draftHref = DRAFT.replace('%2Frepo', encoded);
+  assert.equal(helpers.defaultDraftHref(url(local), {...data, workbenchDefaultDraft: draftHref}, false), null,
+    'even an empty settings rail must not auto-open a valid default draft');
+  for (const href of [local, local + '&node=local']) {
+    const view = helpers.routeTab(url(href), data, false);
+    assert.deepEqual({...view}, {kind: 'settings', id: '', node: '', projectScope: point, href, title: undefined});
+  }
   for (const href of [
-    '/projects/settings', local + '&project=repo', local + '&node=remote', local + '&node=local&node=local',
-    '/projects/settings?project=%ZZ', '/projects/settings?project=vct:///workspaces/pair',
+    '/projects/settings', local + `&project=${encodeURIComponent(point)}`, local + '&node=remote',
+    local + '&node=local&node=local', '/projects/settings?project=%ZZ',
   ]) {
     assert.equal(helpers.routeTab(url(href), data, false), undefined, href);
   }
-  assert.equal(helpers.routeTab(url('/projects/settings?project=vct:///workspaces/pair'),
-    {...data, workbenchProject: 'vct:///workspaces/pair'}, false), undefined, 'even a matching workspace cannot own it');
 });
 
 test('only navigation within the Projects root uses a LiveView patch', () => {

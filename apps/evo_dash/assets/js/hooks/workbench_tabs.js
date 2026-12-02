@@ -125,8 +125,9 @@ function settingsRoute(url) {
   } catch {
     return null
   }
+  // Project identities are opaque; Projects uses vct:///workspaces/<slug>.
   const projectPath = identity.get("project")
-  if (!projectPath || /^vct:\/\/\/workspaces(?:\/|$)/.test(projectPath)) return null
+  if (!projectPath) return null
   return {kind: "settings", id: "", node: nodeScope(identity.get("node")), projectPath}
 }
 

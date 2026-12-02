@@ -79,6 +79,7 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
   }
   const globals = {location, document, queueMicrotask: fn => microtasks.push(fn)};
   const rail = load('workbench_rail', '{railMethods, link, TAB_KEY}', {...store, ...helpers, ...globals});
+  if (tabs.length) session.set(rail.TAB_KEY, JSON.stringify(tabs));
   const historyMethods = load('workbench_history', 'historyMethods', {...globals, Event});
   const page = load('workbench_page', '{readWorkbenchPage, observeWorkbenchPage, workbenchPageInputs}', {MutationObserver});
   const api = load('workbench', '{Workbench, navigation, attach: hook => { mountedWorkbench = hook; bindNavigation() }}', {
@@ -696,6 +697,37 @@ test('independent page metadata confirms settings only after matching the URL an
   assert.equal(layout.dataset.workbenchPage, 'dashboard', 'do not rewrite the root’s server-owned metadata');
   assert.equal(layout.dataset.workbenchTask, root.workbenchTask);
   assert.equal(layout.dataset.workbenchTitle, root.workbenchTitle);
+});
+
+test('canonical local and remote settings links pin a distinct tab beside the project draft', () => {
+  const point = 'vct:///workspaces/repo-tools';
+  const encoded = encodeURIComponent(point);
+  for (const node of ['', 'remote']) {
+    const prefix = node ? `node=${node}&` : '';
+    const route = `/projects/settings?${prefix}project=${encoded}`;
+    const href = route + '#members';
+    const id = url(DRAFT).searchParams.get('wb_draft');
+    const draftHref = `/assistant?${prefix}wb_project=${encoded}&wb_draft=${id}`;
+    const draft = {...saved('draft', id, draftHref), projectPath: point};
+    const f = fixture({initial: href, tabs: [draft]});
+    const {live, rail, pushed} = f.mount('project_settings', {dataset: {
+      workbenchNode: node, workbenchProject: point, workbenchTask: '', workbenchDraft: id,
+      workbenchDraftProject: point, workbenchDefaultDraft: draftHref, workbenchTitle: 'Project settings',
+    }});
+
+    const settingsKey = store.tabKey(node, point, 'settings', '');
+    const draftKey = store.tabKey(node, point, 'draft', id);
+    assert.equal(live.routeConfirmed, true);
+    assert.equal(live.currentTab, settingsKey);
+    assert.deepEqual(Array.from(live.tabs, tab => [tab.kind, tab.key, tab.href, tab.preview]), [
+      ['draft', draftKey, draftHref, false], ['settings', settingsKey, href, false],
+    ]);
+    assert.deepEqual(rail.children.map(item => [item.dataset.tabKey, item.children[0].href,
+      item.children[0].attrs['aria-current']]), [[settingsKey, href, 'page'], [draftKey, draftHref, undefined]]);
+    f.flush();
+    assert.deepEqual(f.navigated, [], 'loading settings does not open the default draft');
+    assert.ok(!pushed.some(event => /draft/.test(event.name)), 'settings does not start or discard a draft');
+  }
 });
 
 test('a scoped page observer handles insertion/removal, while clean patches leave the rail alone', () => {

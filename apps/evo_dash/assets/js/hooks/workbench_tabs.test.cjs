@@ -329,17 +329,21 @@ test('restore round-trips a persisted list', () => {
 });
 
 test('project settings use a pinned canonical key per URL project and node', () => {
-  const project = 'vct:///projects/repo + tools';
+  const project = 'vct:///workspaces/repo-tools';
   const encoded = encodeURIComponent(project);
-  const firstHref = `/projects/settings?project=${encoded}&node=local#section`;
-  const lastHref = `/projects/settings?wb_workspace=legacy&project=${encoded.replace('%20', '+')}#config`;
+  const firstHref = `/projects/settings?project=${encoded}`;
+  const lastHref = `/projects/settings?wb_workspace=legacy&project=${encoded.replaceAll('%2F', '%2f')}&node=local#config`;
   const remoteHref = `/projects/settings?node=remote&project=${encoded}`;
-  const otherHref = '/projects/settings?project=another';
+  const otherProject = 'vct:///workspaces/another';
+  const otherHref = `/projects/settings?project=${encodeURIComponent(otherProject)}`;
   const key = tabKey('', project, 'settings', '');
   const stale = href => ({...task('stale'), href, preview: true});
 
-  const oldTabs = openTab(openTab([], draft('draft')), task('t', {projectPath: project}), {preview: true});
+  const draftHref = `/assistant?node=local&wb_draft=draft&wb_project=${encoded}`;
+  const existingDraft = draft('draft', {projectPath: project, href: draftHref});
+  const oldTabs = openTab(openTab([], existingDraft), task('t', {projectPath: project}), {preview: true});
   let tabs = openTab(oldTabs, stale(firstHref), {preview: true});
+  assert.equal(tabs[2]?.href, firstHref, 'the canonical local link is stored verbatim');
   assert.equal(tabs[1].preview, true, 'settings does not replace an existing task preview');
   tabs = openTab(tabs, stale(lastHref), {preview: true});
   tabs = openTab(tabs, stale(remoteHref));
@@ -349,6 +353,7 @@ test('project settings use a pinned canonical key per URL project and node', () 
   for (const list of [tabs, restored]) {
     assert.equal(kinds(list), 'draft,task,settings,settings,settings');
     assert.deepEqual(keys(list).slice(0, 2), keys(oldTabs));
+    assert.equal(list[0].href, draftHref, 'settings must not rewrite the same-project draft');
     const [local, remote, other] = list.slice(2);
     assert.equal(local.href, lastHref, 'the last exact href wins, including legacy-looking query and hash');
     assert.equal(local.key, key);
@@ -358,9 +363,12 @@ test('project settings use a pinned canonical key per URL project and node', () 
     assert.equal(remote.href, remoteHref);
     assert.equal(remote.node, 'remote');
     assert.equal(remote.key, tabKey('remote', project, 'settings', ''));
-    assert.equal(other.key, tabKey('', 'another', 'settings', ''));
+    assert.equal(other.key, tabKey('', otherProject, 'settings', ''));
     for (const entry of [local, remote, other]) assert.equal(entry.preview, false);
-    assert.equal(kinds(tabsForProject(list, '', project)), 'settings,task');
+    const localRail = tabsForProject(list, '', project);
+    assert.equal(kinds(localRail), 'settings,task,draft');
+    assert.equal(localRail[0].key, key);
+    assert.equal(localRail[2].key, existingDraft.key);
     assert.equal(kinds(tabsForProject(list, 'remote', project)), 'settings');
     assert.equal(count(tabsForProject(list, '', '')), 0);
     assert.equal(count(tabsForProject(list, '', 'vct:///workspaces/pair')), 0);
@@ -385,7 +393,7 @@ test('settings reject malformed or ambiguous URL identities, even with stale sto
     '/projects/settings?project=repo&node=%FF',
     '/projects/settings?project=repo&node=remote&node=other',
     '/projects/settings?project=repo&node%5Bid%5D=remote',
-    '/projects/settings?project=vct%3A%2F%2F%2Fworkspaces%2Fpair',
+    '/projects/settings?project=vct%3A%2F%2F%2Fworkspaces%2Fpair%00',
     '//evil.test/projects/settings?project=repo',
   ]) {
     assert.equal(safeHref(href), false, href);
