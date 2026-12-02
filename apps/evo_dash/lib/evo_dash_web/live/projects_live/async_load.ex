@@ -28,9 +28,9 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   Results arrive as a single `{:async_project_load, node, prev_node_id, path,
   results}` message; `handle_result/5` drops stale results using node, target
   id, route, active path and monotonic generation. A selection snapshot prevents a
-  delayed batch from replacing a newer user choice. It reports whether it
-  applied anything, so the caller only runs post-apply follow-ups
-  (auto-activation, GitHub detection) for results that actually landed.
+  delayed batch from replacing a newer user choice. A roster sequence snapshot
+  lets a newer VCT refresh supersede just the roster, not the entire batch.
+  The caller only auto-activates a project from a batch that was applied.
 
   The batch BODY is resolved from the `:projects_async_load_runner` seam AT
   SPAWN TIME through `EvoDash.Seam.get/2` (a 0-arity fun) and runs inside
@@ -126,6 +126,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
 
       scope = %{
         seq: seq,
+        projects_seq: socket.assigns[:projects_seq],
         node_id: current_node_id,
         live_action: live_action,
         selection: selection_snapshot
@@ -215,8 +216,9 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   target, node, route or active project path no longer matches the socket).
 
   Returns `{socket, applied?}` — `applied?` is false for a dropped result, so
-  the caller can skip every post-apply follow-up (project auto-activation,
-  GitHub upstream detection) for a result that never landed.
+  the caller can skip project auto-activation for a result that never landed.
+  An intervening VCT roster reload supersedes only the batch's roster; other
+  results still apply.
 
   Outside Settings, canonical model selections are reconciled against the current
   node's picker bundle on every refresh, including same-node profile/model/effort removal.
@@ -255,6 +257,8 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
         {socket, false}
 
       true ->
+        results = discard_superseded_roster(socket, results)
+
         {socket, results} =
           if settings? do
             # An injected runner may still return a full task-form batch.
@@ -367,6 +371,13 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   # Legacy test/transport payloads have no scope stamp; actual spawned batches
   # always carry it. The node/path guard still applies to unstamped payloads.
   defp stale_scope?(_socket, _results), do: false
+
+  defp discard_superseded_roster(socket, %{load_scope: %{projects_seq: seq}} = results) do
+    if seq == socket.assigns[:projects_seq], do: results, else: Map.delete(results, :projects)
+  end
+
+  # Older fixtures and callers lack a roster stamp and keep their prior behavior.
+  defp discard_superseded_roster(_socket, results), do: results
 
   defp apply_model_selection(socket, _prev_node_id, %{model_selection: {:error, reason}}) do
     ModelSelectionScope.invalidate(socket, reason)

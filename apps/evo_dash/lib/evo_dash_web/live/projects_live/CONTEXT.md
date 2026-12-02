@@ -40,9 +40,11 @@ The slug is immutable, the name and description are editable, and views use `Wor
 `Overview.settings?/1` identifies `live_action: :settings` independently of node readiness, and `Overview.settings_path/1` builds `/projects/settings?project=<selection>[&node=<id>]` without composer or Assistant parameters.
 `#overview-project-settings` and the no-members `#overview-add-repository` action link to that URL; `toggle_project_settings` exists only as a guarded patch for the shared task form's Add repository action.
 The parent keeps the remote and pending-target gates ahead of the Settings editor, mounts it for a settled workspace `point` along with `node`, `node_id`, and display flags, and passes `notify={:workspace_settings_saved}` with `dialog?={false}`.
-The separate layout dialog (`#workspace-settings-dialog` with `#workbench-project-settings-window`) uses the same component without a page-save notification.
+The detached Workbench sidebar and the overview link to the same routed Settings editor rather than mounting a second editor.
 The editor owns details drafts, ordered member mutations, the member picker and async reads of the primary member's `genesis.toml`, worktree-init script and commands via `Project.load_project_config/3`.
-`Info.handle({:workspace_settings_saved, node, point}, socket)` refreshes sidebar rows and reloads page roster/display name off-process for the still-selected, usable node and point.
+For a save on the still-selected workspace and usable node, `Info` sends `{:vct_updated, node}` to the current LiveView mailbox so the refresh does not depend on a remote broadcast reaching this dashboard.
+`LiveHooks.WorkbenchPage` handles that message first, forwarding to the checked shell binding and refreshing the routed GitHub owner; `Info` only reloads its scoped roster off-process.
+The roster supplies overview name, description and members; its refresh also updates the copied active display name without reactivating the selection or touching editor or composer drafts.
 `RemoteView.task_configuration/1` renders per-run Task Options only; neither the editor nor a workspace settings disclosure flag belongs to the composer.
 
 ### Navigation, restore and async ownership
@@ -52,6 +54,7 @@ An open request is stamped with sequence, node target, route and selection plus 
 The canonical composer patch keeps `wb_task=1` and carries explicit `starting_commit`, `resume_from`, and `wb_git_branch` from the latest URL for the resolved selection, never from restored form fields.
 A canonical patch from Settings stays on Settings and carries only the workspace point and optional node.
 `AsyncLoad.maybe_spawn/2` scopes batch replies to generation, node/target, action and selection; Settings inventory skips auto-activation and picker/task-mode application.
+An intervening roster refresh supersedes only the `:projects` field of an in-flight stamped batch, leaving its other results intact; legacy payloads without a roster sequence still apply as before.
 The parent requests a new batch on crossing the Settings boundary even when node and selection stay the same, so the composer restores a valid node-owned picker on return.
 `StatePersistence.draft_scope/1` computes the per-node token without I/O: workspace point, loaded path-to-point mapping, or a raw OS path while unresolved.
 Session storage is keyed by `{node, token}`; activation alone does not persist, and Settings ignores browser restores and suppresses full and model-only draft writes.
