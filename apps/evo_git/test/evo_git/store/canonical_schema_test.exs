@@ -9,13 +9,13 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
   "one schema-creating migration" property observable instead of merely
   intended:
 
-    * SCHEMA — `tasks` has exactly the 21 canonical columns in canonical order
+    * SCHEMA — `tasks` has exactly the 22 canonical columns in canonical order
       and NEVER `archive_metadata`; `task_agent_archives` has exactly its 23
       declared columns (`repo_id` TEXT) plus its roster index;
       `vct_links` has exactly its seven columns — `path` nullable and the two
       workspace columns `members`/`description` present (and neither the
       retired `projects` table nor the FROZEN `vct_mounts` name it was renamed
-      from exists in `sqlite_master`); `tasks` carries exactly the SIX final
+      from exists in `sqlite_master`); `tasks` carries exactly the SEVEN final
       `idx_tasks_*` indexes and NONE of the four redundant ones.
     * STATEMENTS — the SQL a fresh boot ACTUALLY executes (captured off the
       repo's `[:evo_git, :repo, :query]` telemetry) mentions `archive_metadata`
@@ -58,7 +58,8 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
   # The shipped migrations: the contiguous versions 1..9, the workspace column
   # rebuild of the VCT link table at version 11 (version 10 is RETIRED and must
   # never be reused) and the in-place rename that brings the FROZEN
-  # `vct_mounts` history to the current `vct_links` name at version 12.
+  # `vct_mounts` history to the current `vct_links` name at version 12 — and
+  # the task → workspace ANNOTATION column + index at version 13.
   @migration_versions [
     20_260_815_000_001,
     20_260_815_000_002,
@@ -70,14 +71,15 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
     20_260_815_000_008,
     20_260_815_000_009,
     20_260_815_000_011,
-    20_260_815_000_012
+    20_260_815_000_012,
+    20_260_815_000_013
   ]
 
   # `PRAGMA table_info(tasks)` — [cid, name, type, notnull, dflt_value, pk] —
-  # EXACTLY as the baseline migration's CREATE TABLE declares it (cid is a
-  # contiguous 0..20: no column is ever added or dropped on this path, and
+  # the 21 columns the baseline migration's CREATE TABLE declares (cids 0..20:
   # `20260815000008_session_mode` / `20260815000009_task_pause_kind` are
-  # probe-guarded no-ops here).
+  # probe-guarded no-ops here) PLUS the migration-13 annotation column SQLite
+  # APPENDs at the tail (cid 21).
   @task_table_info_rows [
     [0, "id", "TEXT", 0, nil, 1],
     [1, "type", "TEXT", 0, nil, 0],
@@ -99,7 +101,8 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
     [17, "error", "TEXT", 0, nil, 0],
     [18, "session_mode", "TEXT", 0, nil, 0],
     [19, "pause_kind", "TEXT", 0, nil, 0],
-    [20, "updated_at", "TEXT", 0, nil, 0]
+    [20, "updated_at", "TEXT", 0, nil, 0],
+    [21, "linked_workspace_point", "TEXT", 0, nil, 0]
   ]
 
   # `PRAGMA table_info(task_agent_archives)` — the 23 columns in DECLARED order.
@@ -140,10 +143,13 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
   # database must never create it (and therefore never drop it either).
   @retired_task_column "archive_metadata"
 
-  # The FINAL `tasks` index set — exactly six named indexes.
+  # The FINAL `tasks` index set — exactly seven named indexes (the six the
+  # baseline/composite/covering migrations create plus migration 13's annotation
+  # index).
   @final_task_indexes ~w(idx_tasks_updated_at idx_tasks_started_at
                          idx_tasks_status_started_at idx_tasks_project_path_started_at
-                         idx_tasks_status_updated_at_id idx_tasks_finished_at_id)
+                         idx_tasks_status_updated_at_id idx_tasks_finished_at_id
+                         idx_tasks_linked_workspace_point)
 
   # The four single-column indexes `20260815000006_prune_redundant_indexes`
   # drops. On a fresh database they never existed, so its statements are
@@ -276,7 +282,7 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
   # ── Migration bookkeeping ────────────────────────────────────────────────
 
   describe "migration set" do
-    test "a fresh boot stamps exactly the eleven shipped versions" do
+    test "a fresh boot stamps exactly the twelve shipped versions" do
       pid = boot_fresh!(:versions)
 
       assert pid
@@ -312,16 +318,16 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
     end
   end
 
-  # ── tasks: the final 21-column shape ─────────────────────────────────────
+  # ── tasks: the final 22-column shape ─────────────────────────────────────
 
   describe "tasks table" do
-    test "PRAGMA table_info is exactly the 21 canonical columns, cids 0..20" do
+    test "PRAGMA table_info is exactly the 22 canonical columns, cids 0..21" do
       pid = boot_fresh!(:tasks_shape)
 
       rows = query_rows(pid, "PRAGMA table_info(tasks)")
 
       assert rows == @task_table_info_rows
-      assert Enum.map(rows, fn [cid | _rest] -> cid end) == Enum.to_list(0..20)
+      assert Enum.map(rows, fn [cid | _rest] -> cid end) == Enum.to_list(0..21)
       assert Enum.map(rows, fn [_cid, name | _rest] -> name end) == TaskRow.columns()
     end
 
@@ -340,10 +346,10 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
     end
   end
 
-  # ── tasks: the final six indexes, and only those ──────────────────────────
+  # ── tasks: the final seven indexes, and only those ────────────────────────
 
   describe "tasks indexes" do
-    test "PRAGMA index_list reports exactly the six final indexes plus the PK autoindex" do
+    test "PRAGMA index_list reports exactly the seven final indexes plus the PK autoindex" do
       pid = boot_fresh!(:task_indexes)
 
       rows = query_rows(pid, "PRAGMA index_list(tasks)")
@@ -362,7 +368,7 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
       end
     end
 
-    test "sqlite_master lists exactly the six idx_tasks_* indexes" do
+    test "sqlite_master lists exactly the seven idx_tasks_* indexes" do
       pid = boot_fresh!(:task_index_inventory)
 
       assert query_rows(
@@ -524,9 +530,14 @@ defmodule EvoGit.Store.CanonicalSchemaTest do
       # No column adoption and no column drop anywhere `tasks` is concerned. The
       # `ALTER TABLE` statements a fresh boot runs belong to the FROZEN
       # `vct_mounts` REBUILD (`20260815000011`, which renames its scratch table
-      # into place) and to `20260815000012_vct_links` (which renames that table
-      # to `vct_links`) — never to `tasks`.
-      assert statements_matching(statements, ~r/^\s*ALTER\s+TABLE\s+tasks/i) == []
+      # into place), to `20260815000012_vct_links` (which renames that table to
+      # `vct_links`) and to `20260815000013_task_workspace_linkage` (the ONE
+      # `tasks` ALTER on this path: SQLite can only APPEND a column, so the
+      # annotation column the frozen baseline never declared is added at the
+      # tail). Anything ELSE touching `tasks` would be a real regression.
+      assert statements_matching(statements, ~r/^\s*ALTER\s+TABLE\s+tasks/i) == [
+               "ALTER TABLE tasks ADD COLUMN linked_workspace_point TEXT"
+             ]
 
       # The fan-out's own statements: reading tasks that still hold an archive,
       # inserting into the new table, nulling the old column.

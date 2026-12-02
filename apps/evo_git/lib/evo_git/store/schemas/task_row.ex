@@ -5,8 +5,11 @@ defmodule EvoGit.Store.Schemas.TaskRow do
 
   `EvoGit.Store` translates `TaskRow ↔ %EvoGit.TaskInfo{}` in wave 2; nothing
   outside the store layer should ever see a `TaskRow`. The field set mirrors
-  `Codec.task_columns/0` plus the store-internal `updated_at` (the table's
-  21st column, deliberately NOT in `Codec.task_columns/0` / `%TaskInfo{}`).
+  `Codec.task_columns/0` plus the two store-internal ANNOTATION columns — the
+  table's 21st/22nd columns: `updated_at` (managed by the Store on every
+  targeted column update) and `linked_workspace_point` (a purely annotative
+  link to the workspace representing the task's repository). Neither is in
+  `Codec.task_columns/0`, and neither is a `%TaskInfo{}` field.
 
   ## Column → type mapping
 
@@ -33,6 +36,7 @@ defmodule EvoGit.Store.Schemas.TaskRow do
   | `session_mode`     | `SessionMode`                 | `"oneshot"` \| `"interactive"` (NULL → `"oneshot"`) |
   | `pause_kind`       | `PauseKind`                   | `:clean` \| `:dirty` \| `nil` (nil = not paused) |
   | `updated_at`       | `TaskTimestampRaw`            | store-internal, RAW-string load |
+  | `linked_workspace_point` | `:string`               | store-internal ANNOTATION: `vct:///workspaces/<slug>` \| nil |
 
   There is NO `timestamps()` — `updated_at` is a plain field the Store manages
   on every targeted column update (see `EvoGit.Store.update_task_columns/3`),
@@ -70,12 +74,15 @@ defmodule EvoGit.Store.Schemas.TaskRow do
     field(:session_mode, Types.SessionMode)
     field(:pause_kind, Types.PauseKind)
     field(:updated_at, Types.TaskTimestampRaw)
+    field(:linked_workspace_point, :string)
   end
 
   @doc """
-  The 21 task-table column names (strings) in schema-declaration order —
-  equals `Codec.task_columns/0 ++ ["updated_at"]`, the canonical column order.
-  Returns strings to mirror `Codec.task_columns/0` exactly.
+  The 22 task-table column names (strings) in schema-declaration order —
+  equals `Codec.task_columns/0 ++ ["updated_at", "linked_workspace_point"]`,
+  the canonical column order (`linked_workspace_point` is the migration-13
+  ALTER, appended at the physical tail). Returns strings to mirror
+  `Codec.task_columns/0` exactly.
   """
   def columns, do: Enum.map(__schema__(:fields), &Atom.to_string/1)
 end

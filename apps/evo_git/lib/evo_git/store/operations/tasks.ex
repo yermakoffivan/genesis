@@ -48,15 +48,31 @@ defmodule EvoGit.Store.Operations.Tasks do
 
   ONE `Repo.transaction(..., mode: :immediate)` performing ONE
 
-      Repo.insert_all(TaskRow, [row], on_conflict: :replace_all, conflict_target: :id)
+      Repo.insert_all(TaskRow, [row],
+        on_conflict: {:replace_all_except, [:linked_workspace_point]},
+        conflict_target: :id)
 
   over a COMPLETE row (`row_for_task/1` always supplies ALL columns — nils
   explicit; struct fields absent from the caller's struct default to nil).
-  `:replace_all` on a complete row is semantically identical to the old
-  `INSERT OR REPLACE`: re-putting a task NULLs every column the new struct
-  omits. The single statement replaces the old `delete_all` + `insert_all`
-  pair, so a put maintains its index entries in ONE pass over the six
-  `tasks` indexes instead of two.
+  The conflict arm still replaces every TASK FACT — re-putting a task NULLs
+  every column the new struct omits, exactly like the old `INSERT OR REPLACE`
+  — and the single statement replaces the old `delete_all` + `insert_all`
+  pair, so a put maintains its index entries in ONE pass over the `tasks`
+  indexes instead of two.
+
+  ## Why `linked_workspace_point` is EXCLUDED from the replace
+
+  `tasks.linked_workspace_point` is a pure ANNOTATION owned by the STORE, not
+  a task fact: it is not a `%TaskInfo{}` field and `row_for_task/1` therefore
+  always supplies `nil` for it. With a plain `:replace_all`, EVERY task write
+  (a status update, a lease write, an archive-less re-put, …) would reset the
+  column to NULL and silently destroy the linkage. `{:replace_all_except,
+  [:linked_workspace_point]}` keeps the stored value on an existing row while a
+  genuinely NEW row still starts NULL (the column is simply absent from the
+  conflict-update's SET list; the INSERT itself supplies NULL). The column is
+  written by exactly ONE place, `EvoGit.Store.Operations.WorkspaceLinks`; no
+  other `TaskRow`/`TaskRowRaw` write path exists (the per-agent archive rows
+  live in the separate `task_agent_archives` schema).
 
   ## delete cascade transactions
 
@@ -111,10 +127,12 @@ defmodule EvoGit.Store.Operations.Tasks do
 
   Validates via `Codec.validate_task/1` first; when validation fails the error
   tuple is returned and NO row is written. On success the row is replaced
-  atomically with ONE `on_conflict: :replace_all` insert inside a
-  `:immediate` transaction (`row_for_task/1` supplies ALL columns, so
-  `replace_all` is semantically identical to the old `INSERT OR REPLACE`) and
-  `:ok` is returned.
+  atomically with ONE `on_conflict: {:replace_all_except,
+  [:linked_workspace_point]}` insert inside a `:immediate` transaction
+  (`row_for_task/1` supplies ALL columns, so the replace is semantically
+  identical to the old `INSERT OR REPLACE` for every TASK FACT) and `:ok` is
+  returned. The annotation column `linked_workspace_point` is deliberately
+  NOT replaced — see the moduledoc.
   """
   @spec put_task(pid(), TaskInfo.t()) ::
           :ok | {:error, :missing_task_id} | {:error, :missing_task_status}
@@ -135,8 +153,12 @@ defmodule EvoGit.Store.Operations.Tasks do
                 # `task.ref` is runtime-only; the old handler nulled it before
                 # persistence. TaskRow has no ref field and to_task_info/1
                 # always rebuilds ref: nil, so the nulling is inherent here.
+                # The store-owned ANNOTATION column is never replaced: a
+                # task write must not destroy the task → workspace linkage
+                # (see the moduledoc's "Why `linked_workspace_point` is
+                # EXCLUDED from the replace").
                 Repo.insert_all(TaskRow, [row_for_task(task)],
-                  on_conflict: :replace_all,
+                  on_conflict: {:replace_all_except, [:linked_workspace_point]},
                   conflict_target: :id
                 )
 

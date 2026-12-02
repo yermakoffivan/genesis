@@ -55,6 +55,7 @@ defmodule EvoGit.Store.Schemas.TaskRowRaw do
   | `session_mode`     | `:string`    | `SessionMode` (mode TEXT)       |
   | `pause_kind`       | `:string`    | `PauseKind` (kind TEXT, NULL = not paused) |
   | `updated_at`       | `:string`    | `TaskTimestampRaw` (ISO TEXT)   |
+  | `linked_workspace_point` | `:string` | `:string` (ANNOTATION: `vct:///workspaces/<slug>` \| nil) |
   """
 
   use Ecto.Schema
@@ -86,10 +87,11 @@ defmodule EvoGit.Store.Schemas.TaskRowRaw do
     field(:session_mode, :string)
     field(:pause_kind, :string)
     field(:updated_at, :string)
+    field(:linked_workspace_point, :string)
   end
 
   @doc """
-  The 21 task-table column names (strings) in schema-declaration order —
+  The 22 task-table column names (strings) in schema-declaration order —
   identical to `EvoGit.Store.Schemas.TaskRow.columns/0` (the canonical column
   order; a database upgraded from a pre-`session_mode` release carries that
   column after `updated_at` instead, which is functionally irrelevant — every

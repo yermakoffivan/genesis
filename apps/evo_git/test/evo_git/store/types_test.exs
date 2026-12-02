@@ -28,6 +28,7 @@ defmodule EvoGit.Store.TypesTest do
   alias EvoGit.Store.Codec
   alias EvoGit.Store.Schemas.VctLinkRow
   alias EvoGit.Store.Schemas.TaskRow
+  alias EvoGit.Store.Schemas.TaskRowRaw
   alias EvoGit.Store.Types
 
   # ── Closed sets (mirror of Codec's @known_atoms union) ───────────────────
@@ -825,9 +826,16 @@ defmodule EvoGit.Store.TypesTest do
   # ── Schema end-to-end (Repo-free wire-format proof) ─────────────────────
 
   describe "TaskRow schema end-to-end" do
-    test "columns/0 matches Codec.task_columns/0 ++ updated_at (physical order)" do
-      assert TaskRow.columns() == Codec.task_columns() ++ ["updated_at"]
-      assert length(TaskRow.columns()) == 21
+    test "columns/0 matches Codec.task_columns/0 ++ updated_at ++ linked_workspace_point" do
+      # The two store-internal columns are APPENDED after the task facts:
+      # `updated_at` (managed by the Store) and the migration-13 ANNOTATION
+      # `linked_workspace_point`, which is deliberately NOT in
+      # `Codec.task_columns/0` and never reaches `%EvoGit.TaskInfo{}`.
+      assert TaskRow.columns() ==
+               Codec.task_columns() ++ ["updated_at", "linked_workspace_point"]
+
+      assert length(TaskRow.columns()) == 22
+      assert TaskRowRaw.columns() == TaskRow.columns()
     end
 
     test "schema dump of a full task row equals Codec.encode_task/1 + updated_at" do

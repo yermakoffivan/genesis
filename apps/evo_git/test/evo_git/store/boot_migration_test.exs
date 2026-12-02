@@ -12,10 +12,10 @@ defmodule EvoGit.Store.BootMigrationTest do
 
   ## Pinned behaviors (per scenario)
 
-    * fresh (nonexistent) path → the exact 21-column `tasks` table (the final
+    * fresh (nonexistent) path → the exact 22-column `tasks` table (the final
       shape, NO `archive_metadata`), the `task_agent_archives` and `vct_links`
       tables (`vct_mounts` exists nowhere: `20260815000012_vct_links` renames
-      the name migrations 7 and 11 froze), and all eleven migration versions
+      the name migrations 7 and 11 froze), and all twelve migration versions
       stamped in `schema_migrations`
     * a current 20-column legacy table (still carrying `archive_metadata`)
       without `schema_migrations` → adopted; the seeded row's surviving values
@@ -33,13 +33,13 @@ defmodule EvoGit.Store.BootMigrationTest do
       appends `error` AFTER the existing `updated_at` (SQLite ALTERs can only
       append), and its post-invariant accepts that ADOPTED tail order
       (`…, branch_name, updated_at, error, session_mode`) while still
-      asserting all 21 columns with their types/nullability/pk. Same for the shape an
+      asserting all 22 columns with their types/nullability/pk. Same for the shape an
       OLD-pipeline repair of that DB produced (`…, branch_name, updated_at,
       error`) — the exact v0.12.5 → v0.13.0 upgrade path the old
       `Schema.migrate_schema/1` repaired in place, carried forward as a
       REQUIRED adoption here: data preserved, `error` added NULLABLE at the
       tail, schema_migrations stamped, indexes created.
-    * the final SIX `idx_tasks_*` indexes exist — on a fresh database AND on
+    * the final SEVEN `idx_tasks_*` indexes exist — on a fresh database AND on
       an adopted legacy one — and the four redundant single-column indexes
       (`20260815000006_prune_redundant_indexes`) do NOT
 
@@ -83,6 +83,11 @@ defmodule EvoGit.Store.BootMigrationTest do
   # The in-place rename of the FROZEN `vct_mounts` history to `vct_links` — the
   # ONE place the chain reaches the current table name.
   @vct_links_version 20_260_815_000_012
+
+  # The task → workspace ANNOTATION column + its index: the one migration that
+  # runs a `tasks` ALTER on a fresh database (the frozen baseline cannot grow a
+  # column it never declared).
+  @linked_workspace_point_version 20_260_815_000_013
   # Ascending, exactly as `schema_migrations` reports it: the one schema-creating
   # baseline, the data normalization, the two shipped index migrations (the two
   # composite indexes and the two covering indexes), the merged
@@ -105,7 +110,8 @@ defmodule EvoGit.Store.BootMigrationTest do
     @session_mode_version,
     @pause_kind_version,
     @workspace_mounts_version,
-    @vct_links_version
+    @vct_links_version,
+    @linked_workspace_point_version
   ]
 
   # The LEGACY 20 column names in physical order — the shape a pre-release
@@ -114,10 +120,11 @@ defmodule EvoGit.Store.BootMigrationTest do
   # drops.
   @legacy_task_columns ~w(id type status opts started_at finished_at logs result review_status usage agent_count base_sha commit_sha archive_metadata lease_expires_at model_id project_path branch_name error updated_at)
 
-  # The FINAL 21 column names in CANONICAL order — the shape a FRESH database
-  # is created with (the baseline `CREATE TABLE` already has this 21-column
-  # shape, it never creates `archive_metadata`).
-  @canonical_columns ~w(id type status opts started_at finished_at logs result review_status usage agent_count base_sha commit_sha lease_expires_at model_id project_path branch_name error session_mode pause_kind updated_at)
+  # The FINAL 22 column names in CANONICAL order — the shape a FRESH database
+  # ends with (the baseline `CREATE TABLE` creates 21 of them and never creates
+  # `archive_metadata`; `20260815000013_task_workspace_linkage` APPENDs the
+  # annotation column at the tail).
+  @canonical_columns ~w(id type status opts started_at finished_at logs result review_status usage agent_count base_sha commit_sha lease_expires_at model_id project_path branch_name error session_mode pause_kind updated_at linked_workspace_point)
 
   # `PRAGMA table_info(tasks)` rows — [cid, name, type, notnull, dflt, pk] —
   # for a FRESH database: the baseline `CREATE TABLE` puts `session_mode`
@@ -143,7 +150,8 @@ defmodule EvoGit.Store.BootMigrationTest do
     [17, "error", "TEXT", 0, nil, 0],
     [18, "session_mode", "TEXT", 0, nil, 0],
     [19, "pause_kind", "TEXT", 0, nil, 0],
-    [20, "updated_at", "TEXT", 0, nil, 0]
+    [20, "updated_at", "TEXT", 0, nil, 0],
+    [21, "linked_workspace_point", "TEXT", 0, nil, 0]
   ]
 
   # The ADOPTED tail: the real v0.9.0–v0.12.5 DDL already ended in `updated_at`,
@@ -172,7 +180,8 @@ defmodule EvoGit.Store.BootMigrationTest do
     [17, "updated_at", "TEXT", 0, nil, 0],
     [18, "error", "TEXT", 0, nil, 0],
     [19, "session_mode", "TEXT", 0, nil, 0],
-    [20, "pause_kind", "TEXT", 0, nil, 0]
+    [20, "pause_kind", "TEXT", 0, nil, 0],
+    [21, "linked_workspace_point", "TEXT", 0, nil, 0]
   ]
 
   # The ADOPTED shape for a legacy table whose canonical columns were already in
@@ -200,20 +209,23 @@ defmodule EvoGit.Store.BootMigrationTest do
     [17, "error", "TEXT", 0, nil, 0],
     [18, "updated_at", "TEXT", 0, nil, 0],
     [19, "session_mode", "TEXT", 0, nil, 0],
-    [20, "pause_kind", "TEXT", 0, nil, 0]
+    [20, "pause_kind", "TEXT", 0, nil, 0],
+    [21, "linked_workspace_point", "TEXT", 0, nil, 0]
   ]
 
-  # The FINAL `tasks` index set (six) — the only `idx_tasks_*` indexes that
-  # survive the whole chain: the baseline migration creates them, the two
-  # shipped additive migrations re-state their own two each, and
-  # `20260815000006_prune_redundant_indexes` drops the four below.
+  # The FINAL `tasks` index set (seven) — the only `idx_tasks_*` indexes that
+  # survive the whole chain: the baseline migration creates six, the two
+  # shipped additive migrations re-state their own two each,
+  # `20260815000006_prune_redundant_indexes` drops the four below, and
+  # `20260815000013_task_workspace_linkage` adds the annotation index.
   @task_index_names [
     "idx_tasks_updated_at",
     "idx_tasks_started_at",
     "idx_tasks_status_started_at",
     "idx_tasks_project_path_started_at",
     "idx_tasks_status_updated_at_id",
-    "idx_tasks_finished_at_id"
+    "idx_tasks_finished_at_id",
+    "idx_tasks_linked_workspace_point"
   ]
 
   # The four single-column indexes pre-release builds carried: each is an exact
@@ -567,7 +579,7 @@ defmodule EvoGit.Store.BootMigrationTest do
   # ── Scenario 1: fresh database ────────────────────────────────────────────
 
   describe "fresh database (nonexistent path)" do
-    test "creates the 21-column tasks table and stamps exactly the shipped migration versions", %{
+    test "creates the 22-column tasks table and stamps exactly the shipped migration versions", %{
       root: root
     } do
       path = db_path(%{root: root}, :fresh)
@@ -577,12 +589,12 @@ defmodule EvoGit.Store.BootMigrationTest do
 
       assert File.exists?(path)
 
-      # The FINAL 21-column shape — the parity-pinned PRAGMA rows (names,
+      # The FINAL 22-column shape — the parity-pinned PRAGMA rows (names,
       # order, types, notnull/pk) plus an explicit count/absence check for the
       # archive column the relocated chain no longer creates.
       assert task_table_info(pid) == @canonical_table_info_rows
       assert column_names(pid, "tasks") == @canonical_columns
-      assert length(column_names(pid, "tasks")) == 21
+      assert length(column_names(pid, "tasks")) == 22
       refute "archive_metadata" in column_names(pid, "tasks")
 
       # The table the archive migration creates is present (its exact 23-column
@@ -609,14 +621,14 @@ defmodule EvoGit.Store.BootMigrationTest do
 
       pid = start_booted_repo!(path)
 
-      # The boot stamped all eleven migrations (the Ecto migrator saw version 0).
+      # The boot stamped all twelve migrations (the Ecto migrator saw version 0).
       assert migration_versions(pid) == @migration_versions
 
       # The schema was adopted untouched, with `session_mode` and `pause_kind`
       # APPENDED (the baseline ALTER can only add at the tail) and minus the
       # `archive_metadata` column `20260815000005_task_agent_archives` drops.
       assert task_table_info(pid) == @adopted_20_col_table_info_rows
-      assert length(column_names(pid, "tasks")) == 21
+      assert length(column_names(pid, "tasks")) == 22
 
       # BYTE-IDENTICAL data: the raw pre-boot SELECT equals the post-boot
       # TaskRowRaw load field-for-field (field order == column order), with the
@@ -633,10 +645,12 @@ defmodule EvoGit.Store.BootMigrationTest do
           name = Atom.to_string(field)
 
           {field,
-           if(name in ["session_mode", "pause_kind"], do: nil, else: Map.fetch!(seeded, name))}
+           if(name in ["session_mode", "pause_kind", "linked_workspace_point"],
+             do: nil,
+             else: Map.fetch!(seeded, name))}
         end)
 
-      assert Map.keys(expected) |> length() == 21
+      assert Map.keys(expected) |> length() == 22
 
       assert Map.drop(Map.from_struct(row), [:__meta__]) == expected
     end
@@ -675,9 +689,9 @@ defmodule EvoGit.Store.BootMigrationTest do
 
       pid = start_booted_repo!(path)
 
-      # The boot stamped all eleven migrations (the Ecto migrator saw version 0)...
+      # The boot stamped all twelve migrations (the Ecto migrator saw version 0)...
       assert migration_versions(pid) == @migration_versions
-      assert schema_migrations_count(pid) == [[11]]
+      assert schema_migrations_count(pid) == [[12]]
 
       # ...the appended `error` landed AFTER the pre-existing `updated_at`
       # (SQLite ALTERs can only append) as a NULLABLE add with its declared
@@ -685,7 +699,7 @@ defmodule EvoGit.Store.BootMigrationTest do
       # `archive_metadata` dropped by the archive migration.
       assert task_table_info(pid) == @adopted_19_col_table_info_rows
 
-      # ...and the six final idx_tasks_* indexes were created alongside (the
+      # ...and the seven final idx_tasks_* indexes were created alongside (the
       # four redundant single-column ones are never created).
       index_names =
         query_rows(
@@ -733,7 +747,7 @@ defmodule EvoGit.Store.BootMigrationTest do
       assert task_table_info(pid) == @adopted_19_col_table_info_rows
       refute "archive_metadata" in column_names(pid, "tasks")
       assert migration_versions(pid) == @migration_versions
-      assert schema_migrations_count(pid) == [[11]]
+      assert schema_migrations_count(pid) == [[12]]
 
       row = get_task_row(pid, "r6b1-oldpipe")
       assert {row.id, row.status} == {"r6b1-oldpipe", "completed"}
@@ -894,7 +908,7 @@ defmodule EvoGit.Store.BootMigrationTest do
              ]
 
       # tasks adoption still happened alongside the link-table creation.
-      assert length(column_names(pid, "tasks")) == 21
+      assert length(column_names(pid, "tasks")) == 22
       assert migration_versions(pid) == @migration_versions
     end
 
@@ -921,7 +935,7 @@ defmodule EvoGit.Store.BootMigrationTest do
   # ── Scenario 7: indexes ───────────────────────────────────────────────────
 
   describe "indexes" do
-    test "an adopted legacy DB ends with the six final idx_tasks_* indexes and none of the four redundant ones",
+    test "an adopted legacy DB ends with the seven final idx_tasks_* indexes and none of the four redundant ones",
          %{root: root} do
       path = db_path(%{root: root}, "indexes")
       build_legacy_db!(path, @ddl_17_col, ~w(id status), ["r6b1-idx", "completed"])

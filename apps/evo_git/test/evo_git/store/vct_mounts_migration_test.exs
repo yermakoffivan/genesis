@@ -113,6 +113,8 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
   @pause_kind_version 20_260_815_000_009
   @workspace_mounts_version 20_260_815_000_011
   @vct_links_version 20_260_815_000_012
+  # The task → workspace ANNOTATION column + index.
+  @linked_workspace_point_version 20_260_815_000_013
 
   # Every pending version of a v0.14.1 database, in the order the chain runs.
   @released_pending [
@@ -120,7 +122,8 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
     @session_mode_version,
     @pause_kind_version,
     @workspace_mounts_version,
-    @vct_links_version
+    @vct_links_version,
+    @linked_workspace_point_version
   ]
 
   # The `tasks` table v0.14.1 shipped: the 19 pre-`session_mode` columns in
@@ -373,10 +376,14 @@ defmodule EvoGit.Store.VctMountsMigrationTest do
       # six-index set are exactly what v0.14.1 already had, plus the
       # `session_mode` / `pause_kind` column ALTERs appended at the tail.
       assert column_names(pid, "tasks") ==
-               @released_task_columns ++ ["session_mode", "pause_kind"]
+               @released_task_columns ++
+                 ["session_mode", "pause_kind", "linked_workspace_point"]
 
       assert index_names(pid, "tasks") ==
-               Enum.sort(Enum.map(@released_task_indexes, &elem(&1, 0)))
+               Enum.sort(
+                 Enum.map(@released_task_indexes, &elem(&1, 0)) ++
+                   ["idx_tasks_linked_workspace_point"]
+               )
 
       assert index_names(pid, "task_agent_archives") == [@released_archive_index]
 

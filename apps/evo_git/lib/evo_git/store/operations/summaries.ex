@@ -4,7 +4,7 @@ defmodule EvoGit.Store.Operations.Summaries do
   `EvoGit.Store.select_tasks_summary/3`, `select_tasks_summary_by_path/4`, and
   `select_tasks_changed_since/2` (unit R3b of the Store→Ecto migration).
 
-  ## The 18-key projection contract
+  ## The 19-key projection contract
 
   Consumers are `EvoGit.TaskRegistry` (`list_tasks_summary/2`,
   `list_tasks_summary_by_path/3`, `list_tasks_changed_since/1`) and, through
@@ -13,7 +13,8 @@ defmodule EvoGit.Store.Operations.Summaries do
 
       id, status, review_status, started_at, finished_at, type, project_path,
       opts, branch_name, model_id, agent_count, base_sha, commit_sha,
-      lease_expires_at, updated_at, error, session_mode, pause_kind
+      lease_expires_at, updated_at, error, session_mode, pause_kind,
+      linked_workspace_point
 
   * `result` is DELIBERATELY NEVER selected — no summary consumer reads it (the
     dashboard's review button uses the denormalized `branch_name` column) and
@@ -37,6 +38,13 @@ defmodule EvoGit.Store.Operations.Summaries do
     `Codec.decode_pause_kind/1` (total: an unknown spelling reads as `nil`).
     Like `session_mode` it is one short value, so a paused task reports its
     kind without any consumer paying for the full row decode.
+  * `linked_workspace_point` (19th key) is the RAW `vct:///workspaces/<slug>`
+    string the row is annotated with, or `nil` — the store's purely
+    ANNOTATIVE task → workspace link (migration 13), passed through untouched
+    (no decoding: it is plain TEXT). It is NOT a task fact and never reaches
+    `%EvoGit.TaskInfo{}`; it exists so a summary consumer (the workspace-scoped
+    overview/filter) can see that a legacy project task belongs to a
+    workspace without reading the full row.
 
   ## Filters (exact raw-SQL semantics)
 
@@ -88,7 +96,7 @@ defmodule EvoGit.Store.Operations.Summaries do
   # an unbounded history dump.
   @max_summary_limit 1_000
 
-  @typedoc "One task row in the 18-key summary projection."
+  @typedoc "One task row in the 19-key summary projection."
   @type summary :: %{
           required(:id) => String.t(),
           required(:status) => atom() | nil,
@@ -107,11 +115,12 @@ defmodule EvoGit.Store.Operations.Summaries do
           required(:updated_at) => String.t() | nil,
           required(:error) => map() | nil,
           required(:session_mode) => String.t(),
-          required(:pause_kind) => :clean | :dirty | nil
+          required(:pause_kind) => :clean | :dirty | nil,
+          required(:linked_workspace_point) => String.t() | nil
         }
 
   @doc """
-  Returns the 18-key summary projection for task rows, optionally filtered by
+  Returns the 19-key summary projection for task rows, optionally filtered by
   `statuses` (atoms; `[]` = all) and `since` (strict raw-string
   `updated_at >` compare; `nil` = no filter).
 
@@ -156,7 +165,7 @@ defmodule EvoGit.Store.Operations.Summaries do
   end
 
   @doc """
-  Returns the 18-key summary projection for all tasks whose raw `updated_at`
+  Returns the 19-key summary projection for all tasks whose raw `updated_at`
   string is strictly newer than `since_iso` (lexicographic string comparison;
   the fixed-precision 24-char ISO format sorts chronologically).
   """
@@ -172,7 +181,7 @@ defmodule EvoGit.Store.Operations.Summaries do
 
   ## Query building
 
-  # The 18-column summary projection, selected through the RAW wire-value twin
+  # The 19-column summary projection, selected through the RAW wire-value twin
   # so every value comes back as the exact bytes SQLite stored (the raw store's
   # @summary_columns SELECT). `result`, `logs` and `usage` are deliberately not
   # selected.
@@ -202,7 +211,8 @@ defmodule EvoGit.Store.Operations.Summaries do
         updated_at: t.updated_at,
         error: t.error,
         session_mode: t.session_mode,
-        pause_kind: t.pause_kind
+        pause_kind: t.pause_kind,
+        linked_workspace_point: t.linked_workspace_point
       }
     )
   end
@@ -266,7 +276,7 @@ defmodule EvoGit.Store.Operations.Summaries do
 
   ## Decode
 
-  # Decodes one row of the 18-column RAW projection — a field-for-field port
+  # Decodes one row of the 19-column RAW projection — a field-for-field port
   # of the raw store's decode_summary_row/1: atoms/datetimes/opts/error through
   # the Codec (the decode oracle), scalars and the RAW `updated_at` string
   # passed through untouched.
@@ -289,7 +299,9 @@ defmodule EvoGit.Store.Operations.Summaries do
       updated_at: row.updated_at,
       error: Codec.decode_error(row.error),
       session_mode: Codec.decode_session_mode(row.session_mode),
-      pause_kind: Codec.decode_pause_kind(row.pause_kind)
+      pause_kind: Codec.decode_pause_kind(row.pause_kind),
+      # The annotation is plain TEXT: passed through, never decoded.
+      linked_workspace_point: row.linked_workspace_point
     }
   end
 

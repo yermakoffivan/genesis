@@ -14,7 +14,7 @@ defmodule EvoGit.Store.Operations.Pages do
 
   ## `select_tasks_page/2` — the summary page
 
-  Rows are the CANONICAL 18-key summary projection from
+  Rows are the CANONICAL 19-key summary projection from
   `EvoGit.Store.Operations.Summaries.summary_query/0` (id, status,
   review_status, started_at, finished_at, type, project_path, opts,
   branch_name, model_id, agent_count, base_sha, commit_sha, lease_expires_at,
@@ -31,7 +31,7 @@ defmodule EvoGit.Store.Operations.Pages do
   twice per keystroke and `total` described a different statement/snapshot than
   the rows. The page is now ONE statement carrying a window count:
 
-      SELECT <18 summary columns>, count(*) OVER () AS total
+      SELECT <19 summary columns>, count(*) OVER () AS total
         FROM tasks
        WHERE <filters> AND <renderable>
        ORDER BY started_at DESC
@@ -39,7 +39,7 @@ defmodule EvoGit.Store.Operations.Pages do
 
   so the predicate is evaluated once per matching row, and `total` is computed
   from the SAME row set the page is cut from. `total` is read from the FIRST
-  raw row before decoding (`decode_skipping_bad/1` rebuilds its fixed 18-key
+  raw row before decoding (`decode_skipping_bad/1` rebuilds its fixed 19-key
   map, so the extra `:total` key never reaches a caller).
 
   The trade is stated honestly: SQLite computes `count(*) OVER ()` by spooling
@@ -120,7 +120,7 @@ defmodule EvoGit.Store.Operations.Pages do
   alias EvoGit.TaskInfo
 
   @doc """
-  Returns one page of the 18-key summary projection plus the filtered row
+  Returns one page of the 19-key summary projection plus the filtered row
   total: `%{rows: [summary_map], total: non_neg_integer}`.
 
   See the moduledoc for the projection, the filter/limit/offset contract and

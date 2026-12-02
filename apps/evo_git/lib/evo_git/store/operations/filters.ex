@@ -6,7 +6,7 @@ defmodule EvoGit.Store.Operations.Filters do
     * `EvoGit.Store.Operations.Tasks.safe_select_paginated_tasks/2` (the FULL
       `%TaskInfo{}` page — the legacy dashboard read), and
     * `EvoGit.Store.Operations.Pages.select_tasks_page/2` (the LIGHTWEIGHT
-      16-key summary page).
+      19-key summary page).
 
   Extracted so the two reads can never diverge on which rows they match: both
   apply `where_filters/2` to a `TaskRowRaw`-rooted query (a `COUNT(*)` base or
@@ -18,8 +18,8 @@ defmodule EvoGit.Store.Operations.Filters do
       string (dashboard filters pass the string spelling; `"all"` = no clause).
     * `:project_path` (default `"all"`) — exact TEXT equality on the
       maintained `project_path` column; a `vct:` LINK POINT additionally
-      matches the point persisted in the JSON `opts` column (see
-      `where_project_path/2`).
+      matches the point persisted in the JSON `opts` column AND the
+      `linked_workspace_point` annotation (see `where_project_path/2`).
     * `:review_status` (default `"all"`) — `"pending"` is the COMPOSITE
       `status = 'completed' AND review_status IS NULL AND branch_name IS NOT
       NULL` (completed tasks with no review whose row carries a branch →
@@ -137,7 +137,8 @@ defmodule EvoGit.Store.Operations.Filters do
   @doc """
   The ONE project-path predicate: exact TEXT equality on the maintained
   `tasks.project_path` column, PLUS — for a VCT POINT filter only — the point
-  persisted in the JSON `opts` column.
+  persisted in the JSON `opts` column and the store's `linked_workspace_point`
+  ANNOTATION.
 
   A task started on a `vct:///…` link point stores the RESOLVED OS path in
   `project_path` (admission rewrites `:path`) while the point itself lives in
@@ -145,6 +146,15 @@ defmodule EvoGit.Store.Operations.Filters do
   for the very spelling the caller used. The extra predicate is gated on the
   `vct:` scheme prefix, so an ordinary path compiles to the SAME single
   equality predicate as before (no SQL, semantics or index-plan change).
+
+  `tasks.linked_workspace_point` (migration 13) is the THIRD arm of that same
+  predicate: a LEGACY project task — `project_path` = an OS path and NO
+  workspace key in `opts`, because it predates the workspace project model —
+  is joined to the single-member workspace that now represents its repository
+  by that annotation alone (`EvoGit.Store.Operations.WorkspaceLinks`), so
+  filtering by a workspace point has to include it or the workspace overview
+  would silently hide its own history. The arm is served by
+  `idx_tasks_linked_workspace_point`.
 
   Every project-path filter routes through here (`where_filters/2` for the
   legacy page + lightweight page and both of their `COUNT(*)` bases, and
@@ -155,11 +165,14 @@ defmodule EvoGit.Store.Operations.Filters do
   def where_project_path(query, path) when is_binary(path) do
     if String.starts_with?(path, "vct:") do
       # `json_valid` first: `json_extract` raises on malformed JSON, and a
-      # legacy row may carry a NULL/non-object `opts` cell.
+      # legacy row may carry a NULL/non-object `opts` cell. The third arm is
+      # the ANNOTATION: a legacy project task linked to this workspace by the
+      # `linked_workspace_point` column (migration 13).
       where(
         query,
         [t],
         t.project_path == ^path or
+          t.linked_workspace_point == ^path or
           fragment(
             "json_valid(?) AND json_extract(?, '$.vct_point') = ?",
             t.opts,

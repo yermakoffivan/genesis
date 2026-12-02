@@ -119,8 +119,26 @@ defmodule EvoGit.Store.VctLinksMigrationTest do
   @links_version 20_260_815_000_012
   @links_module EvoGit.Repo.Migrations.VctLinks
 
+  # The pre-12 `tasks` table: this suite is about the LINK table, but a real
+  # pre-12 file also carries `tasks`, and migration 13 (the annotation column
+  # every fixture boot also runs) refuses to run without it.
+  @tasks_ddl """
+  CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    type TEXT,
+    status TEXT NOT NULL,
+    opts TEXT,
+    project_path TEXT,
+    updated_at TEXT
+  )
+  """
+
+  # The task → workspace ANNOTATION column + index (migration 13) — the last
+  # shipped version, run by every fixture boot after the rename.
+  @linked_workspace_point_version 20_260_815_000_013
+
   # Every shipped version, ascending — what a FRESH boot stamps.
-  @shipped_versions @pre_link_versions ++ [@links_version]
+  @shipped_versions @pre_link_versions ++ [@links_version, @linked_workspace_point_version]
 
   @stamped_at "2026-08-15 00:00:00"
 
@@ -237,8 +255,8 @@ defmodule EvoGit.Store.VctLinksMigrationTest do
 
       pid = start_repo!(path)
 
-      # The rename is the ONLY pending migration.
-      assert Boot.run_migrations(pid) == [@links_version]
+      # The pending set: the rename and the annotation migration after it.
+      assert Boot.run_migrations(pid) == [@links_version, @linked_workspace_point_version]
       assert migration_versions(pid) == @shipped_versions
 
       tables = table_names(pid)
@@ -355,7 +373,7 @@ defmodule EvoGit.Store.VctLinksMigrationTest do
     File.mkdir_p!(Path.dirname(path))
     {:ok, conn} = Xqlite.open(path, journal_mode: :wal, synchronous: :normal)
 
-    for statement <- [ddl, @schema_migrations_ddl], do: exec!(conn, statement)
+    for statement <- [ddl, @tasks_ddl, @schema_migrations_ddl], do: exec!(conn, statement)
 
     for version <- @pre_link_versions do
       exec!(conn, "INSERT INTO schema_migrations (version, inserted_at) VALUES (?1, ?2)", [

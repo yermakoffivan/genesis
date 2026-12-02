@@ -24,8 +24,8 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
   `tasks.pause_kind`, appended after it), `…00011_vct_workspace_mounts` (the
   workspace columns rebuild of that frozen table) and `…00012_vct_links` (the
   in-place rename that brings the history to the current `vct_links` name).
-  HEAD's eleven migrations are versions 1–9, 11 and 12 (version 10 is RETIRED
-  and never reused).
+  HEAD's twelve migrations are versions 1–9, 11, 12 and 13 (version 10 is
+  RETIRED and never reused).
 
   This suite crafts that file with RAW xqlite — never through the migration
   modules, so the fixture stays independent of HEAD's code — seeds v0.13.8-shaped
@@ -49,10 +49,11 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
   # `schema_migrations` carries exactly these rows.
   @v0138_versions [20_260_815_000_001, 20_260_815_000_002, 20_260_815_000_003]
 
-  # The eight migrations HEAD ships ON TOP of the v0.13.8 three: the five
+  # The nine migrations HEAD ships ON TOP of the v0.13.8 three: the five
   # versions 4..9 (version 10 is RETIRED and never reused), the workspace
-  # columns rebuild of the frozen `vct_mounts` table at 11 and the rename that
-  # brings it to `vct_links` at 12.
+  # columns rebuild of the frozen `vct_mounts` table at 11, the rename that
+  # brings it to `vct_links` at 12 and the task → workspace annotation column
+  # (plus its filter index) at 13.
   @pending_versions [
     20_260_815_000_004,
     20_260_815_000_005,
@@ -61,7 +62,8 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
     20_260_815_000_008,
     20_260_815_000_009,
     20_260_815_000_011,
-    20_260_815_000_012
+    20_260_815_000_012,
+    20_260_815_000_013
   ]
 
   @shipped_versions @v0138_versions ++ @pending_versions
@@ -73,7 +75,8 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
                          usage agent_count base_sha commit_sha archive_metadata
                          lease_expires_at model_id project_path branch_name error updated_at)a
 
-  @head_task_columns (@v0138_task_columns -- [:archive_metadata]) ++ [:session_mode, :pause_kind]
+  @head_task_columns (@v0138_task_columns -- [:archive_metadata]) ++
+                       [:session_mode, :pause_kind, :linked_workspace_point]
 
   # The eight indexes a v0.13.8 database carries: the six single-column ones
   # `…00001` created + the two composites `…00003` created.
@@ -99,10 +102,11 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
                             idx_tasks_lease_expires_at)
 
   # The FINAL `tasks` index set every upgrade converges to: the four surviving
-  # v0.13.8 indexes + the two covering ones `…00004` adds.
+  # v0.13.8 indexes, the two covering ones `…00004` adds and the annotation
+  # filter index `…00013` appends.
   @final_index_names ~w(idx_tasks_updated_at idx_tasks_started_at idx_tasks_status_started_at
                         idx_tasks_project_path_started_at idx_tasks_status_updated_at_id
-                        idx_tasks_finished_at_id)
+                        idx_tasks_finished_at_id idx_tasks_linked_workspace_point)
 
   # Every index on `tasks` after the upgrade: the final six plus the PRIMARY
   # KEY's implicit b-tree (`id TEXT PRIMARY KEY`), which no migration touches.
@@ -163,7 +167,7 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
   # ── The chain ─────────────────────────────────────────────────────────────
 
   describe "released v0.13.8 database → HEAD" do
-    test "applies exactly the eight pending migrations and stamps the eleven shipped versions",
+    test "applies exactly the nine pending migrations and stamps the twelve shipped versions",
          %{path: path} do
       build_v0138_db!(path)
 
@@ -187,7 +191,7 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
       assert vct_link_points!(path) == ["vct:///projects/demo"]
     end
 
-    test "ends at HEAD's 21-column tasks shape with the four redundant indexes pruned",
+    test "ends at HEAD's 22-column tasks shape with the four redundant indexes pruned",
          %{path: path} do
       build_v0138_db!(path)
 
@@ -208,7 +212,7 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
 
       # Contiguous `cid`s (the dropped column left no hole) and the full
       # per-column type/nullability/default/PK contract.
-      assert Enum.map(info, fn [cid | _rest] -> cid end) == Enum.to_list(0..20)
+      assert Enum.map(info, fn [cid | _rest] -> cid end) == Enum.to_list(0..21)
 
       assert column_specs(info) ==
                Map.new(@head_task_columns, &{to_string(&1), head_column_spec(&1)})
@@ -324,16 +328,19 @@ defmodule EvoGit.Store.V0138UpgradePathTest do
         assert after_[id]["session_mode"] == nil
         assert after_[id]["pause_kind"] == nil
 
-        assert Map.drop(after_[id], ["session_mode", "pause_kind"]) ==
+        assert after_[id]["linked_workspace_point"] == nil
+        assert Map.drop(after_[id], ["session_mode", "pause_kind", "linked_workspace_point"]) ==
                  Map.drop(before[id], ["archive_metadata"])
       end
 
       # (a) the archived task differs ONLY by the dropped archive column, the
-      # NULL-appended `session_mode` / `pause_kind` and the stripped `result`.
+      # NULL-appended `session_mode` / `pause_kind` / `linked_workspace_point`
+      # and the stripped `result`.
       assert after_[@archived_id]["session_mode"] == nil
       assert after_[@archived_id]["pause_kind"] == nil
 
-      assert Map.drop(after_[@archived_id], ["result", "session_mode", "pause_kind"]) ==
+      assert after_[@archived_id]["linked_workspace_point"] == nil
+      assert Map.drop(after_[@archived_id], ["result", "session_mode", "pause_kind", "linked_workspace_point"]) ==
                Map.drop(before[@archived_id], ["archive_metadata", "result"])
 
       # No `"z1:"`-prefixed value survives anywhere. v0.13.8 never wrote that

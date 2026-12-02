@@ -30,7 +30,8 @@ defmodule EvoGit.Store do
       schema-less database.
     * **Operations** — `Operations.Tasks`, `Operations.Lightweight`,
       `Operations.Summaries`, `Operations.Pages`, `Operations.Archives`,
-      `Operations.Filters`, `Operations.VctLinks`, `Operations.Safety` own
+      `Operations.Filters`, `Operations.VctLinks`, `Operations.WorkspaceLinks`,
+      `Operations.Safety` own
       the actual `EvoGit.Repo.*` + `Ecto.Query` work. Every function takes the
       repo pid FIRST and binds it with `EvoGit.Store.RepoScope.with_repo/2`,
       so it targets THIS store's dynamic instance regardless of the calling
@@ -69,6 +70,7 @@ defmodule EvoGit.Store do
   | `safe_select_paginated_tasks/2` | `{[], 0}` |
   | `select_tasks_page/2` | `%{rows: [], total: 0}` |
   | `list_task_archives/3` | `%{entries: [], total: 0}` |
+  | `count_tasks_linked_to/2` | `0` |
   | `size/1` | `0` |
 
   The degraded value is passed EXPLICITLY at each call site (`offload/5`'s
@@ -412,14 +414,14 @@ defmodule EvoGit.Store do
   end
 
   @doc """
-  LIGHTWEIGHT paginated task read: one page of the 16-key summary projection
+  LIGHTWEIGHT paginated task read: one page of the 19-key summary projection
   plus the filtered total, `%{rows: [summary_map], total: non_neg_integer}`.
 
   This is the read the dashboard's task list / any reporting surface should
   use: the heavy JSON blobs (`result`, `logs`, `usage`) are
   never selected, so a page of 25 rows costs the same whether a row carries
   1 kB or 108 MB of `result`. Rows are `ORDER BY started_at DESC` (index-served)
-  and each row is the SAME 16-key map `select_tasks_summary/3` returns.
+  and each row is the SAME 19-key map `select_tasks_summary/3` returns.
 
   `opts` accepts `:limit` (default 25, capped at 50), `:offset` (never
   negative; an offset past the end returns the LAST page) and the filter keys
@@ -720,7 +722,7 @@ defmodule EvoGit.Store do
   end
 
   @doc """
-  Returns lightweight task summaries (same 16-key projection as
+  Returns lightweight task summaries (same 19-key projection as
   select_tasks_summary/3,4, including the raw `updated_at` string) for all tasks
   whose `updated_at` is strictly newer than the given fixed-precision ISO
   string. No heavy JSON fields (logs, usage) are decoded.
@@ -767,6 +769,57 @@ defmodule EvoGit.Store do
   @spec save_vct_links(store(), [map()]) :: :ok | {:error, :disk_full}
   def save_vct_links(store \\ __MODULE__, links) do
     GenServer.call(store, {:save_vct_links, links}, @call_timeout)
+  end
+
+  ## Public API — task → workspace annotation (`tasks.linked_workspace_point`)
+
+  @doc """
+  Annotates legacy project tasks with the workspace that represents their
+  repository — `pairs` is `[{os_path, workspace_point}]`.
+
+  A legacy task is keyed by its OS `project_path` and carries NO workspace key
+  in `opts`, so this annotation is the ONLY durable way a workspace-scoped
+  filter/overview can include it. The write is purely ANNOTATIVE: `opts`,
+  `project_path` and `updated_at` are never touched, and a task that is
+  already workspace-scoped is never matched.
+
+  Returns `{:ok, updated_count}`; malformed pairs are skipped (never an error)
+  and `{:error, :disk_full}` propagates from the write choke point like every
+  other write. The whole batch runs in ONE `:immediate` transaction.
+  """
+  @spec link_tasks_to_workspaces(store(), [term()]) :: {:ok, non_neg_integer()}
+  def link_tasks_to_workspaces(store \\ __MODULE__, pairs) do
+    GenServer.call(store, {:link_tasks_to_workspaces, pairs}, @call_timeout)
+  end
+
+  @doc """
+  Re-points the task → workspace annotation after a workspace SLUG change.
+
+  `old_point`/`new_point` are canonical `vct:///workspaces/<slug>` points.
+  Rewrites the `linked_workspace_point` column AND the stored JSON references
+  to the old point (`$.vct_point`, `$.workspace_point`, `$.workspace.point`) —
+  only where the stored value is exactly the old point, so no key is invented
+  and no other value changes. `updated_at` is never bumped.
+
+  Returns `{:ok, %{linked: n, rewritten: m}}`; non-binary arguments and an
+  `old_point == new_point` call answer zeros (idempotent re-run), and
+  `{:error, :disk_full}` propagates like every other write.
+  """
+  @spec relink_workspace_point(store(), term(), term()) ::
+          {:ok, %{linked: non_neg_integer(), rewritten: non_neg_integer()}}
+  def relink_workspace_point(store \\ __MODULE__, old_point, new_point) do
+    GenServer.call(store, {:relink_workspace_point, old_point, new_point}, @call_timeout)
+  end
+
+  @doc """
+  Counts the tasks annotated with `workspace_point` — a cheap `COUNT(*)` on
+  `tasks.linked_workspace_point`.
+
+  Degrades to `0` on a failed read (see the moduledoc's degradation table).
+  """
+  @spec count_tasks_linked_to(store(), String.t()) :: non_neg_integer()
+  def count_tasks_linked_to(store \\ __MODULE__, workspace_point) do
+    GenServer.call(store, {:count_tasks_linked_to, workspace_point}, @call_timeout)
   end
 
   ## Public API — Safety
@@ -1128,6 +1181,35 @@ defmodule EvoGit.Store do
   @impl true
   def handle_call({:save_vct_links, links}, from, state) do
     offload_write(from, state, fn -> Operations.VctLinks.save(state.repo, links) end)
+  end
+
+  ## GenServer — task → workspace annotation handlers
+
+  # Write — the annotation backfill runs on the writer process like every
+  # other write (ONE immediate transaction for the whole batch), so the facade
+  # keeps serving reads while it runs.
+  @impl true
+  def handle_call({:link_tasks_to_workspaces, pairs}, from, state) do
+    offload_write(from, state, fn ->
+      Operations.WorkspaceLinks.link_tasks_to_workspaces(state.repo, pairs)
+    end)
+  end
+
+  # Write — the slug-repair re-link (column + stored JSON point references).
+  @impl true
+  def handle_call({:relink_workspace_point, old_point, new_point}, from, state) do
+    offload_write(from, state, fn ->
+      Operations.WorkspaceLinks.relink_workspace_point(state.repo, old_point, new_point)
+    end)
+  end
+
+  # Offloaded (failure-isolated): one `COUNT(*)` on the annotation column, so a
+  # fault degrades to 0 instead of killing this process.
+  @impl true
+  def handle_call({:count_tasks_linked_to, workspace_point}, from, state) do
+    offload(from, state, "count_tasks_linked_to", 0, fn ->
+      Operations.WorkspaceLinks.count_tasks_linked_to(state.repo, workspace_point)
+    end)
   end
 
   ## GenServer — Size & Safety handlers

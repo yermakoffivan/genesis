@@ -96,6 +96,11 @@ defmodule EvoGit.Store.ArchiveMigrationTest do
   @pause_kind_version 20_260_815_000_009
   @workspace_mounts_version 20_260_815_000_011
   @vct_links_version 20_260_815_000_012
+  # The task → workspace ANNOTATION column + index. It is ALWAYS left pending in
+  # this suite's fixtures (see `create_db!/3`): it only APPENDs one nullable
+  # column and creates one index, so every fixture boot lands the CURRENT shape
+  # without changing what the suite is about.
+  @linked_workspace_point_version 20_260_815_000_013
 
   # The whole shipped chain, ascending exactly as `schema_migrations` reports it.
   @migration_versions [
@@ -113,7 +118,8 @@ defmodule EvoGit.Store.ArchiveMigrationTest do
     @workspace_mounts_version,
     # Stamped as applied for the same reason: `vct_links` is a rename of a
     # table this fixture never creates, so running it would (correctly) refuse.
-    @vct_links_version
+    @vct_links_version,
+    @linked_workspace_point_version
   ]
 
   # The pre-release 20-column `tasks` DDL — the state a database upgraded from a
@@ -234,9 +240,12 @@ defmodule EvoGit.Store.ArchiveMigrationTest do
   # `20260815000009_task_pause_kind` append `session_mode` and `pause_kind`:
   # SQLite ALTERs only append, so they land after `updated_at` on these fixture
   # shapes.
+  # The live `tasks` shape AFTER the chain: the 21 baseline columns plus the
+  # migration-13 annotation column SQLite appends at the tail.
   @live_task_columns ~w(id type status opts started_at finished_at logs result review_status
                         usage agent_count base_sha commit_sha lease_expires_at model_id
-                        project_path branch_name error updated_at session_mode pause_kind)
+                        project_path branch_name error updated_at session_mode pause_kind
+                        linked_workspace_point)
 
   setup do
     # pid + wall-clock ms on top of the per-BEAM unique integer: a counter
@@ -747,6 +756,10 @@ defmodule EvoGit.Store.ArchiveMigrationTest do
   # that is never recorded in the file, so the resulting database is an ordinary
   # one that the boot later upgrades to WAL exactly as before.
   defp create_db!(path, pending, opts \\ []) do
+    # The annotation migration is ALWAYS pending: it only APPENDs one nullable
+    # column and creates one index, so leaving it for the boot lands the current
+    # `tasks` shape in every fixture without changing what a test observes.
+    pending = Enum.uniq(pending ++ [@linked_workspace_point_version])
     tasks_ddl = Keyword.get(opts, :tasks_ddl, @tasks_ddl)
 
     File.mkdir_p!(Path.dirname(path))
