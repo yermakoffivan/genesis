@@ -1,5 +1,3 @@
-Code.require_file("../live/workbench_client.exs", __DIR__)
-
 defmodule EvoDashWeb.PageControllerTest do
   # This suite seeds the process-global ActiveTasks hub under the local key,
   # which other page mounts could replace or clear if run concurrently.
