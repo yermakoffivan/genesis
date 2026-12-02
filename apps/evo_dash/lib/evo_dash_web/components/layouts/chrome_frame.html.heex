@@ -207,9 +207,9 @@
           </button>
         </header>
         <div class="workbench-content-stack">
-          <%!-- The browser moves the independent page host here. Shell patches
-               must not replace the page it contains. --%>
-          <div id="workbench-page-slot" phx-update="ignore" class="flex min-h-0 min-w-0"></div>
+          <%!-- Empty geometry marker for aligning the independent page host,
+               which stays a sibling of the WorkbenchShell root. --%>
+          <div id="workbench-page-slot" class="flex min-h-0 min-w-0"></div>
           <div id="workbench-git-diff-host" />
         </div>
       </div>
