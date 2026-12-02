@@ -30,21 +30,26 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
   end
 
   describe "settings page navigation and scope" do
-    test "the sidebar Settings patch edits its own project, then the overview and sidebar show the save",
-         %{
-           conn: conn,
-           root: root
-         } do
+    test "the composer Settings link edits its own project and the overview shows the save", %{
+      conn: conn,
+      root: root
+    } do
       {point, _} = workspace!(root, ["alpha", "beta"])
       {other_point, _} = workspace!(root, ["other"])
       before = persisted_entry(point)
       other_before = persisted_entry(other_point)
 
-      {:ok, view, _} = live(conn, ~p"/projects?#{%{project: other_point}}")
-      assert has_element?(view, "#{@overview} [data-overview-point]", other_point)
+      {:ok, view, _} = live(conn, ~p"/projects?#{%{project: point, wb_task: "1"}}")
       refute has_element?(view, @editor)
 
-      patch_from_sidebar(view, point, "/projects/settings")
+      settings_link = "a#task-project-settings[data-phx-link=patch]"
+
+      wait_until("the composer offers Project Settings", fn ->
+        has_element?(view, settings_link, "Project Settings")
+      end)
+
+      view |> element(settings_link) |> render_click()
+      assert_patch(view, settings_path(point, %{}), @wait_ms)
       await_editor(view, point)
       refute has_element?(view, @overview)
       refute has_element?(view, "#workbench-task-composer")
@@ -67,19 +72,18 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       # Leave with an error still visible to prove it was local to this page.
       submit_details(view, "   ", "This draft must not leak")
       await_error(view, :invalid_name)
-      patch_from_sidebar(view, point, "/projects")
+      render_patch(view, ~p"/projects?#{%{project: point}}")
 
-      wait_until("the overview and sidebar show the renamed project", fn ->
-        has_element?(view, "#{@overview} #overview-title", "Renamed project") and
-          sidebar_name(view, point) == "Renamed project"
+      wait_until("the overview shows the renamed project", fn ->
+        has_element?(view, "#{@overview} #overview-title", "Renamed project")
       end)
 
       assert has_element?(view, "#{@overview} [data-overview-point]", point)
 
       assert has_element?(
                view,
-               ~s{#app-layout[data-workbench-project="#{point}"] .workbench-context-title},
-               "Renamed project"
+               "#{@overview} [data-overview-description]",
+               "Renamed from Settings"
              )
 
       refute has_element?(
@@ -113,24 +117,77 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
              )
     end
 
-    test "an unresolved node URL cannot fall back to editing the same point on local", %{
+    test "an unknown node hides local workspace facts and discards the local draft", %{
       conn: conn,
       root: root
     } do
-      {point, _} = workspace!(root, ["alpha"])
+      {point, _} = workspace!(root, ["local-repository"])
       before = persisted_entry(point)
+      # No registered target or connection attempt is needed to exercise the gate.
       unknown_node = "missing-settings-target-#{System.unique_integer([:positive])}"
+      local_path = settings_path(point, %{node: "local"})
       view = mount_editor(conn, point, %{node: "local"})
-      remote_path = settings_path(point, %{node: unknown_node})
+      draft = "Draft on local only"
+      render_change(element(view, @details), %{"name" => draft, "description" => ""})
+      assert has_element?(view, ~s{#{@editor} #workspace-name-input[value="#{draft}"]})
 
+      remote_path = settings_path(point, %{node: unknown_node})
       render_patch(view, remote_path)
       assert_patch(view, remote_path, @wait_ms)
-      render_async(view, @wait_ms)
-      assert page_assigns(view).current_node_id == unknown_node
-      refute has_element?(view, "#{@editor} #workspace-name-input:not([disabled])")
-      refute has_element?(view, "#{@editor} [data-workspace-point]")
+      assert has_element?(view, ~s{#project-settings-root[data-node-id="#{unknown_node}"]})
+
+      assert has_element?(
+               view,
+               "#project-settings-root [role=alert]",
+               "Cannot connect to #{unknown_node}"
+             )
+
+      refute has_element?(view, @editor)
+
+      render_patch(view, local_path)
+      await_editor(view, point)
+      assert has_element?(view, ~s{#{@editor} #workspace-name-input[value="#{before.name}"]})
       assert persisted_entry(point) == before
     end
+  end
+
+  test "Settings reads genesis.toml and Dev Commands from the primary repository only", %{
+    conn: conn,
+    root: root
+  } do
+    {point, [primary, secondary]} = workspace!(root, ["z-primary", "a-secondary"])
+
+    File.write!(Path.join(primary.path, "genesis.toml"), """
+    [commands]
+    test = "mix test"
+    format = "mix format"
+    """)
+
+    File.write!(Path.join(secondary.path, "genesis.toml"), """
+    [commands]
+    audit = "echo secondary-only"
+    format = "echo secondary-format"
+    """)
+
+    view = mount_editor(conn, point, %{node: "local"})
+    config = "#{@editor} #project-primary-repo-config"
+    assert has_element?(view, config, "genesis.toml found — using project settings")
+    assert has_element?(view, ~s{#{config} dd[title="#{primary.path}"]}, primary.path)
+    refute has_element?(view, ~s{#{config} dd[title="#{secondary.path}"]})
+
+    rows =
+      view
+      |> render()
+      |> Floki.parse_document!()
+      |> Floki.find("#{@editor} #project-dev-commands li")
+
+    assert Enum.map(rows, fn row ->
+             assert [button] = Floki.find(row, "button[phx-click=run_command][phx-target]")
+             assert Floki.text(button) =~ "Run"
+             assert [name] = Floki.attribute(button, "phx-value-command")
+             assert [_, command] = Floki.find(row, "p")
+             {name, String.trim(Floki.text(command))}
+           end) == [{"format", "mix format"}, {"test", "mix test"}]
   end
 
   test "a blank name writes neither field and keeps both drafts", %{conn: conn, root: root} do
@@ -160,7 +217,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       new_path = repo_dir!(root, "gamma")
       view = mount_editor(conn, point)
 
-      await_sidebar_members(view, point, 2)
+      assert_editor_members(view, 2)
       submit_member(view, new_path)
       await_settled(view, point, &(length(WorkspaceView.members(&1)) == 3))
 
@@ -173,7 +230,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       assert {:ok, _link} = VCT.resolve(last.point)
       assert has_element?(view, member_row(last.id))
       assert has_element?(view, ~s{#{@editor} #workspace-member-input[value=""]})
-      await_sidebar_members(view, point, 3)
+      assert_editor_members(view, 3)
     end
 
     test "a project point appends the linked repository", %{conn: conn, root: root} do
@@ -245,13 +302,13 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       [alpha, beta, gamma] = persisted_entry(point).members
       view = mount_editor(conn, point)
 
-      await_sidebar_members(view, point, 3)
+      assert_editor_members(view, 3)
       view |> element(remove_button(beta.id)) |> render_click()
       await_settled(view, point, &(ordered_member_ids(&1) == [alpha.id, gamma.id]))
 
       assert member_roles(persisted_entry(point)) == [{alpha.id, "primary"}, {gamma.id, "member"}]
       refute has_element?(view, member_row(beta.id))
-      await_sidebar_members(view, point, 2)
+      assert_editor_members(view, 2)
     end
 
     test "removing the primary promotes the first survivor", %{conn: conn, root: root} do
@@ -263,8 +320,8 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       await_settled(view, point, &(ordered_member_ids(&1) == [beta.id, gamma.id]))
 
       assert member_roles(persisted_entry(point)) == [{beta.id, "primary"}, {gamma.id, "member"}]
-      assert has_element?(view, member_row(beta.id) <> " .badge-primary")
-      assert has_element?(view, member_row(gamma.id) <> " .badge-ghost")
+      assert has_element?(view, member_row(beta.id) <> " span", "Primary")
+      assert has_element?(view, member_row(gamma.id) <> " span", "Member")
     end
 
     test "the server refuses to remove the last member even if the disabled control is bypassed",
@@ -311,15 +368,15 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
                {gamma.id, "member"}
              ]
 
-      assert has_element?(view, member_row(beta.id) <> " .badge-primary")
-      assert has_element?(view, member_row(alpha.id) <> " .badge-ghost")
+      assert has_element?(view, member_row(beta.id) <> " span", "Primary")
+      assert has_element?(view, member_row(alpha.id) <> " span", "Member")
 
       view |> element(move_button(gamma.id, "up")) |> render_click()
       await_settled(view, point, &(ordered_member_ids(&1) == [beta.id, gamma.id, alpha.id]))
       assert ordered_member_ids(persisted_entry(point)) == [beta.id, gamma.id, alpha.id]
       assert has_element?(view, move_button(beta.id, "up") <> "[disabled]")
       assert has_element?(view, move_button(alpha.id, "down") <> "[disabled]")
-      await_sidebar_members(view, point, 3)
+      assert_editor_members(view, 3)
     end
 
     test "moves clamped at either end do not write", %{conn: conn, root: root} do
@@ -362,7 +419,7 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
     missing_row = ~s{#{@editor} [data-workspace-missing="#{ghost_point}"]}
     assert has_element?(view, missing_row, "Repository unavailable")
     refute has_element?(view, missing_row <> " button, " <> missing_row <> " [phx-click]")
-    assert has_element?(view, member_row(member.id) <> " .badge-primary")
+    assert has_element?(view, member_row(member.id) <> " span", "Primary")
     assert has_element?(view, remove_button(member.id))
   end
 
@@ -408,25 +465,6 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
     wait_until("Settings loads #{point}", fn ->
       has_element?(view, ~s{#{@editor} [data-workspace-point="#{point}"]})
     end)
-  end
-
-  defp patch_from_sidebar(view, point, path) do
-    # Follow the rendered target instead of constructing a patch in the test.
-    # Match URL scope, not the pencil icon, visible copy or query-param order.
-    href =
-      wait_until("the sidebar renders a patch to #{path} for #{point}", fn ->
-        view
-        |> sidebar_row(point)
-        |> Floki.find(~s{a[data-phx-link="patch"]})
-        |> Floki.attribute("href")
-        |> Enum.find(fn href ->
-          uri = URI.parse(href)
-          uri.path == path and URI.decode_query(uri.query || "")["project"] == point
-        end)
-      end)
-
-    render_patch(view, href)
-    assert_patch(view, href, @wait_ms)
   end
 
   defp submit_details(view, name, description),
@@ -487,30 +525,12 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
     end)
   end
 
-  defp await_sidebar_members(view, point, count) do
-    wait_until("the sidebar lists #{count} repositories for #{point}", fn ->
-      Floki.attribute(sidebar_row(view, point), "data-workbench-project-members") == [
-        to_string(count)
-      ]
-    end)
-  end
-
-  defp sidebar_name(view, point) do
-    view
-    |> sidebar_row(point)
-    |> Floki.find(".workbench-project-name")
-    |> Floki.text()
-    |> String.trim()
-  end
-
-  defp sidebar_row(view, point) do
-    view
-    |> render()
-    |> Floki.parse_document!()
-    |> Floki.find("[data-workbench-project-row]")
-    |> Enum.filter(
-      &(Floki.find(&1, ~s{.workbench-project-link[data-workbench-project-point="#{point}"]}) != [])
-    )
+  defp assert_editor_members(view, count) do
+    assert view
+           |> render()
+           |> Floki.parse_document!()
+           |> Floki.find("#{@editor} [data-workspace-member-id]")
+           |> length() == count
   end
 
   defp wait_until(description, fun) do
