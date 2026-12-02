@@ -25,7 +25,10 @@ defmodule EvoDashWeb.Layouts do
     assigns =
       assign(assigns,
         desktop?: EvoDash.UpdateStatus.desktop?(),
-        shell_session: %{"locale" => Gettext.get_locale(EvoDashWeb.Gettext)}
+        shell_session: %{
+          "locale" => Gettext.get_locale(EvoDashWeb.Gettext),
+          "route_scope" => Scope.rendered()
+        }
       )
 
     ~H"""
@@ -43,7 +46,10 @@ defmodule EvoDashWeb.Layouts do
     >
       <%!-- These are independent LiveViews. The shell sets its stable root id
            in mount; LiveView's :id render option only applies to nested views. --%>
-      {live_render(@conn, EvoDashWeb.WorkbenchShell, session: @shell_session)}
+      {live_render(@conn, EvoDashWeb.WorkbenchShell,
+        session: @shell_session,
+        container: {:div, class: "flex flex-1 flex-col min-h-0 min-w-0"}
+      )}
       <div id="workbench-page-host" class="contents">{@inner_content}</div>
     </div>
     """
@@ -53,17 +59,12 @@ defmodule EvoDashWeb.Layouts do
     :current_page,
     :current_node_id,
     :current_session_id,
-    :active_project_path,
     :workbench_project,
     :workbench_context_name,
     :workbench_task,
     :workbench_history_scope_pending?,
     :workbench_new_conversation?,
-    :workbench_git_project,
-    :workbench_git_branch,
-    :workbench_starting_commit,
-    :workbench_launch,
-    :assistant_project_context
+    :workbench_git_project
   ]
 
   @doc "Selects the route-scoped inputs the page layout authenticates for the shell."
@@ -211,7 +212,8 @@ defmodule EvoDashWeb.Layouts do
       <.page_content>{render_slot(@inner_block)}</.page_content>
 
       <%!-- The portal moves the DOM, not the component: Git and GitHub retain
-           the routed LiveView as their common owner. --%>
+           the routed LiveView as their common owner. Keep the target mounted
+           in the shell so LiveView can preserve its teleported child. --%>
       <Phoenix.Component.portal
         :if={@workbench_git_project}
         id="workbench-git-portal"
