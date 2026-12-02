@@ -1557,15 +1557,18 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ ~s(phx-value-point="#{entry.point}")
     end
 
-    # Settings are in the composer. Target the test's own project explicitly:
-    # a bare mount may auto-activate another async test's VCT project and close
-    # the palette. The rendered open-path form is exercised separately above.
-    test "project settings panel shows config status", %{conn: conn, tmp_dir: tmp_dir} do
-      {:ok, view, _html} = mount_project(conn, tmp_dir, %{wb_task: "1"})
+    test "Project Settings reports when the primary repository has no genesis.toml", %{
+      conn: conn,
+      tmp_dir: tmp_dir
+    } do
+      entry = seed_project(tmp_dir, "Config status project")
+      {:ok, view, _html} = live(conn, ~p"/projects/settings?#{%{project: entry.point}}")
+      await_async_loads(view)
+      render_async(view, async_wait_budget())
 
       assert has_element?(
                view,
-               "details#workbench-task-settings p",
+               "#project-settings-editor #project-primary-repo-config",
                "No genesis.toml — using global defaults"
              )
     end
@@ -1618,7 +1621,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       assert html =~ Path.basename(tmp_dir)
       assert has_element?(view, "#task-form #task-launch-button")
-      assert has_element?(view, "details#workbench-task-settings > summary", "Project Settings")
     end
 
     # A LOCAL `?project=<absolute path>` is only a TRANSIENT selection: the
@@ -1965,8 +1967,6 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       options =
         "#workbench-task-composer section#task-options[aria-labelledby=task-options-title]"
 
-      settings = "details#workbench-task-settings"
-
       # The mode settle consults the SELECTED WORKSPACE ENTRY
       # (`TaskSubmit.settle_ui_mode/3`), so the roster must have landed before
       # the click — otherwise the entry is nil and the click would settle for
@@ -2016,13 +2016,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       assert has_element?(
                view,
-               "#{settings}:not([open]) > summary#workbench-task-settings-title",
+               "#workbench-task-composer a#task-project-settings[data-phx-link=patch]",
                "Project Settings"
              )
 
-      refute has_element?(view, "#{settings} [form=task-form]")
-      refute has_element?(view, "#task-form [aria-controls=workbench-task-settings]")
-      refute has_element?(view, "dialog#workbench-task-settings")
+      refute has_element?(view, "#workbench-task-settings, #project-settings-editor")
       refute has_element?(view, "#task-form dialog")
     end
   end
@@ -2972,37 +2970,36 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/projects")
       open_project!(view, path)
 
-      # The composer top bar renders the ACTIVE PROJECT's cached name.
-      assert render(view) =~ "Original label"
-      refute render(view) =~ "Renamed label"
+      composer_label = ~s(#workbench-task-composer header p[title="#{entry.point}"])
+      assert has_element?(view, composer_label, "Original label · Local")
+      refute has_element?(view, composer_label, "Renamed label · Local")
 
-      # Rename through the REAL inline editor: the composer's Project Settings
-      # disclosure now hosts ONE `WorkspaceSettingsComponent`
-      # (`#workspace-settings-inline`) whose body is the shared workspace form,
-      # so the inputs + save are driven ON THE COMPONENT, exactly as a user
-      # types (change) and submits. The component's `save_details` runs the
-      # rename OFF-PROCESS and its `{:workspace_settings_saved, node, point}`
-      # notify makes the page reload the authoritative VCT roster (there is no
-      # page-wide reload).
-      form = element(view, "#workspace-settings-inline #workspace-details-form")
+      settings = ~p"/projects/settings?#{%{project: entry.point}}"
+      render_patch(view, settings)
+      assert_patch(view, settings)
+      render_async(view, async_wait_budget())
 
-      render_change(form, %{
-        "name" => "Renamed label",
-        "description" => "renamed description"
-      })
-
-      render_submit(form)
+      form = element(view, "#project-settings-editor #workspace-details-form")
+      params = %{"name" => "Renamed label", "description" => "renamed description"}
+      render_change(form, params)
+      render_submit(form, params)
 
       wait_assigns(view, fn assigns ->
-        Enum.any?(assigns[:projects] || [], fn e ->
-          Map.get(e, :point) == entry.point and Map.get(e, :name) == "Renamed label"
-        end)
+        match?(%{name: "Renamed label"}, assigns[:active_project]) and
+          Enum.any?(assigns[:projects] || [], fn e ->
+            Map.get(e, :point) == entry.point and Map.get(e, :name) == "Renamed label"
+          end)
       end)
 
       # The registry fact really changed.
       assert {:ok, renamed} = EvoDash.NodeContext.workspace_for_path(node(), path)
       assert renamed.name == "Renamed label"
       assert renamed.point == entry.point
+
+      composer = ~p"/projects?#{%{project: entry.point, wb_task: "1"}}"
+      render_patch(view, composer)
+      assert_patch(view, composer)
+      refute has_element?(view, "#project-settings-editor")
 
       # The PALETTE row is re-projected from the reloaded roster: new name,
       # same (immutable) point.
@@ -3014,13 +3011,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # The POINT still encodes the creation-time slug (a slug is immutable).
       assert row =~ ~s(phx-value-point="#{entry.point}")
 
-      # The rename continuation also refreshes the SELECTION's display name, so
-      # the composer top bar follows without a re-activation or a remount. The
-      # point (the selection identity) is untouched.
+      # Returning to the composer on the same view shows the refreshed selection
+      # name without changing its identity.
       render_click(view, "close_project_palette", %{})
-      top_bar = render(view)
-      assert top_bar =~ "Renamed label · Local"
-      refute top_bar =~ "Original label · Local"
+      assert has_element?(view, composer_label, "Renamed label · Local")
+      refute has_element?(view, composer_label, "Original label · Local")
       assert assigns(view)[:active_project].name == "Renamed label"
       assert assigns(view)[:active_project].point == entry.point
       assert assigns(view)[:active_project_path] == entry.point
@@ -5880,7 +5875,13 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       # disables the composer entry point and points at Add a repository in the
       # empty state instead.
       assert has_element?(view, "button#overview-new-task[disabled]")
-      assert has_element?(view, "button#overview-add-repository", "Add a repository")
+
+      assert has_element?(
+               view,
+               "a#overview-add-repository[data-phx-link=patch]",
+               "Add a repository"
+             )
+
       # The POINT is still an execution path, so the composer remains reachable
       # by driving the server event directly (a disabled DOM button cannot
       # patch on its own).
@@ -5897,22 +5898,26 @@ defmodule EvoDashWeb.ProjectsLiveOverviewTest do
       assert has_element?(view, "#task-launch-button[disabled]")
       refute has_element?(view, "#workbench-project-overview")
 
-      # The empty-state CTA flips the PAGE-owned disclosure state, and the
-      # disclosure now FOLLOWS that assign (it used to ignore `open` entirely).
-      assert has_element?(view, "button#task-form-add-repository", "Add a repository")
-      refute has_element?(view, "details#workbench-task-settings[open]")
+      # The composer CTA opens Settings for the same empty workspace; the
+      # editor replaces the composer instead of opening an inline disclosure.
+      view |> element("button#task-form-add-repository", "Add a repository") |> render_click()
+      assert_patch(view, ~p"/projects/settings?#{%{project: workspace.point}}")
+      render_async(view, async_wait_budget())
 
-      view |> element("button#task-form-add-repository") |> render_click()
+      assert has_element?(
+               view,
+               "#project-settings-editor [data-workspace-point]",
+               workspace.point
+             )
 
-      assert assigns(view)[:show_project_settings] == true
-      assert has_element?(view, "details#workbench-task-settings[open]")
+      refute has_element?(view, "#workbench-task-composer, #workbench-task-settings")
 
-      # An unrelated re-render while the panel is open keeps it open: the page
-      # state (synced from the summary click/CTA) owns `open`, not a one-shot
-      # DOM flip.
-      view |> element("#task-options #persist-agent-state-toggle") |> render_click()
-      assert has_element?(view, "details#workbench-task-settings[open]")
-      assert assigns(view)[:compose_task?] == true
+      # Returning to the composer still leaves the launch boundary blocked.
+      composer = ~p"/projects?#{%{project: workspace.point, wb_task: "1"}}"
+      render_patch(view, composer)
+      assert_patch(view, composer)
+      await_async_loads(view)
+      assert has_element?(view, "#task-launch-button[disabled]")
       # The capsule renders every mode stop (the retired client-side
       # virtual-node disable + `#mode-capsule-virtual-node-hint` no longer
       # exist); evolve is the settled default and the SERVER settles a forged
