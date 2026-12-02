@@ -32,6 +32,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   alias EvoDash.SafeCall
   alias EvoDashWeb.DraftScope
   alias EvoDashWeb.ProjectsLive.ModelSelectionScope
+  alias EvoDashWeb.ProjectsLive.Overview
   alias EvoDashWeb.ProjectsLive.Project
   alias EvoDashWeb.ProjectsLive.TaskSubmit
   alias EvoDashWeb.ProjectsLive.Workspace
@@ -349,22 +350,20 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   def open_workspace(socket, point) when is_binary(point) do
     socket = clear_create_intent(socket)
 
-    if Enum.any?(socket.assigns[:projects] || [], fn
-         %{} = entry -> Map.get(entry, :point) == point
-         _ -> false
-       end) do
+    known? =
+      Enum.any?(socket.assigns[:projects] || [], fn
+        %{} = entry -> Map.get(entry, :point) == point
+        _ -> false
+      end)
+
+    with true <- open_available?(socket.assigns) and known?,
+         to when is_binary(to) <- selection_url(socket.assigns, point) do
       socket
+      |> clear_pending_open()
       |> close_palette()
-      |> push_patch(
-        to:
-          WorkbenchComponent.navigation_path(
-            "/projects",
-            socket.assigns[:current_node_id],
-            project: point
-          )
-      )
+      |> push_patch(to: to)
     else
-      socket
+      _ -> socket
     end
   end
 
@@ -374,11 +373,11 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
   Starts resolving `value` to its workspace OFF-PROCESS.
 
   Rejects a blank/non-binary value by flashing `missing_message`; a value
-  already in flight is a no-op; otherwise it becomes
-  `:workspace_open_requested` / `:remote_project_loading` and a supervised
-  `EvoDash.SafeCall` child answers `{{:workspace_opened, seq, node, value},
-  result}`. The palette closes immediately while the current selection stays
-  until the result lands.
+  already in flight for the current route and selection is a no-op; otherwise
+  it becomes `:workspace_open_requested` / `:remote_project_loading` and a
+  supervised `EvoDash.SafeCall` child answers
+  `{{:workspace_opened, seq, node, value}, result}`. The palette closes
+  immediately while the current selection stays until the result lands.
 
   CONNECTION GATE: the same gate the page's `maybe_request_open/2` applies
   lives here too, because this function is reached by every open/select flow
@@ -402,6 +401,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
           Phoenix.LiveView.Socket.t()
   def request_open(socket, value, missing_message) when is_binary(value) do
     trimmed = String.trim(value)
+    scope = open_scope(socket.assigns)
 
     cond do
       trimmed == "" ->
@@ -414,13 +414,11 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
       not connected?(socket) ->
         clear_create_intent(socket)
 
-      ModelSelectionScope.pending_remote?(socket.assigns) ->
+      not open_available?(socket.assigns) ->
         clear_create_intent(socket)
 
-      RemoteGateComponents.gate_active?(socket.assigns) ->
-        clear_create_intent(socket)
-
-      Map.get(socket.assigns, :workspace_open_requested) == trimmed ->
+      socket.assigns[:workspace_open_requested] == trimmed and
+          socket.assigns[:workspace_open_scope] == scope ->
         socket
 
       true ->
@@ -436,6 +434,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
           {:ok, _pid} ->
             socket
             |> assign(:workspace_open_requested, trimmed)
+            |> assign(:workspace_open_scope, scope)
             |> assign(:workspace_open_seq, seq)
             |> assign(:remote_project_loading, trimmed)
             |> close_palette()
@@ -457,6 +456,56 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlow do
     |> clear_create_intent()
     |> put_flash(:error, missing_message)
   end
+
+  @doc """
+  Retires an in-flight open when navigation or the connection gate invalidates
+  its scope. Call after assigning the new route and reconnect params, before
+  activating the URL selection; leaving and returning cannot revive an old open.
+  """
+  def discard_stale_open(socket) do
+    assigns = socket.assigns
+
+    if assigns[:workspace_open_scope] &&
+         (is_nil(assigns[:workspace_open_requested]) or
+            assigns.workspace_open_scope != open_scope(assigns) or
+            not open_available?(assigns)) do
+      socket |> clear_pending_open() |> clear_create_intent()
+    else
+      socket
+    end
+  end
+
+  @doc false
+  def clear_pending_open(socket) do
+    assign(socket,
+      workspace_open_requested: nil,
+      workspace_open_scope: nil,
+      remote_project_loading: nil
+    )
+  end
+
+  defp open_scope(assigns) do
+    reconnect = assigns[:workbench_reconnect_params] || %{}
+
+    {ModelSelectionScope.current(assigns), assigns[:live_action], assigns[:current_path],
+     reconnect["project"], reconnect["wb_home"], assigns[:active_project_path]}
+  end
+
+  defp open_available?(assigns) do
+    not ModelSelectionScope.pending_remote?(assigns) and
+      not RemoteGateComponents.gate_active?(assigns)
+  end
+
+  @doc """
+  The URL for an explicit project selection, preserving the settings surface.
+  """
+  def selection_url(%{live_action: :settings} = assigns, point) do
+    assigns
+    |> Map.merge(%{active_project: %{point: point}, active_project_path: point})
+    |> Overview.settings_path()
+  end
+
+  def selection_url(assigns, point), do: overview_url(assigns[:current_node_id], point)
 
   @doc """
   The palette "Open by path" action: a workspace point opens directly, every

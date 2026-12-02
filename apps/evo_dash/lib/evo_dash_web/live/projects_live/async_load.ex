@@ -21,13 +21,13 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   `notified_task_ids: MapSet.new()`, `notified_task_ids_ready?: false`) so the
   first paint never touches the store, and the continuation fills them a frame
   later (the mount's project auto-activation is likewise deferred to the
-  continuation — see `ProjectsLive.maybe_auto_activate_project/1`).
+  continuation — see `EvoDashWeb.ProjectsLive.Info`).
   `terminal_ids` is loaded only for a LOCAL context that has not been seeded
   yet; a remote/pending context or an already-seeded socket leaves it nil.
 
   Results arrive as a single `{:async_project_load, node, prev_node_id, path,
   results}` message; `handle_result/5` drops stale results using node, target
-  id, active path and monotonic generation. A selection snapshot prevents a
+  id, route, active path and monotonic generation. A selection snapshot prevents a
   delayed batch from replacing a newer user choice. It reports whether it
   applied anything, so the caller only runs post-apply follow-ups
   (auto-activation, GitHub detection) for results that actually landed.
@@ -59,7 +59,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   Spawns the grouped async node-aware load for the current handle_params run
   and returns the socket with its new load-generation token.
 
-  Captures the resolved node, target id, generation, current selection,
+  Captures the resolved node, target id, live action, generation, current selection,
   pre-`assign_node` node id, remote state, and active project path at spawn
   time. The task body runs OUTSIDE the LiveView process; dead renders
   skip the spawn entirely (the assigns are seeded in mount/3 and filled by the
@@ -85,7 +85,11 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
       seed_terminal_ids? =
         current_node_id == nil and socket.assigns[:notified_task_ids_ready?] != true
 
-      auto_activate? = socket.assigns[:auto_activate_candidate?] == true
+      live_action = socket.assigns[:live_action]
+
+      auto_activate? =
+        live_action != :settings and socket.assigns[:auto_activate_candidate?] == true
+
       seq = System.unique_integer([:positive, :monotonic])
       selection_snapshot = selection_candidate(socket.assigns)
 
@@ -114,7 +118,12 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
           )
         end)
 
-      scope = %{seq: seq, node_id: current_node_id, selection: selection_snapshot}
+      scope = %{
+        seq: seq,
+        node_id: current_node_id,
+        live_action: live_action,
+        selection: selection_snapshot
+      }
 
       deliver = fn results ->
         send(
@@ -191,8 +200,8 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   end
 
   @doc """
-  Applies an async load result, dropping stale results (the captured node or
-  active project path no longer matches the current socket).
+  Applies an async load result, dropping stale results (the captured generation,
+  target, node, route or active project path no longer matches the socket).
 
   Returns `{socket, applied?}` — `applied?` is false for a dropped result, so
   the caller can skip every post-apply follow-up (project auto-activation,
@@ -385,8 +394,11 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   end
 
   defp stale_scope?(socket, %{load_scope: scope}) when is_map(scope) do
+    live_action = socket.assigns[:live_action]
+
     scope.seq != socket.assigns[:projects_load_seq] or
-      scope.node_id != socket.assigns[:current_node_id]
+      scope.node_id != socket.assigns[:current_node_id] or
+      Map.get(scope, :live_action, live_action) != live_action
   end
 
   # Legacy test/transport payloads have no scope stamp; actual spawned batches

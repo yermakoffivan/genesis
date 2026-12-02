@@ -19,6 +19,8 @@ defmodule EvoDashWeb.ProjectsLive.Info do
 
   alias EvoDash.SafeCall
 
+  alias EvoDashWeb.{DraftScope, RemoteGateComponents}
+
   alias EvoDashWeb.ProjectsLive.{
     Assigns,
     AsyncLoad,
@@ -28,6 +30,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     Overview,
     PhysicalPath,
     Project,
+    ProjectFlow,
     StatePersistence,
     Workspace
   }
@@ -90,7 +93,8 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   end
 
   def handle({:remote_connection_status, _, _} = msg, socket) do
-    EvoDashWeb.LiveHooks.NodeAware.handle_connection_status(socket, msg)
+    {:noreply, socket} = EvoDashWeb.LiveHooks.NodeAware.handle_connection_status(socket, msg)
+    {:noreply, ProjectFlow.discard_stale_open(socket)}
   end
 
   # Sync-error fallback for NodeAware.initiate_remote_connect/2: the subsystem
@@ -313,10 +317,9 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   def handle({:vct_updated, node}, socket) do
     send_update(EvoDashWeb.WorkbenchComponent, id: "workbench-projects", refresh: true)
 
-    pending_remote? =
-      is_binary(socket.assigns[:current_node_id]) and socket.assigns[:current_node] == node()
-
-    if node != (socket.assigns[:current_node] || node()) or pending_remote? do
+    if node != (socket.assigns[:current_node] || node()) or
+         ModelSelectionScope.pending_remote?(socket.assigns) or
+         RemoteGateComponents.gate_active?(socket.assigns) do
       {:noreply, socket}
     else
       send_update(EvoDashWeb.WorkbenchTopBar, id: "workbench-top-actions", refresh: true)
@@ -348,7 +351,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
 
     if node_matches? and own_config_dir? and
          not ModelSelectionScope.pending_remote?(socket.assigns) and
-         not EvoDashWeb.RemoteGateComponents.gate_active?(socket.assigns) do
+         not RemoteGateComponents.gate_active?(socket.assigns) do
       if stale_config_generation?(socket.assigns[:config_generation], dir, generation) do
         {:noreply, socket}
       else
@@ -519,78 +522,48 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   end
 
   def handle({{:workspace_opened, seq, node, value}, result}, socket) do
-    if seq != socket.assigns[:workspace_open_seq] or
-         node != socket.assigns[:current_node] or
-         value != socket.assigns[:workspace_open_requested] do
-      {:noreply, socket}
-    else
-      socket =
-        socket
-        |> assign(:workspace_open_requested, nil)
-        |> assign(:remote_project_loading, nil)
+    assigns = socket.assigns
 
-      case workspace_result(result) do
-        {:ok, entry} ->
-          point =
-            case entry do
-              %{point: p} when is_binary(p) and p != "" -> p
-              _ -> value
-            end
+    if is_binary(value) and seq == assigns[:workspace_open_seq] and
+         node == assigns[:current_node] and value == assigns[:workspace_open_requested] and
+         not is_nil(assigns[:workspace_open_scope]) do
+      # The tag identifies the request. Its scope also has to own the current
+      # route and selection, and the target must still be usable.
+      socket = ProjectFlow.discard_stale_open(socket)
 
-          params =
-            if socket.assigns[:compose_task?] == true,
-              do: [project: point, wb_task: "1"],
-              else: [project: point]
-
-          to =
-            EvoDashWeb.WorkbenchComponent.navigation_path(
-              "/projects",
-              socket.assigns[:current_node_id],
-              params
-            )
-
-          socket =
-            socket
-            |> reload_vct()
-            |> ProjectsLive.activate_selection(point)
-
-          {:noreply, push_patch(socket, to: to)}
-
-        {:error, reason} ->
-          {:noreply, put_flash(socket, :error, Workspace.error_message(reason))}
+      if socket.assigns[:workspace_open_requested] do
+        complete_workspace_open(ProjectFlow.clear_pending_open(socket), value, result)
+      else
+        {:noreply, socket}
       end
+    else
+      {:noreply, socket}
     end
   end
 
-  # The INLINE workspace editor (`EvoDashWeb.WorkspaceSettingsComponent`) reports
-  # every SUCCESSFUL mutation of the composer's Project Settings body with the
-  # node and the workspace POINT it was written for. The component re-loads its
-  # OWN editor state from the store, so this clause owns the PAGE chrome only:
-  # the sidebar's workspace rows (mirroring the `{:vct_updated, node}` refresh
-  # below) plus ONE off-process roster reload, whose authoritative project list
-  # re-derives the active project's display name (header, palette row, top-bar
-  # context) on a LOCAL and a REMOTE node alike.
+  # The workspace editor (`EvoDashWeb.WorkspaceSettingsComponent`) reports
+  # every successful Project Settings mutation with the node and workspace
+  # point it was written for. The component reloads its own editor state, so
+  # this clause owns only the page chrome: refresh the sidebar workspace rows
+  # and reload the roster off-process to update the active project's name.
   # Dropped for another node and for a selection that moved on: that save
   # belongs to a view the user left. The message is generated INSIDE this
-  # LiveView process (the component sends it to its parent), so there is no
-  # pending-remote ambiguity to resolve — the sidebar refresh below is the same
-  # `send_update` the `{:vct_updated, node}` broadcast performs, and
-  # `reload_vct/1` is off-process on a LOCAL and a REMOTE node alike.
+  # LiveView process (the component sends it to its parent), but the remote
+  # gate can have changed while the save was in flight. The sidebar refresh
+  # mirrors `:vct_updated`, and any roster reload stays off-process.
   def handle({:workspace_settings_saved, node, point}, socket) do
     send_update(EvoDashWeb.WorkbenchComponent, id: "workbench-projects", refresh: true)
 
     if node != (socket.assigns[:current_node] || node()) or
-         point != socket.assigns[:active_project_path] do
+         point != socket.assigns[:active_project_path] or
+         ModelSelectionScope.pending_remote?(socket.assigns) or
+         RemoteGateComponents.gate_active?(socket.assigns) do
       {:noreply, socket}
     else
       {:noreply, reload_vct(socket)}
     end
   end
 
-  # The remote activation guard lives in the `{{:workspace_opened, …}, result}`
-  # continuation above: `ProjectFlow.request_open/3` records the in-flight value
-  # in `@remote_project_loading` (plus its `@workspace_open_seq`), and a result
-  # whose seq, node or value no longer matches is dropped.
   # A repeat or OLDER generation for the same config dir is not a new change.
   # The third clause only relaxes generations across a CHANGED dir: the
   # `{:config_reloaded, …}` handler already drops a foreign dir, so this can
@@ -609,7 +582,8 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   # project, so auto-activation stands down; it is deliberately NOT retried
   # later, because from then on the user is picking a project themselves.
   defp maybe_auto_activate_project(socket) do
-    if socket.assigns.auto_activate_candidate? == true and
+    if socket.assigns[:live_action] != :settings and
+         socket.assigns.auto_activate_candidate? == true and
          socket.assigns[:project_palette_open] != true and
          is_nil(socket.assigns[:current_node_id]) and
          is_nil(socket.assigns.active_project) do
@@ -628,6 +602,49 @@ defmodule EvoDashWeb.ProjectsLive.Info do
       socket
     end
   end
+
+  defp complete_workspace_open(socket, value, result) do
+    case workspace_result(result) do
+      {:ok, entry} ->
+        point =
+          case entry do
+            %{point: p} when is_binary(p) and p != "" -> p
+            _ -> value
+          end
+
+        case workspace_open_path(socket.assigns, point) do
+          nil ->
+            {:noreply, put_flash(socket, :error, Workspace.error_message(:not_found))}
+
+          to ->
+            {:noreply,
+             socket
+             |> reload_vct()
+             |> ProjectsLive.activate_selection(point)
+             |> push_patch(to: to)}
+        end
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, Workspace.error_message(reason))}
+    end
+  end
+
+  defp workspace_open_path(%{live_action: :settings} = assigns, point) do
+    # No fallback to an OS path on Settings: only a resolved workspace point
+    # is canonical and repeating the legacy URL would restart resolution.
+    if DraftScope.workspace_point?(point), do: ProjectFlow.selection_url(assigns, point)
+  end
+
+  defp workspace_open_path(%{compose_task?: true} = assigns, point) do
+    EvoDashWeb.WorkbenchComponent.navigation_path(
+      "/projects",
+      assigns[:current_node_id],
+      project: point,
+      wb_task: "1"
+    )
+  end
+
+  defp workspace_open_path(assigns, point), do: ProjectFlow.selection_url(assigns, point)
 
   # Normalizes a SafeCall-wrapped workspace answer to `{:ok, entry | nil} |
   # {:error, reason}` (the same unwrap `TasksLive.mutation_result/1` does).
