@@ -49,7 +49,7 @@ A second boot emits only the migrator's own schema_migrations bootstrap DDL and 
 ## API Surface
 Tests drive `Boot.start_dynamic/1,2`, `Boot.run_migrations/1`, `RepoScope.with_repo/2`, `Repo.query!/3`, Store facade calls and typed operation modules.
 `PRAGMA table_info` assertions pin `[cid, name, type, notnull, default, pk]` exactly, for `tasks`, `task_agent_archives` and `vct_links`.
-Summary/page rows have exactly 18 keys including `session_mode` and `pause_kind`, without heavy result blobs.
+Summary/page rows have exactly 19 keys including `session_mode`, `pause_kind` and `linked_workspace_point`, without heavy result blobs.
 Archive rows are plain JSON-backed relational records keyed by `(task_id, agent_id)`, with TEXT `repo_id` and roster index `(task_id, depth, agent_id)`.
 
 ## Constraints

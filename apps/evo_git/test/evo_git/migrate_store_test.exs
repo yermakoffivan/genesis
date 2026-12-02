@@ -43,10 +43,11 @@ defmodule EvoGit.MigrateStoreTest do
   @pause_kind_version 20_260_815_000_009
   @workspace_mounts_version 20_260_815_000_011
   @vct_links_version 20_260_815_000_012
+  @task_workspace_linkage_version 20_260_815_000_013
   # Ascending, exactly as `schema_migrations` reports it — the nine contiguous
-  # versions 1..9, the workspace-mount `vct_mounts` rebuild (version 11) and the
+  # versions 1..9, the workspace-mount `vct_mounts` rebuild (version 11), the
   # `vct_mounts` → `vct_links` rename (version 12; version 10 is RETIRED and
-  # must never be reused).
+  # must never be reused) and the task → workspace annotation (version 13).
   @migration_versions [
     @baseline_version,
     @normalization_version,
@@ -58,20 +59,24 @@ defmodule EvoGit.MigrateStoreTest do
     @session_mode_version,
     @pause_kind_version,
     @workspace_mounts_version,
-    @vct_links_version
+    @vct_links_version,
+    @task_workspace_linkage_version
   ]
 
   @migration_count length(@migration_versions)
 
-  # The 21 `tasks` columns AFTER `20260815000005_task_agent_archives` drops the
-  # legacy `archive_metadata` column, in the FRESH-database canonical order
-  # (`session_mode` then `pause_kind` sit between `error` and `updated_at`). An
-  # ADOPTED legacy table legitimately carries those two appended at the tail
-  # instead (SQLite ALTERs can only append), which is why the comparisons below
-  # are order-insensitive.
+  # The 22 `tasks` columns AFTER `20260815000005_task_agent_archives` drops the
+  # legacy `archive_metadata` column AND `20260815000013_task_workspace_linkage`
+  # appends the store-internal `linked_workspace_point` annotation, in the
+  # FRESH-database canonical order (`session_mode`, `pause_kind` and
+  # `linked_workspace_point` sit after `error`; only the last is appended by an
+  # ALTER). An ADOPTED legacy table legitimately carries the appended columns at
+  # the tail instead (SQLite ALTERs can only append), which is why the
+  # comparisons below are order-insensitive.
   @live_task_columns ~w(id type status opts started_at finished_at logs result review_status
                         usage agent_count base_sha commit_sha lease_expires_at model_id
-                        project_path branch_name error session_mode pause_kind updated_at)
+                        project_path branch_name error session_mode pause_kind updated_at
+                        linked_workspace_point)
 
   # The v0.9.0–v0.12.5 "reported crash-on-upgrade" shape: `updated_at` is the
   # 19th column and `error` does not exist yet — the canonical legacy DB a
@@ -171,12 +176,14 @@ defmodule EvoGit.MigrateStoreTest do
       # the ONE place the historical name is brought forward — renames it.
       assert output =~ "20260815000011_vct_workspace_mounts"
       assert output =~ "20260815000012_vct_links"
+      assert output =~ "20260815000013_task_workspace_linkage"
       refute output =~ "20260815000010"
 
       assert output =~ "Database is now current (#{@migration_count} migration(s) applied)."
 
       # Every version is stamped and the canonical tables exist (`tasks` ends at
-      # its 21 columns — the archive column is gone).
+      # its 22 columns — the archive column is gone, the workspace annotation
+      # appended).
       assert migration_versions(path) == @migration_versions
 
       # The legacy `projects` table is retired (migration 7 drops it) and the
@@ -195,8 +202,10 @@ defmodule EvoGit.MigrateStoreTest do
       assert "updated_at" in columns(path)
       assert "pause_kind" in columns(path)
       # A fresh database gets the CANONICAL order: `session_mode` then
-      # `pause_kind` directly before `updated_at`.
-      assert Enum.take(columns(path), -4) == ~w(error session_mode pause_kind updated_at)
+      # `pause_kind` directly before `updated_at`, with the migration-13
+      # `linked_workspace_point` annotation appended after it.
+      assert Enum.take(columns(path), -5) ==
+               ~w(error session_mode pause_kind updated_at linked_workspace_point)
     end
   end
 
@@ -223,17 +232,20 @@ defmodule EvoGit.MigrateStoreTest do
       assert output =~ "Applying #{@migration_count} migration(s):"
 
       # Adoption: `error` appended (SQLite ALTERs append at the tail), then the
-      # archive migration drops `archive_metadata`, `session_mode` is appended
-      # and finally `pause_kind` → the 21 columns, with every version stamped.
+      # archive migration drops `archive_metadata`, `session_mode` is appended,
+      # then `pause_kind` and finally the migration-13 `linked_workspace_point`
+      # → the 22 columns, with every version stamped.
       cols = columns(path)
       assert Enum.sort(cols) == Enum.sort(@live_task_columns)
       assert "error" in cols
       assert "session_mode" in cols
       assert "updated_at" in cols
       assert "pause_kind" in cols
+      assert "linked_workspace_point" in cols
       refute "archive_metadata" in cols
-      # An adopted table keeps the appended tail order: `pause_kind` last.
-      assert List.last(cols) == "pause_kind"
+      # An adopted table keeps the appended tail order: `pause_kind` then the
+      # `linked_workspace_point` annotation last.
+      assert Enum.take(cols, -2) == ~w(pause_kind linked_workspace_point)
       assert migration_versions(path) == @migration_versions
 
       # Data normalization ran through the same migrations: the seeded
@@ -256,8 +268,10 @@ defmodule EvoGit.MigrateStoreTest do
       assert migration_versions(path) == @migration_versions
       cols = columns(path)
       assert Enum.sort(cols) == Enum.sort(@live_task_columns)
-      # `error` after `updated_at`, then `session_mode`, then `pause_kind`.
-      assert Enum.take(cols, -4) == ~w(updated_at error session_mode pause_kind)
+      # `error` after `updated_at`, then `session_mode`, then `pause_kind`, then
+      # the migration-13 `linked_workspace_point` annotation.
+      assert Enum.take(cols, -5) ==
+               ~w(updated_at error session_mode pause_kind linked_workspace_point)
     end
   end
 

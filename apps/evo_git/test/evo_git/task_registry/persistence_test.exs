@@ -802,7 +802,7 @@ defmodule EvoGit.TaskRegistry.PersistenceTest do
              |> Enum.map(& &1.id) == [a1]
     end
 
-    test "list_tasks_changed_since/1 returns only newer rows with the 18-key projection",
+    test "list_tasks_changed_since/1 returns only newer rows with the 19-key projection",
          %{sqlite_path: sqlite_path} do
       unique = System.unique_integer([:positive])
       t1 = "changed_a_#{unique}"
@@ -834,9 +834,9 @@ defmodule EvoGit.TaskRegistry.PersistenceTest do
       # Future since → nothing.
       assert TaskRegistry.list_tasks_changed_since("2099-01-01T00:00:00.000Z") == []
 
-      # 18-key projection (the pause release added `pause_kind`, so a changed
-      # row can be rendered as paused); updated_at passed through as the raw ISO
-      # string.
+      # 19-key projection (the workspace-link annotation added
+      # `linked_workspace_point`, so a changed row can be attributed to its
+      # workspace); updated_at passed through as the raw ISO string.
       [row] = TaskRegistry.list_tasks_changed_since("2024-01-02T00:00:00.000Z")
 
       expected_keys =
@@ -858,7 +858,8 @@ defmodule EvoGit.TaskRegistry.PersistenceTest do
           :updated_at,
           :error,
           :session_mode,
-          :pause_kind
+          :pause_kind,
+          :linked_workspace_point
         ]
         |> Enum.sort()
 
@@ -867,6 +868,8 @@ defmodule EvoGit.TaskRegistry.PersistenceTest do
       assert row.status == :pending
       assert row.updated_at == "2024-01-03T00:00:00.000Z"
       assert row.project_path == "/proj-changed"
+      # Never linked to a workspace, so the annotation is nil.
+      assert row.linked_workspace_point == nil
     end
   end
 
