@@ -370,6 +370,30 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       refute has_element?(view, "#saved-scope")
     end
 
+    test "a successful remote load callback renders the roster and manual input without Browse" do
+      workspace = workspace!(tmp_root!(), ["alpha", "beta"])
+      entry = persisted_entry(workspace.point)
+
+      remote =
+        render_loaded_editor(entry, %{
+          node: :"workspace-settings-remote@localhost",
+          node_id: "remote-node",
+          remote: true
+        })
+
+      assert Floki.attribute(remote, "[data-workspace-point]", "data-workspace-point") ==
+               [workspace.point]
+
+      assert Floki.attribute(remote, "[data-workspace-member-id]", "data-workspace-member-id") ==
+               workspace.member_ids
+
+      assert [_] = Floki.find(remote, "#workspace-member-add input#workspace-member-input")
+      assert Floki.find(remote, "#workspace-member-browse") == []
+
+      local = render_loaded_editor(entry, %{node: node(), node_id: nil, remote: false})
+      assert [_] = Floki.find(local, "#workspace-member-browse[phx-click=pick_member_directory]")
+    end
+
     test "an unavailable picker reports why typing is necessary", %{conn: conn} do
       install_picker!(UnavailablePicker)
       workspace = workspace!(tmp_root!(), ["alpha"])
@@ -392,6 +416,36 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       live_isolated(conn, Harness, session: %{"point" => point, "node_id" => node_id})
 
     view
+  end
+
+  # Exercise the component callbacks, not a mounted remote route. The
+  # disconnected socket lets update/2 set the load scope without starting RPC.
+  defp render_loaded_editor(entry, scope) do
+    props = Map.merge(%{id: "project-settings-editor", dialog?: false, point: entry.point}, scope)
+
+    editor_facts = %{
+      workspace: entry,
+      project_root: Workspace.primary_path(entry),
+      project_config: nil,
+      worktree_script: nil,
+      commands: %{}
+    }
+
+    {:ok, socket} = WorkspaceSettingsComponent.mount(%Phoenix.LiveView.Socket{})
+    {:ok, socket} = WorkspaceSettingsComponent.update(props, socket)
+    assert socket.assigns.loading
+
+    {:noreply, socket} =
+      WorkspaceSettingsComponent.handle_async(
+        {:load, socket.assigns.generation},
+        {:ok, {:ok, {:ok, editor_facts}}},
+        socket
+      )
+
+    assigns = Map.put(socket.assigns, :myself, %Phoenix.LiveComponent.CID{cid: 1})
+
+    render_component(&WorkspaceSettingsComponent.render/1, assigns)
+    |> Floki.parse_document!()
   end
 
   defp select_scope(view, point) do
