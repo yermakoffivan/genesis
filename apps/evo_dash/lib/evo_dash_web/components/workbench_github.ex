@@ -6,7 +6,9 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   open/closed/all filter, the issues modal and the "Fix this issue" flow — for
   EVERY page that mounts it, so a fix started here is identical to one started
   from any other page. The Source-Control pane (`EvoDashWeb.ProjectGit`) never
-  issues its own detection: it renders the status this component publishes.
+  issues its own detection: it renders the status this component publishes and
+  opens the modal by pushing `open_github_issues` to `#workbench-github-owner`.
+  The owner renders no Issues trigger of its own.
 
   All GitHub data access goes through the node-aware `EvoDash.NodeContext`
   (`gh` runs on the node where the repository lives — local or SSH remote; the
@@ -24,8 +26,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   The mounting parent forwards its model-picker bundle through `launch_assigns`
   when it has one (the `/projects` task form); that payload is used verbatim.
   Every other page supplies none, so this component loads the bundle ON DEMAND
-  — once per identity, only when the button is visible — instead of letting a
-  fix refuse with `:model_selection_not_loaded`.
+  — once per identity, only when GitHub Issues are available — instead of
+  letting a fix refuse with `:model_selection_not_loaded`.
   """
 
   use EvoDashWeb, :live_component
@@ -211,21 +213,6 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   def render(assigns) do
     ~H"""
     <div id="workbench-github-owner" class="contents">
-      <%!-- zh_CN: 按钮提示语 = 打开当前仓库的 GitHub issue 列表（不是“新建 issue”） --%>
-      <button
-        :if={github_button?(@github_status, assigns)}
-        id="workbench-github-button"
-        type="button"
-        class="workbench-icon-button workbench-github-button"
-        phx-click="open_github_issues"
-        phx-target={@myself}
-        title={gettext("Open GitHub Issues")}
-        aria-label={gettext("GitHub Issues")}
-      >
-        <.icon name="brand-github" class="size-4 shrink-0" />
-        <span class="workbench-github-repo">{@github_status.owner}/{@github_status.repo}</span>
-      </button>
-
       <EvoDashWeb.GitHubComponents.issues_modal
         :if={@github_modal_open}
         github_status={@github_status}
@@ -238,13 +225,11 @@ defmodule EvoDashWeb.WorkbenchGitHub do
     """
   end
 
-  # The button is the ONLY GitHub affordance: an unusable node or an
-  # unresolved repository (or a failed check) renders nothing at all.
-  defp github_button?(%{state: :ok, owner: owner, repo: repo}, assigns)
+  defp github_available?(%{state: :ok, owner: owner, repo: repo}, assigns)
        when is_binary(owner) and is_binary(repo),
        do: GitHub.usable_node?(assigns)
 
-  defp github_button?(_status, _assigns), do: false
+  defp github_available?(_status, _assigns), do: false
 
   # --- upstream detection ---------------------------------------------------
 
@@ -324,9 +309,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
 
   # A page without a task form supplies no picker bundle, so the shared launch
   # policy would refuse with `:model_selection_not_loaded`. Load it HERE — once
-  # per identity, only when the GitHub button is actually visible (a settled
-  # `:ok` status on a usable node), never in a polling loop and never on a page
-  # where no fix can ever be offered. A parent-supplied bundle always wins.
+  # per identity, only with a settled `:ok` upstream status on a usable node.
+  # Never poll, and always prefer a parent-supplied bundle.
   defp maybe_load_launch_bundle(socket) do
     identity = {Map.get(socket.assigns, :current_node_id), Map.get(socket.assigns, :current_node)}
 
@@ -342,7 +326,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       not connected?(socket) ->
         socket
 
-      not github_button?(Map.get(socket.assigns, :github_status), socket.assigns) ->
+      not github_available?(Map.get(socket.assigns, :github_status), socket.assigns) ->
         socket
 
       true ->

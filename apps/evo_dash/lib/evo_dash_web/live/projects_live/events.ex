@@ -27,7 +27,6 @@ defmodule EvoDashWeb.ProjectsLive.Events do
     open_workspace
     palette_keydown
     toggle_advanced
-    select_config_tab
     create_project
     open_project
     select_project

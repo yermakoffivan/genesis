@@ -9,19 +9,12 @@ defmodule EvoDashWeb.WorkbenchProjects do
   `EvoDashWeb.WorkbenchComponent`), so the block stays a short entry point
   rather than a second projects page.
 
-  Every row carries a real edit `<button>` (never `display:none`) that opens
-  the global project-settings dialog through its
-  `data-workbench-project-window="settings"` marker, and the section renders
-  ONE server-side, `hidden`-by-default right-click menu
-  (`#workbench-project-menu`) regardless of the row count.
+  Every row carries a focusable project-settings link scoped to its project
+  point and node, and the section renders ONE server-side, `hidden`-by-default
+  right-click menu (`#workbench-project-menu`) regardless of the row count.
 
   `EvoDashWeb.WorkbenchComponent` owns the state, the cache and the async read;
   this module is presentation plus the pure row-shaping helpers.
-
-  The workbench TOP BAR's recent-projects quick switcher
-  (`EvoDashWeb.WorkbenchTopBar`) is the same read and the same rows, only with
-  its own cap and its own href option (`wb_open: true`) — it never forks the
-  shaping.
   """
 
   use EvoDashWeb, :html
@@ -107,17 +100,17 @@ defmodule EvoDashWeb.WorkbenchProjects do
           >
             <.icon name="hero-plus" class="size-4" />
           </button>
-          <button
+          <.link
             :if={is_binary(@project)}
-            type="button"
+            patch={if @patch_links, do: project_settings_href(@node_id, @project)}
+            navigate={unless @patch_links, do: project_settings_href(@node_id, @project)}
             id="workbench-project-settings"
-            data-workbench-project-window="settings"
             data-workbench-project-point={@project}
             aria-label={gettext("Project settings")}
             title={gettext("Project settings")}
           >
             <.icon name="hero-adjustments-horizontal" class="size-4" />
-          </button>
+          </.link>
         </div>
       </div>
       <p :if={@loading and is_nil(@result)} class="workbench-hint">{gettext("Loading…")}</p>
@@ -146,10 +139,10 @@ defmodule EvoDashWeb.WorkbenchProjects do
               <span class="workbench-project-name min-w-0 truncate">{row.name}</span>
               <span class="workbench-project-server" title={host.name}>{host.name}</span>
             </.link>
-            <button
-              type="button"
+            <.link
+              patch={if @patch_links, do: project_settings_href(host.id, row.point)}
+              navigate={unless @patch_links, do: project_settings_href(host.id, row.point)}
               class="workbench-project-edit"
-              data-workbench-project-window="settings"
               data-workbench-project-point={row.point}
               data-workbench-project-name={row.name}
               data-workbench-node={host.id || ""}
@@ -157,7 +150,7 @@ defmodule EvoDashWeb.WorkbenchProjects do
               title={gettext("Project settings")}
             >
               <.icon name="hero-pencil-square" class="size-4" />
-            </button>
+            </.link>
           </div>
         </div>
       </div>
@@ -170,14 +163,19 @@ defmodule EvoDashWeb.WorkbenchProjects do
         hidden
         aria-label={gettext("Project actions")}
       >
-        <%!-- zh_CN: 项目设置 — 打开同一个全局项目设置对话框 --%>
-        <button type="button" role="menuitem" data-workbench-project-menu-action="settings">
+        <%!-- The hook copies href, data-phx-link and data-phx-link-state from
+        the clicked row's a.workbench-project-edit. --%>
+        <a role="menuitem" href="#" data-workbench-project-menu-action="settings">
           {gettext("Project settings…")}
-        </button>
+        </a>
         <a role="menuitem" href="#" data-workbench-project-menu-action="open">{gettext("Open")}</a>
       </div>
     </section>
     """
+  end
+
+  defp project_settings_href(node_id, point) do
+    WorkbenchComponent.navigation_path("/projects/settings", node_id, project: point)
   end
 
   # -- row shapes -----------------------------------------------------------

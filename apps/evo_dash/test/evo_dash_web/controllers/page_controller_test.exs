@@ -1,15 +1,11 @@
+Code.require_file("../live/workbench_client.exs", __DIR__)
+
 defmodule EvoDashWeb.PageControllerTest do
-  # async: false — the "malformed ActiveTasks hub" test writes JUNK SENTINEL
-  # SHAPES into the boot-created, process-global `EvoDash.ActiveTasks` hub under
-  # the `{nil, node()}` LOCAL key, and every connected whole-page mount seeds
-  # its sidebar from exactly that key (`NodeAware.hub_snapshot/2`). An
-  # `async: true` page-mounting peer (`agents_live_test`, `desktop_quit_test`)
-  # would seed the junk list into `Layouts.group_tasks_by_project/2` mid-run,
-  # which is the crash this suite pins. The config directory is NOT a reason to
-  # stay sync any more: it is isolated PER PROCESS through the test-only
-  # `:config_dir_fun` seam (`EvoDash.Test.ConfigDir.isolate!/1`, installed by
-  # test/test_helper.exs), never through a BEAM-global `XDG_CONFIG_HOME` write.
+  # This suite seeds the process-global ActiveTasks hub under the local key,
+  # which other page mounts could replace or clear if run concurrently.
   use EvoDashWeb.ConnCase, async: false
+
+  alias EvoDashWeb.WorkbenchTestClient
 
   # ProjectsLive (GET /) and HomeLive (GET /assistant) both redirect first-time
   # users to /welcome via server-based detection
@@ -54,50 +50,45 @@ defmodule EvoDashWeb.PageControllerTest do
     assert heading == "Genesis Assistant"
   end
 
-  # Regression: the sidebar "Active Tasks" hub (`EvoDash.ActiveTasks`) is a
-  # process-wide, shape-agnostic ETS table, so a non-map entry left in it by
-  # another suite (e.g. `put(nil, node(), [:c], [])`) used to be seeded into
-  # `@running_tasks`/`@pending_tasks` on mount and crash the whole page in
-  # `Layouts.group_tasks_by_project/2` with
-  # `** (BadMapError) expected a map, got: :c`. The mount hook now sanitizes
-  # hub snapshots (`NodeAware.hub_snapshot/2`), so a polluted hub must not break
-  # whole-page renders. The hub is a shared named table, so clear it before and
-  # after this test to keep the junk from leaking to other suites.
-  test "sidebar renders while the ActiveTasks hub holds malformed entries",
-       %{conn: conn} do
-    EvoDash.ActiveTasks.reset()
+  for {path, running_junk, pending_junk} <- [
+        {"/", [:c], []},
+        {"/assistant", [], ["junk"]},
+        {"/tasks", [:c], ["junk"]}
+      ] do
+    @tag :capture_log
+    test "the detached sidebar on #{path} renders with malformed ActiveTasks entries",
+         %{conn: conn} do
+      path = unquote(path)
 
-    on_exit(fn -> EvoDash.ActiveTasks.reset() end)
+      # A connected Projects page auto-activates the newest workspace. Keep
+      # unrelated suites' workspaces out of this test's shell-scope handshake.
+      if path == "/", do: EvoDash.Test.IsolatedVCT.isolate!(prefix: "evogit_page_test_vct")
 
-    # Sanity check that the seeded snapshot actually reaches the dead-render
-    # path: a well-formed local snapshot makes the sidebar render its
-    # "Active Tasks" section (proves `NodeAware.on_mount/4` seeds from the hub
-    # on a plain HTTP render, not only on the connected mount).
-    EvoDash.ActiveTasks.put(
-      nil,
-      node(),
-      [
-        %{
-          id: "seeded-hub-task",
-          status: :running,
-          project_path: "/tmp/seeded_hub_project",
-          started_at: DateTime.utc_now()
-        }
-      ],
-      []
-    )
+      # Keep the seeded snapshot in use until the shell binds: the connected
+      # page's normal async reload would race the assertion and replace it.
+      EvoDash.Test.Seam.put(:node_aware_task_supervisor, :page_test_no_sidebar_supervisor)
 
-    assert html_response(get(conn, ~p"/"), 200) =~ "Active Tasks"
+      task = %{
+        id: "seeded-hub-task",
+        status: :running,
+        project_path: "/tmp/seeded_hub_project",
+        started_at: DateTime.utc_now()
+      }
 
-    # Non-map entry in running_tasks — the exact shape that used to crash.
-    EvoDash.ActiveTasks.put(nil, node(), [:c], [])
+      EvoDash.ActiveTasks.put(nil, node(), [task | unquote(running_junk)], unquote(pending_junk))
 
-    assert html_response(get(conn, ~p"/"), 200)
+      {page, shell} = WorkbenchTestClient.mount(conn, path)
+      WorkbenchTestClient.bind_shell(page, shell)
 
-    # Mixed case: a non-map entry in pending_tasks.
-    EvoDash.ActiveTasks.put(nil, node(), [], [:c])
+      # HTTP success or an empty shell alone would not exercise the regression.
+      # The valid task must survive sanitization and reach the detached sidebar.
+      links =
+        shell
+        |> WorkbenchTestClient.html()
+        |> Floki.parse_fragment!()
+        |> Floki.attribute("#sidebar [data-sidebar-task-link]", "href")
 
-    assert html_response(get(conn, ~p"/assistant"), 200)
-    assert html_response(get(conn, ~p"/tasks"), 200)
+      assert links == ["/agents?task=seeded-hub-task"]
+    end
   end
 end

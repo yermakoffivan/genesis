@@ -4,7 +4,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
 
   Coordinator for the node-aware loads that must NOT run in the LiveView
   process (custom agents, canonical provider/model selections, the workspace
-  roster, remote project config and the notified-terminal-id seed). All loads
+  roster, remote task mode and the notified-terminal-id seed). All loads
   run in ONE supervised `EvoDash.TaskSupervisor` task per connected
   handle_params run so the LiveView process never blocks on cross-node RPCs or
   on the task store — the remote path would otherwise serialize several `:erpc`
@@ -21,22 +21,22 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   `notified_task_ids: MapSet.new()`, `notified_task_ids_ready?: false`) so the
   first paint never touches the store, and the continuation fills them a frame
   later (the mount's project auto-activation is likewise deferred to the
-  continuation — see `ProjectsLive.maybe_auto_activate_project/1`).
+  continuation — see `EvoDashWeb.ProjectsLive.Info`).
   `terminal_ids` is loaded only for a LOCAL context that has not been seeded
   yet; a remote/pending context or an already-seeded socket leaves it nil.
 
   Results arrive as a single `{:async_project_load, node, prev_node_id, path,
   results}` message; `handle_result/5` drops stale results using node, target
-  id, active path and monotonic generation. A selection snapshot prevents a
+  id, route, active path and monotonic generation. A selection snapshot prevents a
   delayed batch from replacing a newer user choice. It reports whether it
   applied anything, so the caller only runs post-apply follow-ups
   (auto-activation, GitHub detection) for results that actually landed.
 
   The batch BODY is resolved from the `:projects_async_load_runner` seam AT
-  SPAWN TIME through `EvoDash.Seam.get/2` (a 0-arity fun; default
-  `fn -> default_batch(node, remote?, current_node_id, path, seed_terminal_ids?,
-  auto_activate?) end`) and runs inside `EvoDash.SafeCall.run/1`, so an injected
-  batch that exits/raises (e.g. `fn -> exit(:boom) end`) cannot crash anything.
+  SPAWN TIME through `EvoDash.Seam.get/2` (a 0-arity fun) and runs inside
+  `EvoDash.SafeCall.run/1`, so an injected batch that exits/raises (e.g.
+  `fn -> exit(:boom) end`) cannot crash anything. The Settings batch only
+  loads the roster and notification seed, not task-form data.
   Failure is reported through the same scoped message and invalidates picker
   readiness without reconciling or persisting the selected/pending choice.
   Because the seam is chain-scoped, an override installed by one test never
@@ -44,7 +44,6 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   """
 
   alias EvoDash.NodeContext
-  alias EvoDashWeb.DraftScope
   alias EvoDashWeb.LLMSelection
   alias EvoDashWeb.ProjectsLive.Notifications
   alias EvoDashWeb.ProjectsLive.ModelSelectionScope
@@ -59,7 +58,7 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   Spawns the grouped async node-aware load for the current handle_params run
   and returns the socket with its new load-generation token.
 
-  Captures the resolved node, target id, generation, current selection,
+  Captures the resolved node, target id, live action, generation, current selection,
   pre-`assign_node` node id, remote state, and active project path at spawn
   time. The task body runs OUTSIDE the LiveView process; dead renders
   skip the spawn entirely (the assigns are seeded in mount/3 and filled by the
@@ -85,18 +84,25 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
       seed_terminal_ids? =
         current_node_id == nil and socket.assigns[:notified_task_ids_ready?] != true
 
-      auto_activate? = socket.assigns[:auto_activate_candidate?] == true
+      live_action = socket.assigns[:live_action]
+
+      auto_activate? =
+        live_action != :settings and socket.assigns[:auto_activate_candidate?] == true
+
       seq = System.unique_integer([:positive, :monotonic])
       selection_snapshot = selection_candidate(socket.assigns)
 
+      socket = assign(socket, :projects_load_seq, seq)
+
       socket =
-        socket
-        |> assign(:projects_load_seq, seq)
-        |> assign(:model_selection_ready?, false)
-        # A new load generation retires the previous failure: readiness alone
-        # gates the form's "Loading models…" state, so a stale error would
-        # otherwise keep the error banner up while the fresh batch is running.
-        |> assign(:model_selection_error, nil)
+        if live_action == :settings do
+          socket
+        else
+          socket
+          |> assign(:model_selection_ready?, false)
+          # A fresh picker load retires the previous failure banner.
+          |> assign(:model_selection_error, nil)
+        end
 
       parent = self()
 
@@ -104,17 +110,26 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
       # path as production store/RPC failures.
       runner =
         EvoDash.Seam.get(:projects_async_load_runner, fn ->
-          default_batch(
-            node,
-            remote?,
-            current_node_id,
-            path,
-            seed_terminal_ids?,
-            auto_activate?
-          )
+          if live_action == :settings do
+            page_batch(node, remote?, current_node_id, seed_terminal_ids?, false)
+          else
+            default_batch(
+              node,
+              remote?,
+              current_node_id,
+              path,
+              seed_terminal_ids?,
+              auto_activate?
+            )
+          end
         end)
 
-      scope = %{seq: seq, node_id: current_node_id, selection: selection_snapshot}
+      scope = %{
+        seq: seq,
+        node_id: current_node_id,
+        live_action: live_action,
+        selection: selection_snapshot
+      }
 
       deliver = fn results ->
         send(
@@ -176,30 +191,35 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   def default_batch(node, remote?, current_node_id, path, seed_terminal_ids?, auto_activate?) do
     {custom_agents, model_selection_enabled} = load_custom_agents(node)
     model_selection = Project.load_model_selection(node, model_selection_enabled)
-    projects = load_projects(remote?, current_node_id, node)
-    primary_path = primary_member_path(projects, path)
+    page_data = page_batch(node, remote?, current_node_id, seed_terminal_ids?, auto_activate?)
 
-    %{
+    page_data
+    |> Map.merge(%{
       custom_agents: custom_agents,
       model_selection_enabled: model_selection_enabled,
-      model_selection: model_selection,
-      projects: projects,
+      model_selection: model_selection
+    })
+    |> Map.merge(remote_task_mode(node, remote?, page_data.projects, path))
+  end
+
+  defp page_batch(node, remote?, current_node_id, seed_terminal_ids?, auto_activate?) do
+    %{
+      projects: load_projects(remote?, current_node_id, node),
       terminal_ids: if(seed_terminal_ids?, do: Notifications.load_terminal_ids()),
       auto_activate?: auto_activate?
     }
-    |> Map.merge(remote_extras(node, remote?, path, primary_path))
   end
 
   @doc """
-  Applies an async load result, dropping stale results (the captured node or
-  active project path no longer matches the current socket).
+  Applies an async load result, dropping stale results (the captured generation,
+  target, node, route or active project path no longer matches the socket).
 
   Returns `{socket, applied?}` — `applied?` is false for a dropped result, so
   the caller can skip every post-apply follow-up (project auto-activation,
   GitHub upstream detection) for a result that never landed.
 
-  Canonical model selections are reconciled against the current node's picker
-  bundle on every refresh, including same-node profile/model/effort removal.
+  Outside Settings, canonical model selections are reconciled against the current
+  node's picker bundle on every refresh, including same-node profile/model/effort removal.
   The shared helper also migrates a carried legacy profile id and resolves
   defaults. An explicit Auto is an empty map; nil means uninitialized/default.
   A pending browser restore is applied when the bundle arrives; a user choice
@@ -210,33 +230,38 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
   set and marks it READY — the notification scan is skipped entirely until
   then, so an empty set can never fire a notification for every historical
   task. `auto_activate?` is not assigned here; the caller reads it.
-
-  After a roster lands, a LOCAL context whose selected workspace has a resolved
-  primary member re-reads that member's `genesis.toml`
-  (`Project.refresh_config/2`): this is the deep-link follow-up that fills
-  `project_config` when the selection settled without an activation of its own.
   """
   def handle_result(socket, node, prev_node_id, path, results) do
     %{active_project_path: active_path, current_node: current_node} = socket.assigns
 
     pending_remote? = ModelSelectionScope.pending_remote?(socket.assigns)
+    settings? = socket.assigns[:live_action] == :settings
 
     cond do
-      # A dropped result must never leave `ready? == false` with no error (the
-      # form would render "Loading models…" forever): `settle_dropped/2` keeps
-      # an already-applied valid bundle launchable and otherwise records a
-      # typed, retryable outcome.
+      # Outside Settings, a dropped result must never leave the form "Loading
+      # models…" forever. Settings batches don't own any picker state.
       pending_remote? ->
-        {ModelSelectionScope.settle_dropped(socket, :model_selection_pending_remote), false}
+        {settle_dropped(socket, settings?, :model_selection_pending_remote), false}
 
       node != current_node or path != active_path or stale_scope?(socket, results) ->
-        {ModelSelectionScope.settle_dropped(socket, :model_selection_superseded), false}
+        {settle_dropped(socket, settings?, :model_selection_superseded), false}
 
       Map.has_key?(results, :batch_error) ->
-        {ModelSelectionScope.invalidate(socket, results.batch_error), false}
+        socket =
+          if settings?,
+            do: socket,
+            else: ModelSelectionScope.invalidate(socket, results.batch_error)
+
+        {socket, false}
 
       true ->
-        socket = apply_model_selection(socket, prev_node_id, results)
+        {socket, results} =
+          if settings? do
+            # An injected runner may still return a full task-form batch.
+            {socket, Map.take(results, [:projects, :terminal_ids])}
+          else
+            {apply_model_selection(socket, prev_node_id, results), results}
+          end
 
         socket =
           case Map.get(results, :terminal_ids) do
@@ -252,12 +277,9 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
               socket
           end
 
-        # Apply every remaining key the task included. Remote-only keys
-        # (`project_config`, `worktree_script`, `commands`, `task_mode`,
-        # `task_mode_info`) are absent from the results map for local nodes and
-        # are skipped here — the local activation / `Project.refresh_config/2`
-        # path owns those assigns. `:terminal_ids` / `:auto_activate?` are
-        # consumed above (not assign names).
+        # Apply every remaining key the task included. The remote task mode
+        # and its info message are absent for local nodes. The caller consumes
+        # `:auto_activate?`; it is not an assign.
         socket =
           Enum.reduce(results, socket, fn
             {:model_selection, _}, sock -> sock
@@ -270,9 +292,14 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
             {key, value}, sock -> assign(sock, key, value)
           end)
 
-        {maybe_refresh_config(socket), true}
+        {socket, true}
     end
   end
+
+  defp settle_dropped(socket, true, _reason), do: socket
+
+  defp settle_dropped(socket, false, reason),
+    do: ModelSelectionScope.settle_dropped(socket, reason)
 
   @doc """
   Loads the node's custom agents (agents.toml) and whether its model-selection
@@ -315,78 +342,26 @@ defmodule EvoDashWeb.ProjectsLive.AsyncLoad do
     end
   end
 
-  # The selected workspace's resolved PRIMARY member path (the legacy
-  # single-repo root for genesis.toml / worktree / dev commands), or nil when
-  # the selection is not (yet) a known workspace.
-  defp primary_member_path(projects, point) when is_list(projects) and is_binary(point) do
-    projects |> Workspace.entry(point) |> Workspace.primary_path()
-  end
+  # Remote mode detection runs against the workspace's primary member on the
+  # owning node. Local mode is settled during activation, not by this batch.
+  defp remote_task_mode(_node, false, _projects, _point), do: %{}
 
-  defp primary_member_path(_projects, _point), do: nil
+  defp remote_task_mode(node, true, projects, point) do
+    mode =
+      case projects |> Workspace.entry(point) |> Workspace.primary_path() do
+        path when is_binary(path) -> Project.detect_mode(node, path)
+        _ -> "evolve_simple"
+      end
 
-  # A LOCAL context with a selected workspace whose primary member resolves to a
-  # real OS path re-reads that member's genesis.toml. A remote context keeps the
-  # RPC-loaded config that `remote_extras/4` delivered, and a workspace without a
-  # resolved member has nothing to read.
-  defp maybe_refresh_config(socket) do
-    assigns = socket.assigns
-
-    if Map.get(assigns, :remote?, false) != true and
-         DraftScope.workspace_point?(assigns[:active_project_path]) and
-         is_binary(Workspace.primary_path(Workspace.selected(assigns))) do
-      Project.refresh_config(socket, true)
-    else
-      socket
-    end
-  end
-
-  # Remote-only extras: when a remote workspace/project is active — its
-  # genesis.toml config / worktree script / commands (read from the PRIMARY
-  # MEMBER's repository, since a workspace owns no genesis.toml of its own) and
-  # the auto-detected task mode + info message. Omitted entirely for local
-  # nodes so the continuation never touches those assigns. A workspace with no
-  # resolved member answers the empty/nil shape honestly instead of reading
-  # another project's config.
-  defp remote_extras(_node, false, _value, _primary_path), do: %{}
-
-  defp remote_extras(node, true, _value, primary_path) do
-    cond do
-      not is_binary(primary_path) ->
-        mode = "evolve_simple"
-
-        %{
-          project_config: nil,
-          project_config_mtime: nil,
-          worktree_script: nil,
-          commands: %{},
-          task_mode: mode,
-          task_mode_info: EvoDashWeb.Helpers.mode_info_message(mode)
-        }
-
-      true ->
-        config = NodeContext.read_project_config(node, primary_path)
-
-        {project_config, worktree_script, commands} =
-          Project.load_project_config(node, primary_path, config)
-
-        mode = Project.detect_mode(node, primary_path)
-
-        %{
-          project_config: project_config,
-          # Mtime is a local-filesystem freshness gate. The remote path could
-          # also exist on this host, so never stat it here.
-          project_config_mtime: nil,
-          worktree_script: worktree_script,
-          commands: commands,
-          task_mode: mode,
-          task_mode_info: EvoDashWeb.Helpers.mode_info_message(mode)
-        }
-    end
+    %{task_mode: mode, task_mode_info: EvoDashWeb.Helpers.mode_info_message(mode)}
   end
 
   defp stale_scope?(socket, %{load_scope: scope}) when is_map(scope) do
+    live_action = socket.assigns[:live_action]
+
     scope.seq != socket.assigns[:projects_load_seq] or
-      scope.node_id != socket.assigns[:current_node_id]
+      scope.node_id != socket.assigns[:current_node_id] or
+      Map.get(scope, :live_action, live_action) != live_action
   end
 
   # Legacy test/transport payloads have no scope stamp; actual spawned batches
