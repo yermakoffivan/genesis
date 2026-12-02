@@ -6,11 +6,22 @@ Phoenix LiveView on-mount hooks registered globally by the `live_view/0` macro i
 Six hooks — `SetLocale`, `NodeAware`, `Appearance`, `DesktopQuit`, `UpdateStatus`, `Guide` — apply to ALL LiveViews (including Welcome/WelcomeComplete) automatically; no per-LiveView opt-in.
 `NodeAware` also owns the shared app-layout sidebar's data loads — the Active Tasks lists and the Conversations (Genesis Assistant session) list.
 
+`WorkbenchPage` is registered separately by the workbench live session, not by the global macro.
+
 ## Routing Table
 
-None — leaf directory (six module files: `set_locale.ex`, `node_aware.ex`, `appearance.ex`, `desktop_quit.ex`, `update_status.ex`, `guide.ex`).
+None — leaf directory.
 
 ## API Surface
+
+### `EvoDashWeb.LiveHooks.WorkbenchPage` (`workbench_page.ex`)
+
+The `:default` on-mount hook on connected workbench pages projects existing assigns to the independent shell without changing assigns or starting loaders.
+The shell sends `{:workbench_shell_subscribe, shell_pid, {transport_pid, ref}, route_scope}`; the page requires PID fields, a reference, and a transport PID matching `socket.transport_pid`, while the shell owns `route_scope`.
+The page sends `{:workbench_shell_projection, binding, projected_assigns}` directly to the shell for each fresh binding, then only when the projected map changes after render; deduplication state is socket-private.
+The projection includes only `:current_node_id`, `:remote_targets`, `:connection_statuses`, `:running_tasks`, `:pending_tasks`, `:current_session_id`, `:session_list`, `:session_list_loading`, `:session_list_error`, `:config_status`, `:update_status`, `:desktop?`, and `:os`, omitting absent keys but retaining explicit `nil`.
+Node-matching `{:vct_updated, node}` broadcasts on `EvoGit.PubSub` topic `"vct"` become `{:workbench_shell_registry_refresh, binding, node}` using `NodeAware.event_from_current_node?/2`.
+`ProjectsLive` keeps its existing subscription and handler; other pages subscribe once on their first valid binding and consume the VCT message in the hook.
 
 ### `EvoDashWeb.LiveHooks.SetLocale` (`set_locale.ex`)
 
