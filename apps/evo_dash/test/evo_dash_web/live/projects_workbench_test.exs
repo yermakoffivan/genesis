@@ -5,10 +5,9 @@
 #     and a workspace owns NO OS path: the routed page carries its point in
 #     `data-workbench-project`, but the shell offers History, not Source Control.
 #   * the routed page publishes the current scope; the independent Workbench
-#     shell owns the History dock and tab rail. LiveViewTest mounts the sibling
-#     separately, seeding it with the scope actually rendered by the page.
-#     History filters and paging for a raw project path are exercised separately
-#     by `EvoDashWeb.ProjectsWorkbenchTest.HistoryHost`.
+#     shell owns the History dock and tab rail. WorkbenchClient joins the page
+#     and shell for the scope-switch test; static scope checks mount the shell
+#     separately. HistoryHost covers path-scoped filters and paging.
 #   * task fixtures use PER-TEST-UNIQUE ids/project paths and are cleaned up
 #     through a direct `EvoGit.Store.delete_task/2` (never a `TaskRegistry`
 #     cast, whose `"tasks"` broadcast would arm every mounted page's debounce).
@@ -20,6 +19,8 @@
 # `EvoDashWeb.ProjectsLiveTest.Helpers`: a helper module defined in another
 # `.exs` only exists once that file loads, and this file must run alone with
 # `mix test apps/evo_dash/test/evo_dash_web/live/projects_workbench_test.exs`.
+Code.require_file("workbench_client.exs", __DIR__)
+
 defmodule EvoDashWeb.ProjectsWorkbenchTest.HistoryHost do
   # Hosts the real `WorkbenchComponent` history panel for a project path, so its
   # server-side filters, searches and paging are pinned against a project scope.
@@ -115,7 +116,9 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest.Helpers do
       id: id,
       type: :genesis,
       status: Keyword.fetch!(opts, :status),
-      opts: [path: Keyword.fetch!(opts, :path), objective: Keyword.fetch!(opts, :objective)],
+      opts:
+        [path: Keyword.fetch!(opts, :path), objective: Keyword.fetch!(opts, :objective)] ++
+          Keyword.take(opts, [:vct_point]),
       ref: nil,
       started_at: now,
       finished_at: now,
@@ -304,6 +307,8 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
   import Phoenix.LiveViewTest
   import EvoDashWeb.ProjectsWorkbenchTest.Helpers
 
+  alias EvoDashWeb.WorkbenchTestClient, as: WorkbenchClient
+
   setup context do
     setup_workbench(context)
   end
@@ -317,59 +322,44 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
   end
 
   describe "project empty-tabs route" do
-    test "switching the selected workspace on wb_home keeps only the new scope", %{
+    test "switching workspaces on wb_home updates History on the already-bound shell", %{
       conn: conn,
       tmp_dir: first
     } do
       second = make_project_dir!("evogit_workbench_second")
-      {_view, _html} = mount_history(conn, first)
-      first_ws = register_workspace!(first, name: unique_phrase("first"))
-      second_ws = register_workspace!(second, name: unique_phrase("second"))
-      task_id = seed_task!(path: second, objective: unique_phrase("second"), status: :failed)
 
-      {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: first_ws.point}}")
+      [{first_point, first_task}, {second_point, second_task}] =
+        for path <- [first, second] do
+          workspace = register_workspace!(path)
 
-      wait_for(view, fn ->
-        has_element?(view, workspace_overview() <> " [data-overview-point]", first_ws.point)
-      end)
+          task =
+            seed_task!(
+              path: path,
+              vct_point: workspace.point,
+              objective: unique_phrase("workspace"),
+              status: :failed
+            )
 
-      wait_for_route_name(view, first_ws.name)
+          {workspace.point, task}
+        end
 
-      assert URI.decode_query(URI.parse(default_draft(view)).query)["wb_project"] ==
-               first_ws.point
+      # Sharing a checkout path does not put a task in workspace History.
+      seed_task!(path: second, objective: unique_phrase("checkout"), status: :failed)
 
-      # The deliberate last-tab close (`wb_home=1`) keeps the selected workspace
-      # scope with no view and never reopens the draft.
-      render_patch(view, ~p"/projects?#{%{project: second_ws.point, wb_home: "1"}}")
-      assert_empty_workspace_view(view, second_ws.point)
+      first_path = ~p"/projects?#{%{project: first_point, wb_home: "1"}}"
+      second_path = ~p"/projects?#{%{project: second_point, wb_home: "1"}}"
+      {page, shell} = WorkbenchClient.mount(conn, first_path)
+      assert_mounted_history(page, shell, first_point, first_task)
 
-      assert_patch(view, ~p"/projects?#{%{project: second_ws.point, wb_home: "1"}}")
-      assert route_scope(view).workbench_context_name == nil
-      shell = mount_shell(conn, view)
-      assert_closed_workspace_history(shell, second_ws.point)
-      assert has_element?(shell, "#workbench-tabs[phx-update=ignore]")
-      refute has_element?(shell, "#workbench-tabs > *")
-
-      assert has_element?(
-               shell,
-               ".workbench-tab-rail > .workbench-context-title",
-               Path.basename(second_ws.point)
-             )
-
-      # Workspace History is keyed by the point, not a member repository path.
-      assert has_element?(shell, "#workbench-history-rows")
-      refute has_element?(shell, row_selector(task_id))
-      refute has_element?(shell, "#workbench-history-rows [data-workbench-item]")
-
-      # Going BACK to the first workspace still renders ITS overview: the scope
-      # survived the empty-tabs route.
-      render_patch(view, ~p"/projects?#{%{project: first_ws.point}}")
-
-      wait_for(view, fn ->
-        has_element?(view, workspace_overview() <> " [data-overview-point]", first_ws.point)
-      end)
-
-      wait_for_route_name(view, first_ws.name)
+      # Patch the routed page and bind its new token on the same shell, as the
+      # browser does. Returning to the first scope must load its rows again.
+      for {path, point, task} <- [
+            {second_path, second_point, second_task},
+            {first_path, first_point, first_task}
+          ] do
+        WorkbenchClient.request(page, "live_patch", %{"url" => @endpoint.url() <> path})
+        assert_mounted_history(page, shell, point, task)
+      end
     end
 
     test "a workspace point keeps the workspace scope and renders its overview", %{
@@ -838,13 +828,29 @@ defmodule EvoDashWeb.ProjectsWorkbenchTest do
            )
   end
 
-  defp history_row_ids(view) do
-    view
-    |> render()
-    |> Floki.parse_document!()
+  defp assert_mounted_history(page, shell, point, task_id) do
+    WorkbenchClient.bind_shell(page, shell)
+
+    selected = ~s(#workbench-history-project-filter option[value="#{point}"][selected])
+
+    html =
+      WorkbenchClient.await_html(shell, "History scope #{point} with task #{task_id}", fn html ->
+        document = Floki.parse_fragment!(html)
+        Floki.find(document, selected) != [] and Floki.find(document, row_selector(task_id)) != []
+      end)
+
+    document = Floki.parse_fragment!(html)
+    assert history_row_ids(document) == [task_id]
+    assert [_] = Floki.find(document, "#workbench-history[hidden][data-panel-state=closed]")
+  end
+
+  defp history_row_ids(document) when is_list(document) do
+    document
     |> Floki.find("#workbench-history-rows [data-workbench-item][data-item-id]")
     |> Floki.attribute("data-item-id")
   end
+
+  defp history_row_ids(view), do: view |> render() |> Floki.parse_document!() |> history_row_ids()
 
   # Floki's document parser drops `<option>` children of a fragment-level
   # `<select>`, so the rendered select is parsed as a FRAGMENT first.
