@@ -138,30 +138,39 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
     refute has_element?(view, "#overview-no-members")
 
-    # Page-owned Git never portals a member checkout for a workspace. The
-    # disconnected document already seeds the independent shell's closed dock.
+    # TWO dock identities travel with the SELECTION: the workspace POINT scopes
+    # History and the PRIMARY member's checkout scopes Git — a workspace owns no
+    # OS path of its own, so no `vct:` value ever reaches the Git slot.
+    [primary_path | _rest] = workspace.paths
+
+    expect_dock_scope(view, workspace.point, primary_path)
+
+    # The routed page never seeds a virtual-node Git surface, and the settled
+    # page hands the shell BOTH identities so the dock offers Git and History
+    # together on the overview tab too.
     refute has_element?(view, "#virtual-node-read-only-note, [data-virtual-node-point]")
-    refute has_element?(view, "#workbench-git-portal")
     document = parse!(html)
-    assert [] = Floki.find(document, "#workbench-shell #workbench-git-toggle")
+    assert [] = Floki.find(document, "#workbench-shell #workbench-git > *")
 
-    assert [_] =
-             Floki.find(
-               document,
-               "#workbench-shell #workbench-history-toggle[aria-expanded=false]"
+    shell = mount_shell(conn, view)
+    assert_dock_toggles(shell)
+    assert has_element?(shell, "#workbench-history[data-panel-state=closed][hidden]")
+    assert has_element?(shell, "#workbench-history-overlay[hidden]")
+    assert has_element?(shell, "#workbench-right-resize[hidden]")
+
+    # The page-owned Git surface resolves the PRIMARY member's checkout, so the
+    # pane the dock opens is a real repository — never the workspace `vct:` point.
+    wait_for(view, fn -> has_element?(view, "#workbench-git-portal") end)
+
+    assert [scope] =
+             Floki.attribute(
+               parse!(render(view)),
+               "#workbench-git-content",
+               "data-workbench-git-scope"
              )
 
-    assert [_] =
-             Floki.find(
-               document,
-               "#workbench-shell #workbench-history[data-panel-state=closed][hidden]"
-             )
-
-    assert [_] = Floki.find(document, "#workbench-shell #workbench-history-overlay[hidden]")
-    assert [_] = Floki.find(document, "#workbench-shell #workbench-right-resize[hidden]")
-
-    # The routed frame publishes the workspace POINT, not an OS path.
-    assert has_element?(view, "#workbench-page[data-workbench-project=\"#{workspace.point}\"]")
+    refute scope =~ "vct:"
+    assert scope =~ Path.basename(primary_path)
 
     # The scoped Assistant draft keeps the workspace identity.
     chat = "#workbench-project-overview a#overview-chat-assistant[href]"
@@ -177,6 +186,83 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     assert %URI{path: "/assistant", query: query} = URI.parse(href)
 
     assert URI.decode_query(query)["wb_project"] == workspace.point
+  end
+
+  test "the right dock keeps BOTH Git and History on every workspace tab",
+       %{conn: conn, workspace: workspace} do
+    [primary_path | _rest] = workspace.paths
+
+    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
+
+    wait_for(view, fn ->
+      has_element?(view, "#workbench-project-overview[data-overview-kind=workspace]")
+    end)
+
+    # Overview tab: the dock is scoped by the SELECTION, so both identities are
+    # published and both controls render.
+    expect_dock_scope(view, workspace.point, primary_path)
+    assert_dock_toggles(mount_shell(conn, view))
+
+    # New-task/compose tab: the same scope, unchanged.
+    render_click(view, "compose_task")
+
+    wait_for(view, fn -> has_element?(view, "#workbench-task-composer #task-form") end)
+
+    expect_dock_scope(view, workspace.point, primary_path)
+    assert_dock_toggles(mount_shell(conn, view))
+
+    # Settings tab: still the same scope — a tab is a view, not an identity.
+    settings = ~p"/projects/settings?#{%{project: workspace.point}}"
+    render_patch(view, settings)
+    assert_patch(view, settings)
+
+    wait_for(view, fn -> has_element?(view, "#project-settings-editor") end)
+
+    expect_dock_scope(view, workspace.point, primary_path)
+    assert_dock_toggles(mount_shell(conn, view))
+
+    # Back on the overview: the scope never drifted through the tab switches.
+    overview = ~p"/projects?#{%{project: workspace.point}}"
+    render_patch(view, overview)
+    assert_patch(view, overview)
+
+    wait_for(view, fn -> has_element?(view, "#workbench-project-overview") end)
+
+    expect_dock_scope(view, workspace.point, primary_path)
+    assert_dock_toggles(mount_shell(conn, view))
+  end
+
+  test "a workspace with no resolved member keeps History but offers no broken Git dock",
+       %{conn: conn} do
+    # A member ref that resolves to nothing (an unregistered project point) is
+    # the reachable "unresolved primary" state: the workspace row exists, the
+    # checkout does not.
+    slug = "workbench-ws-empty-#{System.unique_integer([:positive])}"
+    ghost = "vct:///projects/ghost-#{System.unique_integer([:positive])}"
+
+    assert {:ok, entry} =
+             EvoGit.VCT.create_workspace(
+               "Empty workspace #{slug}",
+               nil,
+               [%{"point" => ghost}],
+               slug: slug
+             )
+
+    point = entry.point
+    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: point}}")
+
+    wait_for(view, fn -> has_element?(view, "#workbench-project-overview") end)
+
+    # No resolved primary member: the Git slot stays EMPTY (never a `vct:`
+    # value), while the History/identity scope is still the workspace point.
+    expect_dock_scope(view, point, "")
+    assert has_element?(view, "#overview-no-members")
+
+    shell = mount_shell(conn, view)
+    assert has_element?(shell, "#workbench-history-toggle")
+    refute has_element?(shell, "#workbench-git-toggle")
+    assert has_element?(shell, "#workbench-git[hidden]")
+    refute has_element?(shell, "#workbench-git > *")
   end
 
   test "the New task composer runs at workspace level with no per-member repo controls",
@@ -392,6 +478,42 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
     if owner == page, do: render_click(link), else: render_patch(page, href)
     assert_patch(page, href)
+  end
+
+  # The routed frame publishes the dock's TWO identities: the workspace POINT
+  # (History + the tab rail's project label) and the PRIMARY member's OS
+  # checkout (Git). An unresolved primary keeps the Git slot EMPTY — a `vct:`
+  # value must never appear there.
+  defp expect_dock_scope(view, point, git_project) do
+    assert has_element?(
+             view,
+             ~s(#workbench-page[data-workbench-project="#{point}"][data-workbench-git-project="#{git_project}"])
+           )
+
+    [published] =
+      Floki.attribute(parse!(render(view)), "#workbench-page", "data-workbench-git-project")
+
+    assert published == git_project
+    refute published =~ "vct:///workspaces/"
+  end
+
+  # Both right-dock controls on one shell: the workspace selection offers Git
+  # and History TOGETHER, on whichever tab is rendered.
+  defp assert_dock_toggles(shell) do
+    assert has_element?(
+             shell,
+             "#workbench-git-toggle[aria-controls=workbench-git][aria-expanded=false]"
+           )
+
+    assert has_element?(
+             shell,
+             "#workbench-history-toggle[aria-controls=workbench-history][aria-expanded=false]"
+           )
+
+    # The Git pane keeps its portal destination on the shell, and the diff host
+    # stays behind the dock's own structure (the JS hook keys on both ids).
+    assert has_element?(shell, "aside#workbench-git[hidden]")
+    assert has_element?(shell, "#workbench-git-diff-host")
   end
 
   defp mount_shell(conn, view) do

@@ -44,13 +44,14 @@
     !settings? and !remote_gate? and !loading_project? and !overview? and !@workbench_idle? and
       not is_nil(@active_project) %>
   <% draft_scope = unless settings?, do: StatePersistence.draft_scope(assigns) %>
-  <%!-- TWO identities, never mixed: the sidebar's workspace ROWS (and the
-        workbench's current-project label) are keyed by the workspace POINT,
-        while the Git pane needs a REAL OS checkout path and must never be
-        handed a `vct:` value. --%>
-  <% workbench_project = if workspace_selected? and !remote_gate?, do: @active_project_path %>
-  <% git_project =
-    if !remote_gate? and !settings? and !workspace_selected?, do: @active_project_path %>
+  <%!-- TWO identities, never mixed: the right dock's SCOPE is the SELECTION
+        itself — the workspace POINT (else the repository's point/OS path) — so
+        the Git and History controls are available on EVERY tab of that
+        selection, independent of the current tab and of the draft. The Git
+        pane itself needs a REAL OS checkout and must never be handed a `vct:`
+        value, so a workspace's Git surface is its PRIMARY member's checkout. --%>
+  <% workbench_project = if !remote_gate?, do: Overview.workbench_project(assigns) %>
+  <% git_project = if !remote_gate?, do: Overview.git_project(assigns) %>
   <% settled_scope? =
     !remote_gate? and is_nil(@remote_project_loading) and is_nil(@workbench_project_selection) %>
   <% scope = if settled_scope?, do: Overview.scope(assigns) %>
@@ -74,7 +75,7 @@
   <EvoDashWeb.Layouts.app
     flash={@flash}
     current_page={if settings?, do: :project_settings, else: :dashboard}
-    workbench_title={if settings?, do: gettext("Project Settings")}
+    workbench_title={if settings?, do: gettext("Workspace Settings")}
     config_status={@config_status}
     current_node_id={@current_node_id}
     remote_targets={assigns[:remote_targets] || []}
@@ -202,12 +203,12 @@
             />
           <% loading_project? -> %>
             <div id="workbench-project-loading" class="workbench-idle" role="status">
-              {gettext("Loading project…")}
+              {gettext("Loading workspace…")}
             </div>
           <% settings? -> %>
             <section id="project-settings" class="flex flex-col gap-4 min-w-0">
               <header>
-                <h1 class="text-xl font-semibold">{gettext("Project Settings")}</h1>
+                <h1 class="text-xl font-semibold">{gettext("Workspace Settings")}</h1>
               </header>
               <.live_component
                 :if={settings_point}
@@ -223,7 +224,7 @@
                 tauri_detected={@tauri_detected}
               />
               <p :if={is_nil(settings_point)} role="status" class="text-sm text-base-content/70">
-                {gettext("Select a project first.")}
+                {gettext("Select a workspace first.")}
               </p>
             </section>
           <% overview? -> %>
@@ -231,7 +232,7 @@
           <% !composing_task? -> %>
             <div id="workbench-idle" class="workbench-idle" role="status">
               <p data-workbench-idle-projects hidden={!is_nil(workbench_project)}>
-                {gettext("No projects")}
+                {gettext("No workspaces")}
               </p>
               <p data-workbench-idle-window hidden={is_nil(workbench_project)}>
                 {gettext("No window selected")}
@@ -258,7 +259,7 @@
                   class="btn btn-sm btn-outline"
                 >
                   <.icon name="hero-cog-6-tooth" class="size-4" />
-                  {gettext("Project Settings")}
+                  {gettext("Workspace Settings")}
                 </.link>
               </header>
               <EvoDashWeb.TaskFormComponents.task_form

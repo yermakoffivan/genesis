@@ -26,6 +26,10 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
       whether its node and selection are ready.
     * `settings_path/1` returns the Project Settings patch URL for the current
       selection and node, or nil without a usable selection.
+    * `workbench_project/1` is the right dock's SCOPE identity of the selection
+      (the workspace point, else the repository point/OS path), stable across
+      tabs; `git_project/1` is the OS checkout a Git surface may use — a
+      workspace answers its PRIMARY member's path, never its `vct:` point.
     * `workspace_token/1` is the selected workspace point: `active_project.point`
       when it is a binary workspace point, else the point
       `active_project_path` encodes. nil when nothing workspace-shaped is
@@ -194,6 +198,79 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   end
 
   def scope(_assigns), do: project_scope(%{})
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # Workbench dock scope (right sidebar identity)
+  # ───────────────────────────────────────────────────────────────────────────
+
+  @doc """
+  The right-dock SCOPE identity of the current selection — the value the
+  History dock, the tab rail's project label and the sidebar rows key on.
+
+  It is derived from the SELECTION ALONE (never from the current tab, the
+  composer state or the browser draft), so switching tabs never changes it:
+
+    * a WORKSPACE selection answers its immutable POINT
+      (`vct:///workspaces/<slug>`) — the workspace IS the project unit;
+    * a plain-repository selection answers the repository's VCT point, else its
+      raw absolute OS path.
+
+  nil only when nothing is selected (an unresolved or gated route).
+  """
+  @spec workbench_project(map()) :: String.t() | nil
+  def workbench_project(assigns) when is_map(assigns) do
+    case binary(Map.get(assigns, :active_project_path)) do
+      nil ->
+        nil
+
+      path ->
+        if DraftScope.workspace_point?(path), do: path, else: repository_token(assigns, path)
+    end
+  end
+
+  def workbench_project(_assigns), do: nil
+
+  @doc """
+  The OS path a GIT surface may use for the current selection.
+
+  A plain-repository selection answers its own path. A WORKSPACE answers its
+  PRIMARY member's checkout (`Workspace.primary_path/1`, the first member with
+  `role: "primary"`, else the first member), resolved from the ALREADY-LOADED
+  workspace entry — never from the draft or the current tab. A workspace owns
+  no OS path of its own, so its `vct:` point must never reach a git, branch or
+  Source-Control read; nil until the roster (or a primary member) resolves.
+  """
+  @spec git_project(map()) :: String.t() | nil
+  def git_project(assigns) when is_map(assigns) do
+    case binary(Map.get(assigns, :active_project_path)) do
+      nil ->
+        nil
+
+      path ->
+        if DraftScope.workspace_point?(path) do
+          assigns |> Workspace.selected() |> Workspace.primary_path() |> DraftScope.path()
+        else
+          DraftScope.path(path)
+        end
+    end
+  end
+
+  def git_project(_assigns), do: nil
+
+  # A registered repository's point wins over its path; a workspace point is
+  # never a repository identity, so it falls back to the path itself.
+  defp repository_token(assigns, path) do
+    point =
+      case Map.get(assigns, :active_project) do
+        %{point: point} when is_binary(point) and point != "" ->
+          point
+
+        _ ->
+          ProjectFlow.link_point_for(Map.get(assigns, :projects) || [], path)
+      end
+
+    if DraftScope.workspace_point?(point), do: path, else: point || path
+  end
 
   @doc """
   Patch URL for Project Settings on the current node and selection, or nil
@@ -655,7 +732,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
             class="btn btn-outline"
           >
             <.icon name="hero-cog-6-tooth" class="size-4" />
-            {gettext("Project Settings")}
+            {gettext("Workspace Settings")}
           </.link>
         </div>
         <p
@@ -813,7 +890,8 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   defp role_label("primary"), do: gettext("Primary")
   defp role_label(_role), do: gettext("Member")
 
-  defp kind_label(:workspace), do: gettext("Project")
+  # zh_CN: 一个工作区可含多个仓库 → “工作区”；单仓库项目 → “项目”。
+  defp kind_label(:workspace), do: gettext("Workspace")
   defp kind_label(_kind), do: gettext("Project")
 
   defp meta_line(scope, git) do

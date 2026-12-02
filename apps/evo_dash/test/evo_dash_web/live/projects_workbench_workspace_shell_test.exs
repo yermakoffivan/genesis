@@ -109,7 +109,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceShellTest do
 
     page_dom = Floki.parse_fragment!(page_html)
     assert [empty] = Floki.find(page_dom, idle)
-    assert Floki.text(empty) |> String.trim() == "No projects"
+    assert Floki.text(empty) |> String.trim() == "No workspaces"
     assert Floki.find(page_dom, "#workbench-project-loading") == []
     WorkbenchClient.bind_shell(page, shell)
 

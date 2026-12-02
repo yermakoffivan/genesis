@@ -184,6 +184,7 @@ defmodule EvoDashWeb.Layouts do
       data-workbench-node={@current_node_id || ""}
       data-workbench-node-name={if @current_node_id, do: @current_node_name, else: gettext("Local")}
       data-workbench-project={@workbench_project || ""}
+      data-workbench-git-project={@workbench_git_project || ""}
       data-workbench-history-scope-pending={if @workbench_history_scope_pending?, do: "true"}
       data-workbench-title={@workbench_title}
       data-workbench-page={@current_page}

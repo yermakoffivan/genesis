@@ -1079,7 +1079,7 @@ defmodule EvoDashWeb.LayoutsTest do
     assert [pane] =
              Floki.find(chrome, "aside#workbench-git[hidden][data-panel-state=closed]")
 
-    assert Floki.attribute(pane, "aria-label") == ["Project Git"]
+    assert Floki.attribute(pane, "aria-label") == ["Workspace Git"]
     assert element_children(pane) == []
     assert String.trim(Floki.text(pane)) == ""
   end
