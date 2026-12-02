@@ -1043,14 +1043,13 @@ defmodule EvoDashWeb.ProjectComponentsTest do
     end
 
     test "the member-add Browse button renders only for a local workspace" do
-      # The roster (and therefore the Browse button) exists only once a
-      # workspace entry is loaded, so the fixture carries a real member.
       entry = workspace_entry(members: [member("core", "primary", "/home/user/core")])
       target = %Phoenix.LiveComponent.CID{cid: 42}
 
       local = render_settings(entry, remote: false, target: target)
 
-      assert attribute(local, "#workspace-member-browse", "phx-hook") == ["DirectoryPicker"]
+      # The targeted click owns the picker; a hook would dispatch a second event.
+      assert attribute(local, "#workspace-member-browse", "phx-hook") == []
 
       assert attribute(local, "#workspace-member-browse", "data-picker-id") == [
                "workspace_member"
