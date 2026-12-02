@@ -21,6 +21,7 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
   @workspace "vct:///workspaces/example"
   @checkout "/repos/example"
   @remote_id "remote-example"
+  @topbar_id "workbench-top-actions"
   @async_wait_budget_ms 30_000
 
   defmodule LayoutHost do
@@ -208,6 +209,72 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
       assert [_] = Floki.find(tree, "#workbench-github-owner")
       assert_header_controls(tree, [:history, :git])
     end
+  end
+
+  @tag :tmp_dir
+  test "only refresh detects a new primary checkout for the same workspace", %{
+    conn: conn,
+    tmp_dir: tmp_dir
+  } do
+    EvoDash.Test.ConfigDir.isolate!("workbench_topbar_github_config")
+    EvoDash.Test.IsolatedVCT.isolate!()
+
+    initial = Path.join(tmp_dir, "initial")
+    replacement = Path.join(tmp_dir, "replacement")
+    File.mkdir!(initial)
+    File.mkdir!(replacement)
+    %{point: point} = seed_workspace!("Workspace with changing primary", initial)
+    {:ok, replacement_link} = EvoGit.VCT.link(replacement, name: "replacement")
+    replacement_member = %{"path" => replacement, "point" => replacement_link.point}
+
+    repos = %{initial => "initial", replacement => "replacement"}
+
+    Seam.put_all(
+      github_runner: fn _node, path ->
+        {:ok, %{gh_available: true, owner: "acme", repo: Map.fetch!(repos, path)}}
+      end
+    )
+
+    session = %{"checkout" => initial, "project" => point, "seed" => []}
+    {:ok, view, _html} = live_isolated(conn, LayoutHost, session: session)
+    selector = "#workbench-git #workbench-git-github-issues"
+    initial_footer = "#{selector}[title$='acme/initial']"
+    await_tree(view, initial_footer)
+    assert {:workbench_registry, _ref} = request = registry_request(view)
+
+    # The isolated host does not subscribe to VCT updates. Change the primary
+    # without changing the selected workspace, node, or layout checkout.
+    assert {:ok, %{point: ^point}} =
+             EvoGit.VCT.add_workspace_member(point, replacement_member, position: 0)
+
+    Phoenix.LiveView.send_update(view.pid, WorkbenchTopBar,
+      id: @topbar_id,
+      project: point
+    )
+
+    # Same-sender state round trip: the update ran, but did not start a new
+    # read. Checking the request key avoids waiting to prove a read didn't run.
+    assert registry_request(view) == request
+    assert has_element?(view, initial_footer)
+
+    Phoenix.LiveView.send_update(view.pid, WorkbenchTopBar,
+      id: @topbar_id,
+      refresh: true
+    )
+
+    await_tree(view, "#{selector}[title$='acme/replacement']")
+  end
+
+  defp registry_request(view) do
+    {components, _, _} = :sys.get_state(view.pid, @async_wait_budget_ms).components
+
+    Enum.find_value(components, fn
+      {_cid, {WorkbenchTopBar, @topbar_id, assigns, _private, _prints}} ->
+        assigns.registry_request
+
+      _other ->
+        nil
+    end)
   end
 
   defp seed_workspace!(name, path) do
