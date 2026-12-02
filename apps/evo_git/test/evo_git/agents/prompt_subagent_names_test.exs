@@ -109,7 +109,10 @@ defmodule EvoGit.Agents.PromptSubagentNamesTest do
     test "the workspace clause teaches the per-member git rule and the context tool anchor" do
       clause = EvoGit.Agents.PromptFragments.workspace_clause()
 
-      assert clause =~ "NOT itself a git repository"
+      assert clause =~ "not itself a member repository"
+      assert clause =~ "worktree of the VCT root repository"
+      assert clause =~ "regular file tracked by that repository"
+      assert clause =~ "directory symlinks"
       assert clause =~ "git -C <member-id>/..."
       assert clause =~ "member worktree"
       assert clause =~ "WORKSPACE's own `CONTEXT.md`"
@@ -126,7 +129,8 @@ defmodule EvoGit.Agents.PromptSubagentNamesTest do
     test "the read-only clause teaches reads, the no-write rule and the context tool anchor" do
       clause = EvoGit.Agents.PromptFragments.workspace_read_only_clause()
 
-      assert clause =~ "NOT itself a git repository"
+      assert clause =~ "not itself a member repository"
+      assert clause =~ "workspace directory inside the VCT root repository"
       assert clause =~ "./<member-id>/..."
       assert clause =~ "READ-ONLY"
       assert clause =~ "delegate every change by starting a task"
