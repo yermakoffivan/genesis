@@ -1,145 +1,66 @@
 defmodule EvoDashWeb.LayoutHeightContractTest do
-  # async: true — this module only READS rendered markup. Its config-dir
-  # isolation rides the per-process `:config_dir_fun` seam
-  # (`EvoDash.Test.ConfigDir.isolate!/1`, inherited through `$callers` by the
-  # mounted view and its supervised load tasks), so it forces no BEAM-global.
+  # These tests only read rendered markup; onboarding is isolated per process.
   use EvoDashWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
 
-  # The in-shell height contract (see assets/css/CONTEXT.md):
-  # the app shell — `body` + `#app-layout` (`h-dvh`, `overflow-hidden`) +
-  # `#shell-row` (`flex flex-1 min-h-0 min-w-0`) + `#sidebar` — is the ONLY
-  # owner of the viewport height. `main#main-content` is a definite-height flex
-  # child of that chain, and an in-shell page that has to fill it gets the
-  # `.shell-fill` utility (`height: 100%; min-height: 0`) instead of computing
-  # its own viewport math. In desktop mode `#app-layout`'s FIRST child is the
-  # in-flow `#desktop-titlebar` strip, so `#shell-row` owns the REMAINING
-  # height; a browser shell renders no strip at all and reserves no space for
-  # one. This suite pins the RENDERED half of the contract; the static-source
-  # half (CSS rules included) lives in assets/css/layout_contract.test.cjs,
-  # which is the only place allowed to grep source text.
-
-  # The shell's container ids this contract owns, in DOCUMENT order. The exact
-  # list equality below therefore pins both "rendered exactly once" and the
-  # nesting order of the whole height chain.
-  @shell_ids ["app-layout", "shell-row", "sidebar", "workbench-left-resize", "main-content"]
+  # The HTTP root owns viewport height. Its routed page host and detached
+  # chrome are siblings: the shell's page slot supplies geometry, but never
+  # contains #main-content. In-shell pages fill #main-content with .shell-fill
+  # instead of computing their own viewport height. The static CSS half of
+  # this contract lives in assets/css/layout_contract.test.cjs.
+  @shell_ids ~w(app-layout workbench-page-host main-content workbench-shell workbench-chrome shell-row sidebar workbench-left-resize workbench-page-slot)
+  @chrome "#app-layout > #workbench-page-host + #workbench-shell > #workbench-chrome"
 
   setup do
-    # Both pages below render the full `Layouts.app` shell, and `/dashboard`
-    # additionally gates on `EvoGit.Config.VersionState.onboarding_needed?/0`
-    # (a first-run mount redirects to /welcome). Isolate the config dir per
-    # test and mark onboarding complete, exactly like the projects suite does.
     EvoDash.Test.ConfigDir.isolate!("evogit_layout_height_contract_config")
     EvoGit.Config.VersionState.complete_onboarding()
-
     :ok
   end
 
   describe "in-shell height contract" do
     test "the shared shell owns the viewport height exactly once", %{conn: conn} do
-      # The cheap page for a shell assertion: `/agents` needs no project, no
-      # task-store row and no live agent — its page load runs off-process
-      # behind the default runners, so the shell markup is on screen on the
-      # very first render.
-      {:ok, _view, html} = live(conn, ~p"/agents")
-      doc = Floki.parse_document!(html)
+      # The HTTP response includes the full frame and both roots; live/2
+      # renders only the connected routed root.
+      doc = agents_document(conn)
 
-      assert shell_ids(html) == @shell_ids,
-             "the shell must render each of #{inspect(@shell_ids)} exactly ONCE, " <>
-               "in that document order"
+      assert Enum.filter(Floki.attribute(doc, "[id]", "id"), &(&1 in @shell_ids)) == @shell_ids
+      assert_classes(doc, "body", ~w(h-dvh overflow-hidden))
+      assert_classes(doc, "#app-layout", ~w(flex h-dvh overflow-hidden flex-col))
+      assert_classes(doc, "#app-layout > #workbench-page-host", ~w(contents))
 
-      assert html =~ ~r/<div[^>]*\bid="app-layout"[^>]*>/
+      assert_classes(
+        doc,
+        "#app-layout > #workbench-shell",
+        ~w(flex flex-1 flex-col min-h-0 min-w-0)
+      )
 
-      assert shell_layout_has?(html, "h-dvh", ["h-dvh", "overflow-hidden", "flex-col"]),
-             "#app-layout must be the `flex h-dvh overflow-hidden flex-col` shell " <>
-               "(a column: the title-bar slot above the shell row)"
+      assert_classes(doc, @chrome, ~w(flex flex-1 flex-col min-h-0 min-w-0))
+      assert_classes(doc, "#{@chrome} > #shell-row", ~w(flex flex-1 min-h-0 min-w-0))
 
-      # `#shell-row` is the ONE flex row below the (desktop-only) title-bar
-      # slot: `#sidebar`, `#workbench-left-resize` and `.workbench-main` are its
-      # SIBLINGS, which `workbench.css` relies on (`#sidebar +
-      # #workbench-left-resize`, `#sidebar ~ .workbench-main`).
-      assert [shell_row] = Floki.find(doc, "#app-layout > #shell-row"),
-             "#shell-row must be the one direct child of #app-layout holding the shell row"
+      # The fixed mobile drawer keeps the full viewport height; on desktop
+      # it fills the shell row below the title bar instead.
+      assert_classes(doc, "#shell-row > aside#sidebar", ~w(h-dvh lg:h-full))
 
-      assert [_sidebar] = Floki.find(shell_row, "aside#sidebar"),
-             "#sidebar must be a child of #shell-row"
-
-      assert [_resize] = Floki.find(shell_row, "#workbench-left-resize"),
-             "#workbench-left-resize must be a child of #shell-row"
-
-      assert [_workbench_main] = Floki.find(shell_row, ".workbench-main"),
-             ".workbench-main must be a child of #shell-row"
-
-      assert class_has_all?(element_with_id(html, "shell-row"), "flex-1", [
-               "flex",
-               "flex-1",
-               "min-h-0",
-               "min-w-0"
-             ]),
-             "#shell-row must be the `flex flex-1 min-h-0 min-w-0` row that takes " <>
-               "the height left under the title bar"
-
-      # The fixed mobile drawer keeps the full VIEWPORT height; only the desktop
-      # sidebar starts below the strip, so `lg:h-full` fills `#shell-row`
-      # instead there.
-      assert class_has_all?(element_with_id(html, "sidebar"), "h-dvh", ["h-dvh", "lg:h-full"]),
-             "#sidebar must be `h-dvh lg:h-full` (mobile drawer full viewport, " <>
-               "desktop sidebar under the title-bar slot)"
-
-      assert offset_of!(html, ~s(id="app-layout")) < offset_of!(html, ~s(id="main-content")),
-             "#main-content must be nested INSIDE #app-layout, not beside it"
-
-      # Document order of the whole chain, on the rendered bytes.
-      chain_offsets =
-        for needle <- [
-              ~s(id="app-layout"),
-              ~s(id="shell-row"),
-              ~s(id="sidebar"),
-              ~s(id="workbench-left-resize"),
-              ~s(class="workbench-main"),
-              ~s(id="main-content")
-            ],
-            do: offset_of!(html, needle)
-
-      assert chain_offsets == Enum.sort(chain_offsets),
-             "the rendered chain must read #app-layout → #shell-row → #sidebar → " <>
-               "#workbench-left-resize → .workbench-main → #main-content"
-
-      assert html =~ ~r/<header[^>]*class="workbench-top"/
-      assert html =~ ~r/<body[^>]*class="[^"]*\bh-dvh\b/
+      # Keep the sibling selectors used by the sidebar and resize CSS.
+      main = "#shell-row > #sidebar + #workbench-left-resize + .workbench-main"
+      assert [_header] = Floki.find(doc, "#{main} header.workbench-top")
+      assert [{_, _, []}] = Floki.find(doc, "#{main} #workbench-page-slot")
+      assert [_content] = Floki.find(doc, "#app-layout > #workbench-page-host main#main-content")
     end
 
     test "a browser shell renders no desktop title bar and reserves no strip space", %{
       conn: conn
     } do
-      # `@desktop?` is seeded by `LiveHooks.UpdateStatus` from
-      # `config :evo_dash, :desktop_release` / `EVOGIT_DESKTOP`, both false in
-      # the test env. It is NEVER flipped here through app env: this module is
-      # `async: true`, so a global write would leak the strip into other
-      # suites' concurrent mounts. (The per-OS control matrix — which strip
-      # renders minimize/maximize/close — is covered by
-      # test/evo_dash_web/components/layouts_test.exs.)
-      {:ok, _view, html} = live(conn, ~p"/agents")
+      # The browser default is used without flipping desktop mode globally.
+      doc = agents_document(conn)
 
-      refute html =~ ~s(id="desktop-titlebar"),
-             "a browser shell must not render the desktop title bar strip"
+      assert [] == Floki.find(doc, ~s([id="desktop-titlebar"], [id^="desktop-titlebar-"]))
+      assert [] == Floki.find(doc, "[data-tauri-drag-region]")
+      assert [] == Floki.attribute(doc, "#app-layout", "data-desktop")
 
-      refute html =~ "data-tauri-drag-region",
-             "the DesktopTitlebar hook owns dragging, so no element may advertise a Tauri drag region"
-
-      refute html =~ ~r/id="desktop-titlebar-[^"]+"/,
-             "the window controls (minimize/maximize/close) must not render in a browser"
-
-      doc = Floki.parse_document!(html)
-
-      assert [] == Floki.attribute(doc, "#app-layout", "data-desktop"),
-             "a browser shell must not mark #app-layout with data-desktop"
-
-      # The absence above is not vacuous: the browser shell still renders the
-      # one flex row, so the missing strip is an OMITTED slot, not a missing
-      # shell (and therefore no height is reserved for it).
-      assert [_shell_row] = Floki.find(doc, "#app-layout > #shell-row")
+      # The missing strip is an omitted slot, not a missing shell.
+      assert [_shell_row] = Floki.find(doc, "#{@chrome} > #shell-row:first-child")
     end
 
     test "the agents page root fills main via shell-fill and carries no viewport math", %{
@@ -147,9 +68,7 @@ defmodule EvoDashWeb.LayoutHeightContractTest do
     } do
       {:ok, _view, html} = live(conn, ~p"/agents")
 
-      assert class_has_all?(html, "agents-page-layout", ["agents-page-layout", "shell-fill"]),
-             "the agents page root must be `class=\"agents-page-layout shell-fill …\"`"
-
+      assert_classes(Floki.parse_fragment!(html), ".agents-page-layout", ~w(shell-fill))
       refute html =~ "100vh", "the agents page must not compute height from 100vh"
       refute html =~ "100dvh", "the agents page must not compute height from 100dvh"
     end
@@ -170,50 +89,13 @@ defmodule EvoDashWeb.LayoutHeightContractTest do
     end
   end
 
-  # The shell ids this contract owns, in document order.
-  # `aside` is included for `#sidebar`, and `(?<![\w-])` keeps
-  # `data-node-id="local"` / `aria-controls="sidebar"` from matching as `id`.
-  defp shell_ids(html) do
-    ~r/<(?:div|main|aside)\b[^>]*?(?<![\w-])id="([^"]+)"/
-    |> Regex.scan(html)
-    |> Enum.map(fn [_, id] -> id end)
-    |> Enum.filter(&(&1 in @shell_ids))
+  defp agents_document(conn) do
+    conn |> get(~p"/agents") |> html_response(200) |> Floki.parse_document!()
   end
 
-  # The opening tag of the one element carrying `id="<id>"`, so the class
-  # assertions below are scoped to THAT element instead of any tag on the page.
-  defp element_with_id(html, id) do
-    case Regex.run(~r/<(?:div|main|aside)\b[^>]*?\bid="#{id}"[^>]*>/, html) do
-      [element] -> element
-      nil -> flunk("the shell must render ##{id}")
-    end
-  end
-
-  # Byte offset of `needle` in the rendered markup — flunks (rather than
-  # returning nil) when the shell stopped rendering it.
-  defp offset_of!(html, needle) do
-    case :binary.match(html, needle) do
-      {at, _} -> at
-      :nomatch -> flunk("the shell must render #{needle}")
-    end
-  end
-
-  # The class attribute of the `#app-layout` element holds ALL of `tokens`.
-  defp shell_layout_has?(html, anchor, tokens) do
-    case Regex.run(~r/<div[^>]*\bid="app-layout"[^>]*>/, html) do
-      [element] -> class_has_all?(element, anchor, tokens)
-      nil -> flunk("the shell must render #app-layout")
-    end
-  end
-
-  # `tokens` must all appear inside ONE class attribute that also holds
-  # `anchor` — order-independent, so re-ordering the utilities stays green
-  # while dropping a token fails.
-  defp class_has_all?(html, anchor, tokens) do
-    Regex.scan(~r/class="([^"]*)"/, html)
-    |> Enum.map(fn [_, value] -> String.split(value) end)
-    |> Enum.any?(fn classes ->
-      anchor in classes and Enum.all?(tokens, &(&1 in classes))
-    end)
+  defp assert_classes(doc, selector, expected) do
+    assert [element] = Floki.find(doc, selector)
+    assert [classes] = Floki.attribute(element, "class")
+    assert expected -- String.split(classes) == [], "#{selector} must carry #{inspect(expected)}"
   end
 end

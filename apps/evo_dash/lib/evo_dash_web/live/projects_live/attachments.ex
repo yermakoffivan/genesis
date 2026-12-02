@@ -10,8 +10,8 @@ defmodule EvoDashWeb.ProjectsLive.Attachments do
   ## Contract
 
   Every function takes the LiveView socket and returns the updated socket; the
-  page's `handle_event`/`handle_info` clauses stay wrappers with the SAME
-  message tags and guards, so no message is re-tagged, reordered or dropped.
+  page's `handle_event`/`handle_info` clauses stay wrappers with the same
+  message tags. Settings discards attachment results without applying them.
 
     * `manual/2` — the `"file_pick_manual"` event body: the FilePicker JS hook
       reveals an inline path input when the native picker is unavailable and
@@ -27,11 +27,9 @@ defmodule EvoDashWeb.ProjectsLive.Attachments do
   ## Invariants
 
   - `:attach_pending` (`picker_id => base prompt`) is the guard: an entry is
-    written when a read STARTS and removed exactly ONCE, when its result is
-    applied, so one pick can never append a file twice and a superseded pick
-    (or a node switch, which clears the map together with `:file_pick_bases`
-    and `:staged_attachments`) is dropped instead of applied on top of a newer
-    prompt.
+    written when a read starts and removed when its result is handled. An
+    outcome without an entry (e.g. after a node switch) is dropped. Settings
+    also drops outcomes, releasing the pending entry and prompt snapshot.
   - A file is NEVER read in the LiveView process: reads run in
     `EvoDash.TaskSupervisor` via `AttachFile.start_text_read/3` /
     `start_binary_read/4`, and a REFUSED start is surfaced through
@@ -155,13 +153,14 @@ defmodule EvoDashWeb.ProjectsLive.Attachments do
   Applies ONE off-process read outcome — the guard around
   `AttachFile.handle_loaded/6`.
 
-  A result whose picker id is no longer pending was superseded by a newer pick
-  for the same picker (or discarded by a node switch), so it is dropped
-  instead of being applied on top of a newer prompt. Otherwise the entry is
-  removed exactly once and the outcome is applied with the base prompt
-  snapshotted when that pick started.
+  An outcome without a pending marker or received on Settings is dropped.
+  Otherwise the entry is removed exactly once and the outcome is applied
+  with the base prompt snapshotted when that pick started.
   """
   @spec loaded(socket(), String.t() | nil, String.t() | nil, term(), term()) :: socket()
+  def loaded(%{assigns: %{live_action: :settings}} = socket, picker_id, _path, _kind, _result),
+    do: discard(socket, picker_id)
+
   def loaded(socket, picker_id, path, kind, result) do
     pending = socket.assigns.attach_pending
 
@@ -174,6 +173,14 @@ defmodule EvoDashWeb.ProjectsLive.Attachments do
     else
       socket
     end
+  end
+
+  @doc "Releases the picker snapshot and pending read without applying an outcome."
+  @spec discard(socket(), String.t() | nil) :: socket()
+  def discard(socket, picker_id) do
+    socket
+    |> drop_attach_pending(picker_id)
+    |> assign(:file_pick_bases, Map.delete(socket.assigns.file_pick_bases, picker_id))
   end
 
   # Attach-file flow, async half: start the TEXT read for `path` off-process.

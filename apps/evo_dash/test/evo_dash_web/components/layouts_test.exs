@@ -9,14 +9,14 @@ defmodule EvoDashWeb.LayoutsTest do
 
   import EvoDashWeb.LayoutsTest.Helpers
 
-  describe "app/1 — Active Tasks is a first-class sidebar section" do
+  describe "workbench_chrome/1 — Active Tasks is a first-class sidebar section" do
     # Active Tasks is its OWN sidebar section, never a child of a disclosure: a
     # running task stays reachable from every sidebar page. Asserted
     # structurally (ancestor walk), because "the text appears somewhere" would
     # also pass for a row nested inside the Conversations disclosure.
     test "sits in the sidebar nav, outside every disclosure and the utilities" do
       html =
-        render_app(
+        render_chrome(
           current_page: :dashboard,
           running_tasks: [
             task(
@@ -93,7 +93,7 @@ defmodule EvoDashWeb.LayoutsTest do
     end
 
     test "the System direct link keeps its update notification dot" do
-      html = render_app(current_page: :dashboard, update_status: %{phase: :available})
+      html = render_chrome(current_page: :dashboard, update_status: %{phase: :available})
       tree = parse(html)
 
       assert [system] = Floki.find(tree, ".workbench-sidebar-utilities > a[href='/system']")
@@ -101,17 +101,17 @@ defmodule EvoDashWeb.LayoutsTest do
     end
   end
 
-  describe "app/1 — recent-project shortcuts" do
-    # `#workbench-projects` is a LiveComponent mounted by the layout, so through
-    # `render_component(&Layouts.app/1, ...)` it renders its DEAD render: the
-    # registry read is a `start_async` that only runs on a connected socket, so
+  describe "workbench_chrome/1 — recent-project shortcuts" do
+    # `#workbench-projects` is a LiveComponent mounted by the chrome. It
+    # renders disconnected here: the registry read is a `start_async` that
+    # only runs on a connected socket, so
     # `result` is nil and only the FORCED current project row exists
     # (`ensure_current_project/4` runs inside `render/1`). The registry-fed list
     # itself is covered by the `WorkbenchComponent` describe below.
     test "the active workspace is a real shortcut row, even with no registry data" do
       point = "vct:///workspaces/my-workspace"
 
-      html = render_app(current_page: :dashboard, workbench_project: point)
+      html = render_chrome(current_page: :dashboard, workbench_project: point)
       tree = parse(html)
 
       assert [section] = Floki.find(tree, "#workbench-projects")
@@ -133,9 +133,8 @@ defmodule EvoDashWeb.LayoutsTest do
       assert [_] = Floki.find(section, "#workbench-open-directory")
       assert [_] = Floki.find(section, "#workbench-new-project")
 
-      assert [settings] = Floki.find(section, "#workbench-project-settings")
-      assert Floki.attribute(settings, "data-workbench-project-window") == ["settings"]
-      assert Floki.attribute(settings, "data-workbench-project-point") == [point]
+      assert [settings] = Floki.find(section, "a#workbench-project-settings")
+      assert_project_settings_link(settings, point, nil, "patch")
 
       # The current workspace is FORCED into the list with no registry data.
       assert [row] = Floki.find(section, "[data-workbench-project-row]")
@@ -162,16 +161,11 @@ defmodule EvoDashWeb.LayoutsTest do
       # open-view list, so the sidebar never grows a per-workspace window list.
       assert Floki.find(row, "[data-workbench-project-windows]") == []
 
-      # Every row carries a real, focusable project-settings edit button that
-      # opens the global settings dialog through the shared window marker.
-      assert [edit] = Floki.find(row, "button.workbench-project-edit")
-      assert Floki.attribute(edit, "type") == ["button"]
-      assert Floki.attribute(edit, "data-workbench-project-window") == ["settings"]
-      assert Floki.attribute(edit, "data-workbench-project-point") == [point]
+      # Every row has a focusable link to the dedicated Project Settings page.
+      assert [edit] = Floki.find(row, "a.workbench-project-edit")
+      assert_project_settings_link(edit, point, nil, "patch")
       assert Floki.attribute(edit, "data-workbench-project-name") == ["my-workspace"]
       assert Floki.attribute(edit, "data-workbench-node") == [""]
-      assert Floki.attribute(edit, "aria-label") == ["Project settings"]
-      assert Floki.attribute(edit, "title") == ["Project settings"]
 
       # A workspace row is a SHORTCUT: no task rows, no create actions …
       assert Floki.find(section, "[data-sidebar-task-link]") == []
@@ -314,11 +308,8 @@ defmodule EvoDashWeb.LayoutsTest do
       assert Floki.text(server) == "Local"
 
       # The synthesized row carries the same edit affordance as a fetched one.
-      assert [edit] = Floki.find(forced_row, "button.workbench-project-edit")
-
-      assert Floki.attribute(edit, "data-workbench-project-point") == [
-               "vct:///workspaces/current"
-             ]
+      assert [edit] = Floki.find(forced_row, "a.workbench-project-edit")
+      assert_project_settings_link(edit, "vct:///workspaces/current", nil, "redirect")
 
       assert Floki.attribute(current, "aria-current") == ["page"]
       assert Floki.attribute(other, "aria-current") == []
@@ -352,16 +343,16 @@ defmodule EvoDashWeb.LayoutsTest do
     end
 
     test "the section-level settings action exists only while a project point is open" do
-      open =
-        render_workbench_projects(project: "vct:///workspaces/alpha", result: %{nil => []})
-        |> parse()
+      point = "vct:///workspaces/alpha"
 
-      assert [button] = Floki.find(open, "#workbench-project-settings")
-      assert Floki.attribute(button, "data-workbench-project-window") == ["settings"]
+      for node_id <- [nil, "remote-test"] do
+        open =
+          render_workbench_projects(project: point, node_id: node_id, result: %{nil => []})
+          |> parse()
 
-      assert Floki.attribute(button, "data-workbench-project-point") == [
-               "vct:///workspaces/alpha"
-             ]
+        assert [link] = Floki.find(open, "a#workbench-project-settings")
+        assert_project_settings_link(link, point, node_id, "redirect")
+      end
 
       closed = render_workbench_projects([]) |> parse()
       assert Floki.find(closed, "#workbench-project-settings") == []
@@ -383,7 +374,9 @@ defmodule EvoDashWeb.LayoutsTest do
                  "settings"
                ]
 
-        assert match?({"button", _, _}, settings_item)
+        # The hook copies each action's destination from the selected row.
+        assert match?({"a", _, _}, settings_item)
+        assert Floki.attribute(settings_item, "href") == ["#"]
         assert Floki.attribute(open_item, "data-workbench-project-menu-action") == ["open"]
         assert Floki.attribute(open_item, "href") == ["#"]
         assert match?({"a", _, _}, open_item)
@@ -391,10 +384,10 @@ defmodule EvoDashWeb.LayoutsTest do
     end
   end
 
-  describe "app/1 — the per-project activity surface is gone" do
+  describe "workbench_chrome/1 — the per-project activity surface is gone" do
     test "project rows are shortcuts only, with no activity or task surface" do
       html =
-        render_app(
+        render_chrome(
           current_page: :dashboard,
           workbench_project: "vct:///workspaces/my-workspace",
           running_tasks: [
@@ -424,7 +417,7 @@ defmodule EvoDashWeb.LayoutsTest do
       assert sidebar_task_links(html) == 2
       assert length(Floki.find(tree, "#workbench-active-tasks [data-sidebar-task-link]")) == 2
 
-      # … yet no per-project activity surface exists anywhere on the page.
+      # … yet the chrome owns no per-project activity surface.
       assert Floki.find(tree, "[data-project-activity-id]") == []
       assert Floki.find(tree, "[data-project-activity-kind]") == []
       assert Floki.find(tree, ".workbench-project-activity") == []
@@ -437,11 +430,11 @@ defmodule EvoDashWeb.LayoutsTest do
     end
   end
 
-  describe "app/1 — workbench tab rail" do
+  describe "workbench_chrome/1 — workbench tab rail" do
     # The contextual heading sits beside the ONE open-view list. The server
     # renders that list empty and the Workbench hook owns its contents.
     test "the unscoped Agents heading precedes the tab list, create menu and hidden overflow" do
-      tree = render_app(current_page: :agents) |> parse()
+      tree = render_chrome(current_page: :agents) |> parse()
 
       assert [rail] = Floki.find(tree, ".workbench-tab-rail")
       heading = assert_context_title(tree, "Agents")
@@ -476,17 +469,17 @@ defmodule EvoDashWeb.LayoutsTest do
 
       assert element_children(rail) == [heading, tabs, create, overflow]
 
-      # The rail rendered by `EvoDashWeb.WorkbenchTabRail` keeps exactly that
-      # child list, and the top bar is the rail plus the actions cluster — the
-      # cluster is its LAST child, holding the recent-projects switcher and the
-      # ONE GitHub owner (never separate top-bar buttons).
+      # Without a project the rail is the whole top bar. Recents remain in
+      # the sidebar, and the GitHub owner now belongs to the routed page.
       assert [top] = Floki.find(tree, "header.workbench-top")
       assert Floki.attribute(top, "class") == ["workbench-top"]
-      actions = top |> element_children() |> List.last()
-      assert has_id?(actions, "workbench-top-actions")
-      assert_classes(actions, ["workbench-top-actions"])
-      assert [_recent] = Floki.find(actions, "details#workbench-recent")
-      assert [_owner] = Floki.find(actions, "div#workbench-github-owner")
+      assert element_children(top) == [rail]
+
+      assert Floki.find(
+               tree,
+               "#workbench-top-actions, #workbench-recent, #workbench-github-owner"
+             ) ==
+               []
     end
 
     test "a scoped project uses its display name and falls back to the path basename" do
@@ -495,7 +488,7 @@ defmodule EvoDashWeb.LayoutsTest do
             {nil, "repo"},
             {"  ", "repo"}
           ] do
-        render_app(
+        render_chrome(
           current_page: :dashboard,
           workbench_project: "/repos/repo",
           workbench_context_name: name
@@ -506,7 +499,7 @@ defmodule EvoDashWeb.LayoutsTest do
     end
 
     test "a supplied workspace name takes precedence over its execution member path" do
-      render_app(
+      render_chrome(
         current_page: :dashboard,
         workbench_project: "/repos/execution-member",
         workbench_context_name: "Workspace display name"
@@ -516,7 +509,7 @@ defmodule EvoDashWeb.LayoutsTest do
     end
 
     test "a pending remote target cannot supply a scope heading" do
-      render_app(
+      render_chrome(
         current_page: :dashboard,
         current_node_id: "pending-node",
         connection_statuses: %{"pending-node" => %{phase: :connecting}},
@@ -528,7 +521,7 @@ defmodule EvoDashWeb.LayoutsTest do
     end
 
     test "Agents ignores a project name when there is no focused task" do
-      render_app(
+      render_chrome(
         current_page: :agents,
         workbench_project: "/repos/repo",
         workbench_context_name: "Unfocused project"
@@ -539,7 +532,7 @@ defmodule EvoDashWeb.LayoutsTest do
 
     test "the create menu offers project actions without an executable scope" do
       for assigns <- [[], [workbench_project: "/repos/pending", current_node_id: "pending-node"]] do
-        tree = render_app(assigns) |> parse()
+        tree = render_chrome(assigns) |> parse()
         assert [menu] = Floki.find(tree, "details#workbench-create")
         assert [_] = Floki.find(menu, "summary#workbench-create-toggle[aria-label=Create]")
 
@@ -550,42 +543,41 @@ defmodule EvoDashWeb.LayoutsTest do
                  []
       end
     end
-
-    test "the shell ships the labels consumed by the client-owned rail" do
-      tree = render_app(current_page: :dashboard) |> parse()
-
-      assert [layout] = Floki.find(tree, "#app-layout[phx-hook=Workbench]")
-
-      assert Floki.attribute(layout, "data-workbench-close") == ["Close tab"]
-      assert Floki.attribute(layout, "data-workbench-keep-open") == ["Keep this tab open"]
-      assert Floki.attribute(layout, "data-workbench-next-tab") == ["Next tab (Alt+Right)"]
-      assert Floki.attribute(layout, "data-workbench-prev-tab") == ["Previous tab (Alt+Left)"]
-    end
   end
 
-  describe "app/1 — Source Control wiring" do
-    test "the Git panel starts closed and its portal host is a sibling of the main scroll region" do
+  describe "workbench chrome and page — Source Control wiring" do
+    test "the Git panel starts closed and its diff host is a sibling of the page slot" do
       path = "/repos/active"
-
-      # The layout feeds the pane no GitHub status: `EvoDashWeb.WorkbenchGitHub`
-      # (the top bar's ONE owner) pushes it on a connected socket, so a dead
-      # render may only show the pane's own shell.
-      tree = render_app(workbench_project: path, workbench_git_project: path) |> parse()
+      assigns = [workbench_project: path, workbench_git_project: path]
+      chrome = render_chrome(assigns) |> parse()
+      page = render_app(assigns) |> parse()
 
       assert [_] =
                Floki.find(
-                 tree,
-                 "#workbench-git-toggle[aria-controls=workbench-git][aria-expanded=false]"
+                 chrome,
+                 "header.workbench-top #workbench-git-toggle[aria-controls=workbench-git][aria-expanded=false]"
                )
 
-      assert [_] = Floki.find(tree, "#workbench-git-toggle-label[phx-update=ignore]")
-      assert [pane] = Floki.find(tree, "aside#workbench-git[hidden][data-panel-state=closed]")
-      assert [content] = Floki.find(pane, "#workbench-git-content[phx-hook=WorkbenchSection]")
+      assert [_] = Floki.find(chrome, "#workbench-git-toggle-label[phx-update=ignore]")
+      assert_empty_git_target(chrome)
+      assert Floki.find(chrome, "#workbench-git-portal, #workbench-git-content") == []
+
+      assert Floki.find(page, "#workbench-git, #workbench-git-toggle, #workbench-git-diff-host") ==
+               []
+
+      assert [portal] =
+               Floki.find(
+                 page,
+                 "#workbench-page template#workbench-git-portal[data-phx-portal='#workbench-git']"
+               )
+
+      assert [content] = Floki.find(portal, "#workbench-git-content[phx-hook=WorkbenchSection]")
       assert Floki.attribute(content, "data-workbench-git-target") == [Atom.to_string(node())]
       assert Floki.attribute(content, "h2", "title") == [path]
-      # The pane's GitHub footer is a PUSH-ONLY entry point: `WorkbenchGitHub`'s
-      # hook forwards the click to the ONE owner in the top bar
-      # (`#workbench-github-owner`), so the footer carries no `phx-click` for
+      assert [_owner] = Floki.find(page, "#workbench-page #workbench-github-owner")
+
+      # The pane's GitHub footer is a PUSH-ONLY entry point: its hook forwards
+      # the click to the ONE owner in the same page, with no phx-click for
       # that action. The status reaches the footer from that owner only on a
       # connected socket, so it is rendered directly here.
       footer =
@@ -610,46 +602,49 @@ defmodule EvoDashWeb.LayoutsTest do
 
       assert [_] =
                Floki.find(
-                 tree,
-                 ".workbench-content-stack > #main-scroll + #workbench-git-diff-host"
+                 chrome,
+                 ".workbench-content-stack > #workbench-page-slot + #workbench-git-diff-host"
                )
+
+      assert [_] = Floki.find(page, "#workbench-page > #main-scroll")
+      assert Floki.find(chrome, "#main-scroll") == []
+      assert Floki.find(page, "#workbench-page-slot") == []
     end
 
-    test "a workspace point without a git project renders no Git pane" do
-      tree = render_app(workbench_project: "vct:///workspaces/example") |> parse()
-
-      # The pane needs a real OS repository to show; the workspace POINT is not
-      # one, so it stays OUT of the DOM entirely (no empty shell).
-      assert Floki.find(tree, "#workbench-git") == []
+    test "a workspace point without a checkout offers no Git toggle or pane content" do
+      assert_git_unavailable(workbench_project: "vct:///workspaces/example")
     end
 
     test "a real repository path renders the Git pane even when the project is a workspace point" do
-      tree =
-        render_app(
-          workbench_project: "vct:///workspaces/example",
-          workbench_git_project: "/repos/example"
-        )
-        |> parse()
+      assigns = [
+        workbench_project: "vct:///workspaces/example",
+        workbench_git_project: "/repos/example"
+      ]
 
-      assert [pane] = Floki.find(tree, "aside#workbench-git[hidden][data-panel-state=closed]")
-      assert [content] = Floki.find(pane, "#workbench-git-content")
+      chrome = render_chrome(assigns) |> parse()
+      page = render_app(assigns) |> parse()
+
+      assert [_] = Floki.find(chrome, "#workbench-git-toggle")
+      assert_empty_git_target(chrome)
+
+      assert [content] =
+               Floki.find(
+                 page,
+                 "template#workbench-git-portal[data-phx-portal='#workbench-git'] #workbench-git-content"
+               )
+
       assert Floki.attribute(content, "h2", "title") == ["/repos/example"]
-      assert [_] = Floki.find(tree, "#workbench-git-toggle")
     end
 
-    test "a fresh shell with no project offers neither a Git toggle nor a portal host" do
-      tree = render_app([]) |> parse()
-      assert [_] = Floki.find(tree, "header.workbench-top")
-
-      assert Floki.find(tree, "#workbench-git, #workbench-git-toggle, #workbench-git-diff-host") ==
-               []
+    test "a fresh shell with no project keeps only the empty Git mount points" do
+      assert_git_unavailable([])
     end
   end
 
-  describe "app/1 — shell navigation" do
+  describe "workbench_chrome/1 — shell navigation" do
     test "settings opens a window on the local machine from either workbench node" do
       for node_id <- [nil, "remote-test"] do
-        tree = render_app(current_node_id: node_id, current_page: :assistant) |> parse()
+        tree = render_chrome(current_node_id: node_id, current_page: :assistant) |> parse()
 
         assert [button] = Floki.find(tree, "[data-sidebar-bottom-bar] #workbench-settings")
         assert Floki.attribute(button, "data-workbench-settings") == ["/settings/window"]
@@ -664,7 +659,7 @@ defmodule EvoDashWeb.LayoutsTest do
     end
 
     test "active and inactive sidebar links retain visible keyboard focus" do
-      tree = render_app(current_page: :agents) |> parse()
+      tree = render_chrome(current_page: :agents) |> parse()
 
       for path <- ~w(/agents /tasks /system) do
         assert [link] = Floki.find(tree, "nav a[href='#{path}']")
@@ -680,13 +675,17 @@ defmodule EvoDashWeb.LayoutsTest do
     end
   end
 
-  describe "app/1 — configuration warning" do
+  describe "app/1 — simple navigation configuration warning" do
     test "warning content is escaped and the configure link preserves node context" do
       warnings = ["No model configured", "Missing <credential> & provider"]
 
       for {node_id, href} <- [{nil, "/settings"}, {"remote-test", "/settings?node=remote-test"}] do
         tree =
-          render_app(current_node_id: node_id, config_status: %{ok?: false, warnings: warnings})
+          render_app(
+            simple_nav: true,
+            current_node_id: node_id,
+            config_status: %{ok?: false, warnings: warnings}
+          )
           |> parse()
 
         assert [banner] = config_warning(tree)
@@ -704,7 +703,7 @@ defmodule EvoDashWeb.LayoutsTest do
       long_warning = String.duplicate("unbroken-credential-path", 30)
 
       tree =
-        render_app(config_status: %{ok?: false, warnings: [long_warning]})
+        render_app(simple_nav: true, config_status: %{ok?: false, warnings: [long_warning]})
         |> parse()
 
       assert [banner] = config_warning(tree)
@@ -726,7 +725,7 @@ defmodule EvoDashWeb.LayoutsTest do
 
     test "unavailable or healthy configuration status renders no warning" do
       for status <- [nil, %{ok?: true, warnings: ["Should not be displayed"]}] do
-        tree = render_app(config_status: status) |> parse()
+        tree = render_app(simple_nav: true, config_status: status) |> parse()
         assert config_warning(tree) == []
         refute Floki.text(tree) =~ "Missing Configuration"
         refute Floki.text(tree) =~ "Should not be displayed"
@@ -751,7 +750,8 @@ defmodule EvoDashWeb.LayoutsTest do
       }
 
       for {node_id, href} <- [{nil, "/settings"}, {"remote-test", "/settings?node=remote-test"}] do
-        tree = render_app(current_node_id: node_id, config_status: status) |> parse()
+        tree =
+          render_app(simple_nav: true, current_node_id: node_id, config_status: status) |> parse()
 
         assert [banner] = config_warning(tree)
         assert Floki.find(banner, "p") |> Floki.text() == "Missing Configuration"
@@ -794,7 +794,7 @@ defmodule EvoDashWeb.LayoutsTest do
         ]
       }
 
-      tree = render_app(config_status: status) |> parse()
+      tree = render_app(simple_nav: true, config_status: status) |> parse()
 
       assert [banner] = config_warning(tree)
 
@@ -819,7 +819,7 @@ defmodule EvoDashWeb.LayoutsTest do
         ]
       }
 
-      tree = render_app(config_status: status) |> parse()
+      tree = render_app(simple_nav: true, config_status: status) |> parse()
       assert config_warning(tree) == []
       refute Floki.text(tree) =~ "Missing Configuration"
       refute Floki.text(tree) =~ "llm.providers.0.timezone"
@@ -833,7 +833,7 @@ defmodule EvoDashWeb.LayoutsTest do
       warnings = ["No API key found."]
       status = %{ok?: false, missing: [:llm_model], warnings: warnings}
 
-      tree = render_app(config_status: status) |> parse()
+      tree = render_app(simple_nav: true, config_status: status) |> parse()
       assert [banner] = config_warning(tree)
       assert Floki.find(banner, "p") |> Floki.text() == "Missing Configuration"
       assert Floki.find(banner, "li") |> Enum.map(&Floki.text/1) == warnings
@@ -846,32 +846,57 @@ defmodule EvoDashWeb.LayoutsTest do
     end
   end
 
-  describe "app/1 — desktop custom title bar" do
-    # The browser shell must stay byte-identical: the dashboard renders its own
-    # strip ONLY when the Tauri shell seeded `desktop?: true` (there is no
-    # window frame to drag, no window controls to draw and no `data-desktop`
-    # marker for the CSS/hooks to key off).
-    test "the default (browser) render ships no title bar at all" do
-      tree = render_app(current_page: :dashboard) |> parse()
+  describe "workbench chrome and page — configuration status" do
+    test "a detached page leaves the warning to the accessible Settings indicator" do
+      warnings = ["This warning belongs in Settings"]
 
-      assert [layout] = Floki.find(tree, "#app-layout")
-      assert Floki.attribute(layout, "data-desktop") == []
+      for config_status <- [
+            nil,
+            %{ok?: true, warnings: warnings},
+            %{ok?: false, warnings: warnings}
+          ] do
+        chrome = render_chrome(config_status: config_status) |> parse()
+        page = render_app(config_status: config_status) |> parse()
+
+        assert [settings] = Floki.find(chrome, "#workbench-settings[aria-label=Settings]")
+        indicator = Floki.find(settings, ".workbench-settings-indicator")
+
+        if match?(%{ok?: false}, config_status) do
+          assert [warning] = indicator
+          assert Floki.attribute(warning, "title") == ["Missing Configuration"]
+          assert Floki.attribute(warning, "aria-label") == ["Missing Configuration"]
+        else
+          assert indicator == []
+        end
+
+        assert config_warning(chrome) == []
+        assert config_warning(page) == []
+        refute Floki.text(page) =~ "Missing Configuration"
+        refute Floki.text(chrome) =~ hd(warnings)
+        refute Floki.text(page) =~ hd(warnings)
+      end
+    end
+  end
+
+  describe "workbench_chrome/1 — desktop custom title bar" do
+    # The dashboard renders its own strip only when the shell is in desktop mode.
+    test "the default (browser) render ships no title bar at all" do
+      tree = render_chrome(current_page: :dashboard) |> parse()
+
+      assert [_shell_row] = Floki.find(tree, "#workbench-chrome[phx-hook=Workbench] > #shell-row")
 
       assert Floki.find(tree, "#desktop-titlebar") == []
       assert Floki.find(tree, "[data-tauri-drag-region]") == []
       assert Floki.find(tree, "[id^='desktop-titlebar']") == []
     end
 
-    # Desktop mode turns `#app-layout` into a column: the strip is layer 0 and
-    # EVERYTHING else moves into `#shell-row` as one flex row.
-    test "desktop mode makes the strip the FIRST row of the column shell" do
-      tree = render_app(desktop?: true, os: :windows) |> parse()
+    test "desktop mode makes the strip the FIRST row of the column chrome" do
+      tree = render_chrome(desktop?: true, os: :windows) |> parse()
 
-      assert [layout] = Floki.find(tree, "#app-layout")
-      assert Floki.attribute(layout, "data-desktop") == ["true"]
-      assert_classes(layout, ~w(flex h-dvh overflow-hidden flex-col))
+      assert [chrome] = Floki.find(tree, "#workbench-chrome[phx-hook=Workbench]")
+      assert_classes(chrome, ~w(flex flex-1 flex-col min-h-0 min-w-0))
 
-      assert [strip, shell_row | _rest] = element_children(layout)
+      assert [strip, shell_row | _rest] = element_children(chrome)
       assert has_id?(strip, "desktop-titlebar")
 
       assert Floki.attribute(strip, "phx-hook") == ["DesktopTitlebar"]
@@ -887,13 +912,13 @@ defmodule EvoDashWeb.LayoutsTest do
       assert has_id?(shell_row, "shell-row")
       assert_classes(shell_row, ~w(flex flex-1 min-h-0 min-w-0))
 
-      assert [_sidebar] = Floki.find(shell_row, "#sidebar")
-      assert [_resize] = Floki.find(shell_row, "#workbench-left-resize")
-      assert [_main] = Floki.find(shell_row, ".workbench-main")
+      assert [_] = Floki.find(tree, "#shell-row > #sidebar + #workbench-left-resize")
+      assert [_] = Floki.find(tree, "#shell-row > #sidebar ~ .workbench-main")
 
-      # … and none of them is a DIRECT child of `#app-layout` any more.
-      refute Enum.any?(element_children(layout), &has_id?(&1, "sidebar"))
-      refute Enum.any?(element_children(layout), &has_class?(&1, "workbench-main"))
+      # … and none of them is a DIRECT child of the chrome root.
+      refute Enum.any?(element_children(chrome), &has_id?(&1, "sidebar"))
+      refute Enum.any?(element_children(chrome), &has_id?(&1, "workbench-left-resize"))
+      refute Enum.any?(element_children(chrome), &has_class?(&1, "workbench-main"))
     end
 
     # Every OS except macOS is a windowed host WITH usable chrome: `:unknown` is
@@ -901,7 +926,7 @@ defmodule EvoDashWeb.LayoutsTest do
     # control-less (unclosable) strip.
     test "Windows, Linux and an unknown OS render exactly the minimize/maximize/close controls" do
       for os <- [:windows, :linux, :unknown] do
-        tree = render_app(desktop?: true, os: os) |> parse()
+        tree = render_chrome(desktop?: true, os: os) |> parse()
         strip = titlebar(tree)
 
         assert [controls] = Floki.find(strip, ".desktop-titlebar-controls")
@@ -938,7 +963,7 @@ defmodule EvoDashWeb.LayoutsTest do
     # macOS draws native traffic lights OVER the strip (which reserves that
     # space in CSS), so it is the ONLY OS that renders no window controls.
     test "macOS renders no window controls" do
-      strip = render_app(desktop?: true, os: :macos) |> parse() |> titlebar()
+      strip = render_chrome(desktop?: true, os: :macos) |> parse() |> titlebar()
 
       # The strip itself still renders — only the controls are absent.
       assert Floki.find(strip, ".desktop-titlebar-controls") == []
@@ -952,7 +977,7 @@ defmodule EvoDashWeb.LayoutsTest do
     # controls at all — a chrome-less desktop window that could not be closed.
     # An unknown OS must stay windowed, with the full closable control set.
     test "an unknown host OS still renders a complete, closable title bar" do
-      strip = render_app(desktop?: true, os: :unknown) |> parse() |> titlebar()
+      strip = render_chrome(desktop?: true, os: :unknown) |> parse() |> titlebar()
 
       assert Floki.attribute(strip, "data-os") == ["unknown"]
 
@@ -973,7 +998,7 @@ defmodule EvoDashWeb.LayoutsTest do
     # `.desktop-titlebar-drag` spacer kept only as a flex spacer.
     test "no element advertises a Tauri drag region — the hook owns the one drag path" do
       for os <- [:macos, :windows, :linux, :unknown] do
-        tree = render_app(desktop?: true, os: os) |> parse()
+        tree = render_chrome(desktop?: true, os: os) |> parse()
         strip = titlebar(tree)
 
         assert Floki.find(strip, "[data-tauri-drag-region]") == []
@@ -991,7 +1016,7 @@ defmodule EvoDashWeb.LayoutsTest do
     end
 
     test "the strip carries the shared brand link and the sidebar keeps only its drawer close" do
-      tree = render_app(desktop?: true, os: :windows) |> parse()
+      tree = render_chrome(desktop?: true, os: :windows) |> parse()
       strip = titlebar(tree)
 
       assert [brand] = Floki.find(strip, "a.desktop-titlebar-brand")
@@ -1015,7 +1040,7 @@ defmodule EvoDashWeb.LayoutsTest do
     end
 
     test "in the browser render the sidebar keeps its brand row and drawer close" do
-      tree = render_app(current_page: :dashboard) |> parse()
+      tree = render_chrome(current_page: :dashboard) |> parse()
       [sidebar] = Floki.find(tree, "#sidebar")
 
       assert [_logo] = Floki.find(sidebar, "img[src='/images/logo.svg']")
@@ -1025,6 +1050,48 @@ defmodule EvoDashWeb.LayoutsTest do
   end
 
   # --- helpers ---
+
+  defp assert_project_settings_link(link, point, node_id, live_link) do
+    assert [href] = Floki.attribute(link, "href")
+    assert %URI{path: "/projects/settings", query: query} = URI.parse(href)
+    params = if node_id, do: %{"project" => point, "node" => node_id}, else: %{"project" => point}
+    assert URI.decode_query(query) == params
+
+    assert Floki.attribute(link, "data-phx-link") == [live_link]
+    assert Floki.attribute(link, "data-workbench-project-point") == [point]
+    assert Floki.attribute(link, "data-workbench-project-window") == []
+    assert Floki.attribute(link, "aria-label") == ["Project settings"]
+    assert Floki.attribute(link, "title") == ["Project settings"]
+  end
+
+  # The hidden target is persistent so page portals can patch independently.
+  defp assert_empty_git_target(chrome) do
+    assert [pane] =
+             Floki.find(chrome, "aside#workbench-git[hidden][data-panel-state=closed]")
+
+    assert Floki.attribute(pane, "aria-label") == ["Project Git"]
+    assert element_children(pane) == []
+    assert String.trim(Floki.text(pane)) == ""
+  end
+
+  defp assert_git_unavailable(assigns) do
+    chrome = render_chrome(assigns) |> parse()
+    page = render_app(assigns) |> parse()
+
+    assert [_top] = Floki.find(chrome, "header.workbench-top")
+    assert_empty_git_target(chrome)
+    assert [diff_host] = Floki.find(chrome, "#workbench-git-diff-host")
+    assert element_children(diff_host) == []
+
+    assert Floki.find(
+             chrome,
+             "#workbench-git-toggle, #workbench-git-portal, #workbench-git-content"
+           ) ==
+             []
+
+    assert [_page] = Floki.find(page, "#workbench-page")
+    assert Floki.find(page, "#workbench-git, #workbench-git-portal, #workbench-git-content") == []
+  end
 
   # The ONE desktop title bar strip of a parsed tree.
   defp titlebar(tree) do
@@ -1044,7 +1111,7 @@ defmodule EvoDashWeb.LayoutsTest do
   end
 
   # Renders the sidebar project-shortcut component itself with the assigns
-  # `Layouts.app/1` passes it plus the `result` map its async registry read
+  # `Layouts.workbench_chrome/1` passes it plus the `result` map its async registry read
   # produces (`%{host_id => [projects]}`). A dead render never starts that read,
   # so the registry has to be handed in to exercise the list.
   defp render_workbench_projects(assigns) do
@@ -1110,4 +1177,62 @@ defmodule EvoDashWeb.LayoutsTest do
   end
 
   defp sidebar_aside?(node), do: match?({"aside", _, _}, node) and has_id?(node, "sidebar")
+end
+
+defmodule EvoDashWeb.WorkbenchRootLayoutTest do
+  # Desktop detection reads process-global environment, so exercise the real
+  # routed root in a serial case and leave the component contracts async.
+  use EvoDashWeb.ConnCase, async: false
+
+  import EvoDashWeb.LayoutsTest.Helpers, only: [assert_classes: 2, parse: 1]
+
+  setup do
+    desktop_release = Application.fetch_env(:evo_dash, :desktop_release)
+    desktop_env = System.get_env("EVOGIT_DESKTOP")
+
+    on_exit(fn ->
+      case desktop_release do
+        {:ok, value} -> Application.put_env(:evo_dash, :desktop_release, value)
+        :error -> Application.delete_env(:evo_dash, :desktop_release)
+      end
+
+      if desktop_env do
+        System.put_env("EVOGIT_DESKTOP", desktop_env)
+      else
+        System.delete_env("EVOGIT_DESKTOP")
+      end
+    end)
+
+    Application.delete_env(:evo_dash, :desktop_release)
+    System.delete_env("EVOGIT_DESKTOP")
+    :ok
+  end
+
+  test "the routed root ships the tab labels while detached chrome owns the hook", %{conn: conn} do
+    tree = conn |> get("/agents") |> html_response(200) |> parse()
+
+    assert [layout] = Floki.find(tree, "#app-layout")
+    assert_classes(layout, ~w(flex h-dvh overflow-hidden flex-col))
+    assert Floki.attribute(layout, "data-desktop") == []
+    assert Floki.attribute(layout, "data-workbench-close") == ["Close tab"]
+    assert Floki.attribute(layout, "data-workbench-keep-open") == ["Keep this tab open"]
+    assert Floki.attribute(layout, "data-workbench-next-tab") == ["Next tab (Alt+Right)"]
+    assert Floki.attribute(layout, "data-workbench-prev-tab") == ["Previous tab (Alt+Left)"]
+
+    assert [chrome] = Floki.find(tree, "[phx-hook=Workbench]")
+    assert [^chrome] = Floki.find(tree, "#app-layout > [data-phx-session] > #workbench-chrome")
+    assert [_] = Floki.find(tree, "#app-layout > #workbench-page-host #workbench-page")
+    assert Floki.find(tree, "#desktop-titlebar, [data-tauri-drag-region]") == []
+  end
+
+  test "desktop mode is marked on the outer layout and draws the strip in chrome", %{conn: conn} do
+    Application.put_env(:evo_dash, :desktop_release, true)
+    tree = conn |> get("/agents") |> html_response(200) |> parse()
+
+    assert [layout] = Floki.find(tree, "#app-layout")
+    assert Floki.attribute(layout, "data-desktop") == ["true"]
+    assert_classes(layout, ~w(flex h-dvh overflow-hidden flex-col))
+    assert [_] = Floki.find(layout, "#workbench-chrome > #desktop-titlebar + #shell-row")
+    assert Floki.find(tree, "[data-tauri-drag-region]") == []
+  end
 end

@@ -418,6 +418,151 @@ defmodule EvoDashWeb.Layouts do
     """
   end
 
+  slot(:inner_block, required: true)
+
+  defp page_content(assigns) do
+    ~H"""
+    <div id="main-scroll" class="flex-1 flex flex-col overflow-auto min-w-0 z-0 bg-base-100">
+      <%!-- The routed page owns the tray, updater and guide events. --%>
+      <div id="desktop-quit-hook" phx-hook="DesktopQuit" class="flex-1 flex flex-col min-w-0 min-h-0">
+        <main
+          id="main-content"
+          class="flex-1 min-h-0 px-4 sm:px-5 lg:px-6 pt-4 pb-4 w-full bg-base-100"
+        >
+          {render_slot(@inner_block)}
+        </main>
+      </div>
+      <div id="update-status-hook" phx-hook="UpdateStatus" />
+      <div id="guide-hook" phx-hook="Guide" />
+    </div>
+    """
+  end
+
+  attr(:config_status, :map, required: true)
+  attr(:current_node_id, :string, required: true)
+
+  defp configuration_warning(assigns) do
+    ~H"""
+    <div class="fixed bottom-4 right-4 z-40 w-[calc(100%-2rem)] max-w-sm animate-fade-in-up">
+      <div class="bg-base-100 text-warning rounded-lg shadow-sm border border-warning/30 p-4">
+        <div class="flex items-start gap-3">
+          <.icon name="hero-exclamation-triangle" class="size-5 shrink-0 mt-0.5" />
+          <div class="flex-1 min-w-0">
+            <p class="font-semibold text-sm">{gettext("Missing Configuration")}</p>
+            <ul class="mt-1 space-y-0.5">
+              <%= for line <- EvoDashWeb.ConfigIssues.lines(@config_status) do %>
+                <li class="text-xs break-words">{line}</li>
+              <% end %>
+            </ul>
+            <.link
+              navigate={with_node_param(~p"/settings", @current_node_id)}
+              class="text-xs font-medium underline mt-2 inline-block hover:opacity-80"
+            >{gettext("Configure now →")}</.link>
+          </div>
+          <button
+            class="p-1 rounded-md hover:bg-warning/20 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-standalone"
+            aria-label={gettext("Close")}
+            onclick="this.closest('.fixed').remove()"
+          >
+            <.icon name="hero-x-mark" class="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </div>
+    """
+  end
+
+  attr(:flash, :map, required: true)
+  attr(:desktop_quit_confirm, :boolean, required: true)
+  attr(:guide, :map, required: true)
+  attr(:current_node_id, :string, required: true)
+
+  defp page_feedback(assigns) do
+    ~H"""
+    <%!-- Desktop tray quit confirm dialog — driven by the DesktopQuit
+         on-mount hook (EvoDashWeb.LiveHooks.DesktopQuit) from the Tauri
+         shell's tray "Quit Genesis" item. Rendered in the app layout so it
+         can appear on ANY page (including Welcome/WelcomeComplete). --%>
+    <%= if @desktop_quit_confirm do %>
+      <div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="fixed inset-0 bg-black/50 backdrop-blur-sm" phx-click="desktop_quit_cancelled">
+        </div>
+        <div class="relative bg-base-100 rounded-xl shadow-2xl border border-base-300 max-w-lg w-full p-5 sm:p-6">
+          <div class="flex items-center gap-3 mb-4">
+            <.icon name="hero-exclamation-triangle" class="size-5 text-error" />
+            <h3 class="text-lg font-semibold">{gettext("Quit Genesis?")}</h3>
+          </div>
+
+          <p class="text-sm text-error/80 font-semibold mb-5 leading-relaxed">
+            {gettext("This will shut down Genesis. Running tasks will be interrupted.")}
+          </p>
+
+          <div class="flex justify-end gap-3 pt-2">
+            <button
+              type="button"
+              class="btn btn-ghost rounded-md px-6"
+              phx-click="desktop_quit_cancelled"
+            >
+              {gettext("Cancel")}
+            </button>
+            <button
+              type="button"
+              id="desktop-quit-confirm-btn"
+              class="btn btn-error rounded-md px-6 gap-2"
+              phx-hook="DesktopQuitConfirm"
+            >
+              <.icon name="hero-power" class="size-4.5" />
+              {gettext("Quit")}
+            </button>
+          </div>
+        </div>
+      </div>
+    <% end %>
+
+    <%!-- Floating "Genesis Guide" panel — driven by the Guide on-mount hook
+         (EvoDashWeb.LiveHooks.Guide) from the core guide_user tool broadcasts.
+         Not auto-dismissed on navigation (retention handled by the hook's
+         session + the JS highlight re-apply). --%>
+    <%= if @guide do %>
+      <div
+        id="guide-panel"
+        class="fixed top-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] bg-base-100 border border-base-300 rounded-xl shadow-lg p-4"
+      >
+        <div class="flex items-center gap-2 mb-2">
+          <.icon name="hero-sparkles" class="w-4 h-4 text-primary-standalone shrink-0" />
+          <%!-- 自省智能体向导 — 由运行中的 reflect 任务推送的引导提示 --%>
+          <h3 class="text-sm font-semibold flex-1 min-w-0">{gettext("Genesis Guide")}</h3>
+          <%= if @guide.dismissible do %>
+            <%!-- 关闭向导提示 --%>
+            <button
+              type="button"
+              class="p-1 rounded-md hover:bg-base-200 transition-colors shrink-0"
+              phx-click="guide_dismissed"
+              aria-label={gettext("Dismiss guide")}
+            >
+              <.icon name="hero-x-mark" class="w-4 h-4" />
+            </button>
+          <% end %>
+        </div>
+        <p class="text-sm text-base-content/70 leading-relaxed">{@guide.message}</p>
+        <%= if is_binary(@guide.page) do %>
+          <div class="mt-3">
+            <.link
+              navigate={with_node_param(@guide.page, @current_node_id)}
+              class="btn btn-primary btn-sm"
+            >
+              <%!-- 跳转到引导指向的页面 --%>
+              {gettext("Go")}
+            </.link>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <.flash_group flash={@flash} />
+    """
+  end
+
   # The sidebar drawer's close control. It must stay INSIDE <aside id="sidebar">
   # and keep its id: the SidebarCollapse hook focuses `#sidebar-mobile-close`
   # and delegates drawer clicks to the closest match.
@@ -566,7 +711,7 @@ defmodule EvoDashWeb.Layouts do
         [[data-theme-mode=dark]_&]:translate-x-[4.5rem]" />
 
       <button
-        class="relative z-10 p-2 w-9 h-8 flex items-center justify-center rounded-full text-base-content/70 hover:text-base-content transition-colors"
+        class="relative z-10 p-2 w-9 h-8 flex items-center justify-center rounded-full text-base-content/70 hover:bg-base-300 transition-colors"
         phx-click={JS.dispatch("phx:set-theme")}
         data-phx-theme="system"
         title={gettext("System theme")}

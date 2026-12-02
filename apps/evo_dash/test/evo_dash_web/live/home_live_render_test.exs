@@ -53,6 +53,13 @@ defmodule EvoDashWeb.HomeLiveRenderTest do
     |> Floki.parse_document!()
   end
 
+  defp conversation_rail(overrides \\ []) do
+    assigns = Keyword.merge([current_page: :assistant], overrides)
+
+    render_component(&EvoDashWeb.Layouts.workbench_chrome/1, assigns)
+    |> Floki.parse_document!()
+  end
+
   defp text(dom, selector), do: dom |> Floki.find(selector) |> Floki.text() |> String.trim()
   defp attr(dom, selector, name), do: dom |> Floki.find(selector) |> Floki.attribute(name)
 
@@ -578,11 +585,11 @@ defmodule EvoDashWeb.HomeLiveRenderTest do
       %{id: 2, title: "Finished one", marker: :ended}
     ]
 
-    dom = page(session_list: rows, current_session_id: 7, current_node_id: "remote-1")
+    dom =
+      conversation_rail(session_list: rows, current_session_id: 7, current_node_id: "remote-1")
 
-    # The section HEADER ("Conversations") belongs to the app layout, which
-    # renders it once above the section BODY; the body itself carries no
-    # heading and no card chrome of its own.
+    # The detached chrome renders the heading once above the rail body;
+    # the list component itself adds neither a heading nor card chrome.
     assert Floki.find(dom, "#chat-session-list") != []
     assert Floki.find(dom, "#chat-session-list h2") == []
 
@@ -626,19 +633,19 @@ defmodule EvoDashWeb.HomeLiveRenderTest do
     assert text(dom, "#chat-session-2") =~ "Ended"
 
     # Without a viewed node the row links carry no `node` param at all.
-    dom = page(session_list: rows, current_session_id: 3)
+    dom = conversation_rail(session_list: rows, current_session_id: 3)
     assert attr(dom, "#chat-session-3", "href") == ["/assistant?session=3"]
     assert attr(dom, "#chat-session-3", "aria-current") == ["page"]
   end
 
   test "the conversation rail renders its empty state and its load-error alert" do
-    empty = page()
+    empty = conversation_rail()
 
     assert Floki.find(empty, "#chat-session-list") != []
     assert text(empty, "#chat-session-list") =~ "No conversations yet."
     assert Floki.find(empty, "#chat-session-list [role='alert']") == []
 
-    failed = page(session_list_error: :remote_not_connected)
+    failed = conversation_rail(session_list_error: :remote_not_connected)
 
     assert Floki.find(failed, "#chat-session-list [role='alert']") != []
     assert text(failed, "#chat-session-list [role='alert']") =~ "Could not load conversations."

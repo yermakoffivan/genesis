@@ -18,16 +18,15 @@
 const MAX_TABS_PER_PROJECT = 40
 const TAB_GROUP_ORDER = ["project", "task", "chat", "diff", "other"]
 const REVIEW_PATH = /^\/review\/([^/]+)(?:\/commit\/[^/]+)?$/
+const PROJECT_SETTINGS_PATH = "/projects/settings"
 // Only used to resolve a RELATIVE persisted href into `.pathname`/`.search`;
 // the origin is never read back and never compared against a real page.
 const TAB_BASE_URL = "https://workbench.invalid"
 
-// `draft` (an unsent conversation), `project` (a project's task form),
-// `assistant` (the unscoped chat) and the client-only Git `diff` view are ALWAYS
-// pinned: each is a place the user deliberately parked, so a preview — a mere
-// look at a task or conversation — must never replace one.
+// Drafts, project forms, project settings, the unscoped assistant and Git diffs
+// are ALWAYS pinned: a preview must never replace a place the user parked.
 function alwaysPinned(kind) {
-  return kind === "draft" || kind === "project" || kind === "assistant" || kind === "diff"
+  return kind === "draft" || kind === "project" || kind === "settings" || kind === "assistant" || kind === "diff"
 }
 
 // One normalised string per field: `undefined`, `null` and a missing field all
@@ -54,13 +53,14 @@ function nodeScope(node) {
 
 function tabKey(node, projectPath, kind, id) {
   const type = probe(kind)
-  return type === "task"
-    ? JSON.stringify([nodeScope(node), "", type, probe(id)])
-    : JSON.stringify([probe(node), probe(projectPath), type, probe(id)])
+  if (type === "task") return JSON.stringify([nodeScope(node), "", type, probe(id)])
+  if (type === "settings") return JSON.stringify([nodeScope(node), probe(projectPath), type, ""])
+  return JSON.stringify([probe(node), probe(projectPath), type, probe(id)])
 }
 
 function tabGroup(kind) {
   switch (kind) {
+    case "settings":
     case "project": return "project"
     case "task": return "task"
     case "assistant":
@@ -107,9 +107,40 @@ function taskRoute(url) {
   return id ? {kind: "task", id, node: nodeScope(url.searchParams.get("node"))} : null
 }
 
+// Keep points opaque (including their spelling); a checkout path is never a
+// settings identity. Both registry namespaces have named project points.
+function isProjectPoint(value) {
+  return typeof value === "string" && /^vct:\/\/\/(?:projects|workspaces)\//.test(value) &&
+    value.slice("vct:///".length).split("/").every(part => part.trim() && part !== "." && part !== ".." &&
+      !/[\x00-\x1f\x7f]/.test(part))
+}
+
+// URLSearchParams silently repairs malformed encodings and takes the first
+// duplicate; neither is safe for the identity of a project-owned tab.
+function settingsRoute(url) {
+  if (url?.pathname !== PROJECT_SETTINGS_PATH) return null
+  const identity = new Map()
+  try {
+    for (const pair of url.search.slice(1).replace(/\+/g, " ").split("&")) {
+      const [name, ...value] = pair.split("=")
+      const key = decodeURIComponent(name)
+      if (/^(project|node)\[/.test(key)) return null
+      if (key !== "project" && key !== "node") continue
+      const decoded = decodeURIComponent(value.join("="))
+      if (identity.has(key) || !decoded.trim() || /[\x00-\x1f\x7f]/.test(decoded)) return null
+      identity.set(key, decoded)
+    }
+  } catch {
+    return null
+  }
+  const projectPath = identity.get("project")
+  if (!isProjectPoint(projectPath)) return null
+  return {kind: "settings", id: "", node: nodeScope(identity.get("node")), projectPath}
+}
+
 function safeHref(value, origin) {
   const url = tabURL(value, origin || TAB_BASE_URL)
-  return !!url && (/^\/(projects|tasks|assistant)$/.test(url.pathname) || !!taskRoute(url))
+  return !!url && (/^\/(projects|tasks|assistant)$/.test(url.pathname) || !!taskRoute(url) || !!settingsRoute(url))
 }
 
 function projectTabs(tabs, node, projectPath) {
@@ -117,9 +148,16 @@ function projectTabs(tabs, node, projectPath) {
   return safeList(tabs).filter(tab => tab && sameScope(tab, scoped))
 }
 
-// Rail order groups types; stable sort preserves insertion order within each.
-function tabsForProject(tabs, node, projectPath) {
-  return projectTabs(tabs, node, projectPath).sort((left, right) =>
+// This optional mapping is for display only; preview reuse, activation and
+// eviction still operate on each tab's own exact storage scope.
+function tabsForProject(tabs, node, projectPath, mapping) {
+  const {point, path} = mapping || {}
+  const scopeNode = nodeScope(node)
+  const pairs = point && path && scopeNode === nodeScope(mapping.node) && (projectPath === point || projectPath === path)
+  const scoped = pairs ? safeList(tabs).filter(tab => tab && nodeScope(tab.node) === scopeNode &&
+    (tab.projectPath === point || (tab.projectPath === path && tab.kind !== "settings")))
+    : projectTabs(tabs, node, projectPath)
+  return scoped.sort((left, right) =>
     TAB_GROUP_ORDER.indexOf(tabGroup(left.kind)) - TAB_GROUP_ORDER.indexOf(tabGroup(right.kind)))
 }
 
@@ -155,17 +193,17 @@ function normaliseStored(entry, accept) {
   const url = tabURL(entry.href)
   if (!url || !accept(entry.href)) return null
 
-  const task = taskRoute(url)
-  const kind = task?.kind || probe(entry.kind)
-  if (!kind || (!task && kind === "task")) return null
-  // `wb_workspace` used to scope a project view. Leave exact task routes alone.
-  const legacy = !task && url.searchParams.has("wb_workspace")
+  const route = taskRoute(url) || settingsRoute(url)
+  const kind = route?.kind || probe(entry.kind)
+  if (!kind || (!route && (kind === "task" || kind === "settings" || url.pathname === PROJECT_SETTINGS_PATH))) return null
+  // `wb_workspace` used to scope a project view. Leave exact task and settings routes alone.
+  const legacy = !route && url.searchParams.has("wb_workspace")
   if (legacy) url.searchParams.delete("wb_workspace")
   const tab = {
     kind,
-    id: task?.id ?? probe(entry.id),
-    node: task?.node ?? (url.searchParams.get("node") || ""),
-    projectPath: typeof entry.projectPath === "string" ? entry.projectPath : "",
+    id: route?.id ?? probe(entry.id),
+    node: route?.node ?? (url.searchParams.get("node") || ""),
+    projectPath: route?.projectPath ?? (typeof entry.projectPath === "string" ? entry.projectPath : ""),
     project: probe(entry.project),
     title: probe(entry.title),
     location: probe(entry.location),
@@ -267,7 +305,7 @@ function openTab(tabs, tab, options) {
   const index = list.findIndex(entry => entry.key === next.key)
   if (index >= 0) {
     const previous = list[index]
-    const update = {...next, preview: previous.preview === true}
+    const update = {...next, preview: !alwaysPinned(next.kind) && previous.preview === true}
     const merged = next.kind === "task" ? mergeTask(previous, update) : {...previous, ...update}
     list[index] = merged
     // A preview can learn its project after opening. Holding onto its key must
@@ -281,8 +319,10 @@ function openTab(tabs, tab, options) {
   const twin = list.findIndex(entry =>
     entry.kind === next.kind && entry.href === next.href && sameScope(entry, next))
   if (twin >= 0) {
-    list[twin] = {...list[twin], ...next, key: list[twin].key, preview: list[twin].preview === true}
-    return markActive(list, list[twin].key)
+    const previous = list[twin]
+    const key = next.kind === "settings" ? next.key : previous.key
+    list[twin] = {...previous, ...next, key, preview: !alwaysPinned(next.kind) && previous.preview === true}
+    return markActive(list, key)
   }
 
   if (next.preview) {
@@ -304,17 +344,19 @@ function isPreviewFor(entry, scope) {
 }
 
 function scopedTab(tab, options) {
-  const task = taskRoute(tabURL(tab.href))
-  const kind = task?.kind || probe(tab.kind)
-  if (!task && kind === "task") return null
+  const url = tabURL(tab.href)
+  const route = taskRoute(url) || settingsRoute(url)
+  const kind = route?.kind || probe(tab.kind)
+  if (!route && (kind === "task" || kind === "settings" || url?.pathname === PROJECT_SETTINGS_PATH)) return null
+  const projectPath = route?.projectPath ?? probe(tab.projectPath)
   return {
     ...tab,
-    key: task ? tabKey(task.node, "", task.kind, task.id)
-      : probe(tab.key) || tabKey(tab.node, tab.projectPath, kind, tab.id),
+    key: route ? tabKey(route.node, projectPath, kind, route.id)
+      : probe(tab.key) || tabKey(tab.node, projectPath, kind, tab.id),
     kind,
-    id: task?.id ?? probe(tab.id),
-    node: task?.node ?? probe(tab.node),
-    projectPath: probe(tab.projectPath),
+    id: route?.id ?? probe(tab.id),
+    node: route?.node ?? probe(tab.node),
+    projectPath,
     project: probe(tab.project),
     title: probe(tab.title),
     location: probe(tab.location),
@@ -337,23 +379,20 @@ function pinTab(tabs, key) {
 // neighbour in the same project, else the LEFT one, else `null` (the caller
 // falls back to the project home). Closing is a view operation only — it never
 // cancels the task or ends the session behind the tab.
-function closeTab(tabs, key) {
+function closeTab(tabs, key, mapping) {
   const list = copyList(tabs)
   const index = list.findIndex(entry => entry.key === key)
   if (index < 0) return {tabs: list, closed: null, focus: null}
   const closed = list[index]
-  const position = tabsForProject(list, closed.node, closed.projectPath)
-    .findIndex(entry => entry.key === key)
-  const remaining = list.filter((entry, at) => at !== index)
-  const siblings = tabsForProject(remaining, closed.node, closed.projectPath)
-  return {tabs: remaining, closed, focus: siblings[position] || siblings[position - 1] || null}
+  const siblings = tabsForProject(list, closed.node, closed.projectPath, mapping)
+  const position = siblings.findIndex(entry => entry.key === key)
+  return {tabs: list.filter((_, at) => at !== index), closed, focus: siblings[position + 1] || siblings[position - 1] || null}
 }
 
-// Alt+Arrow tab cycling: PROJECT-scoped (the rail only ever shows one project)
-// and wrapping. `direction` is 1 for next and -1 for previous; an empty project
-// yields `null`, and an unknown current key starts at the near end.
-function cycleTab(tabs, node, projectPath, currentKey, direction) {
-  const mine = tabsForProject(tabs, node, projectPath)
+// Alt+Arrow cycles the displayed rail in order and wraps. `direction` is 1
+// for next and -1 for previous; an empty rail yields `null`.
+function cycleTab(tabs, node, projectPath, currentKey, direction, mapping) {
+  const mine = tabsForProject(tabs, node, projectPath, mapping)
   if (!mine.length) return null
   const step = direction < 0 ? -1 : 1
   const index = mine.findIndex(tab => tab.key === currentKey)
@@ -363,5 +402,5 @@ function cycleTab(tabs, node, projectPath, currentKey, direction) {
 // WorkbenchTabs hook: workbench.js owns the DOM, the storage and the validator
 // binding; the functions above own every tab decision.
 
-export {MAX_TABS_PER_PROJECT, TAB_BASE_URL, alwaysPinned, sameScope, tabKey,
-  tabGroup, tabsForProject, safeHref, restore, openTab, pinTab, closeTab, cycleTab, activate}
+export {MAX_TABS_PER_PROJECT, TAB_BASE_URL, PROJECT_SETTINGS_PATH, alwaysPinned, sameScope, tabKey,
+  tabGroup, tabsForProject, isProjectPoint, safeHref, settingsRoute, restore, openTab, pinTab, closeTab, cycleTab, activate}
