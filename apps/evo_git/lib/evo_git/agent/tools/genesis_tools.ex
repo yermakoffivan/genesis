@@ -167,6 +167,9 @@ defmodule EvoGit.Agent.Tools.GenesisTools do
 
   defp approve(name, args, context) do
     if Catalog.mutation?(name) do
+      # `project_path` is the approval DETAIL key (kept stable for the approval
+      # UI): it names the task's REPOSITORY path — the project repository the
+      # task runs in, i.e. the member repository of a workspace run.
       details =
         Map.merge(context, %{
           project_path: args["path"] || context[:project_path] || task_project(args["task_id"]),
@@ -184,6 +187,8 @@ defmodule EvoGit.Agent.Tools.GenesisTools do
     end
   end
 
+  # The project REPOSITORY path of a task (the repository the task runs in, as
+  # `task[:project_path]` reports it), or `nil` when the task is unknown.
   defp task_project(nil), do: nil
 
   defp task_project(id) do

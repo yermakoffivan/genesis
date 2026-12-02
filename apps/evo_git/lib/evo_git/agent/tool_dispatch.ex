@@ -159,11 +159,14 @@ defmodule EvoGit.Agent.ToolDispatch do
         :ok
 
       workspace_agent?() ->
-        # A WORKSPACE agent's `:repo_path` is its VIEW directory, which is NOT a
-        # git repository: a `rev-parse` there would raise (or, worse, answer a
-        # repository that merely CONTAINS the view dir). Its commit is the
-        # PRIMARY member's worktree HEAD, and a run whose member worktree cannot
-        # be read leaves the checkpoint untouched instead of failing a turn.
+        # A WORKSPACE agent's `:repo_path` is its workspace directory — the
+        # `workspaces/<slug>` subdirectory of its own worktree of the VCT root
+        # repository, whose member entries are SYMLINKS into the member
+        # worktrees. Its member commits therefore land in the member
+        # repositories, so the commit recorded here is the PRIMARY member's
+        # worktree HEAD (the workspace-level git worktree runs on its own
+        # separate branch), and a run whose member worktree cannot be read
+        # leaves the checkpoint untouched instead of failing a turn.
         sync_workspace_commit()
 
       true ->
@@ -186,7 +189,8 @@ defmodule EvoGit.Agent.ToolDispatch do
   end
 
   # A workspace agent is identified by the member facts the scheduler installed,
-  # never by the view directory (which is not a repository).
+  # never by its `:repo_path` (the workspace directory of its VCT-root worktree,
+  # whose content is member symlinks rather than a repository of its own).
   defp workspace_agent? do
     is_binary(Process.get(:workspace_primary_worktree)) or is_map(Process.get(:workspace))
   end

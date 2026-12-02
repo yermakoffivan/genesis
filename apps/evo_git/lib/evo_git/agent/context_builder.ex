@@ -63,11 +63,13 @@ defmodule EvoGit.Agent.ContextBuilder do
   byte-identical to the 2-arity form (`ContextNode`'s own contract).
 
   A WORKSPACE run also hands over `:workspace`, `:workspace_root` (the
-  workspace's physical directory, `workspace["path"]`), `:member_worktrees`
-  and `:view_dir` (`:workspace_view`, else `:repo_path`), so the chain renders
-  the workspace's own `CONTEXT.md` followed by each reached member's chain read
-  from its worktree. Every key is read with `Map.get/2`, so a `%State{}` that
-  does not carry the workspace fields renders exactly as before.
+  directory the workspace stage is read from — the agent's own workspace
+  directory, `<vct_worktree>/workspaces/<slug>`, when it has one, else the
+  workspace's physical directory), `:member_worktrees` and `:view_dir`
+  (`:workspace_view`, else `:repo_path`), so the chain renders the workspace's
+  own `CONTEXT.md` followed by each reached member's chain read from its
+  worktree. Every key is read with `Map.get/2`, so a `%State{}` that does not
+  carry the workspace fields renders exactly as before.
   """
   def build_dynamic_context(state) do
     workspace = Map.get(state, :workspace)
@@ -77,7 +79,7 @@ defmodule EvoGit.Agent.ContextBuilder do
            state.repo_path,
            vct_point: resolve_vct_point(state),
            workspace: workspace,
-           workspace_root: workspace_root(workspace),
+           workspace_root: workspace_stage_root(state),
            member_worktrees: Map.get(state, :member_worktrees) || %{},
            view_dir: Map.get(state, :workspace_view) || state.repo_path
          ) do
@@ -108,10 +110,22 @@ defmodule EvoGit.Agent.ContextBuilder do
   end
 
   defp point_for_path(_repo_path), do: nil
-  # The workspace's PHYSICAL directory (where its own CONTEXT.md lives), taken
-  # from the workspace facts. `nil` for a non-workspace run.
-  defp workspace_root(%{} = workspace), do: Map.get(workspace, "path")
-  defp workspace_root(_workspace), do: nil
+
+  # The directory the workspace stage is READ FROM: the agent's own workspace
+  # directory (`:workspace_view` — the `workspaces/<slug>` subdirectory of its
+  # worktree of the VCT root repository, whose `CONTEXT.md` is a regular file
+  # tracked by that repository), when this run has one; else the workspace's
+  # PHYSICAL directory (a READ-ONLY repo-less workspace session provisions no
+  # worktree). `nil` for a non-workspace run.
+  defp workspace_stage_root(%{} = state) do
+    case Map.get(state, :workspace_view) do
+      view when is_binary(view) and view != "" -> view
+      _absent -> physical_workspace_path(Map.get(state, :workspace))
+    end
+  end
+
+  defp physical_workspace_path(%{} = workspace), do: Map.get(workspace, "path")
+  defp physical_workspace_path(_workspace), do: nil
 
   @doc """
   Builds the ONE `# Workspace` section of the first user prompt.
@@ -292,6 +306,9 @@ defmodule EvoGit.Agent.ContextBuilder do
   optional VCT location fact `:vct_point`, and the optional WORKSPACE facts
   `:workspace`, `:workspace_view`, `:member_worktrees` (see
   `build_workspace_section/1`). A `%EvoGit.Agent.State{}` satisfies this.
+  The workspace stage renders the workspace's own `CONTEXT.md` from the agent's
+  workspace directory (`:workspace_view`, `<vct_worktree>/workspaces/<slug>`)
+  when it has one, falling back to the workspace's physical directory.
   Purely reads the CONTEXT.md chain from disk via `build_dynamic_context/1` —
   so calling it again later re-reads the CURRENT chain — plus the static
   sections, drops blank ones, joins them with `"\\n\\n"`, and wraps them via
@@ -324,7 +341,7 @@ defmodule EvoGit.Agent.ContextBuilder do
           repo_path: Map.get(state, :repo_path),
           vct_point: Map.get(state, :vct_point),
           workspace: workspace,
-          workspace_root: workspace_root(workspace),
+          workspace_root: workspace_stage_root(state),
           member_worktrees: Map.get(state, :member_worktrees) || %{},
           workspace_view: Map.get(state, :workspace_view)
         })

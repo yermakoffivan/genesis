@@ -26,6 +26,11 @@ defmodule EvoGit.Agent.WorkspacePrompt do
       starting tasks), the workspace's own `CONTEXT.md` still writable, and no
       worktree/subagent-worktree prose.
 
+  `:workspace_view` names the run agent's workspace DIRECTORY — the
+  `workspaces/<slug>` subdirectory of its own worktree of the VCT root
+  repository — not a view of anything: it is the agent's cwd, and the whole of
+  this module's writable variant describes working there.
+
   The teaching wording lives in `EvoGit.Agents.PromptFragments`; this module
   only interpolates the facts and keeps the member order.
   """
@@ -71,7 +76,8 @@ defmodule EvoGit.Agent.WorkspacePrompt do
   # authoritative flag (the state map carries it from the spec opts); the
   # absent `:workspace_view` / `:member_worktrees` are the same fact seen in the
   # provisioning fields, so either shape renders the read-only clause. A
-  # WRITABLE workspace run always carries BOTH fields (even when every member
+  # WRITABLE workspace run always carries BOTH provisioning fields (its own
+  # workspace directory and its per-member worktrees, even when every member
   # worktree map is empty), so the two arms never overlap.
   defp read_only?(%{} = state) do
     Map.get(state, :repo_less) == true or

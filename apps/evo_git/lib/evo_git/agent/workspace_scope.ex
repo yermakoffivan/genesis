@@ -2,8 +2,9 @@ defmodule EvoGit.Agent.WorkspaceScope do
   @moduledoc """
   PURE workspace delegation scope maths for a VCT WORKSPACE run.
 
-  `docs/workspace-model.md` §3 is authoritative: a workspace agent sits one
-  directory above every member repository and owns the members it may touch.
+  `docs/workspace-model.md` §3 is authoritative: a workspace agent works in its
+  workspace directory, which sits above every member repository, and owns the
+  members it may touch.
 
   A workspace agent's `%EvoGit.Agent.State{}` carries its own `workspace` facts
   as a plain STRING-KEYED map — `"point"`, `"slug"`, `"name"`, `"description"`,
@@ -23,8 +24,8 @@ defmodule EvoGit.Agent.WorkspaceScope do
   does: the one member is the whole scope.
 
   Nothing here touches the filesystem, a git repository or a process: the
-  caller supplies the parent's view directory and its per-member worktrees, and
-  gets a scope back.
+  caller supplies the parent's workspace directory and its per-member
+  worktrees, and gets a scope back.
   """
 
   alias EvoGit.AgentSpec
@@ -97,9 +98,9 @@ defmodule EvoGit.Agent.WorkspaceScope do
 
   The WRITABLE workspace run is excluded by construction: it owns one worktree
   per member and never carries `repo_less`, so it answers `nil` here and keeps
-  its member worktrees and view directory. Anything else — `nil`, garbage, a
-  workspace map without a point — answers `nil`, so the predicate is TOTAL and
-  never raises.
+  its member worktrees and its own workspace directory. Anything else — `nil`,
+  garbage, a workspace map without a point — answers `nil`, so the predicate is
+  TOTAL and never raises.
   """
   @spec read_only_workspace(term()) :: Workspace.t() | nil
   def read_only_workspace(%AgentSpec{opts: opts} = spec) when is_list(opts) do
@@ -160,10 +161,11 @@ defmodule EvoGit.Agent.WorkspaceScope do
 
   The scope is, in order: one of the parent's member WORKTREES (this agent's own
   copy, the writable place), one of its members' REAL repository paths (mapped
-  onto that member, never written directly), or the parent's view directory (the
-  symlink spelling). A RELATIVE request is returned unchanged, and an absolute
-  one that lies outside the workspace answers `{:error, :outside_workspace}` so
-  the caller can explain the member table instead of guessing.
+  onto that member, never written directly), or the parent's workspace
+  directory (the symlink spelling). A RELATIVE request is returned unchanged,
+  and an absolute one that lies outside the workspace answers
+  `{:error, :outside_workspace}` so the caller can explain the member table
+  instead of guessing.
   """
   @spec request_path(workspace(), String.t() | nil, String.t() | nil, map()) ::
           {:ok, String.t()} | {:error, :outside_workspace}
@@ -205,8 +207,8 @@ defmodule EvoGit.Agent.WorkspaceScope do
 
   A child scoped to ONE member is loaded against THAT member's worktree — its
   own repository — at the path relative to it; a child reaching several members
-  stays at the parent's view directory with the full workspace-relative path,
-  because only the view directory holds one entry per member.
+  stays at the parent's workspace directory with the full workspace-relative
+  path, because only the workspace directory holds one entry per member.
   """
   @spec member_node([String.t()], String.t(), map(), String.t() | nil) ::
           {:ok, String.t() | nil, String.t(), String.t()}

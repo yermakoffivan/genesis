@@ -76,8 +76,11 @@ defmodule EvoGit.Agent.Runner do
   # can leave its own value untouched instead of failing.
   #
   # A WORKSPACE agent reads the PRIMARY member's worktree
-  # (`Process.get(:workspace_primary_worktree)`), never its `:repo_path` — that
-  # is the synthetic VIEW directory, which is not a git repository.
+  # (`Process.get(:workspace_primary_worktree`), when the scheduler installed
+  # it), never its `:repo_path` — a workspace agent's `:repo_path` is its
+  # workspace directory, the `workspaces/<slug>` subdirectory of its own
+  # worktree of the VCT root repository, while the member commits live in the
+  # member worktrees.
   def current_commit_sha do
     if no_git_agent?() do
       :error
@@ -96,8 +99,9 @@ defmodule EvoGit.Agent.Runner do
   end
 
   # The path whose HEAD IS this agent's commit: the primary member's worktree
-  # for a workspace run (when the scheduler installed it), else the ordinary
-  # `:repo_path` (the agent's worktree).
+  # for a workspace run (when the scheduler installed it), else `:repo_path` —
+  # the agent's own worktree, which for a workspace agent is its VCT-root
+  # worktree (read through its `workspaces/<slug>` directory).
   defp git_path do
     case Process.get(:workspace_primary_worktree) do
       path when is_binary(path) and path != "" -> path
