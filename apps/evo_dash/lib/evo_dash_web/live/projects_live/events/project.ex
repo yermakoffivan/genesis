@@ -66,9 +66,9 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
   end
 
   def handle("palette_mode", %{"mode" => mode_str}, socket) do
-    # Only the two path modes exist under the phase-2 model — the old
-    # "New workspace" form is gone (Project Settings owns member editing), so
-    # anything else falls back to the menu inside Palette.mode_atom/1.
+    # Only the two path modes exist — member editing lives in Workspace
+    # Settings, so anything else falls back to the menu inside
+    # Palette.mode_atom/1.
     mode = Palette.mode_atom(mode_str)
 
     socket = assign(socket, :palette_mode, mode)
@@ -127,9 +127,9 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
     {:noreply, ProjectFlow.select_project(socket, params)}
   end
 
-  # Forgets ("Forget project") ONE project — i.e. deletes its workspace LINK
-  # from the VCT registry WITHOUT touching the member repositories or their own
-  # links. Works in BOTH local and remote contexts (the call is node-aware).
+  # Forgets ("Forget workspace") ONE workspace — i.e. deletes its workspace LINK
+  # row from the VCT registry WITHOUT touching the member repositories or their
+  # own links. Works in BOTH local and remote contexts (the call is node-aware).
   # ASYNC: the delete + the authoritative re-read run in one supervised task
   # (never in the LiveView process — a registry call can hang/exit); the row
   # disappears OPTIMISTICALLY on this render and the `{:projects_forgotten, seq,

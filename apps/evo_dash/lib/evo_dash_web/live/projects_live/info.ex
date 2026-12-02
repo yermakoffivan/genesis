@@ -667,8 +667,8 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   # `name` is derived ONCE at activation. A rename lands in the saved entry and
   # in the VCT roster but not in that assign, so the palette trigger row and the
   # workbench tab title would keep the old name until the next activation.
-  # Refresh ONLY the display name: the point (and `active_project_path`) are
-  # immutable, so no other assign changes.
+  # Refresh ONLY the display name: a display-name save never moves the point,
+  # so no other assign changes.
   defp refresh_active_project_name(socket, entry, point)
        when is_map(entry) and is_binary(point) do
     case socket.assigns[:active_project] do

@@ -84,4 +84,4 @@ The dock's availability is recomputed client-side from routed-page metadata (`da
 ## Test Strategy
 Page and support suites live in `apps/evo_dash/test/evo_dash_web/live/` and its `projects_live/` subtree; see that test context for seams, store fixtures and waiting helpers.
 Overview coverage exercises link generation, selection and no-members states; workspace editor scenarios exercise the dedicated route and its save-to-chrome refresh independently of Task Options.
-Use stale-result tests for path resolution across route boundaries, pending remote targets and launch acknowledgement ownership; draft isolation tests should cover both same-project and different-project Settings navigation.
+Use stale-result tests for path resolution across route boundaries, pending remote targets and launch acknowledgement ownership; draft isolation tests should cover both same-workspace and different-workspace Settings navigation.

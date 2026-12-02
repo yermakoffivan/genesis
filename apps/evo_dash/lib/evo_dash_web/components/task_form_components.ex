@@ -177,8 +177,8 @@ defmodule EvoDashWeb.TaskFormComponents do
   # workspace-as-project selection: every stored member in order with its role
   # badge, name/id and resolved absolute path, plus the entry's unresolved refs.
   # Nothing here is mutable (add/remove/reorder and the writable/base-commit
-  # fields live in Project Settings). A workspace with no resolved member shows
-  # `#task-form-no-members` (its button opens Project Settings through
+  # fields live in Workspace Settings). A workspace with no resolved member shows
+  # `#task-form-no-members` (its button opens Workspace Settings through
   # `toggle_project_settings`) and keeps the roster hidden; a nil entry (every
   # non-workspace selection) renders nothing at all.
   # ---------------------------------------------------------------------------

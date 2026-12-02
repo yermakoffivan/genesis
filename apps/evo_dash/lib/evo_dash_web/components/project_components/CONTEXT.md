@@ -1,8 +1,8 @@
-# Project Components (palette, project settings, workspace readers)
+# Project Components (palette, Workspace Settings body, workspace readers)
 
 ## Intent
 
-The Projects page's picker and settings surfaces: ONE command palette over the workspace roster, the project-settings body that edits one workspace, and the pure readers that make a flat workspace entry safe to render.
+The Projects page's picker and settings surfaces: ONE command palette over the workspace roster, the Workspace Settings body that edits one workspace, and the pure readers that make a flat workspace entry safe to render.
 Every module here is presentational — the hosting LiveView (or `EvoDashWeb.WorkspaceSettingsComponent`, which reuses the same body markup) owns the state, the mode assign and every `handle_event/3` these components fire.
 
 ## Routing Table

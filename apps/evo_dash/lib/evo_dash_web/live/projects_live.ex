@@ -3,7 +3,7 @@ defmodule EvoDashWeb.ProjectsLive do
   Project-based task dashboard for launching and monitoring EvoGit tasks.
 
   A selected workspace has an overview, a task composer and a dedicated
-  Project Settings surface for its details and repositories.
+  Workspace Settings surface for its details, slug and repositories.
   """
   use EvoDashWeb, :live_view
 

@@ -1,6 +1,6 @@
 defmodule EvoDashWeb.WorkspaceSettingsComponent do
   @moduledoc """
-  The editor on the dedicated project settings page (`id="project-settings-editor"`).
+  The editor on the dedicated Workspace Settings page (`id="project-settings-editor"`).
 
   The parent supplies the workspace point and node context via assigns. The
   component owns the drafts, member roster, primary repository facts, and

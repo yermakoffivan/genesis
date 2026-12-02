@@ -2,13 +2,13 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   @moduledoc """
   The Projects page's PROJECT OVERVIEW surface.
 
-  Under the phase-2 workspace-as-project model (`docs/workspace-model.md`) a
+  Under the workspace-as-project model (`docs/workspace-model.md`) a
   project IS a workspace: selecting one in the palette lands here instead of
   dropping straight into the task composer. The page shows WHAT is selected
   (display name, description, VCT point, node, resolved member repositories and
   the primary member's branch/HEAD), offers choices to write a task, chat with
-  the Genesis Assistant, or open Project Settings, and lists recent activity
-  for that project.
+  the Genesis Assistant, or open Workspace Settings, and lists recent activity
+  for that workspace.
 
   A workspace owns no git repository of its own: its members are real git
   repositories (the first is the primary) and ONE agent scope runs over all of
@@ -19,12 +19,12 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   ## Contract
 
     * `visible?/1` decides whether this surface REPLACES the composer. It is
-      false for the remote-connection gate, Project Settings, an explicit
+      false for the remote-connection gate, Workspace Settings, an explicit
       compose request and the idle workbench, and true only with a selection
       to describe.
     * `settings?/1` identifies the `:settings` LiveView action, regardless of
       whether its node and selection are ready.
-    * `settings_path/1` returns the Project Settings patch URL for the current
+    * `settings_path/1` returns the Workspace Settings patch URL for the current
       selection and node, or nil without a usable selection.
     * `workbench_project/1` is the right dock's SCOPE identity of the selection
       (the workspace point, else the repository point/OS path), stable across
@@ -99,7 +99,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
 
   @doc """
   True when the overview REPLACES the task composer: no remote-connection gate,
-  not Project Settings, no explicit compose request (`:compose_task?`), not the
+  not Workspace Settings, no explicit compose request (`:compose_task?`), not the
   idle workbench, and a selection to describe.
   """
   @spec visible?(map()) :: boolean()
@@ -111,7 +111,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
 
   def visible?(_assigns), do: false
 
-  @doc "Whether the current route is Project Settings, even if its node or selection is pending."
+  @doc "Whether the current route is Workspace Settings, even if its node or selection is pending."
   @spec settings?(map()) :: boolean()
   def settings?(%{live_action: :settings}), do: true
   def settings?(_assigns), do: false
@@ -119,7 +119,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   @doc """
   True when the URL explicitly asks for the composer (`wb_task=1`, a resume or a
   starting commit) — the `handle_event("compose_task", …)` target state.
-  Project Settings ignores compose intent, including a stale restored flag.
+  Workspace Settings ignores compose intent, including a stale restored flag.
   """
   @spec compose_task?(map()) :: boolean()
   def compose_task?(assigns) when is_map(assigns),
@@ -210,7 +210,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   It is derived from the SELECTION ALONE (never from the current tab, the
   composer state or the browser draft), so switching tabs never changes it:
 
-    * a WORKSPACE selection answers its immutable POINT
+    * a WORKSPACE selection answers its POINT
       (`vct:///workspaces/<slug>`) — the workspace IS the project unit;
     * a plain-repository selection answers the repository's VCT point, else its
       raw absolute OS path.
@@ -273,7 +273,7 @@ defmodule EvoDashWeb.ProjectsLive.Overview do
   end
 
   @doc """
-  Patch URL for Project Settings on the current node and selection, or nil
+  Patch URL for Workspace Settings on the current node and selection, or nil
   without a selection. A workspace always uses its own point, never a member
   path. No composer or Assistant parameters are carried over.
   """

@@ -2,9 +2,9 @@ defmodule EvoDashWeb.ProjectComponents do
   @moduledoc """
   Project selection and settings components for the dashboard.
 
-  A project IS a workspace (`docs/workspace-model.md` §1): one immutable
+  A project IS a workspace (`docs/workspace-model.md` §1): one editable
   `slug`, one editable display `name`, an optional `description` and an
-  ORDERED member list of git repositories behind ONE project point
+  ORDERED member list of git repositories behind ONE workspace point
   (`vct:///workspaces/<slug>`), executed as ONE agent scope.
 
   `project_omnibox/1` renders a **Command Palette** (like VS Code Cmd+K,
@@ -14,11 +14,12 @@ defmodule EvoDashWeb.ProjectComponents do
   an "Open by Path" action and a "Create New Project" action.
   Keyboard-first: search auto-focuses, arrow keys navigate, Enter activates,
   Escape closes.
-  There is no separate repo-link project list and no separate read-only
-  "Workspaces" section any more — ONE list, ONE row per project.
+  There is no separate repo-link list and no separate read-only "Workspaces"
+  section: ONE list, ONE row per workspace.
 
-  `project_settings_body/1` is the project SETTINGS component: the editable
-  display name/description, the permanent point and the ordered member
+  `project_settings_body/1` is the workspace SETTINGS component: the editable
+  display name/description, the editable slug beside the read-only
+  `vct:///workspaces/<slug>` point and the ordered member
   repository editor, followed by the primary member's `genesis.toml` status,
   worktree init script and dev commands.
 

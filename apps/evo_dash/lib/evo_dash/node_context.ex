@@ -762,13 +762,15 @@ defmodule EvoDash.NodeContext do
   Delegates to `EvoGit.RemoteNode.list_tasks_page/2`. Returns
   `%{rows: [map()], total: non_neg_integer()}`, degrading to
   `%{rows: [], total: 0}` if the store/remote call fails.
-  This is the summary projection: each row carries the 18 summary keys only
+  This is the summary projection: each row carries the 19 summary keys only
   (`id`, `status`, `review_status`, `started_at`, `finished_at`, `type`,
   `project_path`, `opts`, `branch_name`, `model_id`, `agent_count`, `base_sha`,
   `commit_sha`, `lease_expires_at`, `updated_at`, `error`, `session_mode`,
-  `pause_kind`) — the heavy blobs
+  `pause_kind`, `linked_workspace_point`) — the heavy blobs
   (`result`, `usage`, `logs`, `archive_metadata`) are never transferred, unlike
   `list_tasks_paginated/2` which returns full `%EvoGit.TaskInfo{}` rows.
+  `linked_workspace_point` is the store-owned task→workspace annotation TEXT
+  (or nil) and never reaches `%EvoGit.TaskInfo{}`.
   `opts` accepts `:limit` (default 25, capped at 50), `:offset` and the filter
   keys `:status`, `:project_path`, `:review_status`, `:session_mode`,
   `:search` — every one of them a SQL predicate, so `total` is the FILTERED
@@ -1009,7 +1011,9 @@ defmodule EvoDash.NodeContext do
   defp normalize_old_link(other), do: other
 
   @doc """
-  Forgets one project link on the given node.
+  Forgets one project/workspace link on the given node; the dashboard's Forget
+  action is the WORKSPACE one, deleting that link row and leaving member
+  repositories and their own links untouched.
 
   Delegates to `EvoGit.RemoteNode.forget_project/2`. `key` is a VCT point (e.g.
   `vct:///projects/foo`) or an absolute OS path; forgetting works on the local
@@ -1226,7 +1230,8 @@ defmodule EvoDash.NodeContext do
   name).
 
   Delegates to `EvoGit.RemoteNode.rename_workspace/3`. Display-name only: the
-  immutable point, members and storage keys are untouched.
+  point, members and storage keys are untouched (the slug moves only through
+  `change_workspace_slug/2,3`).
   Returns `{:ok, EvoGit.VCT.workspace_entry()}` or `{:error, reason}`
   (`:not_found`, `:not_a_workspace`, `:invalid_point`, `:invalid_name`,
   `:vct_unavailable`), or a failed RPC's `{:error, {kind, reason}}`.

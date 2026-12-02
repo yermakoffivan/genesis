@@ -12,11 +12,11 @@ defmodule EvoDashWeb.TasksLive.PageLoad do
   killing the loader and wedging the page's loading state forever.
 
   The page itself is the LIGHTWEIGHT projection
-  (`EvoDash.NodeContext.list_tasks_page/2`): each row carries the 18 summary
+  (`EvoDash.NodeContext.list_tasks_page/2`): each row carries the 19 summary
   keys only (`id`, `status`, `review_status`, `started_at`, `finished_at`,
   `type`, `project_path`, `opts`, `branch_name`, `model_id`, `agent_count`,
   `base_sha`, `commit_sha`, `lease_expires_at`, `updated_at`, `error`,
-  `session_mode`, `pause_kind`) — the heavy `result` / `usage` / `logs` /
+  `session_mode`, `pause_kind`, `linked_workspace_point`) — the heavy `result` / `usage` / `logs` /
   `archive_metadata` blobs are NEVER read for the list. They are fetched per
   card, on demand, by `EvoDashWeb.TasksLive.TaskDetail` (lite detail + archive).
 
@@ -337,7 +337,7 @@ defmodule EvoDashWeb.TasksLive.PageLoad do
   would pollute the cross-project list, so they are hidden unless the reveal
   toggle is on. The exclusion is client-side because the SQL `filters` keyword
   cannot express "exclude type" (the WHERE builder lives in evo_git). Rows are
-  the 18-key summary maps, so `type` is already a decoded atom — no atom
+  the 19-key summary maps, so `type` is already a decoded atom — no atom
   conversion — and it is read with `Map.get/2` (summary-safe: never a dot
   access that would raise on a row without the key).
 

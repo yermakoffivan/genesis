@@ -5,7 +5,7 @@ defmodule EvoDashWeb.TasksLive.TaskDetail do
 
   The task list is loaded as one page of LIGHTWEIGHT summary rows
   (`EvoDashWeb.TasksLive.PageLoad` → `EvoDash.NodeContext.list_tasks_page/2`),
-  which carry the 16 summary keys only — `result`, `usage`, `logs` and
+  which carry the 19 summary keys only — `result`, `usage`, `logs` and
   `archive_metadata` are never transferred. The heavy data is fetched
   PER CARD, on demand, when the user expands that card:
 

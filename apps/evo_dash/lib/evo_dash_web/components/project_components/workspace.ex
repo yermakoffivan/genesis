@@ -36,7 +36,7 @@ defmodule EvoDashWeb.ProjectComponents.Workspace do
   def point(_entry), do: nil
 
   @doc """
-  The immutable slug (the point's last segment), or nil.
+  The workspace slug (the point's last segment), or nil.
   """
   def slug(entry) when is_map(entry) do
     case blank_to_nil(field(entry, :slug)) do
