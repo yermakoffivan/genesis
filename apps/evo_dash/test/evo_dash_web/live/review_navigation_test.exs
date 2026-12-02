@@ -1,75 +1,19 @@
 Code.require_file("review_test_helper.exs", __DIR__)
+Code.require_file("workbench_client.exs", __DIR__)
 
-defmodule EvoDashWeb.ReviewNavigationTest.ChannelClient do
-  @moduledoc false
-  import ExUnit.Assertions
-  import ExUnit.Callbacks, only: [start_supervised: 1]
-  import Phoenix.ConnTest, only: [html_response: 2]
-  import EvoDashWeb.ReviewLiveTest.Helpers, only: [async_wait_budget: 0, assigns: 1]
+defmodule EvoDashWeb.ReviewNavigationTest do
+  use EvoDashWeb.ConnCase, async: true
 
-  alias EvoDashWeb.Endpoint
-  alias Phoenix.LiveView.Channel
-  alias Phoenix.LiveViewTest.Diff
-  alias Phoenix.Socket.{Message, Reply}
+  import EvoDashWeb.ReviewLiveTest.Helpers
+  import EvoDashWeb.WorkbenchTestClient, only: [bind_shell: 2, render: 1, wait_for: 2]
 
-  # LiveViewTest connects only the routed root. Join both roots from the same
-  # HTTP response over one transport, then replay the browser's scope event.
-  def mount_review(conn, path) do
-    conn =
-      conn
-      |> Plug.Test.init_test_session(%{})
-      |> Phoenix.ConnTest.dispatch(Endpoint, :get, path, nil)
+  alias EvoDashWeb.ReviewLive.LoadData
+  alias EvoDashWeb.WorkbenchComponent
+  alias EvoDashWeb.WorkbenchTestClient, as: WorkbenchClient
+  alias EvoGit.Adapters.Git
+  alias Phoenix.Socket.Message
 
-    html = conn |> html_response(200) |> Floki.parse_document!()
-
-    transport = %Phoenix.Socket{
-      endpoint: Endpoint,
-      transport_pid: self(),
-      serializer: Phoenix.ChannelTest.NoopSerializer,
-      private: %{connect_info: %{session: Plug.Conn.get_session(conn)}}
-    }
-
-    page = join_root(transport, html, "[data-phx-main][data-phx-session]", Endpoint.url() <> path)
-    shell = join_root(transport, html, "#workbench-shell[data-phx-session]", nil)
-    {page, shell}
-  end
-
-  defp join_root(transport, html, selector, url) do
-    assert [root] = Floki.find(html, selector)
-    assert [id] = Floki.attribute(root, "id")
-    assert [session] = Floki.attribute(root, "data-phx-session")
-    assert [static] = Floki.attribute(root, "data-phx-static")
-
-    topic = "lv:#{id}"
-    payload = %{"session" => session, "static" => static, "params" => %{"_mounts" => 0}}
-    payload = if url, do: Map.put(payload, "url", url), else: payload
-    join = %Message{event: "phx_join", topic: topic, ref: "join-#{id}", payload: payload}
-    starter = fn _, _, spec -> start_supervised(%{spec | id: topic, restart: :temporary}) end
-
-    assert {:ok, %{rendered: diff}, pid} =
-             Phoenix.Channel.Server.join(transport, Channel, join, starter: starter)
-
-    merge_diff(topic, diff)
-    %{pid: pid, topic: topic}
-  end
-
-  def bind_shell(page, shell) do
-    assert [token] = Floki.attribute(dom(page), "#workbench-page", "data-workbench-shell-scope")
-    assert {:ok, owner, revision, scope} = EvoDashWeb.WorkbenchShell.Scope.verify(token, self())
-    assert owner == page.pid
-
-    event(shell, "hook", "workbench_scope", %{"token" => token})
-    transport = self()
-
-    wait_for("shell binding to Review revision #{revision}", fn ->
-      match?(
-        %{active_binding: {^revision, {^transport, _}, ^scope}, pending_binding: nil},
-        assigns(shell)
-      )
-    end)
-  end
-
-  def click_patch(view, selector, text \\ "") do
+  defp click_patch(view, selector, text) do
     assert [link] =
              Floki.find(dom(view), selector <> "[data-phx-link=patch][data-phx-link-state=push]")
 
@@ -79,103 +23,25 @@ defmodule EvoDashWeb.ReviewNavigationTest.ChannelClient do
     path
   end
 
-  def patch_page(view, path) do
-    refute request(view, "live_patch", %{"url" => Endpoint.url() <> path})[:link_redirect]
+  defp patch_page(view, path) do
+    WorkbenchClient.request(view, "live_patch", %{"url" => @endpoint.url() <> path})
     assert assigns(view).current_path == path
   end
 
-  def assert_patch(%{topic: topic}, expected) do
+  defp assert_patch(%{topic: topic}, expected) do
     assert_receive %Message{topic: ^topic, event: "live_patch", payload: %{to: path}},
                    async_wait_budget()
 
     assert path == expected
   end
 
-  def event(view, type, name, value) do
-    request(view, "event", %{"type" => type, "event" => name, "value" => value})
-  end
-
-  defp request(%{pid: pid, topic: topic}, event, payload) do
-    ref = Integer.to_string(System.unique_integer([:positive]))
-    send(pid, %Message{topic: topic, ref: ref, event: event, payload: payload})
-    await_reply(topic, ref, System.monotonic_time(:millisecond) + async_wait_budget())
-  end
-
-  defp await_reply(topic, ref, deadline) do
-    receive do
-      %Message{topic: ^topic, event: "diff", payload: diff} ->
-        merge_diff(topic, diff)
-        await_reply(topic, ref, deadline)
-
-      %Reply{topic: ^topic, ref: ^ref, status: status, payload: reply} ->
-        assert status == :ok, "Request #{ref} to #{topic} failed: #{inspect(reply)}"
-        if diff = reply[:diff], do: merge_diff(topic, diff)
-        reply
-    after
-      max(deadline - System.monotonic_time(:millisecond), 0) ->
-        flunk("No successful reply from #{topic} for request #{ref}")
-    end
-  end
-
-  def has_element?(view, selector, text \\ "") do
+  defp has_element?(view, selector, text \\ "") do
     Enum.any?(Floki.find(dom(view), selector), fn el -> Floki.text(el) =~ text end)
   end
 
-  def dom(view), do: view |> render() |> Floki.parse_fragment!()
+  defp dom(view), do: view |> render() |> Floki.parse_fragment!()
 
-  def render(%{pid: pid, topic: topic}) do
-    # The channel emits each render before replying to the barrier. Preserve
-    # per-root diffs, including those produced before a later event reply.
-    :sys.get_state(pid, async_wait_budget())
-    drain(topic)
-    Process.get({__MODULE__, topic}) |> Phoenix.LiveView.Diff.to_iodata() |> IO.iodata_to_binary()
-  end
-
-  defp merge_diff(topic, diff) do
-    key = {__MODULE__, topic}
-    Process.put(key, Diff.merge_diff(Process.get(key, %{}), diff))
-  end
-
-  defp drain(topic) do
-    receive do
-      %Message{topic: ^topic, event: "diff", payload: diff} ->
-        merge_diff(topic, diff)
-        drain(topic)
-    after
-      0 -> :ok
-    end
-  end
-
-  def await_review_load(view), do: wait_for("Review load", fn -> not assigns(view).loading end)
-
-  def wait_for(description, ready?) do
-    wait_for(description, ready?, System.monotonic_time(:millisecond) + async_wait_budget())
-  end
-
-  defp wait_for(description, ready?, deadline) do
-    cond do
-      ready?.() ->
-        :ok
-
-      System.monotonic_time(:millisecond) >= deadline ->
-        flunk("Timed out waiting for #{description}")
-
-      true ->
-        Process.sleep(2)
-        wait_for(description, ready?, deadline)
-    end
-  end
-end
-
-defmodule EvoDashWeb.ReviewNavigationTest do
-  use EvoDashWeb.ConnCase, async: true
-
-  import EvoDashWeb.ReviewLiveTest.Helpers
-  import EvoDashWeb.ReviewNavigationTest.ChannelClient
-
-  alias EvoDashWeb.ReviewLive.LoadData
-  alias EvoDashWeb.WorkbenchComponent
-  alias EvoGit.Adapters.Git
+  defp await_review_load(view), do: wait_for("Review load", fn -> not assigns(view).loading end)
 
   setup do
     EvoDash.Test.IsolatedTaskStore.assert_production!()
@@ -192,7 +58,7 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       other_id = seed_review_task!(review_tmp_path("review-other-project-"), sha, base)
       block_review_lookup(task_id)
 
-      {view, shell} = mount_review(conn, ~p"/review/#{task_id}")
+      {view, shell} = WorkbenchClient.mount(conn, ~p"/review/#{task_id}")
       local = node()
       assert_receive {:review_lookup_waiting, worker, ref, ^local, ^task_id}, async_wait_budget()
 
@@ -273,7 +139,7 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       task_id = seed_workspace_task!(members, repos, base_sha: base)
 
       review = ~p"/review/#{task_id}"
-      {view, shell} = mount_review(conn, review)
+      {view, shell} = WorkbenchClient.mount(conn, review)
       await_review_load(view)
       # A workspace run owns no repository path of its own, so the shell scope is
       # the task's `project_path` when it has one and the PRIMARY member's repo
@@ -293,7 +159,7 @@ defmodule EvoDashWeb.ReviewNavigationTest do
                "#commits-repo-switch-form[phx-change=switch_repo] select[name=repo_id]"
              )
 
-      event(view, "form", "switch_repo", "repo_id=api")
+      WorkbenchClient.event(view, "switch_repo", %{"repo_id" => "api"}, "form")
 
       assert repo_select_state(render(view)).selected == ["api"]
       assert assigns(view).repo_path == api_repo
@@ -338,7 +204,7 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       # The workspace-context commit lives in the VCT ROOT repository, never on a
       # member branch: it is synthesized and deliberately diff-less.
       commit = ~p"/review/#{task_id}/commit/#{workspace_root_sha()}?#{%{repo: "web"}}"
-      {view, _shell} = mount_review(conn, commit)
+      {view, _shell} = WorkbenchClient.mount(conn, commit)
       await_review_load(view)
 
       assert assigns(view).workspace_context_commit
@@ -379,7 +245,7 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       # Node navigation splices the node pair into the URL, not a decoded map.
       # Deliberately use a noncanonical encoding for the repo id.
       commit = ~p"/review/#{task_id}/commit/#{sha}" <> "?repo=prim%61ry&tab=commits"
-      {view, shell} = mount_review(conn, commit)
+      {view, shell} = WorkbenchClient.mount(conn, commit)
       await_review_load(view)
       assert_review_shell(view, shell, task_id, primary)
 
@@ -444,7 +310,7 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       assert_unscoped_review(view, shell, target, task_id)
 
       assert has_element?(view, ~s(#main-content button[phx-click="switch_to_local"]))
-      event(view, "click", "switch_to_local", %{})
+      WorkbenchClient.event(view, "switch_to_local")
       assert_patch(view, commit)
       await_review_load(view)
       assert has_element?(view, "#main-content h1", "Agent change commit")
@@ -458,7 +324,7 @@ defmodule EvoDashWeb.ReviewNavigationTest do
       EvoDash.Test.ConfigDir.isolate!("evogit_review_unknown_node")
       task_id = seed_orphaned_review_task!()
       review = ~p"/review/#{task_id}"
-      {view, shell} = mount_review(conn, review)
+      {view, shell} = WorkbenchClient.mount(conn, review)
       await_review_load(view)
       assert_review_shell(view, shell, task_id, "/nonexistent/repo/path")
 
