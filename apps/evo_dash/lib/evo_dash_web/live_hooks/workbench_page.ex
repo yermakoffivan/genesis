@@ -2,6 +2,9 @@ defmodule EvoDashWeb.LiveHooks.WorkbenchPage do
   @moduledoc """
   Bridges page-owned sidebar assigns and VCT notifications to the independent
   workbench shell without loading data or changing page assigns.
+
+  The GitHub owner refreshes for the page's current node only; the bound shell
+  receives VCT broadcasts for any node and filters them against its visible hosts.
   """
 
   import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1, put_private: 3]
@@ -66,9 +69,12 @@ defmodule EvoDashWeb.LiveHooks.WorkbenchPage do
        do: {:halt, socket}
 
   defp handle_info({:vct_updated, node}, socket) do
-    if is_atom(node) and NodeAware.event_from_current_node?(socket.assigns, node) do
-      WorkbenchGitHubOwner.refresh()
+    if is_atom(node) do
+      if NodeAware.event_from_current_node?(socket.assigns, node) do
+        WorkbenchGitHubOwner.refresh()
+      end
 
+      # The shell can show registry rows for hosts other than the page's node.
       case checked_binding(socket) do
         {shell_pid, binding, _route_scope} ->
           send(shell_pid, {:workbench_shell_registry_refresh, binding, node})

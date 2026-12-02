@@ -20,8 +20,9 @@ The hook initializes the page's scope with its mount transport; on connected wor
 The live-session on-mount hook attaches before the view's global hooks; parameter hooks run before the page's `handle_params/3`, and WorkbenchPage checks scope after the resulting page/layout render.
 The subscription must carry a binding for the same transport and the current rendered scope; a same-transport scope mismatch returns `{:workbench_shell_scope_rejected, binding}` to the shell.
 An accepted binding receives an immediate projection, then only changed projections while its saved scope is current; a render with stale scope drops that binding until a fresh handshake.
-Matching-node VCT broadcasts always refresh the page's `WorkbenchGitHubOwner` and notify the shell only for a current binding.
-`ProjectsLive` keeps its own `"vct"` subscription and handler; other workbench pages subscribe once at connected mount and consume the broadcast in the hook.
+An atom-node `{:vct_updated, node}` broadcast refreshes the page's `WorkbenchGitHubOwner` only when `NodeAware.event_from_current_node?/2` matches.
+Independently of the page's node, the hook sends `{:workbench_shell_registry_refresh, binding, node}` to the shell for a current binding because the registry can show multiple connected hosts; the shell filters by the hosts it displays.
+`ProjectsLive` keeps its own `"vct"` subscription and receives the broadcast for its page-owned registry data; other workbench pages subscribe once at connected mount and consume the broadcast in the hook.
 
 ### `EvoDashWeb.LiveHooks.SetLocale` (`set_locale.ex`)
 
