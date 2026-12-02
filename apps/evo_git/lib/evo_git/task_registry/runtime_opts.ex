@@ -663,7 +663,7 @@ defmodule EvoGit.TaskRegistry.RuntimeOpts do
   # `EvoGit.Core.Workspace.run?/1` — keyed on the `:workspace` opt (either
   # spelling) — so `:workspace => false`, `nil` and a pointless map are all "not
   # a run".
-  defp workspace_run?(opts), do: EvoGit.Core.Workspace.run?(point_opt(opts, :workspace))
+  defp workspace_run?(opts), do: EvoGit.TaskRegistry.WorkspaceFacts.workspace_run?(opts)
 
   # The canonical point of an ADMITTED workspace run: the explicit
   # `:workspace_point` opt when present, else the point the `:workspace` map

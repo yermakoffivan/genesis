@@ -55,6 +55,29 @@ defmodule EvoGit.TaskRegistry.WorkspaceFacts do
   def workspace_run?(opts), do: Workspace.run?(workspace_opt(opts))
 
   @doc """
+  `true` when the opts carry a PRESENT `:workspace` value the workspace model
+  cannot read at all — a spec error, not a "no workspace" marker.
+
+  The legitimate "not a workspace" markers are ABSENT, `nil`, a boolean and an
+  empty map: `workspace_run?/1` answers `false` for each and the caller keeps its
+  ordinary single-repository behaviour. Anything else — a string, a number, a
+  list, a non-empty map with no usable point — names a workspace that cannot be
+  resolved, so the single-repository resolvers (`TaskExecutor.extract_skills_repo_path/1`
+  and `genesis_repo_opts!/1`) fail loudly instead of silently running in the
+  workspace's mirror directory.
+  """
+  @spec malformed_workspace?(keyword() | term()) :: boolean()
+  def malformed_workspace?(opts) do
+    case workspace_opt(opts) do
+      nil -> false
+      value when is_boolean(value) -> false
+      %Workspace{} -> false
+      %{} = map -> map_size(map) > 0 and not Workspace.run?(map)
+      _other -> true
+    end
+  end
+
+  @doc """
   Puts the per-member `:workspace_bases` seed for a CONTINUED workspace task on
   `opts`, or returns `opts` unchanged.
 

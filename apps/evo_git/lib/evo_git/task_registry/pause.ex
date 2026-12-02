@@ -660,7 +660,7 @@ defmodule EvoGit.TaskRegistry.Pause do
   # the atomized value, a hand-built opts list the atom one): `:workspace =>
   # false` or a pointless map is NOT a run.
   defp workspace_run?(opts) do
-    EvoGit.Core.Workspace.run?(EvoGit.TaskRegistry.WorkspaceFacts.workspace_opt(opts))
+    EvoGit.TaskRegistry.WorkspaceFacts.workspace_run?(opts)
   end
 
   # `:persistent_state` is absent by default and then means TRUE. `nil` means

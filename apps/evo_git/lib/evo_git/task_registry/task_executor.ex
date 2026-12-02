@@ -99,7 +99,7 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # (`Keyword.fetch!/2`, so a missing path still raises `KeyError`).
   @doc false
   def extract_skills_repo_path(opts) when is_list(opts) do
-    if workspace_task?(opts),
+    if single_repo_workspace?(opts),
       do: workspace_primary_path!(opts),
       else: Keyword.fetch!(opts, :path)
   end
@@ -224,7 +224,7 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # test seam for that rewrite.
   @doc false
   def genesis_repo_opts!(opts) when is_list(opts) do
-    if workspace_task?(opts) do
+    if single_repo_workspace?(opts) do
       opts
       |> Keyword.put(:path, workspace_primary_path!(opts))
       |> Keyword.drop([
@@ -270,7 +270,16 @@ defmodule EvoGit.TaskRegistry.TaskExecutor do
   # false`, `nil` and a pointless map are NOT runs (the old private copy treated
   # any non-nil value, `false` included, as one).
   defp workspace_task?(opts) do
-    EvoGit.Core.Workspace.run?(EvoGit.TaskRegistry.WorkspaceFacts.workspace_opt(opts))
+    EvoGit.TaskRegistry.WorkspaceFacts.workspace_run?(opts)
+  end
+
+  # The SINGLE-REPOSITORY view (genesis, skill extraction) of a task that names
+  # a workspace: a workspace RUN resolves its primary member, and a PRESENT but
+  # unreadable `:workspace` value (`WorkspaceFacts.malformed_workspace?/1`) is a
+  # spec error that must fail through the same descriptive `ArgumentError`
+  # instead of silently running in the workspace's mirror directory.
+  defp single_repo_workspace?(opts) do
+    workspace_task?(opts) or EvoGit.TaskRegistry.WorkspaceFacts.malformed_workspace?(opts)
   end
 
   # The ordinary evolve path, byte-identical to the pre-workspace body: the
