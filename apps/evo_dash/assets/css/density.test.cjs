@@ -378,8 +378,16 @@ test("composer capsule summaries are flat at rest and distinct while open", () =
 
 const taskConfiguration = readTemplate("live/projects_live/remote_view.ex");
 const taskOptions = readTemplate("components/task_options_components.ex");
-const taskDisclosures = ":is(#task-advanced-options, #workbench-task-settings)";
+const advancedOptions = "#task-advanced-options";
 const toggleLabels = "#task-options > .grid > label:has(> .toggle)";
+
+// Pin the surviving Advanced Options selector whether it stands alone or
+// shares a rule with other IDs in :is().
+function advancedRules(suffix, text = composerStyles) {
+  const selector = `(?:${advancedOptions}|:is\\((?:#[\\w-]+, )*${advancedOptions}(?:, #[\\w-]+)*\\))${suffix}`;
+  const target = new RegExp(`(?:^|, )${selector}(?:, |$)`);
+  return leafRules(text).filter(rule => target.test(rule.selectorText));
+}
 
 test("the labelled Task Options section uses the real form controls and their flat layout", () => {
   const section = taskOptions.match(/(<section\b(?=[^>]*\sid="task-options")[^>]*>)([^]*?)<\/section>/);
@@ -436,50 +444,55 @@ test("the labelled Task Options section uses the real form controls and their fl
   assert.doesNotMatch(composerStyles, /#task-options-title\b/, "the section heading keeps its type scale");
 });
 
-test("Advanced Options and Project Settings share divider and keyboard/touch styling without replacing native disclosures", () => {
+test("Advanced Options keeps its native disclosure and divider, keyboard and touch styling", () => {
   assert.match(taskOptions, /<details\b(?=[^>]*\sid="task-advanced-options")(?=[^>]*\sphx-hook="DisclosureMotion")[^>]*>\s*<summary\b/);
-  assert.match(taskConfiguration, /<details\b(?=[^>]*\sid="workbench-task-settings")[^>]*>\s*<summary\b[^>]*\sid="workbench-task-settings-title"/);
+  const [advanced] = blocks(advancedOptions, composerStyles);
+  assert.equal(values(advanced).border, "0");
+  const divider = advancedRules("").find(rule => "border-block-start" in values(rule.body));
+  assert.equal(values(divider.body)["border-block-start"], "1px solid var(--border-hairline)");
+
+  const [resting] = advancedRules(" > summary");
+  assert.equal(values(resting.body)["min-block-size"], "var(--row-h)");
+  assert.equal(values(resting.body)["font-size"], "var(--text-sm)");
+  assert.equal(values(resting.body)["overflow-wrap"], "anywhere");
+  assert.equal(values(resting.body).display, undefined, "keep the summary's native presentation");
+
+  const [focus] = advancedRules(" > summary:focus-visible");
+  assert.equal(values(focus.body).outline, "2px solid var(--color-primary-standalone)");
+  const [coarse] = blocks("@media (pointer: coarse)", composerStyles);
+  const [touch] = advancedRules(" > summary", coarse);
+  assert.equal(values(touch.body)["min-block-size"], "var(--touch-target)");
+});
+
+test("New Task links to the dedicated Project Settings page that hosts the workspace editor", () => {
+  const workspaceEditor = /\smodule=\{EvoDashWeb\.WorkspaceSettingsComponent\}/;
   assert.doesNotMatch(taskConfiguration, /<EvoDashWeb\.ProjectComponents\.project_settings_tab\b/,
-    "the composer composes the shared editor itself, not the settings tab");
-  const disclosure = taskConfiguration.match(
-    /<details\b(?=[^>]*\sid="workbench-task-settings")[^>]*>([^]*?)<\/details>/
-  )?.[1];
-  assert.ok(disclosure, "the Project Settings disclosure has a body");
-  const inlineSettings = (disclosure.match(/<\.live_component\b[^>]*>/g) ?? [])
-    .filter(tag => /\smodule=\{EvoDashWeb\.WorkspaceSettingsComponent\}/.test(tag));
-  assert.equal(inlineSettings.length, 1, "the disclosure hosts ONE inline settings editor");
-  const [editor] = inlineSettings;
-  assert.match(editor, /\sid="workspace-settings-inline"/);
-  assert.match(editor, /\sdialog\?=\{false\}/, "the inline instance is not the dialog variant");
+    "Task Options must not embed the settings tab");
+  assert.doesNotMatch(taskConfiguration, workspaceEditor, "Task Options must not embed the workspace editor");
+  const projects = readTemplate("live/projects_live.html.heex");
+  const settingsLink = tags(projects, "\\.link").find(tag => attr(tag, "id") === "task-project-settings");
+  assert.ok(settingsLink, "New Task exposes a Project Settings link");
+  assert.match(settingsLink, /\spatch=\{settings_path\}/);
+
+  const settingsPage = projects.match(/<section\b(?=[^>]*\sid="project-settings")[^>]*>([^]*?)<\/section>/)?.[1];
+  assert.ok(settingsPage, "Project Settings has a page section");
+  const editors = tags(settingsPage, "\\.live_component").filter(tag => workspaceEditor.test(tag));
+  assert.equal(editors.length, 1, "the page hosts ONE workspace settings editor");
+  const [editor] = editors;
+  assert.equal(attr(editor, "id"), "project-settings-editor");
+  assert.match(editor, /\sdialog\?=\{false\}/, "the page does not use the dialog variant");
   for (const binding of [
-    "node={@node}",
-    "node_id={@node_id}",
-    "point={@active_project_path}",
+    ":if={settings_point}",
+    "node={@current_node}",
+    "node_id={@current_node_id}",
+    "point={settings_point}",
     "notify={:workspace_settings_saved}",
-    "remote={@remote}",
+    "remote={@remote?}",
     "platform={@platform}",
     "tauri_detected={@tauri_detected}"
   ]) {
-    assert.ok(editor.includes(binding), `the inline editor keeps ${binding}`);
+    assert.ok(editor.includes(binding), `the page editor keeps ${binding}`);
   }
-
-  const [advanced] = blocks("#task-advanced-options", composerStyles);
-  assert.equal(values(advanced).border, "0");
-  const [divider] = blocks(taskDisclosures, composerStyles);
-  assert.equal(values(divider)["border-block-start"], "1px solid var(--border-hairline)");
-
-  const summary = `${taskDisclosures} > summary`;
-  const [resting] = blocks(summary, composerStyles);
-  assert.equal(values(resting)["min-block-size"], "var(--row-h)");
-  assert.equal(values(resting)["font-size"], "var(--text-sm)");
-  assert.equal(values(resting)["overflow-wrap"], "anywhere");
-  assert.equal(values(resting).display, undefined, "keep each summary's native or chevron presentation");
-
-  const [focus] = blocks(`${summary}:focus-visible`, composerStyles);
-  assert.equal(values(focus).outline, "2px solid var(--color-primary-standalone)");
-  const [coarse] = blocks("@media (pointer: coarse)", composerStyles);
-  const [touch] = blocks(summary, coarse);
-  assert.equal(values(touch)["min-block-size"], "var(--touch-target)");
 });
 
 // --- right-panel scroll containment ----------------------------------------
@@ -522,13 +535,36 @@ test("the history list is the ONE scroller and the header stays put", () => {
   assert.equal(declared.flex, "1 1 auto");
   assert.equal(declared["min-height"], "0");
 
-  // The heading, the project label and the filter form never shrink away.
+  // The heading and the filter form never shrink away.
   const pinned = leafRules(source["workbench.css"]).filter(rule =>
     rule.selectors.includes("#workbench-history .workbench-section-heading") &&
-    rule.selectors.includes("#workbench-history-project") &&
     rule.selectors.includes("#workbench-history-filters"));
   assert.equal(pinned.length, 1, "expected ONE flex: none rule for the pinned history header");
   assert.equal(values(pinned[0].body).flex, "none");
+});
+
+test("the workbench mounts History with filters, search and rows in focus order", () => {
+  const chrome = readTemplate("components/layouts/chrome_frame.html.heex");
+  const dock = chrome.match(/<aside\b(?=[^>]*\sid="workbench-history")[^>]*>([^]*?)<\/aside>/)?.[1];
+  assert.ok(dock, "the workbench chrome owns the History dock");
+  const [mount] = tags(dock, "\\.live_component");
+  assert.equal(attr(mount, "id"), "workbench-history-content");
+  assert.match(mount, /\smodule=\{WorkbenchComponent\}/);
+  assert.match(mount, /\smode=\{:history\}/);
+
+  const history = readTemplate("components/workbench_component.ex");
+  let previous = -1;
+  for (const marker of [
+    'id="workbench-history-project-filter"',
+    'id="workbench-history-status-filter"',
+    'id="workbench-history-search"',
+    'data-history-kind={',
+    'id="workbench-history-rows"'
+  ]) {
+    const position = history.indexOf(marker);
+    assert.ok(position > previous, `History must render ${marker} in DOM order`);
+    previous = position;
+  }
 });
 
 test("history chrome follows the DOM and keeps controls and two-line rows readable", () => {
@@ -645,10 +681,15 @@ test("a coarse pointer gets 16px inputs and a 44px row floor", () => {
   const [coarse] = blocks("@media (pointer: coarse)");
   assert.ok(coarse, "density.css must carry the coarse-pointer recipe");
 
+  // The Settings popup document has no #app-layout. Keep both roots in
+  // :is(), not :where(), so component rules cannot override these floors.
+  const scope = ":is(#app-layout, #workbench-window-content) ";
+
   // iOS focus zoom: every text input is >= 16px.
   const inputs = leafRules(coarse).filter(rule =>
     rule.selectorText.includes(":is(input, select, textarea)"));
   assert.equal(inputs.length, 1, "expected ONE input/select/textarea rule");
+  assert.equal(inputs[0].selectorText, `${scope}:is(input, select, textarea)`);
   assert.equal(values(inputs[0].body)["font-size"], "1rem");
 
   // Finger targets: ONE row/nav floor plus ONE real-control floor, both at
@@ -658,32 +699,41 @@ test("a coarse pointer gets 16px inputs and a 44px row floor", () => {
   assert.equal(floors.length, 2, "expected the row floor and the control floor");
   const rows = floors.filter(rule => rule.selectorText.includes(".workbench-row"));
   assert.equal(rows.length, 1, "expected ONE row-floor rule");
+  const rowScope = `${scope}:is(`;
+  assert.ok(rows[0].selectorText.startsWith(rowScope) && rows[0].selectorText.endsWith(")"),
+    "the row floor must cover both documents");
+  const rowTargets = rows[0].selectorText.slice(rowScope.length, -1).trim().split(/,\s*/);
   for (const selector of [
     ".workbench-row",
     ".workbench-history-row > a",
+    ".workbench-history-row > button",
     ".workbench-tab",
-    ".workbench-top-menu-item",
+    ".workbench-icon-button",
+    ".workbench-project-link",
+    ".workbench-git-file",
+    ".workbench-git-branch",
+    ".workbench-settings-nav-toggle",
     ".project-picker-list .workbench-row",
+    ".assistant-quick-action",
     ".assistant-menu-item",
+    ".assistant-context-button",
     "#chat-session-list > a"
   ]) {
-    assert.ok(rows[0].selectorText.includes(selector),
-      `the coarse row floor is missing ${selector}`);
+    assert.ok(rowTargets.includes(selector), `the coarse row floor is missing ${selector}`);
   }
   // Real controls clear 44px too; `.btn-xs` / `.input-xs` / `.select-xs` are
   // inline adornments and stay out of it.
   const controls = floors.filter(rule => rule.selectorText.includes(".btn"));
   assert.equal(controls.length, 1, "expected ONE real-control floor rule");
-  for (const selector of [".btn", ".btn-sm", ".btn-square", ".input", ".input-sm", ".select", ".select-sm"]) {
-    assert.ok(controls[0].selectorText.includes(selector),
-      `the coarse control floor is missing ${selector}`);
-  }
-  assert.match(controls[0].selectorText, /:not\(\.btn-xs, \.input-xs, \.select-xs\)/,
-    "the control floor must leave the -xs adornments alone");
+  const controlTargets = ":is(.btn, .btn-sm, .btn-square, .input, .input-sm, .select, .select-sm)";
+  const adornments = ":not(.btn-xs, .input-xs, .select-xs)";
+  assert.equal(controls[0].selectorText, `${scope}${controlTargets}${adornments}`,
+    "the control floor must cover both documents and leave the -xs adornments alone");
 
   // ...and the DaisyUI dial reaches 44px default / 35px compact there.
   const dial = values(leafRules(coarse).find(rule => rule.selectors.includes(":root")).body);
   assert.equal(dial["--size-field"], "0.275rem");
+  assert.equal(dial["--size-selector"], "0.275rem");
   assert.equal(parseFloat(dial["--size-field"]) * 16 * 10, 44);
   assert.equal(parseFloat(dial["--size-field"]) * 16 * 8, 35.2);
 });
