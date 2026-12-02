@@ -21,7 +21,7 @@ There are ZERO `.exh` files, so every hook is hand-written in this directory and
 | `CommitGraph` | `./commit_graph.js` | `agents_components/commit_graph_view.ex` `#commit-graph` |
 | `ListEnter` | `./list_enter.js` (default + `planListEnter`/`LIST_ENTER_CLASS`) | list wrapper with `data-list-enter-scope`; one `data-list-enter-key` per row |
 | `InspectorMessages` | `./inspector_messages.js` | `agents_live/detail_panel.ex` INNER `#agent-history-<id>` with `data-inspector-scope`; `data-inspector-message` per entry |
-| `Workbench` | `./workbench.js` (also `WorkbenchSection`, `WorkbenchWindow`) | `layouts.ex` `#app-layout` (`phx-hook={unless @simple_nav, do: "Workbench"}`) — tab rail, sidebar widths, docks, windows (sections below) |
+| `Workbench` | `./workbench.js` (also `WorkbenchSection`, `WorkbenchWindow`) | `chrome_frame.html.heex` `#workbench-chrome` inside independent `#workbench-shell` — tab rail, sidebar widths, docks, and windows (sections below) |
 | `WorkbenchGitHub` | `./workbench_github.js` (also `githubPushTarget`/`shouldPush`) | Source-Control footer `button.workbench-row.workbench-git-github-issues` in `project_git.ex`, carrying `data-github-push-target="#workbench-github-owner"` (section below) |
 | `CapsulePanel` | `./capsule_panel.js` | every fused capsule `<details class="capsule dropdown dropdown-top">`: `#mode-speed-capsule`, `#task-llm-selection`, `#chat-llm-selection` |
 | `DisclosureMotion` | `./disclosure_motion.js` (also the pure motion helpers) | `<details class="motion-disclosure">` |
@@ -195,6 +195,19 @@ The `hidden` frame also makes `phx-click-away` inert while closed, but `phx-wind
 Pure inventory: `PANEL_WANT_ATTR`/`PANEL_STATE_ATTR`/`PANEL_FOCUS_ATTR`, the four state constants, `PANEL_SETTLE_FALLBACK_MS`, `wantedOpen`, `hiddenFor`, `initialPanelState`, `planPanelChange`, `completePanelSettle`, `settleWaitsForAnimation`, `isPanelSettleAnimationEnd`.
 Decisions are pinned by `./motion_panel.test.cjs`; the writer (armed settle + target filter + bounded fallback, in-task reduced motion, the one-close re-assert that repairs patched markup, re-entrant open, `destroy()`) by `./motion_panel_dom.test.cjs`.
 
+### Persistent Workbench — page bridge and event ownership
+
+`#app-layout` is the common static frame; `#workbench-chrome` owns the hook, and the sibling `#workbench-page-host` contains the routed LiveView and its `#workbench-page[data-workbench-page]` marker.
+`workbench_page.js` reads navigation metadata from that marker only in the split frame; omitted values do not inherit from chrome or the previous route.
+It sends the nonempty `data-workbench-shell-scope` as `workbench_scope` with `{token}` from the shell hook on committed marker mount or patch, not from URL changes or loading events.
+The bridge deduplicates an unchanged token across patches and transient marker removal; reconnect reads the current marker without replaying a previously sent token.
+The empty `#workbench-page-slot` stays in the chrome grid; the bridge never reparents either LiveView and publishes its physical frame-relative rectangle as `--workbench-page-{x,y,width,height}` on `#app-layout` with `data-workbench-page-positioned="true"`.
+CSS establishes the positioning context on `#app-layout`, sizes and places its `#workbench-page-host` from that rectangle, and keeps the slot sized by chrome independently of the host.
+CSS uses `#app-layout[data-workbench-git-diff-open]` to hide only the routed `#main-scroll`, not the host, so dialogs and portals remain available; the hook separately makes the scroll area inert during a diff, drawer, or project preview.
+`data-workbench-history-drawer-open` and `workbench:history-drawer` are mirrored on the common frame, while shell and page sections can bubble `workbench:section` to that frame.
+The page owns model retry and palette/workspace close events, `#workbench-project-window-component` owns window `prepare`, `#workbench-git-content` owns Git refresh and diff close even though it is portaled into chrome, and shell `#workbench-projects` owns draft discard.
+The hook tests drive marker and slot cutovers, cross-root targets, and settings/dock/focus behavior; CSS stacking and real LiveSocket navigation need browser coverage.
+
 ### Workbench right panel — hidden by default, animated, server-driven search
 
 `#workbench-history` and `#workbench-git` are `aside.workbench-history` siblings the server renders with `hidden` **and** `data-panel-state="closed"`; the DOM half (`./workbench_panel_dom.js`) owns the attribute from then on.
@@ -214,7 +227,7 @@ Pinned by `./workbench_panel.test.cjs` and `./workbench_panel_dom.test.cjs`; `Wo
 
 ### History continuity across workbench shells
 
-While `#app-layout[data-workbench-history-scope-pending="true"]` waits for a verified task project, an already-open History dock on the same node keeps its desktop width through the existing panel host, even with no project yet.
+While `#workbench-page[data-workbench-history-scope-pending="true"]` waits for a verified task project, an already-open History dock on the same node keeps its desktop width through the existing panel host, even with no project yet.
 The reservation is not a drawer: History content is invisible, the aside and History controls are inert, and a still-focused dock control yields to an available shell control rather than reclaiming focus when the scope arrives.
 The reservation ends if the node or breakpoint changes, History closes, or the marker clears without a project; a fresh pending shell never reserves space from the saved open preference alone.
 On a matching scoped result the panel stays open without a close/reopen cycle; the hook never supplies a project or History rows.
@@ -256,14 +269,16 @@ OVERFLOW: the server renders `#workbench-tabs-overflow` (`details.workbench-tab-
 The overflow closes on selection, on outside click (the existing `#workbench-create` document handler) and on Escape; its `toggle` rides the existing `capture: true` listener because native `toggle` does not bubble.
 Alt+ArrowRight / Alt+ArrowLeft cycles this project's tabs (wrapping) ONLY from inside `#workbench-tabs` or the overflow menu, with no other modifier and outside editable controls.
 `workbench_navigation.js` coordinates the pending intent and its exact href across LiveView mounts and patches; loading-stop is not confirmation, and delayed keyboard focus requires an owned confirmed destination with no intervening user focus or navigation.
-A default draft opens only on an eligible confirmed overview (the server exposes its exact same-origin Assistant draft URL as `data-workbench-default-draft` on `#app-layout`), after restoration shows no tab for its project scope.
+A default draft opens only on an eligible confirmed overview (the server exposes its exact same-origin Assistant draft URL as `data-workbench-default-draft` on `#workbench-page`), after restoration shows no tab for its project scope.
 The auto-open is one-shot for that entry, respects existing/restorable rail tabs, explicit routes, Back/Forward and deliberate last-tab close, and opens an unsent draft without creating a server session.
 The left sidebar does not enumerate open tabs; project shortcuts' `is-current`/`aria-current` are SERVER-rendered and the hook only resolves a remembered tab when a shortcut is clicked.
 
-### Legacy Workbench settings window — global settings, not a project tab
+### Workbench settings window — global settings, not a project tab
 
-`WorkbenchWindow` mounts on `#workbench-window-content`; the compact navigation and `data-workbench-preference` controls belong to the legacy `/settings/window` LiveView action, not `/projects/settings`.
-The hook folds the compact menu on Escape and applies theme, locale and accent preferences; the shell still reads the stored accent on sync and storage events.
+`#workbench-settings-window` and its iframe stay with chrome across routed LiveView replacements; closing removes the iframe `src` and pushes `retry_model_selection` only to the current page containing `#dashboard-root[data-task-draft-scope]`.
+`WorkbenchWindow` mounts on `#workbench-window-content`; the compact navigation and `data-workbench-preference` controls belong to `/settings/window`, not `/projects/settings`.
+The hook folds the compact menu on Escape, forwards an unhandled Escape to the same-origin parent, and applies theme, locale, and accent preferences.
+The shell accepts the close message only from its own settings iframe and reads the stored accent on sync and storage events.
 Full-page settings navigation does not use an iframe or depend on `WorkbenchWindow`.
 
 ### Project shortcut context menu — one server menu, two actions
