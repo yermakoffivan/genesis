@@ -3,32 +3,11 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   Task configuration shared by local and remote projects, and connection states
   for remote projects.
 
-  A PROJECT is a workspace (`docs/workspace-model.md`), so this panel does not
-  split by target kind any more:
-
-    * Task Options (archive, persist agent state, Starting Node for the evolve
-      mode, build system) are per-RUN choices and always render.
-    * The Project Settings disclosure body is ONE inline mount of
-      `EvoDashWeb.WorkspaceSettingsComponent` (`dialog?={false}`, id
-      `#workspace-settings-inline`). The component owns the whole workspace
-      editor and loads its OWN state for `point`, so this panel forwards only
-      the identity it was given (`node`, `node_id`, the selection's workspace
-      POINT) and the display flags — it keeps no editor state of its own. After
-      a successful mutation the component notifies the page with
-      `:workspace_settings_saved`, which only refreshes the page CHROME.
+  Task Options (archive, persist agent state, Starting Node for evolve mode,
+  build system) are per-run choices. Project Settings live on a separate page.
   """
   use EvoDashWeb, :html
 
-  attr(:active_project_path, :string,
-    required: true,
-    doc:
-      "The selection's workspace POINT (`vct:///workspaces/<slug>`); the editor loads its own state from it."
-  )
-
-  attr(:node, :atom, default: node())
-  attr(:node_id, :string, default: nil)
-  attr(:tauri_detected, :boolean, default: false)
-  attr(:platform, :string, default: "linux")
   attr(:task_mode, :string, default: "genesis_new")
   attr(:task_node_path, :string, default: "")
   attr(:task_starting_commit, :string, default: "")
@@ -39,20 +18,8 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
   attr(:persist_agent_state?, :boolean, default: true)
   attr(:build_systems, :list, default: [])
   attr(:task_build_system, :string, default: nil)
-  attr(:remote, :boolean, default: false)
 
-  attr(:inline, :boolean, default: false, doc: "Use the surrounding composer's section spacing.")
-
-  attr(:show_project_settings, :boolean,
-    default: false,
-    doc:
-      "Whether the Project Settings disclosure is open; the page owns it (`toggle_project_settings`)."
-  )
-
-  @doc """
-  Renders visible Task Options and a collapsed Project Settings disclosure.
-  Both always render: the disclosure's body is the inline workspace editor.
-  """
+  @doc "Renders the per-run Task Options shared by both composers."
   def task_configuration(assigns) do
     ~H"""
     <EvoDashWeb.TaskFormComponents.task_options_tab
@@ -65,34 +32,6 @@ defmodule EvoDashWeb.ProjectsLive.RemoteView do
       build_systems={@build_systems}
       selected_build_system={@task_build_system}
     />
-    <details
-      id="workbench-task-settings"
-      class={["group border-t border-base-300", !@inline && "mt-4"]}
-      open={@show_project_settings}
-    >
-      <summary
-        id="workbench-task-settings-title"
-        class="min-h-[var(--row-h)] pointer-coarse:min-h-[var(--touch-target)] cursor-pointer flex items-center gap-2 text-sm font-semibold"
-        phx-click="toggle_project_settings"
-      >
-        <.icon name="hero-chevron-right" class="size-4 shrink-0 group-open:rotate-90" />
-        {gettext("Project Settings")}
-      </summary>
-      <div class="pb-4">
-        <.live_component
-          module={EvoDashWeb.WorkspaceSettingsComponent}
-          id="workspace-settings-inline"
-          dialog?={false}
-          node={@node}
-          node_id={@node_id}
-          point={@active_project_path}
-          notify={:workspace_settings_saved}
-          remote={@remote}
-          platform={@platform}
-          tauri_detected={@tauri_detected}
-        />
-      </div>
-    </details>
     """
   end
 
