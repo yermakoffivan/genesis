@@ -17,7 +17,7 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
   The host provides the page heading and owns editor state and events.
 
   Every attribute carries a safe default, so a page that has not loaded the
-  workspace roster yet renders the disabled "Loading project…" state instead
+  workspace roster yet renders the disabled "Loading workspace…" state instead
   of crashing.
   """
   use EvoDashWeb, :html
@@ -79,10 +79,10 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
       <.panel
         id="project-workspace-details"
         icon="hero-rectangle-stack"
-        title={gettext("Project details")}
+        title={gettext("Workspace details")}
       >
         <p :if={@workspace_disabled?} role="status" class="px-4 py-3 text-sm text-base-content/70">
-          {gettext("Loading project…")}
+          {gettext("Loading workspace…")}
         </p>
 
         <.form
@@ -169,7 +169,10 @@ defmodule EvoDashWeb.ProjectComponents.ProjectSettings do
           <%= if @workspace_members == [] do %>
             <div id="workspace-no-members" class="px-4 py-3 text-sm text-base-content/70">
               <p class="font-medium">{gettext("No repositories yet")}</p>
-              <p class="mt-0.5 text-xs">{gettext("Add a repository to start using this project.")}</p>
+              <p class="mt-0.5 text-xs">
+                <%!-- zh_CN: 这里的 "this workspace" 指工作区（不是单个仓库） --%>
+                {gettext("Add a repository to start using this workspace.")}
+              </p>
             </div>
           <% else %>
             <ol class="divide-y divide-base-300">

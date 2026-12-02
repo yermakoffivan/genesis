@@ -93,7 +93,7 @@ defmodule EvoDashWeb.ProjectComponents do
         <% else %>
           <.icon name="hero-folder-open" class="size-4 text-base-content/60 shrink-0" />
           <span class="text-base text-base-content/80 truncate">
-            {gettext("Open a project...")}
+            {gettext("Open a workspace...")}
           </span>
         <% end %>
         <.icon name="hero-chevron-down" class="size-3.5 text-base-content/60 shrink-0 ml-auto" />

@@ -118,7 +118,7 @@ defmodule EvoDashWeb.LayoutsTest do
 
       assert [section] = Floki.find(tree, "#workbench-projects")
       assert_classes(section, ["workbench-projects", "sidebar-label"])
-      assert Floki.attribute(section, "aria-label") == ["Recent projects"]
+      assert Floki.attribute(section, "aria-label") == ["Recent workspaces"]
       assert Floki.attribute(section, "data-workbench-projects-loading") == ["false"]
 
       # Shortcuts are first-class: not nested in a disclosure or the utilities.
@@ -376,7 +376,7 @@ defmodule EvoDashWeb.LayoutsTest do
         assert_classes(menu, ["workbench-project-menu"])
         assert Floki.attribute(menu, "role") == ["menu"]
         assert Floki.attribute(menu, "hidden") == ["hidden"]
-        assert Floki.attribute(menu, "aria-label") == ["Project actions"]
+        assert Floki.attribute(menu, "aria-label") == ["Workspace actions"]
 
         assert [settings_item, open_item] = Floki.find(menu, "[role=menuitem]")
 
@@ -1070,8 +1070,8 @@ defmodule EvoDashWeb.LayoutsTest do
     assert Floki.attribute(link, "data-phx-link") == [live_link]
     assert Floki.attribute(link, "data-workbench-project-point") == [point]
     assert Floki.attribute(link, "data-workbench-project-window") == []
-    assert Floki.attribute(link, "aria-label") == ["Project settings"]
-    assert Floki.attribute(link, "title") == ["Project settings"]
+    assert Floki.attribute(link, "aria-label") == ["Workspace settings"]
+    assert Floki.attribute(link, "title") == ["Workspace settings"]
   end
 
   # The hidden target is persistent so page portals can patch independently.

@@ -262,13 +262,17 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest do
     {:ok, conn: conn, tmp_dir: tmp_dir, path: path, point: point}
   end
 
-  test "the workspace overview without a checkout no longer offers Issues in the header", %{
-    conn: conn,
-    point: point
-  } do
+  test "the workspace overview binds Git through its primary member but offers no header Issues",
+       %{
+         conn: conn,
+         point: point
+       } do
     conn = get(conn, ~p"/projects?#{%{project: point}}")
     dom = conn |> html_response(200) |> Floki.parse_document!()
     assert [_] = Floki.find(dom, "#workbench-shell .workbench-top #workbench-history-toggle")
+    # The disconnected document has no resolved member checkout yet, so the
+    # shell binds no Git control there; after connect the Git dock is bound to
+    # the PRIMARY MEMBER's OS path.
     assert [] = Floki.find(dom, "#workbench-shell .workbench-top #workbench-git-toggle")
     assert [] = Floki.find(dom, "#workbench-shell .workbench-top #workbench-recent")
     refute Floki.text(Floki.find(dom, "#workbench-shell .workbench-top")) =~ "GitHub Issues"
@@ -277,7 +281,9 @@ defmodule EvoDashWeb.ProjectsWorkbenchIssuesTest do
     {:ok, view, _html} = live(conn)
     render_async(view, @budget)
     assert has_element?(view, "#workbench-page[data-workbench-project='#{point}']")
-    refute has_element?(view, "#workbench-git-portal")
+    # The Git pane (and its Source Control footer) belongs to the routed page
+    # even with no tab open; the header keeps no Issues button of its own.
+    assert has_element?(view, "#workbench-git-portal")
     refute has_element?(view, "#workbench-github-button")
     refute has_element?(view, @modal)
   end

@@ -60,12 +60,12 @@ defmodule EvoDashWeb.WorkbenchProjects do
       id={@id}
       phx-hook="WorkbenchSection"
       class="workbench-projects sidebar-label"
-      aria-label={gettext("Recent projects")}
+      aria-label={gettext("Recent workspaces")}
       data-workbench-projects-loading={to_string(@loading)}
     >
       <div class="workbench-section-heading">
-        <%!-- zh_CN: 最近项目 — 仅作为快捷入口，不列出每个项目的历史任务 --%>
-        <span class="sidebar-label text-sm font-semibold">{gettext("Recent projects")}</span>
+        <%!-- zh_CN: 最近工作区 — 仅作为快捷入口，不列出每个工作区的历史任务 --%>
+        <span class="sidebar-label text-sm font-semibold">{gettext("Recent workspaces")}</span>
         <div class="workbench-project-actions">
           <.link
             navigate={
@@ -75,8 +75,8 @@ defmodule EvoDashWeb.WorkbenchProjects do
               )
             }
             id="workbench-recent-projects"
-            title={gettext("Projects and workspaces")}
-            aria-label={gettext("Projects and workspaces")}
+            title={gettext("Workspaces")}
+            aria-label={gettext("Workspaces")}
           >
             <.icon name="hero-ellipsis-horizontal" class="size-4" />
           </.link>
@@ -109,15 +109,15 @@ defmodule EvoDashWeb.WorkbenchProjects do
             id="workbench-project-settings"
             data-workbench-project-point={@project}
             data-workbench-node={@node_id || ""}
-            aria-label={gettext("Project settings")}
-            title={gettext("Project settings")}
+            aria-label={gettext("Workspace settings")}
+            title={gettext("Workspace settings")}
           >
             <.icon name="hero-adjustments-horizontal" class="size-4" />
           </.link>
         </div>
       </div>
       <p :if={@loading and is_nil(@result)} class="workbench-hint">{gettext("Loading…")}</p>
-      <p :if={@project_load_failed?} class="workbench-hint">{gettext("Could not load projects")}</p>
+      <p :if={@project_load_failed?} class="workbench-hint">{gettext("Could not load workspaces")}</p>
       <div :if={@projects != []} class="workbench-project-list">
         <div
           :for={{host, row} <- @projects}
@@ -150,8 +150,8 @@ defmodule EvoDashWeb.WorkbenchProjects do
               data-workbench-project-point={row.point}
               data-workbench-project-name={row.name}
               data-workbench-node={host.id || ""}
-              aria-label={gettext("Project settings")}
-              title={gettext("Project settings")}
+              aria-label={gettext("Workspace settings")}
+              title={gettext("Workspace settings")}
             >
               <.icon name="hero-pencil-square" class="size-4" />
             </.link>
@@ -165,12 +165,12 @@ defmodule EvoDashWeb.WorkbenchProjects do
         class="workbench-project-menu"
         role="menu"
         hidden
-        aria-label={gettext("Project actions")}
+        aria-label={gettext("Workspace actions")}
       >
         <%!-- The hook copies the selected row's settings link, including its
         LiveView navigation attributes. --%>
         <a role="menuitem" href="#" data-workbench-project-menu-action="settings">
-          {gettext("Project settings…")}
+          {gettext("Workspace settings…")}
         </a>
         <a role="menuitem" href="#" data-workbench-project-menu-action="open">{gettext("Open")}</a>
       </div>
