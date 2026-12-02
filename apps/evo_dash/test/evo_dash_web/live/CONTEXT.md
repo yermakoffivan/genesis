@@ -159,6 +159,9 @@ Scenario-by-scenario detail: `./home_live/CONTEXT.md` → "Push-only delta strea
 
 The mounted `/assistant` suite (`home_live_test.exs`) is `async: false` and owns the process-global `EvoDash.ChatHistory`/`EvoDash.ActiveTasks`, the isolated Store/TaskRegistry pair and the per-test `:home_session_*` / `:approval_*` / `:source_*` app-env seams; three history/refetch regressions use real repo-less `EvoGit.Agent.Session` fixtures through the file-local `seed_scripted_session!/3` and top-of-file `ScriptedAgent` role, and that fixture code is private to the file (reuse needs a compiled support helper).
 Page contracts, mounted approval flows and watch recovery: `./home_live/CONTEXT.md` → "Mounted Page Suite", "Approvals", "Mounted watch recovery coverage", "Push-only delta streaming coverage".
+The long `home_live_test.exs` keeps mounted lifecycle scenarios with their shared sync fixture ownership, scripted sessions and teardown.
+For connected tests spanning the routed page and detached shell, `workbench_client.exs` joins the two shipped roots on one test transport, applies their channel diffs, and binds the scope token actually rendered by the routed page.
+Home and Review explicitly require the client for their cross-root assertions; it tests the server handshake, not browser hook dispatch.
 
 ## Mounted Assistant lifecycle and recovery
 
