@@ -118,7 +118,8 @@ test("the split workbench keeps a measurable center without subgrid", () => {
     "#workbench-shell > #workbench-chrome"
   ]);
   assert.match(fallback, /#workbench-shell \.workbench-center\s*\{[^}]*display:\s*flex\b/);
-  assert.match(workbench, /grid-template:\s*subgrid\s*\/\s*subgrid/);
+  const [standard] = blocks("@supports (grid-template-columns: subgrid)", workbench);
+  assert.match(standard, /grid-template:\s*subgrid\s*\/\s*subgrid/);
   assert.equal(
     values(blocks("#workbench-chrome .workbench-center", workbench)[0])["grid-area"],
     "topbar / canvas / bottom / right-resize"

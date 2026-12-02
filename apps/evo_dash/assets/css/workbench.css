@@ -181,15 +181,6 @@
   grid-template-rows: [titlebar] var(--shell-titlebar-h) [topbar] var(--shell-topbar-h)
     [page] minmax(0, 1fr) [bottom];
 }
-#workbench-shell,
-#workbench-shell > #workbench-chrome,
-#workbench-shell #shell-row,
-#workbench-shell .workbench-main,
-#workbench-shell .workbench-center {
-  display: grid;
-  grid-template: subgrid / subgrid;
-}
-
 /* Older WebView2/Chromium can run the shared grid (:has) without subgrid.
    Drop only the structural boxes, preserving their DOM and inert behavior.
    The measurable center still spans both rows and lays out its own flex column. */
@@ -199,6 +190,16 @@
   #workbench-shell #shell-row,
   #workbench-shell .workbench-main { display: contents; }
   #workbench-shell .workbench-center { display: flex; }
+}
+@supports (grid-template-columns: subgrid) {
+  #workbench-shell,
+  #workbench-shell > #workbench-chrome,
+  #workbench-shell #shell-row,
+  #workbench-shell .workbench-main,
+  #workbench-shell .workbench-center {
+    display: grid;
+    grid-template: subgrid / subgrid;
+  }
 }
 
 #workbench-shell,
