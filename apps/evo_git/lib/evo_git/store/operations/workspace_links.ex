@@ -6,7 +6,7 @@ defmodule EvoGit.Store.Operations.WorkspaceLinks do
   and they are deliberately NON-EXECUTION: nothing here reads or writes a task
   fact. The annotation is a purely descriptive "this legacy project task
   belongs to workspace `vct:///workspaces/<slug>`" marker, so a workspace-scoped
-  filter/overview can include tasks that ran before the workspace project model
+  filter/overview can include tasks that ran before the workspace model
   existed.
 
   ## What a write here NEVER touches
@@ -15,8 +15,9 @@ defmodule EvoGit.Store.Operations.WorkspaceLinks do
       switch (`EvoGit.TaskRegistry`'s `TaskExecutor`); only
       `relink_workspace_point/3` rewrites the POINT STRINGS inside it, and only
       where the stored value is exactly the old point;
-    * `tasks.project_path` — the OS path stays authoritative for every
-      path-keyed read;
+    * `tasks.project_path` — the legacy column name for the task's RESOLVED
+      execution path (the workspace directory for a workspace run) stays
+      authoritative for every path-keyed read;
     * `tasks.updated_at` — a link is an annotation, not a task update, so the
       changed-since / list ordering of the task is unaffected;
     * `%EvoGit.TaskInfo{}` — the annotation is not a domain field, so it can
@@ -27,7 +28,7 @@ defmodule EvoGit.Store.Operations.WorkspaceLinks do
   ## `link_tasks_to_workspaces/2`
 
   `pairs` is `[{os_path, workspace_point}]` — one OS path of a legacy project
-  task and the workspace point that now represents its repository. Each pair is
+  task and the workspace point that now groups its project. Each pair is
   ONE `UPDATE … WHERE project_path = ? AND linked_workspace_point IS NULL
   AND <not already workspace-scoped>`, all of them inside ONE `:immediate`
   transaction, so a caller sees either none or all of the links.
@@ -91,7 +92,7 @@ defmodule EvoGit.Store.Operations.WorkspaceLinks do
   @workspace_map_point_key "$.workspace.point"
 
   @doc """
-  Annotates legacy project tasks with the workspace that represents their
+  Annotates legacy project tasks with the workspace that groups their
   repository.
 
   `pairs` is `[{os_path, workspace_point}]`; malformed entries (anything that

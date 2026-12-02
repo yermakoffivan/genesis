@@ -110,8 +110,8 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
       output = run(["list", "--data-dir", data_dir])
 
       # TWO workspaces: `foobar` plus the single-member workspace the boot
-      # backfill creates for the PROJECT link `app-a` (a project IS a workspace
-      # under the workspace model).
+      # backfill creates for the PROJECT link `app-a` (a workspace groups one or
+      # more projects under the workspace model).
       assert output =~ "Workspaces: 2"
       assert output =~ "Workspace: vct:///workspaces/foobar"
       assert output =~ "Workspace: vct:///workspaces/app-a"

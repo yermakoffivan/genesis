@@ -221,7 +221,7 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
     end
   end
 
-  # A WORKSPACE point is a project unit: the writable workspace-run shape (the
+  # A WORKSPACE point groups one or more projects: the writable workspace-run shape (the
   # same one a one-shot workspace task uses) or, with `repo_less: true`, the
   # read-only workspace-scoped assistant shape.
   describe "build/1 with a WORKSPACE point :path" do

@@ -2,7 +2,7 @@ defmodule Mix.Tasks.Vct.Workspace do
   @moduledoc """
   Create, inspect and edit Virtual Context Tree (VCT) workspaces in the task database.
 
-  A **workspace** is the VCT's project unit: one `slug`, one editable
+  A **workspace** GROUPS one or more projects (real git repositories): one `slug`, one editable
   display `name`, an optional `description` and an ORDERED member list of at
   least one git repository. Its point is `vct:///workspaces/<slug>` — the slug
   is pinned at creation and changes ONLY through `set-slug`, the repair path for

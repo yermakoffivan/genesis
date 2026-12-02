@@ -8,7 +8,7 @@ defmodule EvoGit.Store.Schemas.TaskRow do
   `Codec.task_columns/0` plus the two store-internal ANNOTATION columns — the
   table's 21st/22nd columns: `updated_at` (managed by the Store on every
   targeted column update) and `linked_workspace_point` (a purely annotative
-  link to the workspace representing the task's repository). Neither is in
+  link to the workspace grouping the task's repository). Neither is in
   `Codec.task_columns/0`, and neither is a `%TaskInfo{}` field.
 
   ## Column → type mapping
@@ -30,7 +30,7 @@ defmodule EvoGit.Store.Schemas.TaskRow do
   | `commit_sha`       | `:string`                     | plain |
   | `lease_expires_at` | `UnixMs`                      | unix-ms INTEGER |
   | `model_id`         | `:string`                     | plain |
-  | `project_path`     | `:string`                     | plain |
+  | `project_path`     | `:string`                     | plain; the task's RESOLVED execution path (the workspace directory for a workspace run) |
   | `branch_name`      | `:string`                     | plain |
   | `error`            | `ErrorJson`                   | map ↔ JSON object (lenient decode) |
   | `session_mode`     | `SessionMode`                 | `"oneshot"` \| `"interactive"` (NULL → `"oneshot"`) |

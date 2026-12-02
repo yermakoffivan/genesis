@@ -1,9 +1,10 @@
 defmodule EvoGit.VCT.TaskLinkage do
   @moduledoc """
-  BOOT linkage of legacy project TASKS to the workspace that represents them.
+  BOOT linkage of legacy project TASKS to the workspace that groups their project.
 
-  Under the workspace model a project IS a workspace, but a task stored before
-  that model still names its repository by OS path only (`project_path`, with no
+  Under the workspace model a workspace GROUPS one or more projects (git
+  repositories), but a task stored before that model still names its repository
+  by OS path only (`project_path`, with no
   `:workspace`/`:workspace_point`/`:vct_point` opts). This module annotates those
   rows so a workspace-scoped filter/overview can include them.
 

@@ -149,8 +149,8 @@ defmodule EvoGit.Store.Operations.Filters do
 
   `tasks.linked_workspace_point` (migration 13) is the THIRD arm of that same
   predicate: a LEGACY project task — `project_path` = an OS path and NO
-  workspace key in `opts`, because it predates the workspace project model —
-  is joined to the single-member workspace that now represents its repository
+  workspace key in `opts`, because it predates the workspace model —
+  is joined to the single-member workspace that now groups its project
   by that annotation alone (`EvoGit.Store.Operations.WorkspaceLinks`), so
   filtering by a workspace point has to include it or the workspace overview
   would silently hide its own history. The arm is served by

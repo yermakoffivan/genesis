@@ -1,7 +1,7 @@
-# Workspace Model — a project is a workspace of git repositories
+# Workspace Model — a workspace groups one or more git repositories
 
 Status: **implemented.**
-This record defines the current model in which a project IS a workspace: one or more real git repositories behind one editable project name, executed as ONE agent scope.
+This record defines the current model in which a workspace groups one or more projects (git repositories) behind one editable workspace name, executed as ONE agent scope.
 A workspace point is a writable multi-repository run; no point is executed as a read-only virtual node.
 `docs/virtual-tree.md` stays authoritative for the `vct:///` namespace, storage and materialization.
 `docs/vct-links.md` §6 covers workspace execution and §8 accounts for the `foreign_repos` removal, whose contract is §4 of this record.
@@ -11,10 +11,10 @@ Read this before changing the workspace surface, task admission, the runtime pha
 
 | Concept | Definition |
 |---|---|
-| workspace | the project unit: one immutable `slug`, one editable display `name`, optional `description`, and an ORDERED member list of at least one git repository |
-| member | a real git repository in a workspace; carries an `id`, one `role`, an optional `point` (`vct:///projects/<n>`), and an absolute `path` |
+| workspace | the grouping unit: one `slug` (stable at creation, repairable via `change_workspace_slug/2`), one editable display `name`, optional `description`, and an ORDERED member list of at least one git repository |
+| member (project) | a real git repository in a workspace; carries an `id`, one `role`, an optional `point` (`vct:///projects/<n>`), and an absolute `path` |
 | primary member | the FIRST member in the ordered member list, stored with `role: "primary"`; the workspace's default repository for single-repository facts (top-level `commit_sha`/`branch_name`, PR/review actions, primary-scoped settings) |
-| project point | `vct:///workspaces/<slug>` — the workspace's link point and the one task/session admission value |
+| workspace point | `vct:///workspaces/<slug>` — the workspace's link point and the one task/session admission value (a `vct:///projects/<n>` link is the separate registration of one project/repository) |
 | physical path | `<data_dir>/vct/workspaces/<slug>` — the workspace's directory inside the VCT root git repository (`<data_dir>/vct`), a real directory holding one symlink per RESOLVED member, named by member id |
 
 - Primary is POSITIONAL: the FIRST member of the ordered list is always the `role: "primary"` one, and every other member is `"member"`. Creation makes index 0 primary, `add_workspace_member/3` promotes a member inserted at `position: 0` and demotes the previous primary, and `reorder_workspace_members/2` reassigns roles by position, so moving a repository to the front makes it primary. A removal promotes the first survivor (`ensure_primary/1`), so the one-primary invariant always holds. The stored role is a materialized copy of that position, and task-level single-repository actions use the primary member, which is always the first one.
@@ -46,7 +46,7 @@ Workspace management is a first-class core surface, mirrored by `EvoGit.AgentSch
 - `delete_workspace/1` removes the workspace row only (member links untouched). It additionally best-effort deletes the materialized directory's child symlinks, a regular `CONTEXT.md` and the then-empty directory from the working tree, uncommitted.
 - CLI `mix vct.workspace`: `list | show | create | rename | set-slug | add-member | remove-member | reorder | delete`. No verb sets a description after creation, and there is no `--json`.
 - RPC/dashboard mirror: `EvoGit.AgentScheduler.RemoteAPI` exposes `workspaces/0`, `create_workspace/3,4`, `workspace_members/1`, `workspace_entries/0,1`, `workspaces_for/1`, `workspace_for_path/1`, `rename_workspace/2`, `set_workspace_description/2`, `add_workspace_member/3`, `remove_workspace_member/2`, `reorder_workspace_members/2` and `delete_workspace/1`. `EvoGit.RemoteNode` carries node-first twins (one extra leading node argument), and `EvoDash.NodeContext` is the dashboard mirror.
-- Dashboard: the project list is workspaces only (one row per project, labelled by display `name`). Opening a repository path opens the workspace that owns it, or links the repository and creates a single-member workspace for it. The settings surface edits name/description and manages ordered members (add by absolute path or point, remove, reorder ↑/↓, remove disabled at one member), and a `missing`/`nested` ref renders as individually unavailable. Settings that are primary-scoped (genesis.toml status, project root, worktree init script, dev commands) use the primary member.
+- Dashboard: the project list is workspaces only (one row per workspace, labelled by its display `name`). Opening a repository path opens the workspace that owns it, or links the repository and creates a single-member workspace for it. The settings surface edits name/description and manages ordered members (add by absolute path or point, remove, reorder ↑/↓, remove disabled at one member), and a `missing`/`nested` ref renders as individually unavailable. Settings that are primary-scoped (genesis.toml status, project root, worktree init script, dev commands) use the primary member.
 
 ### Task → workspace linkage
 
@@ -97,7 +97,7 @@ A task or interactive session admitted on a workspace point is a **workspace run
 - Review: the dashboard builds one card per member from the task's `:workspace` roster joined by member id with the result's `repos` map (`EvoDashWeb.WorkspaceFacts.repo_entries/1`), so a roster member missing from the result still gets a card and a result entry naming an unknown member is dropped. Merge/reject run per member path with that member's own merge targets, and "Merge all repositories" appears when at least two unresolved change-bearing members exist. A member with a nil `branch_name` shows "No code changes in this repository." and no merge action. Task-level actions (PR, extract skills, auto-resolve, review metadata) use the primary entry (`Aggregates.primary/1`: `member_role == "primary"`, else `repo_id == "primary"`, else the first).
 - Pause/resume: `EvoGit.TaskRegistry.Pause` answers `{:error, :not_pausable}` for a workspace run and resume refuses it too; the dashboard additionally sets `can_resume: false`, so no follow-up task is offered.
 - Interactive: an interactive task on a workspace point runs `EvoGit.Runtime.WorkspaceSession.run/2` — the same facts, member worktrees, workspace directory and report, with session lifetime; `session_mode: "oneshot"` raises there.
-  A project-scoped Assistant conversation is workspace-scoped read-only: built with `repo_less: true` plus the workspace facts and `:path` = the point, so it provisions no worktree, its cwd is the workspace's physical directory in the VCT root repository's working tree, writes are blocked except the workspace `CONTEXT.md`, and it renders the same `# Workspace` section without a context-tree chain; a workspace with zero resolved members refuses its first message.
+  An Assistant conversation scoped to a workspace point is read-only over that workspace: built with `repo_less: true` plus the workspace facts and `:path` = the point, so it provisions no worktree, its cwd is the workspace's physical directory in the VCT root repository's working tree, writes are blocked except the workspace `CONTEXT.md`, and it renders the same `# Workspace` section without a context-tree chain; a workspace with zero resolved members refuses its first message.
   The general `/assistant` session is a plain repo-less `SelfReflective` session.
 - Genesis: `admit_genesis_workspace_point/2` rewrites `:path` to the PRIMARY member's OS path and drops `:workspace`, `:workspace_point`, `:vct_point` and `:workspace_bases`, so the task row and execution are an ordinary repository task (pausable and resumable again). `:reflect` on a workspace point is refused with `{:error, :workspace_not_supported_for_reflect}`.
 - `:virtual_node` exists nowhere in the core runtime. The dashboard keeps one legacy reader over a stored old task's opts (`EvoDashWeb.WorkspaceFacts.legacy_virtual_node?/1`), so a pre-workspace task is never offered pause/resume.
