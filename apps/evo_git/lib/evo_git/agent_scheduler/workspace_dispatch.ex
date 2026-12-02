@@ -20,12 +20,22 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
   Every function here is total and returns an ordinary value for a
   non-workspace agent, so an ordinary dispatch's behaviour stays
   byte-identical.
+
+  The completion-time producers that ride the same process dictionary are
+  `commit_pending_members/0` (per-member commits) and
+  `commit_pending_context/0` (the workspace's OWN `CONTEXT.md`, committed on the
+  agent's branch in its worktree of the VCT root repository) — together they
+  fill every `%Result{}` workspace fact `EvoGit.Agent.Completion` reads
+  (`:workspace_member_commits`, `:workspace_context_commit`,
+  `:workspace_vct_branch`).
   """
   require Logger
 
   alias EvoGit.Adapters.Git
   alias EvoGit.AgentScheduler.WorkspaceWorktree
   alias EvoGit.Core.Workspace
+
+  @workspace_context_file "CONTEXT.md"
 
   @doc """
   The `%EvoGit.Core.Workspace{}` facts of a WORKSPACE spec, or `nil` for every
@@ -188,6 +198,142 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
     else
       :not_workspace
     end
+  end
+
+  @doc """
+  Commits the workspace's OWN `CONTEXT.md` on the agent's branch in its worktree
+  of the VCT root repository, recording the branch and the new commit on the
+  process dictionary for the completion path.
+
+  Runs in the AGENT process at completion, AFTER `commit_pending_members/0`:
+  the workspace directory (`:workspace_context_root`, a REGULAR file holding the
+  workspace `CONTEXT.md` inside a real worktree of the VCT root) is the ONE
+  repository this step touches, so no member repository is ever involved.
+
+    * `:not_workspace` — the process carries no workspace facts (no
+      `%{}` `:workspace` and no binary `:workspace_context_root`), so an
+      ordinary agent's completion keeps its byte-identical behaviour;
+    * `:ok` — a workspace process: `:workspace_vct_branch` is set from the
+      worktree's current branch (only a real branch name, never `"HEAD"`), and a
+      changed tree commits ONLY `<dir>/CONTEXT.md` and sets
+      `:workspace_context_commit` to the new HEAD. Nothing changed (or the file
+      is absent) leaves that key UNSET, which the completion path maps to `nil`.
+
+  TOTAL: every git failure is ONE warning and `:ok` — a VCT context commit never
+  fails a run, and git only ever runs in an existing workspace directory.
+  """
+  @spec commit_pending_context() :: :ok | :not_workspace
+  def commit_pending_context do
+    if workspace_facts?() do
+      commit_workspace_context()
+    else
+      :not_workspace
+    end
+  end
+
+  # `true` when this process carries the WORKSPACE facts (either shape) — the
+  # same keys `Session.Setup` / `Session.WorkspaceInstall` install.
+  defp workspace_facts? do
+    case Process.get(:workspace) do
+      %{} = workspace -> map_size(workspace) > 0
+      _absent -> is_binary(Process.get(:workspace_context_root))
+    end
+  end
+
+  # The context commit itself. A process without a usable workspace directory or
+  # without its own `CONTEXT.md` has nothing to commit — no git call.
+  defp commit_workspace_context do
+    dir = Process.get(:workspace_context_root)
+
+    if usable_context_dir?(dir) do
+      record_vct_branch(dir)
+      commit_context_file(dir)
+    end
+
+    :ok
+  end
+
+  defp usable_context_dir?(dir) when is_binary(dir) and dir != "" do
+    File.dir?(dir) and File.regular?(Path.join(dir, @workspace_context_file))
+  end
+
+  defp usable_context_dir?(_dir), do: false
+
+  # The branch the VCT worktree is on: the ONE commit a `%Result{}` names as
+  # `workspace_branch`. A detached worktree answers `"HEAD"` and is not a branch.
+  defp record_vct_branch(dir) do
+    case Git.current_branch(dir) do
+      {:ok, branch} when is_binary(branch) and branch != "" and branch != "HEAD" ->
+        Process.put(:workspace_vct_branch, branch)
+
+      _detached_or_failed ->
+        :ok
+    end
+  end
+
+  # A clean workspace directory commits nothing; a changed one commits ONLY the
+  # workspace `CONTEXT.md`.
+  defp commit_context_file(dir) do
+    case Git.status(dir) do
+      {:ok, ""} ->
+        :ok
+
+      {:ok, _changes} ->
+        commit_context_file_only(dir)
+
+      {:error, reason} ->
+        warn_context_failure(:status, dir, reason)
+    end
+  end
+
+  # The commit is recorded only when it produced a NEW commit (HEAD moved): an
+  # unrelated dirty file in the workspace directory yields a tolerated empty
+  # commit, and that must not be reported as the workspace's context commit.
+  defp commit_context_file_only(dir) do
+    previous = head_sha(dir)
+
+    with {:ok, _output} <-
+           Git.commit_paths(dir, @workspace_context_file, context_commit_message()),
+         {:ok, sha} <- Git.rev_parse(dir) do
+      record_context_commit(dir, sha, previous)
+    else
+      {:error, reason} -> warn_context_failure(:commit, dir, reason)
+    end
+  end
+
+  defp record_context_commit(dir, sha, previous)
+       when is_binary(sha) and sha != "" and sha != previous do
+    Logger.info("Agent: Committed workspace context in #{dir} (#{String.slice(sha, 0, 8)})")
+    Process.put(:workspace_context_commit, sha)
+    :ok
+  end
+
+  defp record_context_commit(_dir, _sha, _previous), do: :ok
+
+  defp head_sha(dir) do
+    case Git.rev_parse(dir) do
+      {:ok, sha} when is_binary(sha) and sha != "" -> sha
+      _unreadable -> nil
+    end
+  end
+
+  defp context_commit_message do
+    case Process.get(:workspace_point) do
+      point when is_binary(point) and point != "" ->
+        "workspace: update context for #{point}"
+
+      _absent ->
+        "workspace: update context"
+    end
+  end
+
+  defp warn_context_failure(step, dir, reason) do
+    Logger.warning(
+      "Agent: workspace context commit failed at #{step} in #{dir} " <>
+        "(best-effort, ignoring): #{inspect(reason)}"
+    )
+
+    :ok
   end
 
   # `true` when this process carries the workspace facts `Session.Setup` installs

@@ -594,12 +594,17 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     else
       # A WRITABLE WORKSPACE run has no git repository of its own: its cwd is a
       # VIEW directory of member symlinks, so the funnel commits EVERY member
-      # worktree this agent tracks, one repository at a time; git is NEVER run in
-      # the view directory. Every other agent keeps its single-worktree
-      # behaviour byte-identically.
+      # worktree this agent tracks, one repository at a time, then the
+      # workspace's OWN `CONTEXT.md` on the agent's branch in its worktree of the
+      # VCT root repository; git is NEVER run in the view directory. Every other
+      # agent keeps its single-worktree behaviour byte-identically.
       case WorkspaceDispatch.commit_pending_members() do
-        :ok -> :ok
-        :not_workspace -> commit_pending_single_worktree()
+        :ok ->
+          WorkspaceDispatch.commit_pending_context()
+          :ok
+
+        :not_workspace ->
+          commit_pending_single_worktree()
       end
     end
   end

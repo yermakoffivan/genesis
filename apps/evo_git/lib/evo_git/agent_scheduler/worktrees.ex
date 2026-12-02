@@ -590,9 +590,12 @@ defmodule EvoGit.AgentScheduler.Worktrees do
 
   `repo_root` may be `nil` (a caller that only knows the worktree path): it is
   then derived from the path's `.genesis/workers/` shape. A `nil`/blank
-  `branch_name` skips the branch delete. TOTAL — transient failures (Windows
-  file locking, anti-virus scans) are retried via `WorktreeRetry`, nothing
-  raises, and the answer is always `:ok`.
+  `branch_name` skips the branch delete, and a `repo_root` inside the VCT
+  FRAMEWORK repository (a workspace agent's own worktree of the VCT root) skips
+  it as well: the branch there carries a workspace deliverable, so the directory
+  and its stale registration are removed while the branch stays. TOTAL —
+  transient failures (Windows file locking, anti-virus scans) are retried via
+  `WorktreeRetry`, nothing raises, and the answer is always `:ok`.
 
   A FRAMEWORK-PATH GUARD runs FIRST: when
   `EvoGit.AgentScheduler.WorkspaceWorktree.framework_root?/1` names
@@ -657,6 +660,27 @@ defmodule EvoGit.AgentScheduler.Worktrees do
 
   defp delete_branch_quietly(root, branch_name)
        when is_binary(root) and is_binary(branch_name) and branch_name != "" do
+    # A branch living in the VCT FRAMEWORK repository is a workspace run's
+    # DELIVERABLE (`workspaces/<slug>/CONTEXT.md` committed on it), so a teardown
+    # rooted there removes the worktree and its stale registration but NEVER the
+    # branch. This also keeps a restart-rebuilt entry — whose repo root used to
+    # be mis-paired with the durable, workspace-physical `repo_root` — from
+    # deleting anything in the wrong repository.
+    if WorkspaceWorktree.framework_root?(root) do
+      Logger.info(
+        "AgentScheduler: Keeping branch #{branch_name} in the VCT framework repository " <>
+          "#{root} (a workspace deliverable is never pruned)"
+      )
+
+      :ok
+    else
+      do_delete_branch_quietly(root, branch_name)
+    end
+  end
+
+  defp delete_branch_quietly(_root, _branch_name), do: :ok
+
+  defp do_delete_branch_quietly(root, branch_name) do
     case WorktreeRetry.retry_on_transient(fn -> delete_branch_tolerant(root, branch_name) end) do
       :ok ->
         :ok
@@ -667,8 +691,6 @@ defmodule EvoGit.AgentScheduler.Worktrees do
         )
     end
   end
-
-  defp delete_branch_quietly(_root, _branch_name), do: :ok
 
   @doc """
   Deletes a git branch, treating "branch not found" as a silent no-op.
