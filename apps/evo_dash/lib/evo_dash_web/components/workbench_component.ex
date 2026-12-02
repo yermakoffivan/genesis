@@ -22,7 +22,7 @@ defmodule EvoDashWeb.WorkbenchComponent do
 
   alias EvoDash.{ChatHistory, NodeContext, WorkbenchSidebarCache}
   alias EvoDashWeb.HomeLive.{SessionList, Workspace}
-  alias EvoDashWeb.WorkbenchProjects
+  alias EvoDashWeb.{DraftScope, WorkbenchProjects}
 
   @history_limit 15
   @recent_project_limit 5
@@ -39,6 +39,10 @@ defmodule EvoDashWeb.WorkbenchComponent do
   # A status outside both classes (an unknown/future value) falls back to the
   # live destination, which focuses the task without claiming it is reviewable.
   @finished_task_statuses [:completed, :failed, :cancelled]
+
+  defguardp history_ready?(assigns)
+            when not assigns.scope_pending? and is_binary(assigns.project) and
+                   assigns.project != "" and not is_nil(assigns.target)
 
   @impl true
   def mount(socket) do
@@ -88,14 +92,25 @@ defmodule EvoDashWeb.WorkbenchComponent do
 
   def update(%{mode: :projects} = assigns, socket) do
     hosts = hosts(Map.get(assigns, :targets) || [], Map.get(assigns, :statuses) || %{})
-    request = {:projects, hosts}
+    # Registry rows are keyed by target id, which can outlive its connected
+    # Erlang node. Do not relabel a previous endpoint's rows as the new host.
+    socket =
+      if hosts == socket.assigns.hosts do
+        socket
+      else
+        assign(socket, :result, nil)
+      end
+
+    project = Map.get(assigns, :project)
+    project = if DraftScope.workspace_point?(project), do: project
 
     socket =
       socket
-      |> assign(Map.put(assigns, :hosts, hosts))
+      |> assign(assigns)
+      |> assign(hosts: hosts, project: project)
       |> seed_projects(hosts)
 
-    {:ok, load(socket, request, fn -> fetch_projects(hosts) end)}
+    {:ok, load_projects(socket, hosts)}
   end
 
   def update(%{mode: :history} = assigns, socket) do
@@ -178,16 +193,14 @@ defmodule EvoDashWeb.WorkbenchComponent do
     |> Map.new()
   end
 
-  defp load(socket, request, fun) do
+  defp load_projects(socket, hosts) do
+    request = {:projects, hosts}
+
     if connected?(socket) and socket.assigns.request != request do
       socket
       |> cancel_async(:load)
-      |> assign(
-        request: request,
-        loading: true,
-        error: false
-      )
-      |> start_async(:load, fun)
+      |> assign(request: request, loading: true, error: false)
+      |> start_async(:load, fn -> {hosts, fetch_projects(hosts)} end)
     else
       socket
     end
@@ -204,8 +217,9 @@ defmodule EvoDashWeb.WorkbenchComponent do
     {:noreply, socket}
   end
 
-  def handle_event(event, _params, %{assigns: %{mode: :history, scope_pending?: true}} = socket)
-      when event in ["history_filters", "history_kind", "more_history"] do
+  def handle_event(event, _params, %{assigns: %{mode: :history} = assigns} = socket)
+      when event in ["history_filters", "history_kind", "more_history"] and
+             not history_ready?(assigns) do
     {:noreply, socket}
   end
 
@@ -255,8 +269,8 @@ defmodule EvoDashWeb.WorkbenchComponent do
   end
 
   @impl true
-  def handle_async(key, _result, %{assigns: %{mode: :history, scope_pending?: true}} = socket)
-      when key in [:history_projects, :history_load] do
+  def handle_async(key, _result, %{assigns: %{mode: :history} = assigns} = socket)
+      when key in [:history_projects, :history_load] and not history_ready?(assigns) do
     {:noreply, socket}
   end
 
@@ -303,10 +317,16 @@ defmodule EvoDashWeb.WorkbenchComponent do
     {:noreply, assign(socket, loading: false, loading_more: false, error: true)}
   end
 
-  def handle_async(:load, {:ok, result}, %{assigns: %{mode: :projects, hosts: hosts}} = socket) do
+  def handle_async(
+        :load,
+        {:ok, {hosts, result}},
+        %{assigns: %{mode: :projects, hosts: hosts}} = socket
+      ) do
     WorkbenchSidebarCache.put(socket, :project_registry, {hosts, result})
     {:noreply, assign(socket, result: result, loading: false, error: false)}
   end
+
+  def handle_async(:load, {:ok, _stale}, socket), do: {:noreply, socket}
 
   def handle_async(:load, {:exit, _}, socket) do
     {:noreply, assign(socket, loading: false, error: true)}
@@ -517,10 +537,6 @@ defmodule EvoDashWeb.WorkbenchComponent do
   end
 
   # -- history requests -----------------------------------------------------
-
-  defp history_ready?(%{scope_pending?: pending?, project: project, target: target}) do
-    not pending? and is_binary(project) and not is_nil(target)
-  end
 
   # A filter change (or a kind switch) is a NEW request, so the paging window
   # and every accumulated page are dropped before the read is re-issued.

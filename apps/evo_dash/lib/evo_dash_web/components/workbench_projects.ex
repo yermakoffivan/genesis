@@ -9,23 +9,18 @@ defmodule EvoDashWeb.WorkbenchProjects do
   `EvoDashWeb.WorkbenchComponent`), so the block stays a short entry point
   rather than a second projects page.
 
-  Every row carries a real edit `<button>` (never `display:none`) that opens
-  the global project-settings dialog through its
-  `data-workbench-project-window="settings"` marker, and the section renders
-  ONE server-side, `hidden`-by-default right-click menu
+  The section's current-workspace settings action and each workspace row's
+  edit link point to the dedicated settings page with that workspace's point
+  and node. The section also renders ONE hidden-by-default right-click menu
   (`#workbench-project-menu`) regardless of the row count.
 
   `EvoDashWeb.WorkbenchComponent` owns the state, the cache and the async read;
   this module is presentation plus the pure row-shaping helpers.
-
-  The workbench TOP BAR's recent-projects quick switcher
-  (`EvoDashWeb.WorkbenchTopBar`) is the same read and the same rows, only with
-  its own cap and its own href option (`wb_open: true`) — it never forks the
-  shaping.
   """
 
   use EvoDashWeb, :html
 
+  alias EvoDashWeb.DraftScope
   alias EvoDashWeb.ProjectsLive.Workspace, as: ProjectsWorkspace
   alias EvoDashWeb.WorkbenchComponent
 
@@ -107,17 +102,18 @@ defmodule EvoDashWeb.WorkbenchProjects do
           >
             <.icon name="hero-plus" class="size-4" />
           </button>
-          <button
-            :if={is_binary(@project)}
-            type="button"
+          <.link
+            :if={DraftScope.workspace_point?(@project)}
+            patch={if @patch_links, do: project_settings_href(@node_id, @project)}
+            navigate={unless @patch_links, do: project_settings_href(@node_id, @project)}
             id="workbench-project-settings"
-            data-workbench-project-window="settings"
             data-workbench-project-point={@project}
+            data-workbench-node={@node_id || ""}
             aria-label={gettext("Project settings")}
             title={gettext("Project settings")}
           >
             <.icon name="hero-adjustments-horizontal" class="size-4" />
-          </button>
+          </.link>
         </div>
       </div>
       <p :if={@loading and is_nil(@result)} class="workbench-hint">{gettext("Loading…")}</p>
@@ -146,10 +142,11 @@ defmodule EvoDashWeb.WorkbenchProjects do
               <span class="workbench-project-name min-w-0 truncate">{row.name}</span>
               <span class="workbench-project-server" title={host.name}>{host.name}</span>
             </.link>
-            <button
-              type="button"
+            <.link
+              :if={DraftScope.workspace_point?(row.point)}
+              patch={if @patch_links, do: project_settings_href(host.id, row.point)}
+              navigate={unless @patch_links, do: project_settings_href(host.id, row.point)}
               class="workbench-project-edit"
-              data-workbench-project-window="settings"
               data-workbench-project-point={row.point}
               data-workbench-project-name={row.name}
               data-workbench-node={host.id || ""}
@@ -157,7 +154,7 @@ defmodule EvoDashWeb.WorkbenchProjects do
               title={gettext("Project settings")}
             >
               <.icon name="hero-pencil-square" class="size-4" />
-            </button>
+            </.link>
           </div>
         </div>
       </div>
@@ -170,14 +167,19 @@ defmodule EvoDashWeb.WorkbenchProjects do
         hidden
         aria-label={gettext("Project actions")}
       >
-        <%!-- zh_CN: 项目设置 — 打开同一个全局项目设置对话框 --%>
-        <button type="button" role="menuitem" data-workbench-project-menu-action="settings">
+        <%!-- The hook copies the selected row's settings link, including its
+        LiveView navigation attributes. --%>
+        <a role="menuitem" href="#" data-workbench-project-menu-action="settings">
           {gettext("Project settings…")}
-        </button>
+        </a>
         <a role="menuitem" href="#" data-workbench-project-menu-action="open">{gettext("Open")}</a>
       </div>
     </section>
     """
+  end
+
+  defp project_settings_href(node_id, point) do
+    WorkbenchComponent.navigation_path("/projects/settings", node_id, project: point)
   end
 
   # -- row shapes -----------------------------------------------------------
