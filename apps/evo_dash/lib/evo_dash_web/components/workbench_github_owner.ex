@@ -1,12 +1,13 @@
 defmodule EvoDashWeb.WorkbenchGitHubOwner do
   @moduledoc """
-  Routed-page adapter for `WorkbenchGitHub`. Resolves the page's selected
-  workspace to its primary checkout; the detached shell never mounts an owner.
+  Routed-page adapter for `WorkbenchGitHub`. Only a page with a confirmed
+  Git checkout can resolve an upstream; for a workspace, detection runs in
+  its primary member. The detached shell never mounts an owner.
   """
 
   use EvoDashWeb, :live_component
 
-  alias EvoDash.{NodeContext, SafeCall, WorkbenchSidebarCache}
+  alias EvoDash.{NodeContext, SafeCall}
   alias EvoDashWeb.{DraftScope, RemoteGateComponents, WorkbenchGitHub, WorkbenchTopBar}
   alias EvoDashWeb.ProjectsLive.{GitHub, Workspace}
 
@@ -19,6 +20,7 @@ defmodule EvoDashWeb.WorkbenchGitHubOwner do
     targets: [],
     statuses: %{},
     git_project: nil,
+    scope_pending?: false,
     launch: %{}
   ]
   @input_keys [:id | Keyword.keys(@inputs)]
@@ -31,7 +33,13 @@ defmodule EvoDashWeb.WorkbenchGitHubOwner do
     {:ok,
      socket
      |> assign(@inputs)
-     |> assign(scope: nil, lookup: nil, detection_path: nil, refresh: false)}
+     |> assign(
+       scope: nil,
+       lookup: nil,
+       detection_path: nil,
+       refresh: false,
+       refresh_pending?: false
+     )}
   end
 
   @impl true
@@ -52,20 +60,71 @@ defmodule EvoDashWeb.WorkbenchGitHubOwner do
         gate_active?: gate_active?
       })
 
-    selection = if usable?, do: resolve_selection(socket)
-    scope = {node_id, current_node, selection, socket.assigns.git_project, usable?}
-    refresh? = Map.get(assigns, :refresh) == true
-    resolve? = refresh? or scope != socket.assigns.scope
+    selection =
+      WorkbenchTopBar.resolve_selection(
+        socket.assigns.active_project_path,
+        socket.assigns.project,
+        nil,
+        node_id
+      )
+
+    checkout = DraftScope.path(socket.assigns.git_project)
+    pending? = usable? and socket.assigns.scope_pending? and is_nil(socket.assigns.git_project)
+    previous = socket.assigns.scope
+
+    scope =
+      cond do
+        usable? and checkout ->
+          {node_id, current_node, selection || checkout, checkout}
+
+        pending? ->
+          # Hold the former scope in reserve, not as a selection for the new task.
+          # Only the same node with no conflicting explicit selection can reuse it.
+          case previous do
+            {^node_id, ^current_node, prior_selection, _checkout}
+            when is_nil(selection) or selection == prior_selection ->
+              previous
+
+            _ ->
+              nil
+          end
+
+        true ->
+          nil
+      end
+
+    refresh? =
+      assigns[:refresh] == true or (scope == previous and socket.assigns.refresh_pending?)
+
+    {_, _, selection, checkout} = scope || {nil, nil, nil, nil}
 
     socket =
       assign(socket,
         scope: scope,
         selection: selection,
+        checkout: checkout,
+        checkout_pending?: pending?,
         gate_active?: gate_active?,
-        refresh: refresh? and not DraftScope.point?(selection)
+        refresh: refresh? and not pending? and not DraftScope.workspace_point?(selection),
+        refresh_pending?: refresh? and pending? and not is_nil(scope)
       )
 
-    {:ok, if(resolve?, do: resolve_path(socket, current_node, selection), else: socket)}
+    {:ok,
+     cond do
+       is_nil(scope) ->
+         socket |> cancel_lookup() |> assign(:detection_path, nil)
+
+       not pending? and scope != previous ->
+         socket |> assign(:detection_path, nil) |> resolve_path(current_node, selection, checkout)
+
+       not pending? and refresh? ->
+         # Refresh the workspace lookup without bouncing through nil. Only a
+         # changed result invalidates the already-confirmed primary checkout.
+         resolve_path(socket, current_node, selection, checkout)
+
+       true ->
+         socket
+     end}
   end
 
   @impl true
@@ -92,7 +151,9 @@ defmodule EvoDashWeb.WorkbenchGitHubOwner do
         id="workbench-github-owner"
         project={@selection}
         active_project_path={@selection}
-        git_project={@git_project}
+        git_project={@checkout}
+        scope_pending?={@checkout_pending?}
+        detection_pending?={not is_nil(@lookup)}
         detection_path={@detection_path}
         current_node_id={@node_id}
         current_node={@current_node}
@@ -106,33 +167,8 @@ defmodule EvoDashWeb.WorkbenchGitHubOwner do
     """
   end
 
-  defp resolve_selection(socket) do
-    %{node_id: node_id, current_node: current_node} = socket.assigns
-
-    explicit =
-      WorkbenchTopBar.resolve_selection(
-        socket.assigns.active_project_path,
-        socket.assigns.project,
-        nil,
-        node_id
-      ) || socket.assigns.git_project
-
-    if is_binary(explicit) and explicit != "" do
-      WorkbenchSidebarCache.put(socket, :active_project, {node_id, current_node, explicit})
-      explicit
-    else
-      case WorkbenchSidebarCache.get(socket, :active_project) do
-        {^node_id, ^current_node, selection} when is_binary(selection) and selection != "" ->
-          selection
-
-        _ ->
-          nil
-      end
-    end
-  end
-
-  defp resolve_path(socket, current_node, selection) do
-    socket = socket |> cancel_lookup() |> assign(:detection_path, nil)
+  defp resolve_path(socket, current_node, selection, checkout) do
+    socket = cancel_lookup(socket)
 
     cond do
       DraftScope.workspace_point?(selection) and connected?(socket) ->
@@ -144,18 +180,22 @@ defmodule EvoDashWeb.WorkbenchGitHubOwner do
         |> assign(:lookup, lookup)
         |> start_async(lookup, fn ->
           SafeCall.run(fn ->
-            path =
-              current_node
-              |> NodeContext.workspace_entries()
-              |> Workspace.entry(selection)
-              |> Workspace.primary_path()
+            workspace =
+              current_node |> NodeContext.workspace_entries() |> Workspace.entry(selection)
 
-            unless DraftScope.point?(path), do: path
+            # The pane may represent a non-primary member, but not an unrelated
+            # checkout paired with a stale workspace selection.
+            if Enum.any?(
+                 Workspace.resolved_members(workspace),
+                 &(Workspace.member_path(&1) == checkout)
+               ) do
+              workspace |> Workspace.primary_path() |> DraftScope.path()
+            end
           end)
         end)
 
-      is_binary(selection) and not DraftScope.point?(selection) ->
-        assign(socket, :detection_path, selection)
+      selection == checkout ->
+        assign(socket, :detection_path, checkout)
 
       true ->
         socket

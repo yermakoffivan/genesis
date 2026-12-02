@@ -210,6 +210,7 @@ defmodule EvoDashWeb.Layouts do
         targets={@remote_targets}
         statuses={@connection_statuses}
         git_project={@workbench_git_project}
+        scope_pending?={@workbench_history_scope_pending?}
         launch={@workbench_launch}
       />
       <.live_component

@@ -50,6 +50,16 @@ defmodule EvoDashWeb.WorkbenchGitHub do
     doc: "the project whose Source-Control pane renders this status"
   )
 
+  attr(:scope_pending?, :boolean,
+    default: false,
+    doc: "the last checkout is retained only as a candidate while the page resolves its scope"
+  )
+
+  attr(:detection_pending?, :boolean,
+    default: false,
+    doc: "the workspace registry lookup has not yet confirmed the detection path"
+  )
+
   attr(:detection_path, :string,
     default: nil,
     doc:
@@ -93,10 +103,16 @@ defmodule EvoDashWeb.WorkbenchGitHub do
        socket.assigns[:detection_path], GitHub.usable_node?(socket.assigns)}
 
     socket =
-      if socket.assigns.identity != identity or assigns[:refresh] == true do
-        socket |> reset_state() |> assign(:identity, identity)
-      else
-        socket
+      cond do
+        socket.assigns.identity != identity or assigns[:refresh] == true ->
+          socket |> reset_state() |> assign(:identity, identity)
+
+        socket.assigns[:scope_pending?] ->
+          # Do not let a list or Fix request complete for an unresolved task.
+          close_modal(socket)
+
+        true ->
+          socket
       end
 
     {:ok, socket |> maybe_check() |> maybe_load_launch_bundle()}
@@ -169,6 +185,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
           node_id={@current_node_id}
           target={@current_node}
           project={@git_project}
+          scope_pending?={assigns[:scope_pending?] == true}
           github_status={footer_status(assigns)}
         />
       </Phoenix.Component.portal>
@@ -199,7 +216,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   end
 
   defp github_available?(%{github_status: %{state: :ok, owner: owner, repo: repo}} = assigns) do
-    present?(owner) and present?(repo) and detection_ready?(assigns)
+    assigns[:scope_pending?] != true and present?(owner) and present?(repo) and
+      detection_ready?(assigns)
   end
 
   defp github_available?(_assigns), do: false
@@ -214,7 +232,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   end
 
   defp maybe_check(socket) do
-    if connected?(socket) and is_nil(socket.assigns.github_status) and
+    if connected?(socket) and socket.assigns[:scope_pending?] != true and
+         socket.assigns[:detection_pending?] != true and is_nil(socket.assigns.github_status) and
          detection_ready?(socket.assigns) do
       socket
       |> assign(:github_status, %{state: :checking, owner: nil, repo: nil})

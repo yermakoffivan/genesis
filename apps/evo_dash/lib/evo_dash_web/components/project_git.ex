@@ -24,6 +24,7 @@ defmodule EvoDashWeb.ProjectGit do
        target: nil,
        node_id: nil,
        project: nil,
+       scope_pending?: false,
        github_status: nil,
        scope: nil,
        file_limit: @file_limit,
@@ -89,6 +90,9 @@ defmodule EvoDashWeb.ProjectGit do
   end
 
   @impl true
+  def handle_event(_event, _params, %{assigns: %{scope_pending?: true}} = socket),
+    do: {:noreply, socket}
+
   def handle_event("git_refresh", _, socket), do: {:noreply, refresh(socket)}
 
   def handle_event("git_section", %{"section" => section}, socket)
@@ -225,6 +229,13 @@ defmodule EvoDashWeb.ProjectGit do
       do: {:noreply, socket |> assign(busy: nil, branch: nil) |> refresh()}
 
   def handle_async(
+        {:start_task, scope, _branch},
+        _result,
+        %{assigns: %{scope: scope, scope_pending?: true}} = socket
+      ),
+      do: {:noreply, assign(socket, busy: nil)}
+
+  def handle_async(
         {:start_task, scope, branch},
         {:ok, {:ok, commit}},
         %{assigns: %{scope: scope}} = socket
@@ -285,6 +296,8 @@ defmodule EvoDashWeb.ProjectGit do
 
   defp load_history(socket, mode \\ :initial)
 
+  defp load_history(%{assigns: %{scope_pending?: true}} = socket, _mode), do: socket
+
   defp load_history(
          %{
            assigns: %{
@@ -335,9 +348,9 @@ defmodule EvoDashWeb.ProjectGit do
   end
 
   defp load_head(socket) do
-    %{target: target, project: project, scope: scope} = socket.assigns
+    %{target: target, project: project, scope: scope, scope_pending?: pending?} = socket.assigns
 
-    if connected?(socket) and target != nil and is_binary(project) do
+    if connected?(socket) and not pending? and target != nil and is_binary(project) do
       start_async(socket, {:head, scope}, fn -> Git.head(target, project) end)
     else
       socket
@@ -347,6 +360,7 @@ defmodule EvoDashWeb.ProjectGit do
   defp refresh(
          %{
            assigns: %{
+             scope_pending?: false,
              busy: nil,
              target: target,
              project: project,
@@ -504,6 +518,14 @@ defmodule EvoDashWeb.ProjectGit do
   end
 
   @impl true
+  def render(%{scope_pending?: true} = assigns) do
+    # Keep the component state, but do not expose the previous checkout's DOM
+    # or let the chrome's refresh hook find it before the new scope is known.
+    ~H"""
+    <div id={"#{@id}-pending"} hidden></div>
+    """
+  end
+
   def render(assigns) do
     ~H"""
     <section
