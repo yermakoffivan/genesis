@@ -82,10 +82,21 @@ defmodule EvoDashWeb.WorkbenchShell do
   end
 
   def handle_info(
-        {:workbench_shell_registry_refresh, binding, _node},
-        %{assigns: %{active_binding: {_revision, binding, _scope}}} = socket
-      ) do
-    send_update(WorkbenchComponent, id: "workbench-projects", refresh: true)
+        {:workbench_shell_registry_refresh, binding, publisher},
+        %{assigns: %{active_binding: {_revision, binding, _scope}, chrome: chrome}} = socket
+      )
+      when is_atom(publisher) and not is_nil(publisher) do
+    # The recents roster spans all visible hosts, not just the routed page's node.
+    hosts =
+      WorkbenchComponent.hosts(
+        chrome[:remote_targets] || [],
+        chrome[:connection_statuses] || %{}
+      )
+
+    if Enum.any?(hosts, &(&1.node == publisher)) do
+      send_update(WorkbenchComponent, id: "workbench-projects", refresh: true)
+    end
+
     {:noreply, socket}
   end
 
