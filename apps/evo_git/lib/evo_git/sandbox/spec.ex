@@ -44,7 +44,7 @@ defmodule EvoGit.Sandbox.Spec do
     * `:git_metadata_dir` — overrides the derived git metadata write paths.
       Accepts a binary, a list of binaries or an explicit `nil`/`[]`; the
       result is the deduplicated list of non-blank binaries in
-      `:git_metadata_dirs`, so a multi-repo agent (a view directory with one
+      `:git_metadata_dirs`, so a multi-repo agent (a workspace worktree with one
       worktree per member repo) can make EVERY member worktree's git metadata
       writable. An explicit `nil`/`[]` grants NO git metadata path, which a
       read-only policy needs: neither the directory's own `.git` nor a linked member's
@@ -133,8 +133,8 @@ defmodule EvoGit.Sandbox.Spec do
     * `nix_paths` — `/nix/store` + `/nix/var` when nix is enabled, else `[]`.
     * `git_metadata_dirs` — every git metadata dir that must be writable
       (deduplicated, non-blank; `[]` grants none). One entry for an ordinary
-      single-repo agent; several for a multi-repo agent whose view directory
-      spans one worktree per member repo.
+      single-repo agent; several for a multi-repo agent whose workspace
+      directory spans one worktree per member repo.
     * `git_metadata_dir` — derived read of the FIRST `git_metadata_dirs` entry
       (`nil` when empty), kept for backwards-compatible callers/tests.
     * `task_tmpdir` — managed per-task tmpdir that must be writable, or `nil`.
