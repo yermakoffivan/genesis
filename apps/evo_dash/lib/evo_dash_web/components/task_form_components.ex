@@ -239,9 +239,9 @@ defmodule EvoDashWeb.TaskFormComponents do
       >
         <.icon name="hero-folder-plus" class="size-4 shrink-0 text-base-content/50" />
         <p class="min-w-0 flex-1 text-xs text-base-content/70">
-          <%!-- zh_CN: workspace 即项目；空工作区不能启动任务，先去项目设置添加仓库。 --%>
+          <%!-- zh_CN: workspace 即项目；空工作区不能启动任务，先去工作区设置添加仓库。 --%>
           {gettext(
-            "This project has no repository yet — add one in Project Settings before launching."
+            "This workspace has no repository yet — add one in Workspace Settings before launching."
           )}
         </p>
         <button

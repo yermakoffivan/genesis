@@ -111,7 +111,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
         has_element?(
           view,
           "#workspace-settings-load-error[role=alert]",
-          "This project no longer exists."
+          "This workspace no longer exists."
         )
       end)
 
@@ -128,7 +128,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
         has_element?(
           view,
           "#workspace-settings-load-error[role=alert]",
-          "This project no longer exists."
+          "This workspace no longer exists."
         )
       end)
 
@@ -206,7 +206,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       })
 
       await(fn ->
-        has_element?(view, "#workspace-settings-error[role=alert]", "Enter a project name.")
+        has_element?(view, "#workspace-settings-error[role=alert]", "Enter a workspace name.")
       end)
 
       assert has_element?(view, "#workspace-name-input[value='']")
@@ -301,7 +301,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
   end
 
   describe "changing scope on the same editor" do
-    test "an in-flight load cannot replace the newly selected project's roster", %{
+    test "an in-flight load cannot replace the newly selected workspace's roster", %{
       conn: conn,
       vct: vct
     } do
@@ -330,7 +330,7 @@ defmodule EvoDashWeb.WorkspaceSettingsComponentTest do
       refute has_element?(view, "#workspace-settings-load-error")
     end
 
-    test "switching projects drops drafts and errors from the previous scope", %{conn: conn} do
+    test "switching workspaces drops drafts and errors from the previous scope", %{conn: conn} do
       root = tmp_root!()
       first = workspace!(root, ["alpha"])
       second = workspace!(root, ["beta"], description: "Second description")
