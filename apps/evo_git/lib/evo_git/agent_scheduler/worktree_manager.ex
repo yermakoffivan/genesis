@@ -86,6 +86,15 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   `register_worktrees/3` appends a workspace run's member worktrees. EVERY
   teardown path (`:DOWN`, `salvage_for_retry/2`, deferred cleanup after a create
   finished, the crash-restart rebuild) iterates over ALL of them.
+
+  Teardown is NOT unconditional: `destroy_worktree/3` refuses — with ONE error
+  and no reap at all — any path
+  `EvoGit.AgentScheduler.WorkspaceWorktree.framework_root?/1` names as part of
+  the VCT framework repository (its root, an ancestor of it, or anything under
+  `<vct_root>/.genesis` outside the workers directory), and
+  `WorktreeRegistry` never tracks such an element in the first place. An
+  agent's own `<vct_root>/.genesis/workers/<worker>` worktree is not a framework
+  path and is reclaimed as usual.
   """
 
   use GenServer
@@ -93,6 +102,7 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   alias EvoGit.Adapters.Git
   alias EvoGit.AgentScheduler.Salvage
   alias EvoGit.AgentScheduler.Store
+  alias EvoGit.AgentScheduler.WorkspaceWorktree
   alias EvoGit.AgentScheduler.WorktreeRegistry
   alias EvoGit.AgentScheduler.WorktreeRetry
   alias EvoGit.AgentScheduler.Worktrees
@@ -1126,14 +1136,32 @@ defmodule EvoGit.AgentScheduler.WorktreeManager do
   # rm_rf failure we log at ERROR level and skip BOTH the prune and the branch
   # delete, keeping the dir+registration pair consistent for a later
   # create/cleanup to rm_rf properly.
+  #
+  # FRAMEWORK-PATH GUARD: a path the VCT framework repository itself owns — its
+  # root, an ancestor of it, or anything under `<vct_root>/.genesis` outside the
+  # workers directory (`WorkspaceWorktree.framework_root?/1`) — is answered `:ok`
+  # after ONE error, BEFORE the background-job reap and before
+  # `Worktrees.destroy/3`, so this teardown never even starts on it. The agent's
+  # own `<vct_root>/.genesis/workers/<worker>` worktree is not a framework path
+  # and is reclaimed as usual; `Worktrees.destroy/3` keeps the same guard as the
+  # last line of defence.
   defp destroy_worktree(worktree_path, repo_root, branch_name) do
-    # A detached background job whose cwd is inside this directory must never
-    # outlive it — a still-running job would hold the dir open and break rm_rf.
-    safe_reap(worktree_path)
+    if WorkspaceWorktree.framework_root?(worktree_path) do
+      Logger.error(
+        "WorktreeManager: Refusing to tear down framework repository path #{worktree_path}: " <>
+          "the VCT framework repository is never destroyed by worktree reclaim"
+      )
 
-    # rm_rf → worktree prune → branch delete live in `Worktrees.destroy/3` so
-    # the workspace member cleanup uses the SAME teardown.
-    Worktrees.destroy(repo_root, worktree_path, branch_name)
+      :ok
+    else
+      # A detached background job whose cwd is inside this directory must never
+      # outlive it — a still-running job would hold the dir open and break rm_rf.
+      safe_reap(worktree_path)
+
+      # rm_rf → worktree prune → branch delete live in `Worktrees.destroy/3` so
+      # the workspace member cleanup uses the SAME teardown.
+      Worktrees.destroy(repo_root, worktree_path, branch_name)
+    end
   end
 
   # Tears down EVERY worktree an agent tracks: one for an ordinary agent, one

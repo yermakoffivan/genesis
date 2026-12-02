@@ -6,6 +6,15 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   offload worktree creation to a spawned task (keeping its message loop
   responsive for `:DOWN`/cleanup messages). Functions are pure helpers that
   take explicit parameters — no scheduler state is involved.
+
+  Teardown is NOT unconditional: `destroy/3` and the create-path leftover
+  removal both consult
+  `EvoGit.AgentScheduler.WorkspaceWorktree.framework_root?/1` FIRST and refuse a
+  path that belongs to the VCT framework repository itself (its root, an
+  ancestor of it, or anything under `<vct_root>/.genesis` outside the workers
+  directory), so no cleanup can ever destroy the framework repository. An
+  agent's own worktree under `<vct_root>/.genesis/workers/<worker>` is not a
+  framework path and is torn down as usual.
   """
 
   require Logger
@@ -13,6 +22,7 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   alias EvoGit.AgentScheduler.AgentState
   alias EvoGit.AgentScheduler.Salvage
   alias EvoGit.AgentScheduler.Store
+  alias EvoGit.AgentScheduler.WorkspaceWorktree
   alias EvoGit.AgentScheduler.WorktreeRetry
   alias EvoGit.Platform
   alias EvoGit.Powershell
@@ -500,7 +510,30 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   # is gone) prune stale registrations and delete the branch. On rm_rf failure
   # the prune is skipped and the create escalates, keeping the dir+registration
   # pair consistent (the main-HEAD-leak safety rule).
+  #
+  # A FRAMEWORK PATH is never a leftover: the VCT root, an ancestor of it, or
+  # anything under `<vct_root>/.genesis` outside the workers directory is
+  # refused before any `rm_rf` (same refusals style as `refuse_leftover/2`), so
+  # a create can never destroy the framework repository.
   defp remove_leftovers(worktree_path, repo_root, branch_name) do
+    if WorkspaceWorktree.framework_root?(worktree_path) do
+      refuse_framework_leftover(worktree_path)
+    else
+      do_remove_leftovers(worktree_path, repo_root, branch_name)
+    end
+  end
+
+  defp refuse_framework_leftover(worktree_path) do
+    Logger.error(
+      "AgentScheduler: Refusing to remove framework repository path #{worktree_path}: " <>
+        "the VCT framework repository is never a worktree leftover"
+    )
+
+    {:error,
+     {:worktree_create_failed, "refusing to remove framework repository path #{worktree_path}"}}
+  end
+
+  defp do_remove_leftovers(worktree_path, repo_root, branch_name) do
     case WorktreeRetry.rm_rf_retry(worktree_path) do
       {:ok, _} ->
         # Dir is gone — safe to prune stale registrations and delete the
@@ -560,12 +593,36 @@ defmodule EvoGit.AgentScheduler.Worktrees do
   `branch_name` skips the branch delete. TOTAL — transient failures (Windows
   file locking, anti-virus scans) are retried via `WorktreeRetry`, nothing
   raises, and the answer is always `:ok`.
+
+  A FRAMEWORK-PATH GUARD runs FIRST: when
+  `EvoGit.AgentScheduler.WorkspaceWorktree.framework_root?/1` names
+  `worktree_path` — the VCT root itself, an ANCESTOR of it, or anything under
+  `<vct_root>/.genesis` outside the workers directory — ONE error is logged and
+  the answer is `:ok` with NO `rm_rf`, NO `Git.prune_worktrees/1` and NO branch
+  delete. A teardown must never destroy the VCT framework repository (it holds
+  every materialized link and every workspace `CONTEXT.md`), and a branch delete
+  rooted there could remove a deliverable. The agent's OWN worktree under
+  `<vct_root>/.genesis/workers/<worker>` is not a framework path and is torn
+  down exactly as described above.
   """
   @spec destroy(String.t() | nil, String.t() | nil, String.t() | nil) :: :ok
   def destroy(_repo_root, worktree_path, _branch_name) when not is_binary(worktree_path),
     do: :ok
 
   def destroy(repo_root, worktree_path, branch_name) do
+    if WorkspaceWorktree.framework_root?(worktree_path) do
+      Logger.error(
+        "AgentScheduler: Refusing to destroy framework repository path #{worktree_path}: " <>
+          "the VCT framework repository is never torn down by a worktree cleanup"
+      )
+
+      :ok
+    else
+      do_destroy(repo_root, worktree_path, branch_name)
+    end
+  end
+
+  defp do_destroy(repo_root, worktree_path, branch_name) do
     root = destroy_repo_root(repo_root, worktree_path)
 
     case WorktreeRetry.rm_rf_retry(worktree_path) do
