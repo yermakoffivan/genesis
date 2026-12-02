@@ -1,0 +1,275 @@
+<div id="workbench-chrome" phx-hook="Workbench" class="flex flex-1 flex-col min-h-0 min-w-0">
+  <%!-- The strip takes the first row only in the Tauri desktop shell. Until
+       its hook requests frameless chrome the window keeps native decorations. --%>
+  <EvoDashWeb.DesktopTitlebar.titlebar
+    :if={@desktop?}
+    os={@os}
+    current_node_id={@current_node_id}
+  />
+
+  <%!-- The shell row keeps the sidebar, resizer and main area as siblings:
+       workbench.css relies on #sidebar + #workbench-left-resize and
+       #sidebar ~ .workbench-main. --%>
+  <div id="shell-row" class="flex flex-1 min-h-0 min-w-0">
+    <%!-- Mobile hamburger button (visible on < lg screens) --%>
+    <div id="sidebar-mobile-toggle-wrap" class="lg:hidden fixed top-0 left-0 z-50 p-1.5">
+      <button
+        id="sidebar-mobile-toggle"
+        type="button"
+        aria-controls="sidebar"
+        aria-expanded="false"
+        class="grid size-11 place-items-center rounded-lg bg-base-200 border border-base-300 text-base-content/70 hover:text-base-content transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-standalone"
+        aria-label={gettext("Toggle navigation")}
+      >
+        <.icon name="hero-bars-3" class="size-5" />
+      </button>
+    </div>
+
+    <%!-- Mobile overlay (hidden by default, JS-controlled) --%>
+    <div
+      id="sidebar-overlay"
+      class="fixed inset-0 z-40 bg-black/35 opacity-0 pointer-events-none transition-opacity duration-200 motion-reduce:transition-none lg:hidden"
+      aria-hidden="true"
+    >
+    </div>
+
+    <%!-- Keep overflow visible even if the SidebarCollapse hook changes the
+         sidebar's classes: the sidebar's menus can extend over the main area. --%>
+    <aside
+      id="sidebar"
+      data-sidebar-collapsed="false"
+      phx-hook="SidebarCollapse"
+      class="fixed lg:relative z-50 h-dvh lg:h-full flex flex-col bg-base-200 border-r border-base-300 shadow-sm lg:shadow-none transition-[translate,width] duration-200 ease-out motion-reduce:transition-none w-60 -translate-x-full lg:translate-x-0 overflow-visible!"
+    >
+      <%!-- Desktop branding lives in the title bar, but the mobile drawer
+           keeps its close control in both modes. --%>
+      <%= if @desktop? do %>
+        <div class="flex items-center justify-end px-4 py-2 shrink-0 lg:hidden">
+          <.sidebar_mobile_close />
+        </div>
+      <% else %>
+        <div class="flex items-center justify-between gap-2 h-14 px-4 shrink-0">
+          <EvoDashWeb.DesktopTitlebar.brand
+            current_node_id={@current_node_id}
+            class="h-6 w-auto"
+            label_class="text-base sidebar-label"
+          />
+          <.sidebar_mobile_close />
+        </div>
+      <% end %>
+
+      <nav class="workbench-sidebar-nav flex-1 px-2 py-2 overflow-y-auto">
+        <%!-- Active Tasks stays reachable from every page, never in a disclosure. --%>
+        <EvoDashWeb.WorkbenchActiveTasks.active_tasks
+          running_tasks={@running_tasks}
+          pending_tasks={@pending_tasks}
+          current_node_id={@current_node_id}
+        />
+        <.sidebar_nav_link
+          navigate={with_node_param(~p"/assistant", @current_node_id)}
+          current={@current_page == :assistant}
+          icon="hero-sparkles"
+        >{WorkbenchContextTitle.page_label(:assistant)}</.sidebar_nav_link>
+        <.live_component
+          module={WorkbenchComponent}
+          id="workbench-projects"
+          mode={:projects}
+          patch_links={@current_page == :dashboard}
+          node_id={@current_node_id}
+          targets={@remote_targets}
+          statuses={@connection_statuses}
+          project={@workbench_project}
+        />
+        <div class="workbench-sidebar-utilities">
+          <%!-- The four destinations stay reachable in either rail width. --%>
+          <.sidebar_nav_link
+            navigate={with_node_param(~p"/agents", @current_node_id)}
+            current={@current_page == :agents}
+            icon="hero-server"
+          >{WorkbenchContextTitle.page_label(:agents)}</.sidebar_nav_link>
+          <.sidebar_nav_link
+            navigate={with_node_param(~p"/tasks", @current_node_id)}
+            current={@current_page == :tasks}
+            icon="hero-clipboard-document-list"
+          >{WorkbenchContextTitle.page_label(:tasks)}</.sidebar_nav_link>
+          <.sidebar_nav_link
+            navigate={with_node_param(current_page(:processes), @current_node_id)}
+            current={@current_page == :processes}
+            icon="hero-cpu-chip"
+            data_nav="processes"
+          ><span class="sidebar-label">{WorkbenchContextTitle.page_label(:processes)}</span></.sidebar_nav_link>
+          <.sidebar_nav_link
+            navigate={with_node_param(~p"/system", @current_node_id)}
+            current={@current_page == :system}
+            icon="hero-server-stack"
+            notification={update_status_notification(@update_status)}
+          >{WorkbenchContextTitle.page_label(:system)}</.sidebar_nav_link>
+          <%!-- DisclosureMotion animates closing; `group` rotates the caret. --%>
+          <details
+            id="workbench-conversations"
+            class="workbench-tools motion-disclosure group"
+            phx-hook="DisclosureMotion"
+            open={@current_page == :assistant}
+          >
+            <summary class="workbench-row">
+              <.icon name="hero-chat-bubble-left-right" class="size-5 shrink-0" />
+              <span class="sidebar-label text-sm font-medium">{gettext("Conversations")}</span>
+              <.icon
+                name="hero-chevron-right"
+                class="ml-auto size-3.5 shrink-0 text-base-content/50 transition-transform duration-[var(--motion-base)] ease-[var(--motion-ease-out)] group-open:rotate-90"
+              />
+            </summary>
+            {EvoDashWeb.HomeLive.SessionList.session_list(assigns)}
+          </details>
+        </div>
+      </nav>
+
+      <div class="px-3 py-3 border-t border-base-300 shrink-0">
+        <div data-sidebar-bottom-bar class="flex items-center justify-between gap-1">
+          <div data-sidebar-bottom-group class="flex items-center gap-1">
+            <button
+              type="button"
+              id="workbench-settings"
+              class="workbench-row workbench-settings-button"
+              data-workbench-settings={~p"/settings/window"}
+              aria-label={gettext("Settings")}
+              title={gettext("Settings")}
+            >
+              <.icon name="hero-cog-6-tooth" class="size-5 shrink-0" />
+              <span class="sidebar-label text-sm font-medium">{gettext("Settings")}</span>
+              <span
+                :if={@config_status && !@config_status.ok?}
+                class="workbench-settings-indicator"
+                title={gettext("Missing Configuration")}
+                aria-label={gettext("Missing Configuration")}
+              ></span>
+            </button>
+          </div>
+          <div data-sidebar-bottom-group class="flex items-center gap-1">
+            <button
+              id="sidebar-collapse-toggle"
+              class="p-1.5 rounded-lg text-base-content/70 hover:text-base-content hover:bg-base-300 transition-colors hidden lg:flex focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-standalone"
+              title={gettext("Collapse sidebar")}
+            >
+              <.icon name="hero-chevron-double-left" class="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+    <div
+      id="workbench-left-resize"
+      class="workbench-resizer"
+      data-workbench-resize="left"
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      aria-controls="sidebar"
+      aria-label={gettext("Resize project sidebar")}
+    >
+    </div>
+
+    <div class="workbench-main">
+      <div class="workbench-center">
+        <header class="workbench-top">
+          <.tab_rail
+            context_title={@workbench_context_title}
+            project={@workbench_project}
+            target={@workbench_target}
+            node_id={@current_node_id}
+            new_conversation?={@workbench_new_conversation?}
+          />
+          <button
+            :if={@workbench_git_available?}
+            id="workbench-git-toggle"
+            type="button"
+            class="workbench-icon-button workbench-git-toggle"
+            aria-controls="workbench-git"
+            aria-expanded="false"
+            title={gettext("Git integration")}
+            aria-label={gettext("Git integration")}
+          >
+            <.icon name="hero-code-bracket" class="size-4 shrink-0" />
+            <span id="workbench-git-toggle-label" phx-update="ignore">Git</span>
+            <.icon name="hero-chevron-down" class="size-3 shrink-0" />
+          </button>
+          <button
+            :if={@workbench_project || @workbench_history_scope_pending?}
+            id="workbench-history-toggle"
+            type="button"
+            class="workbench-icon-button"
+            aria-controls="workbench-history"
+            aria-expanded="false"
+            title={gettext("Project history")}
+            aria-label={gettext("Project history")}
+          >
+            <.icon name="hero-clock" class="size-5" />
+          </button>
+        </header>
+        <div class="workbench-content-stack">
+          <%!-- Empty geometry marker for aligning the independent page host,
+               which stays a sibling of the WorkbenchShell root. --%>
+          <div id="workbench-page-slot" class="flex min-h-0 min-w-0"></div>
+          <div id="workbench-git-diff-host" />
+        </div>
+      </div>
+
+      <button id="workbench-history-overlay" type="button" tabindex="-1" aria-hidden="true" hidden></button>
+      <div
+        id="workbench-right-resize"
+        class="workbench-resizer"
+        data-workbench-resize="right"
+        role="separator"
+        tabindex="0"
+        aria-orientation="vertical"
+        aria-controls="workbench-history workbench-git"
+        aria-label={gettext("Resize right sidebar")}
+        hidden
+      >
+      </div>
+      <aside
+        id="workbench-history"
+        class="workbench-history"
+        aria-label={gettext("Project history")}
+        data-panel-state="closed"
+        hidden
+      >
+        <div class="workbench-section-heading">
+          <div class="text-sm font-semibold">{gettext("Project history")}</div>
+          <div class="flex items-center gap-1">
+            <button
+              type="button"
+              data-workbench-close-history
+              class="workbench-icon-button"
+              aria-label={gettext("Close history")}
+            >
+              <.icon name="hero-x-mark" class="size-4" />
+            </button>
+          </div>
+        </div>
+        <.live_component
+          module={WorkbenchComponent}
+          id="workbench-history-content"
+          mode={:history}
+          node_id={@current_node_id}
+          target={@workbench_target}
+          project={@workbench_project}
+          scope_pending?={@workbench_history_scope_pending?}
+        />
+      </aside>
+      <%!-- The page's portal can patch before the shell projects the new route.
+           Keep its target mounted regardless of Git availability. --%>
+      <aside
+        id="workbench-git"
+        class="workbench-history workbench-git"
+        aria-label={gettext("Project Git")}
+        phx-mounted={JS.ignore_attributes(["hidden", "data-panel-state"])}
+        data-panel-state="closed"
+        hidden
+      >
+      </aside>
+    </div>
+  </div>
+
+  <.settings_window />
+</div>

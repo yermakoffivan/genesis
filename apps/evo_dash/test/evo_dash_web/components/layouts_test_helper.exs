@@ -12,9 +12,7 @@ defmodule EvoDashWeb.LayoutsTest.Helpers do
     for class <- expected, do: assert(class in classes)
   end
 
-  # Renders the full app layout shell. `flash` + `inner_block` are the only
-  # assigns a bare render needs; every other attribute is optional with a
-  # default (see the `attr` declarations at the top of layouts.ex).
+  # Renders the app layout with defaults for its required flash and inner slot.
   def render_app(assigns) do
     render_component(
       &Layouts.app/1,
@@ -27,6 +25,8 @@ defmodule EvoDashWeb.LayoutsTest.Helpers do
       )
     )
   end
+
+  def render_chrome(assigns), do: render_component(&Layouts.workbench_chrome/1, assigns)
 
   # Task rows of the ACTIVE Tasks section — live tasks only, so a finished
   # review candidate is counted by `review_task_links/1` instead.

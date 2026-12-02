@@ -466,7 +466,7 @@ defmodule EvoDashWeb.ProjectsLive.ProjectFlowTest do
       assert activated.assigns.palette_mode == :menu
       assert activated.assigns.palette_search == ""
       assert activated.assigns.palette_selected_index == 0
-      assert activated.assigns.show_project_settings == false
+
       # GitHub state is owned by EvoDashWeb.WorkbenchGitHub, not the page.
       for key <- [:github_status, :github_modal_open, :github_fixing, :github_issues] do
         refute Map.has_key?(activated.assigns, key)

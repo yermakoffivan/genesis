@@ -1,0 +1,224 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Workbench browser lifecycle fixture</title>
+<style>
+  #workbench-history-rows { height: 80px; overflow-y: auto; }
+  #workbench-history-rows li { min-height: 40px; }
+</style>
+<!-- A page marker outside the hook must not be used as shell route metadata. -->
+<div id="outside" hidden data-workbench-page="tasks" data-workbench-node="other"></div>
+<div id="app-layout" phx-hook="Workbench" data-workbench-accent-default="blue" data-workbench-close="Close tab">
+  <header>
+    <a id="workbench-project-settings" data-phx-link="patch" data-phx-link-state="push">Project settings</a>
+    <button id="workbench-history-toggle" type="button">History</button>
+    <div id="workbench-tabs" phx-update="ignore"></div>
+  </header>
+  <aside class="workbench-sidebar-nav">
+    <a class="workbench-project-edit" data-phx-link="patch" data-phx-link-state="push">Edit project</a>
+  </aside>
+  <div class="workbench-center">
+    <div id="main-scroll"><main id="main-content"></main></div>
+  </div>
+  <aside id="workbench-history" hidden>
+    <div id="workbench-history-content">
+      <form id="workbench-history-filters">
+        <span data-history-kind="task"></span>
+        <input name="project" type="hidden"><input name="status" type="hidden">
+        <input name="query" aria-label="Filter History">
+      </form>
+      <ul id="workbench-history-rows"></ul>
+    </div>
+  </aside>
+</div>
+<script type="module">
+  // No server proof: this mounts the real hook once and supplies the boundary
+  // events/DOM that LiveView would supply. The real browser runs links, URL/history,
+  // observer delivery, storage, focus and scroll. No app CSS or visual assertions.
+  const $ = selector => document.querySelector(selector)
+  const check = (test, message) => { if (!test) throw new Error(message) }
+  const project = "vct:///workspaces/QA & Browser"
+  const node = "remote-a"
+  const task = "task-42"
+  const taskHref = `/tasks?${new URLSearchParams({task, node})}`
+  const settingsHref = `/projects/settings?${new URLSearchParams({project, node})}`
+  const shell = $("#app-layout")
+  const outlet = $("#main-content")
+  const rail = $("#workbench-tabs")
+  const historyPanel = $("#workbench-history")
+  const rows = $("#workbench-history-rows")
+  const filter = $("[name=query]")
+  const settingsLinks = [$("#workbench-project-settings"), $(".workbench-project-edit")]
+  for (const link of settingsLinks) link.setAttribute("href", settingsHref)
+  rows.innerHTML = `<li data-workbench-item="task" data-item-id="${task}">
+    <a data-workbench-open href="${taskHref}">Running task</a></li>${"<li>Older event</li>".repeat(10)}`
+  const row = $("[data-workbench-open]")
+  const taskTab = () => rail.querySelector(`a[href="${taskHref}"]`)
+  const settingsTabs = () => rail.querySelectorAll('a.workbench-tab-link[href^="/projects/settings?"]')
+  const current = () => rail.querySelector('[aria-current="page"]')
+  const marker = () => outlet.querySelector("[data-workbench-page]")
+
+  function renderPage(url) {
+    const settings = url.pathname === "/projects/settings"
+    const page = document.createElement("section")
+    Object.assign(page.dataset, {
+      workbenchPage: settings ? "project_settings" : "tasks",
+      workbenchNode: url.searchParams.get("node"),
+      workbenchProject: settings ? url.searchParams.get("project") : project,
+      workbenchTitle: settings ? "Project settings" : "Running task",
+    })
+    if (!settings) page.dataset.workbenchTask = url.searchParams.get("task")
+    page.textContent = page.dataset.workbenchTitle
+    outlet.replaceChildren(page)
+  }
+
+  // MutationObserver delivery, plus a checkpoint if its callback queues sync.
+  const observed = async () => { await new Promise(queueMicrotask); await new Promise(queueMicrotask) }
+  const phx = (name, detail) => window.dispatchEvent(new CustomEvent(`phx:${name}`, {detail}))
+  const send = (ok, message) => fetch("/__result", {method: "POST", body: JSON.stringify({ok, message})})
+  window.addEventListener("error", event => send(false, event.error?.stack || event.message))
+  window.addEventListener("unhandledrejection", event => send(false, event.reason?.stack || String(event.reason)))
+
+  let stage = "boot"
+  try {
+    const {default: Workbench} = await import("/hooks/workbench.js")
+    check(window.navigation, "Chrome Navigation API required")
+    renderPage(new URL(location.href))
+    let arrival
+    navigation.addEventListener("navigate", event => {
+      const url = new URL(event.destination.url)
+      if (!event.canIntercept || url.origin !== location.origin) return
+      const href = url.pathname + url.search
+      const pop = event.navigationType === "traverse"
+      if (!pop) {
+        phx("before-navigate", {href})
+        phx("page-loading-start", {kind: "patch", to: href})
+      }
+      event.intercept({focusReset: "manual", scroll: "manual", async handler() {
+        // Deliberately commit *before* the route subtree is replaced. No outer
+        // updated() or workbench:section event can mask a missing observer.
+        phx("navigate", {href, pop})
+        renderPage(url)
+        await observed()
+      }})
+    })
+    navigation.addEventListener("navigatesuccess", () => {
+      arrival?.resolve()
+      arrival = null
+    })
+    navigation.addEventListener("navigateerror", event => {
+      arrival?.reject(event.error)
+      arrival = null
+    })
+    const nextArrival = () => new Promise((resolve, reject) => { arrival = {resolve, reject} })
+    function clickLink(link) {
+      const promise = nextArrival()
+      let click
+      link.addEventListener("click", event => { click = event }, {once: true})
+      link.click() // Actual anchor default action; neither the fixture nor this helper calls pushState().
+      check(click && !click.defaultPrevented, "Workbench prevented the settings link's native action")
+      return promise
+    }
+    function closeCurrentTab() {
+      const close = current()?.closest(".workbench-tab")?.querySelector("[data-workbench-close-tab]")
+      check(close, "current tab has no close control")
+      const promise = nextArrival()
+      close.click()
+      return promise
+    }
+
+    stage = "mount from descendant route metadata"
+    const unexpected = name => () => { throw new Error(`Unexpected LiveView ${name} in fixture`) }
+    const hook = {...Workbench, el: shell, handleEvent() {},
+      pushEvent: unexpected("pushEvent"), pushEventTo: unexpected("pushEventTo")}
+    hook.mounted()
+    check(current() && current() === taskTab(), "initial task tab was not captured")
+    check(row.getAttribute("aria-current") === "page", "initial History row was not marked current")
+
+    stage = "same-node marker attribute update (no navigation or hook updated())"
+    $("#workbench-history-toggle").click()
+    check(!historyPanel.hidden && !historyPanel.inert, "History dock did not open (requires a wide viewport)")
+    filter.value = "local filter text"
+    filter.dispatchEvent(new Event("input", {bubbles: true}))
+    filter.focus({preventScroll: true})
+    marker().dataset.workbenchTitle = "Task updated in place"
+    $("#outside").dataset.workbenchTitle = "Unrelated page"
+    await observed()
+    check(taskTab()?.textContent === "Task updated in place", "observer did not refresh the tab title")
+    // Scroll after the History hook has accepted the new filter scope.
+    rows.scrollTop = 120
+    const top = rows.scrollTop
+    check(top === 120 && document.activeElement === filter, "fixture could not establish scroll and focus")
+
+    function preserved() {
+      check($("#app-layout") === shell && $("#workbench-tabs") === rail, "shell or rail element changed")
+      check($("#workbench-history-rows") === rows && rows.scrollTop === top, "History scroll was lost")
+      check(!historyPanel.hidden && !historyPanel.inert && $("#workbench-history-toggle").ariaExpanded === "true",
+        "History dock state was lost")
+      check(document.activeElement === filter && filter.value === "local filter text", "shell input state was lost")
+      check(taskTab(), "open task tab was lost")
+    }
+    function inSettings() {
+      check(location.pathname + location.search === settingsHref, "settings URL did not retain exact project/node parameters")
+      check(marker()?.dataset.workbenchPage === "project_settings", "settings marker was not installed")
+      const settings = settingsTabs()
+      check(settings.length === 1, `expected one settings tab, found ${settings.length}`)
+      const [link] = settings
+      const item = link.closest(".workbench-tab")
+      check(link.getAttribute("href") === settingsHref, "settings tab does not link to the exact route")
+      check(link === current() && item?.classList.contains("is-current"), "settings tab is not current")
+      const stored = JSON.parse(sessionStorage.getItem("genesis-workbench.tabs.v1"))
+        .filter(tab => tab.kind === "settings")
+      check(stored.length === 1 && stored[0].key === item.dataset.tabKey && stored[0].preview === false &&
+        !item.hasAttribute("data-preview"), "settings tab is not uniquely stored as pinned")
+      check(!taskTab()?.hasAttribute("aria-current") && !row.hasAttribute("aria-current"),
+        "departed task still marked current on settings")
+    }
+    function inTask() {
+      check(location.pathname + location.search === taskHref, "did not land on the task URL")
+      check(current() && current() === taskTab() && row.getAttribute("aria-current") === "page",
+        "task tab and History row are not current")
+    }
+    stage = "native settings link, marker replacement, and Back/Forward"
+    const first = marker()
+    await clickLink(settingsLinks[0])
+    check(marker() !== first && !first.isConnected, "fixture did not replace the actual marker element")
+    inSettings()
+    preserved()
+    await navigation.back().finished
+    inTask()
+    check(settingsTabs().length === 1, "Back did not leave one settings tab open")
+    preserved()
+    await navigation.forward().finished
+    inSettings()
+    preserved()
+    await navigation.back().finished
+    inTask()
+    preserved()
+    stage = "sidebar edit link"
+    await clickLink(settingsLinks[1])
+    inSettings()
+    preserved()
+
+    stage = "closing current settings falls back to the task tab"
+    await closeCurrentTab()
+    inTask()
+    check(settingsTabs().length === 0, "closed settings tab is still open")
+
+    stage = "closing current task falls back to the settings tab"
+    await clickLink(settingsLinks[0])
+    await navigation.back().finished
+    inTask()
+    await closeCurrentTab()
+    inSettings()
+    check(!taskTab(), "closed task tab is still open")
+
+    stage = "destroyed hook ignores later page mutations"
+    hook.destroyed()
+    marker().dataset.workbenchTitle = "Do not repaint"
+    await observed()
+    check(settingsTabs()[0]?.textContent === "Project settings", "destroyed hook repainted the rail")
+    await send(true, "Workbench descendant mutations, pinned settings tab, Back/Forward, close fallback and shell state")
+  } catch (error) {
+    await send(false, `${stage}: ${error.stack || error}`)
+  }
+</script>

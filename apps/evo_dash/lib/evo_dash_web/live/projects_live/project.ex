@@ -13,14 +13,12 @@ defmodule EvoDashWeb.ProjectsLive.Project do
 
   alias EvoGit.Config
   alias EvoGit.Config.Schema
-  alias EvoGit.ProjectConfig
   alias EvoDash.NodeContext
   alias EvoDashWeb.DraftScope
   alias EvoDashWeb.LLMSelection
   alias EvoDashWeb.ProjectsLive.ProjectFlow
   alias EvoDashWeb.ProjectsLive.Workspace
 
-  import Phoenix.Component, only: [assign: 3]
   import Phoenix.LiveView, only: [put_flash: 3]
 
   @doc """
@@ -329,117 +327,16 @@ defmodule EvoDashWeb.ProjectsLive.Project do
     EvoGit.PathSuggestions.suggest(value)
   end
 
-  # Mirrors `EvoGit.ProjectConfig.read/1`'s `@config_filename` (the project
-  # config always lives at the repo root).
-  @config_filename "genesis.toml"
   @doc """
-  The `genesis.toml` mtime for a project root, or nil when the file cannot be
-  stat'ed (no file, an unreadable path, or a REMOTE project whose config lives
-  on the other host).
+  Extracts `{config, worktree_script, commands}` for the workspace editor from
+  an already-parsed repository config. The editor reads `genesis.toml` on the
+  owning node before calling this helper; no filesystem read occurs here.
 
-  A VCT point is a workspace with no `genesis.toml` of its own: no local
-  config/mtime read exists, so it answers nil.
-
-  The page keeps this beside the parsed config so the task-broadcast debounce
-  can decide CHEAPLY whether re-parsing is necessary — `File.stat/1` is cheap,
-  parsing TOML is not. Pure: no store/registry/RPC call.
+  A VCT point is a workspace with no `genesis.toml` of its own, so it answers
+  `{nil, nil, %{}}` regardless of the config passed in.
   """
-  @spec project_config_mtime(String.t() | nil) :: term() | nil
-  def project_config_mtime(project_root) when is_binary(project_root) do
-    if DraftScope.point?(project_root) do
-      nil
-    else
-      case File.stat(Path.join(project_root, @config_filename)) do
-        {:ok, %File.Stat{mtime: mtime}} -> mtime
-        {:error, _reason} -> nil
-      end
-    end
-  end
-
-  def project_config_mtime(_project_root), do: nil
-
-  @doc """
-  Re-reads the active project's `genesis.toml` (config, worktree script and
-  commands) and stores the file's mtime beside it.
-
-  `force?` bypasses the change check (the explicit project-settings OPEN must
-  always show current settings). Otherwise the file is re-parsed ONLY when its
-  mtime differs from the one captured with the config: the
-  `:node_aware_reload_tasks` debounce fires on the trailing edge of EVERY task
-  broadcast — continuously while a task runs — and `File.stat/1` is cheap where
-  a TOML parse is not.
-
-  The config root is the PRIMARY MEMBER's resolved repository path
-  (`Workspace.primary_path(Workspace.selected(assigns))`) — a workspace point
-  owns no `genesis.toml` of its own. Only when no member resolves is the raw
-  selection path considered, and only while it is a real OS path: a `vct:`
-  value never reaches `File`.
-
-  A REMOTE project's genesis.toml lives on the other host, so a local read would
-  clobber the RPC-loaded config with nil; that config arrives with the
-  activation / AsyncLoad result instead, and this helper leaves it alone.
-  """
-  @spec refresh_config(Phoenix.LiveView.Socket.t(), boolean()) ::
-          Phoenix.LiveView.Socket.t()
-  def refresh_config(socket, force? \\ false) do
-    path = config_root(socket.assigns)
-
+  def load_project_config(_node, path, config) do
     if DraftScope.point?(path) do
-      socket
-    else
-      mtime = project_config_mtime(path)
-
-      if is_binary(path) and not Map.get(socket.assigns, :remote?, false) and
-           (force? or mtime != Map.get(socket.assigns, :project_config_mtime)) do
-        {project_config, worktree_script, commands} = load_project_config(path)
-
-        socket
-        |> assign(:project_config, project_config)
-        |> assign(:project_config_mtime, mtime)
-        |> assign(:worktree_script, worktree_script)
-        |> assign(:commands, commands)
-      else
-        socket
-      end
-    end
-  end
-
-  # The directory a project's genesis.toml lives in: the selected workspace's
-  # primary member path, else the raw selection path (which may be a plain OS
-  # path while a path is being resolved, or a `vct:` value that callers guard).
-  defp config_root(assigns) do
-    case Workspace.primary_path(Workspace.selected(assigns)) do
-      path when is_binary(path) -> path
-      _ -> Map.get(assigns, :active_project_path)
-    end
-  end
-
-  @doc """
-  Loads the project configuration from a `genesis.toml` file in the project root.
-  Returns `{config, worktree_script, commands}`.
-
-  A VCT point is a workspace with no `genesis.toml` of its own: no local
-  config read exists, so it answers `{nil, nil, %{}}`.
-  """
-  def load_project_config(project_root) do
-    if DraftScope.point?(project_root) do
-      {nil, nil, %{}}
-    else
-      config = ProjectConfig.read(project_root)
-      load_project_config(project_root, config)
-    end
-  end
-
-  @doc """
-  Same as `load_project_config/1` but accepts an already-parsed config map
-  (from `ProjectConfig.read/1`) to avoid re-reading the file from disk.
-
-  A VCT point is a workspace with no `genesis.toml` of its own: no local
-  config/mtime read exists, so it answers `{nil, nil, %{}}` and no other
-  project's config can leak through.
-  """
-  def load_project_config(project_root, config) do
-    if DraftScope.point?(project_root) do
       {nil, nil, %{}}
     else
       worktree_script =
@@ -458,43 +355,6 @@ defmodule EvoDashWeb.ProjectsLive.Project do
         end
 
       {config, worktree_script, commands}
-    end
-  end
-
-  @doc """
-  Node-aware variant of `load_project_config/2`. When `node == node()`, delegates to
-  the local variant. When remote, uses the config map fetched from the remote node.
-
-  A VCT point is a workspace with no `genesis.toml` of its own: no local
-  config read exists, so it answers `{nil, nil, %{}}` instead of taking the
-  remote branch.
-  """
-  def load_project_config(node, path, config) do
-    if DraftScope.point?(path) do
-      {nil, nil, %{}}
-    else
-      if node == node() do
-        load_project_config(path, config)
-      else
-        # Remote: config is already parsed from the remote genesis.toml.
-        # Use the same extraction logic as the local variant.
-        worktree_script =
-          case config do
-            %{"worktree" => %{"script" => script}} when is_binary(script) -> script
-            _ -> nil
-          end
-
-        commands =
-          case config do
-            %{"commands" => cmds} when is_map(cmds) ->
-              cmds |> Enum.filter(fn {_k, v} -> is_binary(v) end) |> Map.new()
-
-            _ ->
-              %{}
-          end
-
-        {config, worktree_script, commands}
-      end
     end
   end
 

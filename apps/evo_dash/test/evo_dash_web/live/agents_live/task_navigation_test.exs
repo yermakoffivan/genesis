@@ -39,12 +39,23 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     install_choices([long_choice, choice(second), missing_status | excluded])
     stub_commit_graph()
 
-    {:ok, view, _html} = live(conn, ~p"/agents")
+    conn = get(conn, ~p"/agents")
+    html = conn |> html_response(200) |> Floki.parse_document!()
+
+    assert [heading] =
+             Floki.find(
+               html,
+               ~s(#workbench-shell .workbench-tab-rail > .workbench-context-title:first-child[title="Agents"])
+             )
+
+    assert Floki.text(heading) == "Agents"
+
+    {:ok, view, _html} = live(conn)
     settle_agents(view)
     settle_choices(view)
 
     # Same node AND same repository: the task ID, not the project, distinguishes the agents.
-    assert_generic_shell(view)
+    assert_global_target(view)
     assert_task_filter(view, "", "All agents")
 
     options = view |> render() |> Floki.parse_document!()
@@ -57,6 +68,8 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     generation = assigns(view).load_generation
     render_change(view, "select_agents_task", %{"task" => "not-paused"})
     assert assigns(view).load_generation == generation
+    refute_patched(view)
+    assert_global_target(view)
     assert_task_filter(view, "", "All agents")
     assert_agent_cards(view, [root, child, other])
 
@@ -64,21 +77,15 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     assert_agents_patch(view, %{"task" => first})
     settle_agents(view)
     assert_agent_cards(view, [root, child])
-    assert_task_shell(view, first)
+    assert_task_target(view, first)
     assert_task_filter(view, first, label)
-    project_name = Path.basename(project)
-
-    assert has_element?(
-             view,
-             ~s(.workbench-tab-rail > .workbench-context-title[title="#{project_name}"]),
-             project_name
-           )
+    assert has_element?(view, ~s(#workbench-page[data-workbench-project="#{project}"]))
 
     change_task(view, second)
     assert_agents_patch(view, %{"task" => second})
     settle_agents(view)
     assert_agent_cards(view, [other])
-    assert_task_shell(view, second)
+    assert_task_target(view, second)
     assert_task_filter(view, second, task_label(second))
 
     view |> element("#left-view-commits") |> render_click()
@@ -88,7 +95,7 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     change_task(view, "")
     assert_agents_patch(view, %{})
     settle_agents(view)
-    assert_generic_shell(view)
+    assert_global_target(view)
     assert has_element?(view, "#agents-tree-body-commits")
     assert_task_filter(view, "", "All agents")
 
@@ -110,7 +117,7 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     settle_agents(view)
     settle_choices(view)
 
-    assert_task_shell(view, pending)
+    assert_task_target(view, pending)
     assert_task_filter(view, pending, task_label(pending))
     assert_current_only(view, pending)
     assert has_element?(view, "#scoped-agents-empty", "No live agents for this task.")
@@ -118,7 +125,7 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
 
     render_patch(view, task_agents_path(completed))
     settle_agents(view)
-    assert_task_shell(view, completed)
+    assert_task_target(view, completed)
     assert_task_filter(view, completed, task_label(completed))
     assert_current_only(view, completed)
     assert has_element?(view, "#scoped-agents-empty", "No live agents for this task.")
@@ -127,6 +134,7 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     missing = "#{pending}-missing"
     render_patch(view, task_agents_path(missing))
     settle_agents(view)
+    assert_task_target(view, missing)
     assert_task_filter(view, missing, missing)
     assert_current_only(view, missing)
     assert has_element?(view, "#scoped-agents-missing", "Task not found on this node.")
@@ -181,7 +189,7 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
       render(view)
       assert_agents_patch(view, %{"task" => task, "node" => target})
       assert has_element?(view, "#main-content p", "Connecting to #{name}…")
-      assert_task_shell(view, task, target)
+      assert_task_target(view, task, target)
       refute has_element?(view, "#agents-task-filter")
 
       pending_choices = assigns(view).task_filter
@@ -224,7 +232,7 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     render(view)
     assert_agents_patch(view, %{"task" => task})
     settle_agents(view)
-    assert_task_shell(view, task)
+    assert_task_target(view, task)
     assert_agent_cards(view, [local_agent])
   end
 
@@ -292,7 +300,7 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
     assert has_element?(view, running_option(newcomer), task_label(newcomer))
     refute has_element?(view, running_option(departing))
     refute has_element?(view, running_option(deleted))
-    assert_task_shell(view, active)
+    assert_task_target(view, active)
     assert_agent_cards(view, [agent])
     assert assigns(view).load_generation == generation
   end
@@ -619,24 +627,24 @@ defmodule EvoDashWeb.AgentsLive.TaskNavigationTest do
 
   defp task_agents_path(task), do: ~p"/agents?#{[task: task]}"
 
-  # This is the server side of the tab contract. LiveViewTest does not run
-  # the browser hook: the node/task pair here is the same pair used on Tasks
-  # and Review, while the page marker identifies the current destination.
-  defp assert_task_shell(view, task, node_id \\ "") do
+  # The browser uses the routed page marker, not the separate chrome root, to
+  # match the exact Agents URL to a task tab shared with Tasks and Review.
+  defp assert_task_target(view, task, node_id \\ "") do
     assert has_element?(
              view,
-             ~s(#app-layout[data-workbench-page="agents"][data-workbench-node="#{node_id}"][data-workbench-task="#{task}"])
+             ~s(#workbench-page[data-workbench-page="agents"][data-workbench-node="#{node_id}"][data-workbench-task="#{task}"])
            )
   end
 
-  defp assert_generic_shell(view) do
-    assert has_element?(view, ~s(#app-layout[data-workbench-page="agents"]))
-    refute has_element?(view, ~s|#app-layout[data-workbench-task]:not([data-workbench-task=""])|)
-
+  defp assert_global_target(view) do
     assert has_element?(
              view,
-             ~s(.workbench-tab-rail > .workbench-context-title:first-child[title="Agents"]),
-             "Agents"
+             ~s(#workbench-page[data-workbench-page="agents"][data-workbench-node=""][data-workbench-project=""])
+           )
+
+    refute has_element?(
+             view,
+             ~s|#workbench-page[data-workbench-task]:not([data-workbench-task=""])|
            )
   end
 

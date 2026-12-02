@@ -1,6 +1,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {load, store, helpers, url, taskKey, DRAFT, OVERVIEW, timers} = require('./workbench_test_support.cjs');
+const PAGE_MARKER = '[data-workbench-page]';
 
 function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOpen = false} = {}) {
   let actual = url(initial);
@@ -24,8 +25,18 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     unobserve(el) { observed.delete(el); }
     disconnect() { observed.clear(); measure = undefined; }
   }
+  const pageObservers = new Map();
+  class MutationObserver {
+    constructor(callback) { this.callback = callback; }
+    observe(target, options) {
+      this.target = target;
+      this.options = options;
+      pageObservers.set(target, this);
+    }
+    disconnect() { pageObservers.delete(this.target); }
+  }
   const location = new Proxy({}, {get(_, key) { return actual[key]; }});
-  const clock = timers(), microtasks = [], frames = [], navigated = [], listeners = new Map();
+  const clock = timers(), microtasks = [], frames = [], navigated = [], navigationModes = [], listeners = new Map();
   const window = {innerWidth: 1600, addEventListener: (name, fn) => listeners.set(name, fn),
     removeEventListener: name => listeners.delete(name)};
   const document = {createElement: tag => element(tag), addEventListener() {}, removeEventListener() {}};
@@ -50,17 +61,25 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
         return null;
       },
       focus() { document.activeElement = this; },
-      matches(selector) { return `${tag}.${this.className}` === selector; },
-      click() { navigated.push(this.href); emit('phx:page-loading-start', {kind: 'redirect', to: this.href}); },
+      matches(selector) {
+        return selector === PAGE_MARKER ? Object.hasOwn(this.dataset, 'workbenchPage') : `${tag}.${this.className}` === selector;
+      },
+      click() {
+        navigated.push(this.href);
+        navigationModes.push(this.dataset.phxLink);
+        emit('phx:page-loading-start', {kind: this.dataset.phxLink, to: this.href});
+      },
       remove() {},
     };
     return el;
   }
   const globals = {location, document, queueMicrotask: fn => microtasks.push(fn)};
   const rail = load('workbench_rail', '{railMethods, link, TAB_KEY}', {...store, ...helpers, ...globals});
+  if (tabs.length) session.set(rail.TAB_KEY, JSON.stringify(tabs));
   const historyMethods = load('workbench_history', 'historyMethods', {...globals, Event});
+  const page = load('workbench_page', '{readWorkbenchPage, observeWorkbenchPage, workbenchPageInputs}', {MutationObserver});
   const api = load('workbench', '{Workbench, navigation, attach: hook => { mountedWorkbench = hook; bindNavigation() }}', {
-    ...rail, ...helpers, ...globals, historyMethods, safeHrefBase: store.safeHref, sameScope: store.sameScope,
+    ...rail, ...helpers, ...page, ...globals, historyMethods, safeHrefBase: store.safeHref, sameScope: store.sameScope,
     projectPreview: {forget() {}, remember() {}, show() {}, release() {},
       sync() { if (activeLayout) geometry('preview'); },
       reposition() { geometry('preview reposition'); }},
@@ -166,10 +185,32 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     };
     layout.querySelector = selector => nodes.get(selector);
     layout.querySelectorAll = () => [];
+    function putPage(dataset, {notify = true, wrapped = false} = {}) {
+      const page = dataset && Object.assign(element('section'), {dataset: {...dataset}});
+      const added = wrapped && page ? element('div') : page;
+      if (wrapped && page) {
+        added.append(page);
+        added.querySelector = selector => selector === PAGE_MARKER ? page : null;
+      }
+      const removedNodes = layout.children;
+      layout.replaceChildren(...(added ? [added] : []));
+      if (page) nodes.set(PAGE_MARKER, page);
+      else nodes.delete(PAGE_MARKER);
+      if (notify) mutate([{type: 'childList', target: layout, removedNodes, addedNodes: layout.children}]);
+      return page;
+    }
+    function mutate(records) { pageObservers.get(layout)?.callback(records); }
+    putPage(options.pageData, {notify: false});
     // History events delegate in the capture phase, including non-bubbling scroll.
-    const captured = new Map();
-    layout.addEventListener = (type, fn, capture) => { if (capture) captured.set(type, fn); };
-    layout.removeEventListener = (type, fn, capture) => { if (capture && captured.get(type) === fn) captured.delete(type); };
+    const captured = new Map(), sections = new Map();
+    layout.addEventListener = (type, fn, capture) => {
+      if (capture) captured.set(type, fn);
+      if (type === 'workbench:section') sections.set(type, fn);
+    };
+    layout.removeEventListener = (type, fn, capture) => {
+      if (capture && captured.get(type) === fn) captured.delete(type);
+      if (sections.get(type) === fn) sections.delete(type);
+    };
     const historyContent = Object.assign(element('section'), {style: {visibility: ''}});
     panel.append(historyContent);
     nodes.set('#workbench-history-content', historyContent);
@@ -222,6 +263,8 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     }
     const entries = options.rows ? putRows(options.rows) : {};
     const rail = addRail(), control = addOverflow(), left = addHandle('left'), right = addHandle('right');
+    const overflowList = element('div');
+    nodes.set('#workbench-tabs-overflow-list', overflowList);
     activeLayout = layout;
     // LiveView always hands a hook the server-push surface; the harness supplies
     // the same shape the sibling hook tests use so `mounted()` runs unmodified.
@@ -243,13 +286,14 @@ function fixture({initial = OVERVIEW, defaultDraft, tabs = [], widths, historyOp
     });
     live.mounted();
     return {live, layout, rail, control, left, right, panel, center, inline, addOverflow, addHandle, addRail,
-      historyContent, toggle, historyClose, fallback, overlay: nodes.get('#workbench-history-overlay'),
-      putRows, clearRows, ...entries, ...gitUI, captured, pushed, events,
+      historyContent, toggle, historyClose, fallback, overflowList, overlay: nodes.get('#workbench-history-overlay'),
+      putRows, clearRows, putPage, mutate, ...entries, ...gitUI, captured, pushed, events,
+      section(target) { sections.get('workbench:section')?.({target}); },
       dispatchPush(name, payload) { for (const fn of handlers.get(name) || []) fn(payload); },
       event(type, target, fields) { captured.get(type)?.({type, target, ...fields}); }};
   }
 
-  return {hook, document, tabRail, list, history, addHistory, navigated, frames, emit, expire: clock.expire,
+  return {hook, document, tabRail, list, history, addHistory, navigated, navigationModes, frames, emit, expire: clock.expire,
     at(path) { actual = url(path); },
     flush() { while (microtasks.length) microtasks.shift()(); },
     mount, trace, observed, measure: () => measure?.(), getWidths,
@@ -608,6 +652,179 @@ test('blank default goes through navigation once after restoration, without any 
   assert.deepEqual(back.navigated, []);
 });
 
+test('independent page metadata confirms settings only after matching the URL and replaces stale route fields', () => {
+  const f = fixture();
+  const root = {workbenchTask: 'old-task', workbenchSession: 'old-session', workbenchDraft: 'old-draft',
+    workbenchTitle: 'Stale title', workbenchDefaultDraft: DRAFT};
+  const dashboard = {workbenchPage: 'dashboard', workbenchNode: '', workbenchProject: '/repo', workbenchRoute: OVERVIEW};
+  const shell = f.mount('dashboard', {dataset: root, pageData: dashboard});
+  const {live, layout, putPage, mutate, section} = shell;
+  assert.equal(live.routeConfirmed, true, 'old task, session and draft attributes do not reach the overview');
+  f.flush();
+  assert.deepEqual(f.navigated, [], 'the old default draft is not inherited');
+
+  const point = 'vct:///workspaces/repo';
+  const href = `/projects/settings?project=${encodeURIComponent(point)}&node=remote&panel=rules`;
+  const settings = {workbenchPage: 'project_settings', workbenchNode: 'remote', workbenchProject: point,
+    workbenchTitle: 'Project settings', workbenchRoute: href};
+  const page = putPage({...settings, workbenchNode: 'old-node'}, {wrapped: true});
+  assert.equal(live.routeConfirmed, false, 'destination metadata ahead of the URL is provisional');
+  f.at(href);
+  f.emit('phx:navigate', {href});
+  assert.equal(live.routeConfirmed, false, 'the URL alone cannot confirm an old node');
+  page.dataset.workbenchNode = 'remote';
+  page.dataset.workbenchProject = '/old';
+  section(page);
+  assert.equal(live.routeConfirmed, false, 'the URL alone cannot confirm an old project');
+  page.dataset.workbenchProject = point;
+  page.dataset.workbenchRoute = href.replace('&panel=rules', '');
+  section(page);
+  assert.equal(live.routeConfirmed, false, 'a different query cannot confirm even on the right project');
+  assert.equal(live.tabs.length, 0);
+
+  page.dataset.workbenchRoute = href;
+  mutate([{type: 'attributes', target: page, attributeName: 'data-workbench-route'}]);
+  assert.equal(live.routeConfirmed, true, 'the independent attribute mutation rescans without root updated');
+  assert.deepEqual(Array.from(live.tabs, tab => [tab.kind, tab.node, tab.projectPath, tab.href, tab.title]),
+    [['settings', 'remote', point, href, 'Project settings']]);
+  delete page.dataset.workbenchRoute;
+  section(page);
+  assert.equal(live.routeConfirmed, true, 'an omitted optional route guard is valid');
+  page.dataset.workbenchRoute = '';
+  mutate([{type: 'attributes', target: page, attributeName: 'data-workbench-route'}]);
+  assert.equal(live.routeConfirmed, false, 'an explicitly empty route guard is not the same as omission');
+  assert.equal(layout.dataset.workbenchPage, 'dashboard', 'do not rewrite the root’s server-owned metadata');
+  assert.equal(layout.dataset.workbenchTask, root.workbenchTask);
+  assert.equal(layout.dataset.workbenchTitle, root.workbenchTitle);
+});
+
+test('canonical local and remote settings links pin a distinct tab beside the project draft', () => {
+  const point = 'vct:///workspaces/repo-tools';
+  const encoded = encodeURIComponent(point);
+  for (const node of ['', 'remote']) {
+    const prefix = node ? `node=${node}&` : '';
+    const route = `/projects/settings?${prefix}project=${encoded}`;
+    const href = route + '#members';
+    const id = url(DRAFT).searchParams.get('wb_draft');
+    const draftHref = `/assistant?${prefix}wb_project=${encoded}&wb_draft=${id}`;
+    const draft = {...saved('draft', id, draftHref), projectPath: point};
+    const f = fixture({initial: href, tabs: [draft]});
+    const {live, rail, pushed} = f.mount('project_settings', {dataset: {
+      workbenchNode: node, workbenchProject: point, workbenchTask: '', workbenchDraft: id,
+      workbenchDraftProject: point, workbenchDefaultDraft: draftHref, workbenchTitle: 'Project settings',
+    }});
+
+    const settingsKey = store.tabKey(node, point, 'settings', '');
+    const draftKey = store.tabKey(node, point, 'draft', id);
+    assert.equal(live.routeConfirmed, true);
+    assert.equal(live.currentTab, settingsKey);
+    assert.deepEqual(Array.from(live.tabs, tab => [tab.kind, tab.key, tab.href, tab.preview]), [
+      ['draft', draftKey, draftHref, false], ['settings', settingsKey, href, false],
+    ]);
+    assert.deepEqual(rail.children.map(item => [item.dataset.tabKey, item.children[0].href,
+      item.children[0].attrs['aria-current']]), [[settingsKey, href, 'page'], [draftKey, draftHref, undefined]]);
+    f.flush();
+    assert.deepEqual(f.navigated, [], 'loading settings does not open the default draft');
+    assert.ok(!pushed.some(event => /draft/.test(event.name)), 'settings does not start or discard a draft');
+  }
+});
+
+test('a confirmed page pairs the exact point rail with ordinary checkout tabs for overflow, cycling and close', () => {
+  const point = 'vct:///workspaces/repo';
+  const other = 'vct:///workspaces/other';
+  const settingsHref = (scope, suffix = '') => `/projects/settings?project=${encodeURIComponent(scope)}${suffix}`;
+  const draftHref = scope => `/assistant?wb_project=${encodeURIComponent(scope)}&wb_draft=draft`;
+  const href = settingsHref(point, '#members');
+  const task = '/tasks?task=task-1';
+  const tabs = [saved('task', 'task-1', task), saved('draft', 'draft', draftHref(point)),
+    saved('draft', 'draft', draftHref(other)), saved('settings', '', settingsHref(other)),
+    saved('task', 'task-1', task + '&node=remote'), saved('settings', '', settingsHref(point, '&node=remote'))];
+  const f = fixture({initial: href, tabs});
+  const settings = {workbenchPage: 'project_settings', workbenchProject: point, workbenchTitle: 'Project settings'};
+  const {live, rail, overflowList, putPage, mutate, pushed} = f.mount('project_settings', {pageData: settings});
+  const settingsKey = store.tabKey('', point, 'settings', '');
+  const draftKey = store.tabKey('', point, 'draft', 'draft');
+  const railKeys = () => rail.children.map(tab => tab.dataset.tabKey);
+  assert.deepEqual(railKeys(), [settingsKey, draftKey], 'stored checkout paths are not evidence of a mapping');
+
+  const page = putPage({...settings, workbenchProject: '/repo', workbenchProjectPoint: point,
+    workbenchRoute: settingsHref(other)});
+  assert.deepEqual(railKeys(), [settingsKey, draftKey], 'a mismatched route cannot widen the rail');
+  page.dataset.workbenchRoute = href.split('#')[0];
+  mutate([{type: 'attributes', target: page, attributeName: 'data-workbench-route'}]);
+  assert.deepEqual(railKeys(), [settingsKey, taskKey('task-1'), draftKey]);
+  live.renderOverflowTabs();
+  assert.deepEqual(overflowList.children.map(link => link.href), [href, task, draftHref(point)]);
+  assert.equal(overflowList.children[0].attrs['aria-current'], 'page');
+  assert.deepEqual(Array.from(live.tabs.slice(0, tabs.length), tab => [tab.href, tab.projectPath]),
+    Array.from(store.restore(tabs), tab => [tab.href, tab.projectPath]), 'the combined rail never rekeys or relabels siblings');
+
+  const anchor = overflowList.children[0];
+  anchor.closest = selector => selector.startsWith('#workbench-tabs') ? overflowList : null;
+  assert.equal(live.cycleTabWithKey({target: anchor, altKey: true, key: 'ArrowRight', preventDefault() {}, stopPropagation() {}}), true);
+  assert.deepEqual(f.navigated, [task]);
+  f.at(task);
+  const taskPage = {workbenchPage: 'tasks', workbenchTask: 'task-1', workbenchProject: '/repo', workbenchRoute: task};
+  putPage(taskPage);
+  f.emit('phx:navigate', {href: task});
+  assert.deepEqual(railKeys(), [taskKey('task-1')], 'an ordinary page without the pair keeps its existing path rail');
+  putPage({...taskPage, workbenchProjectPoint: point});
+  assert.deepEqual(railKeys(), [settingsKey, taskKey('task-1'), draftKey]);
+  live.closeTab(taskKey('task-1'), false);
+  assert.deepEqual(f.navigated, [task, draftHref(point)], 'close chooses the same next neighbour as the visible rail');
+  assert.ok(!pushed.some(event => /draft/.test(event.name)), 'switching to an existing draft does not mutate any draft');
+});
+
+test('a scoped page observer handles insertion/removal, while clean patches leave the rail alone', () => {
+  const f = fixture({initial: '/tasks?task=task-1'});
+  const {live, layout, putPage, mutate, section, addRail, historyContent} = f.mount('tasks');
+  const observer = live.pageObserver;
+  assert.equal(observer.target, layout, 'only this shell is observed');
+  assert.ok(observer.options.attributeFilter.includes('data-workbench-project-point'));
+  assert.ok(observer.options.attributeFilter.includes('data-workbench-route'));
+  const page = putPage({workbenchPage: 'tasks', workbenchTask: 'task-1', workbenchProject: '/repo',
+    workbenchTitle: 'New independent title'}, {wrapped: true});
+  assert.equal(live.tabs[0].title, 'New independent title');
+  f.trace.length = 0;
+  const sameValues = putPage(page.dataset);
+  section(sameValues);
+  live.updated();
+  mutate([{type: 'attributes', target: sameValues, attributeName: 'data-workbench-title'}]);
+  assert.deepEqual(f.trace, [], 'a same-value marker patch/replacement does not sweep');
+
+  const replacement = addRail();
+  section(sameValues);
+  assert.ok(replacement.dataset.signature, 'the patch probe still repairs a replaced rail');
+  assert.equal(replacement.children[0].dataset.tabKey, taskKey('task-1'));
+  f.trace.length = 0;
+  section(historyContent);
+  assert.ok(f.trace.some(([, part]) => part === 'preview'), 'independent History/Git/sidebar hooks still force their repairs');
+  f.trace.length = 0;
+  section(layout);
+  assert.ok(f.trace.some(([, part]) => part === 'preview'), 'the project preview timeout still forces a sweep');
+
+  layout.dataset.workbenchTitle = 'Legacy root title';
+  putPage(undefined);
+  assert.equal(live.tabs[0].title, 'Legacy root title', 'removal restores the root fallback without root updated');
+  live.destroyed();
+  f.trace.length = 0;
+  putPage(sameValues.dataset);
+  section(historyContent);
+  assert.deepEqual(f.trace, [], 'teardown releases both observer and section listener');
+});
+
+test('synthetic settings navigation patches a Projects shell and redirects across roots', () => {
+  const href = '/projects/settings?project=vct%3A%2F%2F%2Fworkspaces%2Frepo';
+  const f = fixture();
+  const {live} = f.mount('dashboard', {pageData: {workbenchPage: 'dashboard', workbenchProject: '/repo'}});
+  live.navigate(href);
+  f.at(href);
+  f.emit('phx:navigate', {href});
+  live.navigate('/tasks?task=task-1');
+  assert.deepEqual(f.navigated, [href, '/tasks?task=task-1']);
+  assert.deepEqual(f.navigationModes, ['patch', 'redirect']);
+});
+
 const widthPreference = {left: 410, right: 520};
 const widthPixels = ['410px', '520px'];
 const resizerAria = (min, max, now) => ({'aria-valuemin': min, 'aria-valuemax': max, 'aria-valuenow': now});
@@ -648,11 +865,11 @@ test('a same-route morph repairs missing and reset widths and ARIA without sweep
   left.attrs['aria-valuenow'] = '256';
   const right = addHandle('right');
   const syncState = live.syncState;
-  live.syncState = function () {
+  live.syncState = function (data) {
     assert.deepEqual(f.getWidths(layout), widthPixels, 'repair before the sweep decision');
     assert.deepEqual(left.attrs, resizerAria('192', '480', '410'));
     assert.deepEqual(right.attrs, resizerAria('264', '640', '520'));
-    return syncState.call(this);
+    return syncState.call(this, data);
   };
   live.updated();
   assert.deepEqual(f.trace, [

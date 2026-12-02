@@ -26,23 +26,29 @@ defmodule EvoDashWeb.Router do
   scope "/", EvoDashWeb do
     pipe_through(:browser)
 
-    live("/", ProjectsLive, :index)
-    live("/assistant", HomeLive, :index)
+    live_session :workbench,
+      root_layout: {EvoDashWeb.Layouts, :workbench_root},
+      on_mount: [EvoDashWeb.LiveHooks.WorkbenchPage] do
+      live("/", ProjectsLive, :index)
+      live("/assistant", HomeLive, :index)
+      live("/projects", ProjectsLive, :index)
+      live("/projects/settings", ProjectsLive, :settings)
+      live("/welcome", WelcomeLive, :index)
+      live("/welcome/complete", WelcomeCompleteLive, :index)
+      live("/tasks", TasksLive, :index)
+      live("/processes", ProcessesLive, :index)
+      live("/agents", AgentsLive, :index)
+      live("/settings", SettingsLive, :index)
+      live("/system", SystemLive, :index)
+      live("/review/:task_id", ReviewLive, :show)
+      live("/review/:task_id/commit/:commit_sha", ReviewLive, :commit)
+      live("/dashboard", ProjectsLive, :system_dashboard)
+    end
+
     # Legacy Genesis Assistant route — 302 to `/assistant`, query string preserved.
     get("/help", RedirectController, :assistant)
-    live("/projects", ProjectsLive, :index)
-    live("/welcome", WelcomeLive, :index)
-    live("/welcome/complete", WelcomeCompleteLive, :index)
-    live("/tasks", TasksLive, :index)
-    live("/processes", ProcessesLive, :index)
-    live("/agents", AgentsLive, :index)
-    live("/settings", SettingsLive, :index)
-    live("/settings/window", SettingsLive, :window)
-    live("/system", SystemLive, :index)
-    live("/review/:task_id", ReviewLive, :show)
-    live("/review/:task_id/commit/:commit_sha", ReviewLive, :commit)
     get("/tasks/:task_id/export", TaskExportController, :export)
-    live("/dashboard", ProjectsLive, :system_dashboard)
+    live("/settings/window", SettingsLive, :window)
     live_dashboard("/phoenix/dashboard")
   end
 

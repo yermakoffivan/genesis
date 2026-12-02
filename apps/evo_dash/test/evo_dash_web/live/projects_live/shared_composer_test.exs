@@ -85,6 +85,7 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
 
   @async_wait_budget_ms 30_000
   @poll_interval_ms 2
+  @page "#workbench-page[data-workbench-page=assistant]"
   @shell ".workbench-composer[data-composer-kind=assistant]"
   @form "#{@shell} form#chat-form"
   @input "#{@form} textarea#chat-message-input[name=message][phx-hook=AssistantComposer]"
@@ -138,24 +139,25 @@ defmodule EvoDashWeb.ProjectsLive.AssistantComposerTest do
     # by its own point — the member repository path is never the identity.
     assert has_element?(assistant, ~s(#chat-header p[title="#{point}"]), name)
 
-    assert has_element?(
-             assistant,
-             ~s(#app-layout[data-workbench-draft="#{draft}"][data-workbench-draft-project="#{point}"])
-           )
+    draft_scope =
+      ~s(#{@page}[data-workbench-draft="#{draft}"][data-workbench-draft-project="#{point}"])
+
+    assert has_element?(assistant, draft_scope)
 
     message = "Draft a plan for <this project>."
     assistant |> form(@form, %{"message" => message}) |> render_change()
 
     assert has_element?(assistant, @input, message)
-    refute has_element?(assistant, "#app-layout[data-workbench-session]")
+    refute has_element?(assistant, "#{@page}[data-workbench-session]")
     refute has_element?(assistant, "#chat-messages", message)
 
     GenServer.stop(assistant.pid)
     {:ok, reopened, _} = live(recycle(conn), url)
     await_project(reopened, point)
 
+    assert has_element?(reopened, draft_scope)
     assert has_element?(reopened, @input, message)
-    refute has_element?(reopened, "#app-layout[data-workbench-session]")
+    refute has_element?(reopened, "#{@page}[data-workbench-session]")
   end
 
   # One workspace (the project unit) over a single real repository, seeded into a

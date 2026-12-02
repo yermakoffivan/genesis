@@ -2,13 +2,8 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
   @moduledoc """
   Task-form, model-selection, launch and task-management events of
   `EvoDashWeb.ProjectsLive`.
-  Every `handle/3` clause below was moved VERBATIM out of the page module's
-  `handle_event/3` cluster — same guards, same assigns, same `{:noreply, …}`
-  returns, same flashes and same gettext strings — and is dispatched by name
-  from `EvoDashWeb.ProjectsLive.Events.handle/3`, which the page reaches
-  through its ONE delegating `handle_event/3` clause.
-  `handle/3` is this module's own entry point, not a LiveView callback, so the
-  clauses carry no `@impl`.
+  `EvoDashWeb.ProjectsLive.Events.handle/3` dispatches these events by name
+  from the page's delegating `handle_event/3` clause.
   """
   use Gettext, backend: EvoDashWeb.Gettext
 
@@ -42,14 +37,24 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
   # the workspace's physical directory) — never a substituted member path.
   # A selection with no execution path cannot compose anything, so the neutral
   # line asks for a project instead of patching the URL.
-  def handle("compose_task", _params, socket) do
-    case Overview.scope(socket.assigns).exec_path do
-      path when is_binary(path) and path != "" ->
-        {:noreply, push_patch(socket, to: overview_compose_url(socket, path))}
+  # Ignore queued clicks from the overview after navigating to Project Settings.
+  def handle("compose_task", _params, %{assigns: %{live_action: :settings}} = socket),
+    do: {:noreply, socket}
 
-      _ ->
-        {:noreply,
-         put_flash(socket, :info, gettext("Nothing to run here — select a project first."))}
+  def handle("compose_task", _params, socket) do
+    # A click can also arrive as the selected remote node starts to disconnect.
+    if ModelSelectionScope.pending_remote?(socket.assigns) or
+         EvoDashWeb.RemoteGateComponents.gate_active?(socket.assigns) do
+      {:noreply, socket}
+    else
+      case Overview.scope(socket.assigns).exec_path do
+        path when is_binary(path) and path != "" ->
+          {:noreply, push_patch(socket, to: overview_compose_url(socket, path))}
+
+        _ ->
+          {:noreply,
+           put_flash(socket, :info, gettext("Nothing to run here — select a project first."))}
+      end
     end
   end
 
@@ -163,6 +168,10 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
      |> assign(:persist_agent_state?, params["value"] == "true")
      |> StatePersistence.maybe_persist_state()}
   end
+
+  # The composer may have queued a submit before the Settings patch landed.
+  def handle("task_submit", _params, %{assigns: %{live_action: :settings}} = socket),
+    do: {:noreply, socket}
 
   def handle("task_submit", %{"prompt" => prompt, "mode" => combined_mode} = params, socket) do
     path = socket.assigns.active_project_path
@@ -387,6 +396,7 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
             {:noreply,
              socket
              |> assign(:task_launch_seq, seq)
+             |> assign(:task_launch_draft_id, socket.assigns[:overview_draft_id])
              |> assign(:task_launching, true)}
 
           {:error, reason} ->
