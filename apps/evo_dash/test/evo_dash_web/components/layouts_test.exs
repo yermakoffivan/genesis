@@ -9,6 +9,8 @@ defmodule EvoDashWeb.LayoutsTest do
 
   import EvoDashWeb.LayoutsTest.Helpers
 
+  alias EvoDashWeb.WorkbenchComponent
+
   describe "workbench_chrome/1 — Active Tasks is a first-class sidebar section" do
     # Active Tasks is its OWN sidebar section, never a child of a disclosure: a
     # running task stays reachable from every sidebar page. Asserted
@@ -256,12 +258,17 @@ defmodule EvoDashWeb.LayoutsTest do
              ]
     end
 
-    test "a member repository link never becomes a row of its own" do
+    test "Open uses the remote workspace's point and origin node, not a member repository" do
+      point = "vct:///workspaces/alpha"
+      origin = "remote-origin"
+
       tree =
         render_workbench_projects(
+          node_id: "remote-viewed",
+          hosts: [%{id: origin, name: "Origin", node: :origin@example}],
           result: %{
-            nil => [
-              workspace_entry("vct:///workspaces/alpha",
+            origin => [
+              workspace_entry(point,
                 members: [
                   member(id: "genesis", point: "vct:///projects/genesis", path: "/p/genesis"),
                   member(id: "evo", role: "member", point: "vct:///projects/evo", path: "/p/evo")
@@ -274,13 +281,16 @@ defmodule EvoDashWeb.LayoutsTest do
 
       assert [row] = Floki.find(tree, "[data-workbench-project-row]")
       assert Floki.attribute(row, "data-workbench-project-members") == ["2"]
-
-      # `workspace_entries/1` names WORKSPACES only, so a repository registration
-      # that no workspace covers contributes no row — and a member's own
-      # repository point never appears as one either.
-      assert project_row_points(tree) == ["vct:///workspaces/alpha"]
+      assert project_row_points(tree) == [point]
       refute contains?(tree, "[data-workbench-project-point='vct:///projects/genesis']")
       refute contains?(tree, "[data-workbench-project-point='vct:///projects/evo']")
+
+      # The context menu's Open action copies the selected row's href.
+      assert [link] = project_links(tree)
+      assert Floki.attribute(link, "data-workbench-node") == [origin]
+      assert [href] = Floki.attribute(link, "href")
+      assert %URI{path: "/projects", query: query} = URI.parse(href)
+      assert URI.decode_query(query) == %{"project" => point, "node" => origin}
     end
 
     test "the active workspace is forced in, named by its point's slug" do
@@ -1110,15 +1120,21 @@ defmodule EvoDashWeb.LayoutsTest do
     heading
   end
 
-  # Renders the sidebar project-shortcut component itself with the assigns
-  # `Layouts.workbench_chrome/1` passes it plus the `result` map its async registry read
-  # produces (`%{host_id => [projects]}`). A dead render never starts that read,
-  # so the registry has to be handed in to exercise the list.
+  # A dead render never starts the registry read. Pass its result and hosts
+  # directly to render/1 since update/2 would rebuild the hosts from live nodes.
   defp render_workbench_projects(assigns) do
-    render_component(
-      EvoDashWeb.WorkbenchComponent,
-      Enum.into(assigns, %{id: "workbench-projects", mode: :projects})
-    )
+    {:ok, socket} = WorkbenchComponent.mount(%Phoenix.LiveView.Socket{})
+
+    assigns =
+      socket.assigns
+      |> Map.merge(%{
+        id: "workbench-projects",
+        mode: :projects,
+        hosts: WorkbenchComponent.hosts([], %{})
+      })
+      |> Map.merge(Map.new(assigns))
+
+    render_component(&WorkbenchComponent.render/1, assigns)
   end
 
   # A flat workspace entry as `EvoDash.NodeContext.workspace_entries/1` returns
