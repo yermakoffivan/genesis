@@ -12,7 +12,7 @@ Intent: make a `vct:///…` point a location a process can actually `cd` into, n
 Three consequences drive the design:
 
 1. **The tree becomes inspectable.** Opening `<data_dir>/vct/` shows the same structure the URLs describe, so an operator or an agent can look at the tree instead of querying the API.
-2. **A workspace becomes runnable.** A task can start on a workspace point and work across every member repository, which is what makes a workspace a project rather than a description.
+2. **A workspace becomes runnable.** A task can start on a workspace point and work across every member repository, which is what makes a workspace a real unit of execution rather than a description.
 3. **The retired foreign-repository input is gone.** It was a second spelling of the same idea — extra repositories handed to one agent — so its removal was a deletion rather than a redesign (§8).
 
 Non-goals:
@@ -213,14 +213,14 @@ VCT point: '<point>'. This task runs in that point's project repository, not ins
 
 - The line is rendered only when a point resolves, so an unlinked repository task stays byte-identical to a task without a VCT.
 - The retired `# Virtual Context Tree` section and `# Linked Projects` table never render, and the prompt tests assert their absence.
-- A read-only project-scoped Assistant conversation renders `# Workspace` but no context-tree chain: the SelfReflective agent skips the chain, and the section uses `EvoGit.Agents.PromptFragments.workspace_read_only_clause/0` — the same member symlinks for reads, no code writes (changes are delegated by starting a task) and only the workspace's `CONTEXT.md` writable, with no worktree prose.
+- A read-only workspace-scoped Assistant conversation renders `# Workspace` but no context-tree chain: the SelfReflective agent skips the chain, and the section uses `EvoGit.Agents.PromptFragments.workspace_read_only_clause/0` — the same member symlinks for reads, no code writes (changes are delegated by starting a task) and only the workspace's `CONTEXT.md` writable, with no worktree prose.
 - The section says where the agent is; it does not duplicate the CONTEXT.md chain, the project list or the tool documentation.
 - Degradation: a run with no workspace facts renders no extra-root section at all, following the same "no empty block" rule as the context chain.
 
 ## 8. Foreign repositories — removed
 
 The design always carried two spellings of "extra repositories": a workspace's member list and a per-task `foreign_repos` list.
-Once members became the only input — the project unit for both reads and writes — the second spelling had no work left to do, so its removal was a deletion rather than a redesign.
+Once the workspace's member list became the only input — the grouping unit for both reads and writes — the second spelling had no work left to do, so its removal was a deletion rather than a redesign.
 
 | Surface | State |
 |---|---|
