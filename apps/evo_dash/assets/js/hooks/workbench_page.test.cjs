@@ -2,23 +2,16 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {load} = require('./workbench_test_support.cjs');
 
-function fixture({detached = true, resize = true} = {}) {
-  const mutations = new Set(), sizes = new Set(), frames = new Map();
-  const writes = [], reads = [], changes = [], tokens = [];
+function fixture({detached = true} = {}) {
+  const mutations = new Set();
+  const changes = [], tokens = [];
   const window = new EventTarget();
   const location = new URL('https://example.test/tasks');
-  let nextFrame = 0;
 
   class MutationObserver {
     constructor(callback) { this.callback = callback; this.records = []; }
     observe(target, options) { Object.assign(this, {target, options}); mutations.add(this); }
     disconnect() { mutations.delete(this); this.records.length = 0; }
-  }
-  class ResizeObserver {
-    constructor(callback) { this.callback = callback; this.targets = new Set(); }
-    observe(target) { this.targets.add(target); sizes.add(this); }
-    unobserve(target) { this.targets.delete(target); }
-    disconnect() { sizes.delete(this); this.targets.clear(); }
   }
 
   function mutation(record) {
@@ -32,11 +25,8 @@ function fixture({detached = true, resize = true} = {}) {
   }
 
   function node(id, dataset = {}) {
-    const style = new Map();
-    const element = {
+    return {
       id, dataset: {...dataset}, parent: null, children: [],
-      rect: {left: 0, top: 0, width: 0, height: 0},
-      getBoundingClientRect() { reads.push(this.id); return this.rect; },
       matches(selector) {
         const [, expectedId, marker] = /^(?:#([\w-]+))?(\[data-workbench-page\])?$/.exec(selector);
         return (!expectedId || expectedId === this.id) && (!marker || Object.hasOwn(this.dataset, 'workbenchPage'));
@@ -71,39 +61,17 @@ function fixture({detached = true, resize = true} = {}) {
           mutation({type: 'attributes', target: this, attributeName});
         }
       },
-      style: {
-        getPropertyValue(name) { return style.get(name) ?? ''; },
-        setProperty(name, value) { writes.push([id, name, value]); style.set(name, value); },
-        removeProperty(name) { writes.push([id, name]); style.delete(name); },
-      },
     };
-    return element;
   }
 
-  const api = load('workbench_page', '{readWorkbenchPage, createWorkbenchPageBridge}', {
-    MutationObserver, ResizeObserver: resize ? ResizeObserver : undefined, window, location,
-    requestAnimationFrame(fn) { frames.set(nextFrame, fn); return nextFrame++; },
-    cancelAnimationFrame(id) { frames.delete(id); },
-  });
+  const api = load('workbench_page', '{readWorkbenchPage, createWorkbenchPageBridge}', {MutationObserver});
   const layout = node('app-layout', {
     workbenchPage: 'legacy', workbenchTitle: 'Shell title', workbenchProject: '/shell',
     workbenchShellScope: 'not-a-page-token', workbenchHistoryScopePending: 'true',
     workbenchAccentDefault: 'blue', workbenchClose: 'Close tab',
   });
-  layout.rect = {left: 12.25, top: 35, width: 1300, height: 800};
-  // The positioning marker is assigned through dataset, not setAttribute.
-  layout.dataset = new Proxy(layout.dataset, {
-    set(data, key, value) { writes.push([layout.id, key, value]); data[key] = value; return true; },
-    deleteProperty(data, key) {
-      if (Object.hasOwn(data, key)) writes.push([layout.id, key]);
-      return delete data[key];
-    },
-  });
   const shell = node('workbench-shell');
   const chrome = node('workbench-chrome');
-  const slot = node('workbench-page-slot');
-  slot.rect = {left: 312.75, top: 144.5, width: 641.25, height: 660};
-  chrome.append(slot);
   shell.append(chrome);
   const host = node('workbench-page-host');
   const root = node('phx-routed', {phxMain: ''});
@@ -112,11 +80,10 @@ function fixture({detached = true, resize = true} = {}) {
   layout.append(shell);
 
   return {
-    ...api, layout, host, root, shell, chrome, slot, node, changes, tokens, window, location, frames, writes, reads,
+    ...api, layout, host, root, shell, chrome, node, changes, tokens, window, location,
     marker(data = {}) { return node('workbench-page', {workbenchPage: 'tasks', ...data}); },
     bridge() {
-      return api.createWorkbenchPageBridge({layout, chrome,
-        onChange: page => changes.push(page), sendScope: token => tokens.push(token)});
+      return api.createWorkbenchPageBridge({layout, onChange: page => changes.push(page), sendScope: token => tokens.push(token)});
     },
     flushMutations() {
       for (const observer of mutations) {
@@ -124,24 +91,8 @@ function fixture({detached = true, resize = true} = {}) {
         if (records.length) observer.callback(records);
       }
     },
-    resize(...targets) {
-      for (const observer of sizes) {
-        const entries = targets.filter(target => observer.targets.has(target)).map(target => ({target}));
-        if (entries.length) observer.callback(entries);
-      }
-    },
-    flushFrames() {
-      for (const [id, fn] of [...frames]) {
-        frames.delete(id);
-        fn();
-      }
-    },
-    observedSizes() { return [...sizes].flatMap(observer => [...observer.targets]); },
   };
 }
-
-const PROPS = ['x', 'y', 'width', 'height'].map(key => `--workbench-page-${key}`);
-const geometry = layout => PROPS.map(property => layout.style.getPropertyValue(property));
 
 test('the detached host alone owns page metadata and missing fields do not inherit from chrome', () => {
   const f = fixture();
@@ -233,6 +184,9 @@ test('initial read is synchronous; only committed marker insertions, patches and
   f.flushMutations();
   assert.equal(f.changes.length, before + 1, 'a replacement batch emits only the committed snapshot');
   assert.equal(f.changes.at(-1).element, next);
+  assert.equal(next.parent, nextRoot, 'the marker stays with its routed LiveView');
+  assert.equal(nextRoot.parent, f.host, 'the route stays inside the static host');
+  assert.equal(f.chrome.parent, f.shell, 'chrome stays with its independent LiveView');
   assert.deepEqual(f.tokens, ['first', 'second', 'third']);
   bridge.destroy();
 });
@@ -279,99 +233,24 @@ test('legacy frames retain attached metadata fallback but do not open a detached
   f.layout.remove(marker);
   f.flushMutations();
   assert.equal(f.changes.at(-1).data.workbenchTitle, 'Shell title');
-  bridge.syncGeometry();
   assert.deepEqual(f.tokens, []);
-  assert.deepEqual(f.observedSizes(), []);
-  assert.deepEqual(f.writes, []);
   bridge.destroy();
 });
 
-test('geometry mirrors the chrome slot into physical layout-local CSS, without moving the routed DOM', () => {
+test('destroy disconnects the committed page observer and prevents later scope pushes', () => {
   const f = fixture();
-  const marker = f.marker();
-  f.root.append(marker);
+  const first = f.marker({workbenchShellScope: 'initial'});
+  f.root.append(first);
   const bridge = f.bridge();
   bridge.syncPage();
-  bridge.syncGeometry();
-  assert.deepEqual(geometry(f.layout), ['300.5px', '109.5px', '641.25px', '660px']);
-  assert.equal(f.layout.dataset.workbenchPagePositioned, 'true');
-  assert.equal(f.host.parent, f.layout);
-  assert.equal(f.root.parent, f.host);
-  assert.equal(marker.parent, f.root);
-  assert.deepEqual(f.slot.children, []);
-  assert.deepEqual(f.observedSizes(), [f.layout, f.slot]);
 
-  f.writes.length = 0;
-  f.reads.length = 0;
-  f.resize(f.layout, f.slot);
-  f.slot.rect = {...f.slot.rect, top: 155.25, width: 600};
-  f.resize(f.slot);
-  f.resize(f.layout);
-  assert.equal(f.frames.size, 1);
-  assert.deepEqual(f.reads, [], 'no rect reads until the shared frame');
-  f.flushFrames();
-  assert.deepEqual(f.reads, [f.slot.id, f.layout.id]);
-  assert.deepEqual(f.writes, [[f.layout.id, PROPS[1], '120.25px'], [f.layout.id, PROPS[2], '600px']]);
-  f.writes.length = 0;
-  bridge.syncGeometry();
-  assert.deepEqual(f.writes, [], 'including the positioned marker, every write is equality-guarded');
-
-  f.slot.rect = {...f.slot.rect, left: 280.5};
-  bridge.syncGeometry();
-  assert.equal(geometry(f.layout)[0], '268.25px', 'explicit sync sees offsets that can change without a resize');
-  bridge.destroy();
-});
-
-test('slot replacement, loss, and destroy release geometry and observers without late writes or pushes', () => {
-  const f = fixture();
-  const bridge = f.bridge();
-  bridge.syncPage();
-  bridge.syncGeometry();
-  f.layout.style.setProperty('--keep', 'anything');
-  f.resize(f.slot);
-  assert.equal(f.frames.size, 1);
-  f.chrome.remove(f.slot);
-  // A foreign slot elsewhere in the frame cannot replace the chrome's slot.
-  f.root.append(f.node('workbench-page-slot'));
-  bridge.syncGeometry();
-  assert.equal(f.frames.size, 0, 'explicit shell sizing cancels stale scheduled work');
-  assert.deepEqual(f.observedSizes(), [f.layout]);
-  assert.deepEqual(geometry(f.layout), ['', '', '', '']);
-  assert.equal(f.layout.dataset.workbenchPagePositioned, undefined);
-
-  const replacement = f.node('workbench-page-slot');
-  replacement.rect = {left: 4.25, top: 35, width: 100, height: 0};
-  f.chrome.append(replacement);
-  bridge.syncGeometry();
-  assert.deepEqual(geometry(f.layout), ['-8px', '0px', '100px', '0px']);
-  assert.deepEqual(f.observedSizes(), [f.layout, replacement]);
-  f.resize(replacement);
-  assert.equal(f.frames.size, 1);
-  const staleFrame = f.frames.values().next().value;
-  f.root.append(f.marker({workbenchShellScope: 'too-late'}));
+  first.patch({workbenchShellScope: 'queued'});
   bridge.destroy();
   bridge.destroy();
-  assert.deepEqual(f.observedSizes(), []);
-  assert.equal(f.frames.size, 0);
-  assert.deepEqual(geometry(f.layout), ['', '', '', '']);
-  assert.equal(f.layout.dataset.workbenchPagePositioned, undefined);
-  assert.equal(f.layout.style.getPropertyValue('--keep'), 'anything');
-
-  f.writes.length = 0;
-  staleFrame();
+  f.root.append(f.marker({workbenchShellScope: 'late'}));
   f.flushMutations();
   bridge.reconnected();
-  bridge.syncGeometry();
-  assert.deepEqual(f.writes, []);
-  assert.deepEqual(f.tokens, []);
+  bridge.syncPage();
+  assert.deepEqual(f.tokens, ['initial']);
   assert.equal(f.changes.length, 1);
-});
-
-test('explicit geometry sync also works without ResizeObserver', () => {
-  const f = fixture({resize: false});
-  const bridge = f.bridge();
-  bridge.syncGeometry();
-  assert.deepEqual(geometry(f.layout), ['300.5px', '109.5px', '641.25px', '660px']);
-  bridge.destroy();
-  assert.deepEqual(geometry(f.layout), ['', '', '', '']);
 });

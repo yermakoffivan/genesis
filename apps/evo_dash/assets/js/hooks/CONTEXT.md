@@ -4,7 +4,7 @@
 
 Phoenix LiveView JavaScript hooks for the EvoDash dashboard: plain JS objects with `mounted`/`updated`/`destroyed` lifecycles, attached by page markup through `phx-hook="<Name>"`.
 `../app.js` imports and registers 26 hook names from 23 modules — 21 under `./`, plus `../browser_notifications.js` and `../dialog_modal.js` — and declares 7 more inline (`TauriDetect`, `PlatformDetect`, `PathAutocomplete`, `ClipboardCopy`, `AutoClearFlash`, `FocusInput`, `PaletteList`): 33 hook names total.
-Nine pure/helper modules are imported by those hooks and never registered: `motion_panel.js`, `workbench_menu.js` (`placeMenu`/`nextIndex`/`itemIndexFor`/`menuTarget`), `workbench_panel.js`, `workbench_panel_dom.js` (`createPanelHost`), `workbench_tabs.js`, `workbench_navigation.js`, `workbench_rail.js`, `workbench_history.js`, `workbench_project_preview.js`.
+Eleven pure/helper modules are imported by those hooks and never registered: `motion_panel.js`, `workbench_menu.js` (`placeMenu`/`nextIndex`/`itemIndexFor`/`menuTarget`), `workbench_panel.js`, `workbench_panel_dom.js` (`createPanelHost`), `workbench_tabs.js`, `workbench_navigation.js`, `workbench_rail.js`, `workbench_history.js`, `workbench_page.js`, `workbench_windows.js`, `workbench_project_preview.js`.
 There are ZERO `.exh` files, so every hook is hand-written in this directory and `colocatedHooks` resolves to an empty object.
 `../app.js` is a thin entry: the `LiveSocket` + `hooks:` map, `longestCommonPrefix`, the inline hook objects, the `guide_client_id` connect param and the topbar/live-reload tail.
 
@@ -14,7 +14,7 @@ There are ZERO `.exh` files, so every hook is hand-written in this directory and
 
 | Hook | Defined in | Mounts on |
 |------|-----------|-----------|
-| `SidebarCollapse` | `./sidebar_collapse.js` | `layouts.ex` `<aside id="sidebar">` + `#sidebar-mobile-toggle`/`#sidebar-overlay`/`#sidebar-collapse-toggle` (Constraints) |
+| `SidebarCollapse` | `./sidebar_collapse.js` | `chrome_frame.html.heex` `<aside id="sidebar">` + `#sidebar-mobile-toggle`/`#sidebar-overlay`/`#sidebar-collapse-toggle` (Constraints) |
 | `AdaptiveInput` | `./adaptive_input.js` | `task_form_components.ex` `.input-prompt` `<textarea phx-update="ignore">` (Constraints) |
 | `LegendTooltip` | `./legend_tooltip.js` | `agents_live/tree_panel.ex` legend chips with `data-tip` + a unique id |
 | `DiffViewer` | `./diff_viewer.js` | `review_components/diff_viewer.ex` `#diff-viewer` |
@@ -201,12 +201,16 @@ Decisions are pinned by `./motion_panel.test.cjs`; the writer (armed settle + ta
 `workbench_page.js` reads navigation metadata from that marker only in the split frame; omitted values do not inherit from chrome or the previous route.
 It sends the nonempty `data-workbench-shell-scope` as `workbench_scope` with `{token}` from the shell hook on committed marker mount or patch, not from URL changes or loading events.
 The bridge deduplicates an unchanged token across patches and transient marker removal; reconnect reads the current marker without replaying a previously sent token.
-The empty `#workbench-page-slot` stays in the chrome grid; the bridge never reparents either LiveView and publishes its physical frame-relative rectangle as `--workbench-page-{x,y,width,height}` on `#app-layout` with `data-workbench-page-positioned="true"`.
-CSS establishes the positioning context on `#app-layout`, sizes and places its `#workbench-page-host` from that rectangle, and keeps the slot sized by chrome independently of the host.
-CSS uses `#app-layout[data-workbench-git-diff-open]` to hide only the routed `#main-scroll`, not the host, so dialogs and portals remain available; the hook separately makes the scroll area inert during a diff, drawer, or project preview.
-`data-workbench-history-drawer-open` and `workbench:history-drawer` are mirrored on the common frame, while shell and page sections can bubble `workbench:section` to that frame.
+`workbench.css` puts the chrome canvas and routed host on the same named grid tracks of `#app-layout`; the host's inset matches the chrome frame hairline and gutter.
+Subgrid carries the tracks through chrome wrappers; on engines without subgrid the structural wrappers use `display: contents` while `.workbench-center` retains a measurable flex box.
+The bridge never reparents either LiveView or measures the empty `#workbench-page-slot`; rail overflow and the fixed project-preview snapshot still use their own measurements.
+CSS detects the mounted `#workbench-git-diff` in the shell and hides only the routed `#main-scroll`, leaving routed sibling dialogs and portal content outside the hidden scroller.
+`SidebarCollapse` owns `data-workbench-sidebar-drawer-open` and `workbench:sidebar-drawer`; Workbench owns `data-workbench-history-drawer-open` and `workbench:history-drawer` for both right drawers; both signals live on `#app-layout`.
+Workbench alone reconciles `#main-scroll.inert` from both drawers, the Git diff and the project preview, including after shell updates, routed scroller replacement and routed `inert` attribute resets.
+The right drawer keeps its own controls reachable if both drawers are open; dismissing it returns focus to the left drawer's close control when that drawer remains open.
 The page owns model retry and palette/workspace close events, `#workbench-project-window-component` owns window `prepare`, `#workbench-git-content` owns Git refresh and diff close even though it is portaled into chrome, and shell `#workbench-projects` owns draft discard.
-The hook tests drive marker and slot cutovers, cross-root targets, and settings/dock/focus behavior; CSS stacking and real LiveSocket navigation need browser coverage.
+Shell and portal sections can bubble `workbench:section` to the common frame without changing their LiveView event owner.
+Node hook tests drive both drawers, marker/scroller replacement, cross-root targets, and settings/dock/focus behavior; rendered geometry and real LiveSocket navigation are outside those DOM-seam tests.
 
 ### Workbench right panel — hidden by default, animated, server-driven search
 
@@ -254,7 +258,7 @@ A focused Agents view confirms only when the layout publishes the matching `data
 `restore/2` reads `sessionStorage` data from `genesis-workbench.tabs.v1`, validates destinations, normalizes legacy keys and scopes, and collapses task aliases while retaining known scope and pin state alongside the latest valid exact href.
 `tabsForProject/4` (optional mapping), close-neighbour selection and cycling share the same stable group order: project (including settings), task, chat (including Assistant and drafts), diff, then other; eviction order uses insertion age.
 A routed `/projects/settings?project=<VCT point>` tab is pinned and identified by the exact decoded point and node, not its resolved path or panel; its exact href is preserved.
-The authoritative server snapshot is the routed `[data-workbench-page]` marker when present, otherwise the shell dataset; omitted page attributes never inherit from the shell when a routed marker exists.
+The authoritative server snapshot in the split frame is the `#workbench-page[data-workbench-page]` marker under the routed host; only an attached legacy layout falls back to the layout dataset when its marker is absent.
 A confirmed route can publish a differing `data-workbench-project` (absolute resolved checkout path) and `data-workbench-project-point` (exact VCT point) on that same snapshot; together they let the rail and overflow display ordinary path-scoped views and the exact point's settings and drafts, with the same membership for close neighbours and Alt+Arrow cycling.
 An absent or mismatched pair leaves the exact-scope rail intact; the relationship is display-only, never inferred from sidebar rows or stored tabs, and does not relabel storage or mix two points on the same path.
 VS Code semantics: ONE reusable preview tab per stored project scope — opening a `task`/`chat` view that is not already open REPLACES that scope's preview AT ITS POSITION; `draft`, `project`, `settings`, `assistant` and the client-only Git `diff` view are ALWAYS pinned; an already-open key (or same kind + href) is updated and selected, never duplicated; pinning is ONE-WAY.

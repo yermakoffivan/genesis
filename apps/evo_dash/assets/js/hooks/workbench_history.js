@@ -126,9 +126,8 @@ export const historyMethods = {
     if (!panel) {
       this.historyDockNode = null
       this.setHistoryDrawer(false)
-      this.syncPageInert()
       this.syncHistoryScroll()
-      this.syncGeometry()
+      this.syncPreviewPosition()
       return
     }
     const node = this.node || ""
@@ -175,25 +174,32 @@ export const historyMethods = {
     const center = this.el.querySelector(".workbench-center")
     if (center) center.inert = drawerOpen || Boolean(this.previewTab)
     this.setHistoryDrawer(drawerOpen)
-    this.syncPageInert()
     if (toggle) {
       toggle.inert = pending
       toggle.setAttribute("aria-expanded", String(open && available))
     }
     gitToggle?.setAttribute("aria-expanded", String(gitOpen))
     if ((gitFocusLost || historyFocusLost || resizeFocusLost) && !center?.inert) {
-      const fallback = (available && returnToggle) || this.el.querySelector("#workbench-create-toggle")
-      fallback?.focus({preventScroll: true})
+      this.focusAfterRightDrawer((available && returnToggle) || this.el.querySelector("#workbench-create-toggle"))
     }
     this.syncHistoryScroll()
-    this.syncGeometry()
+    this.syncPreviewPosition()
   },
 
-  setHistoryDrawer(open) {
+  focusAfterRightDrawer(control) {
+    const layout = this.layoutRoot()
+    if (layout.hasAttribute("data-workbench-history-drawer-open")) return
+    const target = layout.hasAttribute("data-workbench-sidebar-drawer-open")
+      ? this.el.querySelector("#sidebar-mobile-close") : control
+    target?.focus({preventScroll: true})
+  },
+
+  setHistoryDrawer(open, scroll) {
     const layout = this.layoutRoot()
     const attribute = "data-workbench-history-drawer-open"
-    if (open === layout.hasAttribute(attribute)) return
-    layout.toggleAttribute(attribute, open)
-    layout.dispatchEvent(new Event("workbench:history-drawer"))
+    const changed = open !== layout.hasAttribute(attribute)
+    if (changed) layout.toggleAttribute(attribute, open)
+    this.syncPageInert(scroll)
+    if (changed) layout.dispatchEvent(new Event("workbench:history-drawer"))
   },
 }

@@ -221,13 +221,13 @@ const Workbench = {
     this.railObserver = typeof ResizeObserver === "function"
       ? new ResizeObserver(() => {
         this.syncTabOverflow()
-        if (this.previewTab) this.syncGeometry()
+        this.syncPreviewPosition()
       }) : null
     this.onViewportResize = () => {
       this.closeProjectMenu()
       this.sidebarViewportWidth = window.innerWidth
       this.syncSidebarWidths()
-      this.syncGeometry(true)
+      this.syncPreviewPosition()
       this.positionCreateMenu()
       this.syncHistoryScroll()
       this.syncTabOverflow()
@@ -302,7 +302,7 @@ const Workbench = {
         create.querySelector("summary")?.focus()
         event.preventDefault()
       } else if (this.gitDiff && !this.layout.hasAttribute("data-workbench-history-drawer-open") &&
-          !event.target.closest("dialog[open]")) {
+          !this.layout.hasAttribute("data-workbench-sidebar-drawer-open") && !event.target.closest("dialog[open]")) {
         this.closeGitDiff()
         event.preventDefault()
       } else if (this.project && (this.gitOpen || this.historyOpen && !this.media.matches) &&
@@ -350,13 +350,15 @@ const Workbench = {
     document.addEventListener("pointerdown", this.onProjectMenuOutside)
     document.addEventListener("click", this.onProjectMenuOutside)
     window.addEventListener("scroll", this.onProjectMenuScroll, true)
+    this.onSidebarDrawer = () => this.syncPageInert()
+    this.layout.addEventListener("workbench:sidebar-drawer", this.onSidebarDrawer)
     this.layout.addEventListener("workbench:section", this.onSection)
     this.layout.addEventListener("keydown", this.onKey)
     this.media.addEventListener("change", this.onResize)
     window.addEventListener("storage", this.onStorage)
     this.appliedSyncState = undefined
     this.pageBridge = createWorkbenchPageBridge({
-      layout: this.layout, chrome: this.el,
+      layout: this.layout,
       onChange: page => { if (this.el.isConnected) this.sync({patch: true, page}) },
       sendScope: token => this.pushEvent("workbench_scope", {token}),
     })
@@ -367,7 +369,7 @@ const Workbench = {
 
   updated() {
     this.sync({patch: true})
-    this.syncGeometry()
+    this.syncPreviewPosition()
   },
 
   reconnected() { this.pageBridge.reconnected() },
@@ -397,14 +399,12 @@ const Workbench = {
     document.removeEventListener("pointerdown", this.onProjectMenuOutside)
     document.removeEventListener("click", this.onProjectMenuOutside)
     window.removeEventListener("scroll", this.onProjectMenuScroll, true)
+    this.layout.removeEventListener("workbench:sidebar-drawer", this.onSidebarDrawer)
     this.layout.removeEventListener("workbench:section", this.onSection)
     this.layout.removeEventListener("keydown", this.onKey)
     this.media.removeEventListener("change", this.onResize)
     if (mountedWorkbench === this) {
-      const scroll = this.pageRoot()?.querySelector("#main-scroll")
-      if (scroll) scroll.inert = false
-      this.layout.removeAttribute("data-workbench-git-diff-open")
-      this.setHistoryDrawer(false)
+      this.setHistoryDrawer(false, null)
       mountedWorkbench = null
     }
     window.removeEventListener("storage", this.onStorage)
@@ -435,8 +435,10 @@ const Workbench = {
     if (patch && gitContent === (this.syncedGitContent ?? null) &&
         !workbenchSyncNeeded(this.syncState(data, owner, gitContent), this.appliedSyncState)) {
       if (this.historyScopePending(owner)) this.syncHistoryPanel()
-      else this.syncHistoryScroll()
-      this.syncPageInert(owner)
+      else {
+        this.syncHistoryScroll()
+        this.syncPageInert(page.scroll)
+      }
       this.syncTabOverflow({onlyIfReplaced: !widthChanged})
       this.paintHistoryPending()
       return
@@ -550,9 +552,8 @@ const Workbench = {
     return Math.max(limits.min, Math.min(max, Math.round(width)))
   },
 
-  syncGeometry(reposition = this.previewTab) {
-    this.pageBridge?.syncGeometry()
-    if (reposition) projectPreview.reposition(this.layoutRoot(), this.pageRoot())
+  syncPreviewPosition() {
+    if (this.previewTab) projectPreview.reposition(this.layoutRoot(), this.pageRoot())
   },
 
   syncSidebarWidths() {
@@ -575,7 +576,7 @@ const Workbench = {
         if (handle.getAttribute(name) !== value) handle.setAttribute(name, value)
       }
     }
-    if (changed) this.syncGeometry()
+    if (changed) this.syncPreviewPosition()
     return changed
   },
 
@@ -653,7 +654,10 @@ const Workbench = {
     this.historyOpen = open
     if (this.media.matches) write(sessionStorage, HISTORY_KEY, open)
     this.syncHistoryPanel()
-    if (focus) this.el.querySelector(open ? "[data-workbench-close-history]" : "#workbench-history-toggle")?.focus()
+    if (focus) {
+      if (open) this.el.querySelector("[data-workbench-close-history]")?.focus()
+      else this.focusAfterRightDrawer(this.el.querySelector("#workbench-history-toggle"))
+    }
   },
 
   gitContent(page = this.pageRoot()) {
@@ -688,7 +692,10 @@ const Workbench = {
     if (this.media.matches) write(sessionStorage, GIT_KEY, open)
     this.syncHistoryPanel()
     this.syncGitStatus()
-    if (focus) this.el.querySelector(open ? "[data-workbench-close-git]" : "#workbench-git-toggle")?.focus()
+    if (focus) {
+      if (open) this.el.querySelector("[data-workbench-close-git]")?.focus()
+      else this.focusAfterRightDrawer(this.el.querySelector("#workbench-git-toggle"))
+    }
   },
 
   closeGitDiff(restoreFocus) {
@@ -708,13 +715,18 @@ const Workbench = {
     this.pushEventTo(content, "git_close_diff", {})
   },
 
-  syncPageInert(page = this.pageRoot()) {
-    const scroll = page?.querySelector("#main-scroll")
-    const layout = this.layoutRoot()
-    const diff = Boolean(this.gitDiff)
-    const attribute = "data-workbench-git-diff-open"
-    if (diff !== layout.hasAttribute(attribute)) layout.toggleAttribute(attribute, diff)
-    if (scroll) scroll.inert = diff || Boolean(this.previewTab) || layout.hasAttribute("data-workbench-history-drawer-open")
+  syncPageInert(scroll = this.pageSnapshot().scroll) {
+    if (this.pageScroll !== scroll) {
+      if (this.pageScroll?.inert) this.pageScroll.inert = false
+      this.pageScroll = scroll
+    }
+    if (!scroll) return
+    // The routed scroll area is a sibling of chrome, not its descendant.
+    // Reconcile every blocker together so dismissing one cannot undo another.
+    const inert = Boolean(this.gitDiff || this.previewTab) ||
+      this.layout.hasAttribute("data-workbench-sidebar-drawer-open") ||
+      this.layout.hasAttribute("data-workbench-history-drawer-open")
+    if (Boolean(scroll.inert) !== inert) scroll.inert = inert
   },
 
   syncGitDiffFocus() {

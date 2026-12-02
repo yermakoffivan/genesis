@@ -7,7 +7,7 @@ function load(file, exports, globals = {}) {
   const text = readFileSync(`${__dirname}/${file}.js`, 'utf8')
     .replace(/^import [\s\S]*? from "[^"\n]+"\n/gm, '')
     .replace(/^export \{[^}]+\}\n/gm, '')
-    .replace(/^export default \w+\n/gm, '')
+    .replace(/^export default \w+;?\n/gm, '')
     .replace(/^export (?=const |function )/gm, '');
   return vm.runInNewContext(`${text}\n;(${exports});`, {URL, URLSearchParams, ...globals});
 }

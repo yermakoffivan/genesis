@@ -1,8 +1,6 @@
 const PAGE_HOST = "#workbench-page-host"
 const PAGE_MARKER = "[data-workbench-page]"
 const DETACHED_PAGE_MARKER = `#workbench-page${PAGE_MARKER}`
-const PAGE_SLOT = "#workbench-page-slot"
-const PAGE_GEOMETRY = ["x", "y", "width", "height"].map(key => `--workbench-page-${key}`)
 
 const PAGE_DATASET_KEYS = [
   "workbenchNode", "workbenchNodeName", "workbenchProject", "workbenchProjectPoint",
@@ -27,7 +25,12 @@ function findPage(layout, host) {
   return (host ? host.querySelector(DETACHED_PAGE_MARKER) : layout.querySelector(PAGE_MARKER)) ?? null
 }
 
-function pageSnapshot(layout, host, element) {
+function findScroll(layout, host, element) {
+  // An attached layout can render the metadata marker inside the scroller.
+  return element?.querySelector("#main-scroll") ?? (host ? null : layout.querySelector("#main-scroll") ?? null)
+}
+
+function pageSnapshot(layout, host, element, scroll = findScroll(layout, host, element)) {
   const data = {...layout.dataset}
   // Page fields never inherit from chrome, including while the routed root is
   // being replaced. With no separate host, retain the attached-layout fallback.
@@ -35,7 +38,7 @@ function pageSnapshot(layout, host, element) {
   if (host) data.accentColor = element?.dataset.accentColor
   data[SCOPE_KEY] = element?.dataset[SCOPE_KEY]
   const signature = JSON.stringify(workbenchPageInputs(data))
-  return {element, data, signature}
+  return {element, scroll, data, signature}
 }
 
 export function readWorkbenchPage(layout) {
@@ -43,106 +46,49 @@ export function readWorkbenchPage(layout) {
   return pageSnapshot(layout, host, findPage(layout, host))
 }
 
-export function observeWorkbenchPage(layout, currentPage, onChange) {
-  if (typeof MutationObserver !== "function") return null
+export function createWorkbenchPageBridge({layout, onChange, sendScope}) {
   // The host is part of the static frame; LiveView replaces its child root,
   // not the host itself. Don't process the independent shell's mutations.
   const host = layout.querySelector(PAGE_HOST)
-  const observer = new MutationObserver(records => {
-    const element = findPage(layout, host)
-    const changed = element !== (currentPage() ?? null) || records.some(record =>
-      record.type === "attributes" && (record.target === element || (!host && record.target === layout)))
-    if (changed) onChange(pageSnapshot(layout, host, element))
-  })
-  // In the detached page a patch can reset the applied accent without
-  // changing its default. Legacy hooks write the layout accent themselves.
-  const attributeFilter = host ? [...PAGE_ATTRIBUTES, "data-accent-color"] : PAGE_ATTRIBUTES
-  observer.observe(host || layout, {subtree: true, childList: true, attributes: true, attributeFilter})
-  return observer
-}
-
-export function createWorkbenchPageBridge({layout, chrome, onChange, sendScope}) {
-  const detached = !!layout.querySelector(PAGE_HOST)
   let destroyed = false
   let connected = true
-  let pageElement = null
+  let currentPage
   let lastToken
-  let slot = null
-  let frame = null
-
-  const pageObserver = observeWorkbenchPage(layout, () => pageElement, applyPage)
-  const sizeObserver = detached && typeof ResizeObserver === "function" ? new ResizeObserver(scheduleGeometry) : null
-  sizeObserver?.observe(layout, {box: "border-box"})
 
   function applyPage(page) {
     if (destroyed) return
-    pageElement = page.element
+    currentPage = page
     // A token belongs to the page's connected render and its transport, not
     // the URL or the shell. An absent marker is not a new binding.
     const token = page.data[SCOPE_KEY]
-    if (detached && connected && pageElement && token?.trim() && token !== lastToken) {
+    if (host && connected && page.element && token?.trim() && token !== lastToken) {
       lastToken = token
       sendScope(token)
     }
     onChange(page)
   }
 
+  const observer = typeof MutationObserver === "function" ? new MutationObserver(records => {
+    const element = findPage(layout, host)
+    const scroll = findScroll(layout, host, element)
+    const changed = element !== (currentPage?.element ?? null) || scroll !== (currentPage?.scroll ?? null) ||
+      records.some(record => record.type === "attributes" && (record.attributeName === "inert"
+        ? record.target === scroll
+        : record.target === element || (!host && record.target === layout)))
+    if (changed) applyPage(pageSnapshot(layout, host, element, scroll))
+  }) : null
+  // A routed morph may reset the applied accent or inert without changing
+  // navigation metadata. Equality-guarded writes keep observer repair bounded.
+  const attributeFilter = [...PAGE_ATTRIBUTES, "inert"]
+  if (host) attributeFilter.push("data-accent-color")
+  observer?.observe(host || layout, {subtree: true, childList: true, attributes: true, attributeFilter})
+
   function syncPage() {
     if (!destroyed) applyPage(readWorkbenchPage(layout))
   }
 
-  function cancelGeometry() {
-    if (frame === null) return
-    cancelAnimationFrame(frame)
-    frame = null
-  }
-
-  function scheduleGeometry() {
-    if (destroyed || frame !== null) return
-    if (typeof requestAnimationFrame !== "function") {
-      syncGeometry()
-      return
-    }
-    frame = requestAnimationFrame(() => {
-      frame = null
-      syncGeometry()
-    })
-  }
-
-  function clearGeometry() {
-    if ("workbenchPagePositioned" in layout.dataset) delete layout.dataset.workbenchPagePositioned
-    for (const property of PAGE_GEOMETRY) {
-      if (layout.style.getPropertyValue(property)) layout.style.removeProperty(property)
-    }
-  }
-
-  function syncGeometry() {
-    if (destroyed || !detached) return
-    cancelGeometry()
-    const nextSlot = chrome.querySelector(PAGE_SLOT)
-    if (nextSlot !== slot) {
-      if (slot) sizeObserver?.unobserve(slot)
-      slot = nextSlot
-      if (slot) sizeObserver?.observe(slot, {box: "border-box"})
-    }
-    if (!slot) {
-      clearGeometry()
-      return
-    }
-
-    const bounds = slot.getBoundingClientRect()
-    const origin = layout.getBoundingClientRect()
-    const values = [bounds.left - origin.left, bounds.top - origin.top, bounds.width, bounds.height]
-    PAGE_GEOMETRY.forEach((property, index) => {
-      const value = `${values[index]}px`
-      if (layout.style.getPropertyValue(property) !== value) layout.style.setProperty(property, value)
-    })
-    if (layout.dataset.workbenchPagePositioned !== "true") layout.dataset.workbenchPagePositioned = "true"
-  }
-
   return {
     syncPage,
-    syncGeometry,
     disconnected() { connected = false },
     reconnected() {
       // Do not replay the old transport's token. The page may already have
@@ -153,10 +99,7 @@ export function createWorkbenchPageBridge({layout, chrome, onChange, sendScope})
     destroy() {
       if (destroyed) return
       destroyed = true
-      pageObserver?.disconnect()
-      sizeObserver?.disconnect()
-      cancelGeometry()
-      if (detached) clearGeometry()
+      observer?.disconnect()
     },
   }
 }

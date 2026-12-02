@@ -81,7 +81,6 @@ const SidebarCollapse = {
     this.appliedCollapsed = undefined;
     this.mobileViewport = window.matchMedia('(max-width: 1023.98px)');
     this.layout = this.el.closest('#app-layout');
-    this.main = this.layout.querySelector('.workbench-main');
 
     // --- Desktop collapse state ---
     this.collapseToggle = document.getElementById('sidebar-collapse-toggle');
@@ -188,7 +187,8 @@ const SidebarCollapse = {
     document.removeEventListener('keydown', this._escapeHandler);
     this.mobileViewport.removeEventListener('change', this._viewportHandler);
     this.layout.removeEventListener('workbench:history-drawer', this._historyDrawerHandler);
-    if (this.mobileOpen) document.body.classList.remove('overflow-hidden');
+    const sidebar = this.layout.querySelector('#sidebar');
+    if (this.mobileOpen && (!sidebar || sidebar === this.el)) this.closeMobile();
     this.el.removeEventListener('click', this._sidebarNavHandler);
   },
 
@@ -208,15 +208,13 @@ const SidebarCollapse = {
   openMobile() {
     this.mobileOpen = true;
     this.applyMobileState();
-    document.body.classList.add('overflow-hidden');
     this.el.querySelector('#sidebar-mobile-close')?.focus();
   },
 
   closeMobile(restoreFocus = false) {
     this.mobileOpen = false;
     this.applyMobileState();
-    document.body.classList.remove('overflow-hidden');
-    if (restoreFocus) this.mobileToggle?.focus();
+    if (restoreFocus && !this.mobileToggle?.inert) this.mobileToggle?.focus();
   },
 
   applyMobileState() {
@@ -225,14 +223,24 @@ const SidebarCollapse = {
     this.overlay?.classList.toggle('opacity-0', !open);
     this.overlay?.classList.toggle('pointer-events-none', !open);
     this.mobileToggle?.setAttribute('aria-expanded', String(open));
-    this.main.inert = open;
     this.syncNavigationAccess();
+    const attribute = 'data-workbench-sidebar-drawer-open';
+    if (open !== this.layout.hasAttribute(attribute)) {
+      this.layout.toggleAttribute(attribute, open);
+      document.body.classList.toggle('overflow-hidden', open);
+      this.layout.dispatchEvent(new Event('workbench:sidebar-drawer'));
+    }
   },
 
   syncNavigationAccess() {
+    const sidebarOpen = this.isMobile() && this.mobileOpen;
     const historyOpen = this.layout.hasAttribute('data-workbench-history-drawer-open');
-    this.el.inert = historyOpen || (this.isMobile() && !this.mobileOpen);
-    if (this.mobileToggle) this.mobileToggle.inert = historyOpen || this.mobileOpen;
+    // Keep integrated chrome (and its canvas, if attached) inert under the
+    // left drawer unless the higher right drawer needs to remain reachable.
+    const main = this.layout.querySelector('.workbench-main');
+    if (main) main.inert = sidebarOpen && !historyOpen;
+    this.el.inert = historyOpen || (this.isMobile() && !sidebarOpen);
+    if (this.mobileToggle) this.mobileToggle.inert = historyOpen || sidebarOpen;
   },
 
   // Closes every open <details> dropdown inside the sidebar (theme, language,
