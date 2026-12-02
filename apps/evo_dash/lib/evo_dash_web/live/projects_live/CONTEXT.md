@@ -48,7 +48,9 @@ The editor owns details drafts, ordered member mutations, the member picker and 
 ### Navigation, restore and async ownership
 `Overview.visible?/1`, `compose_task?/1` and `default_draft_path/1` cannot open overview, composer or Assistant on Settings; composer and Assistant links belong to the overview.
 The parent assigns the new node, `current_path`, and reconnect params, calls `ProjectFlow.discard_stale_open/1` before activating the URL selection, and reuses the route path for node reconnect patches.
-An open request is stamped with sequence, node target, route and selection plus the normalized requested value; a canonical patch from Settings stays on Settings and requires a resolved workspace point.
+An open request is stamped with sequence, node target, route and selection plus the normalized requested value; a canonical patch requires a resolved workspace point.
+The canonical composer patch keeps `wb_task=1` and carries explicit `starting_commit`, `resume_from`, and `wb_git_branch` from the latest URL for the resolved selection, never from restored form fields.
+A canonical patch from Settings stays on Settings and carries only the workspace point and optional node.
 `AsyncLoad.maybe_spawn/2` scopes batch replies to generation, node/target, action and selection; Settings inventory skips auto-activation and picker/task-mode application.
 The parent requests a new batch on crossing the Settings boundary even when node and selection stay the same, so the composer restores a valid node-owned picker on return.
 `StatePersistence.draft_scope/1` computes the per-node token without I/O: workspace point, loaded path-to-point mapping, or a raw OS path while unresolved.

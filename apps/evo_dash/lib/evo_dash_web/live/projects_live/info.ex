@@ -600,47 +600,51 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   end
 
   defp complete_workspace_open(socket, value, result) do
-    case workspace_result(result) do
-      {:ok, entry} ->
-        point =
-          case entry do
-            %{point: p} when is_binary(p) and p != "" -> p
-            _ -> value
-          end
-
-        case workspace_open_path(socket.assigns, point) do
-          nil ->
-            {:noreply, put_flash(socket, :error, Workspace.error_message(:not_found))}
-
-          to ->
-            {:noreply,
-             socket
-             |> reload_vct()
-             |> ProjectsLive.activate_selection(point)
-             |> push_patch(to: to)}
-        end
-
+    with {:ok, %{point: point}} <- workspace_result(result),
+         true <- DraftScope.workspace_point?(point),
+         to when is_binary(to) <- workspace_open_path(socket.assigns, point, value) do
+      {:noreply,
+       socket
+       |> reload_vct()
+       |> ProjectsLive.activate_selection(point)
+       |> push_patch(to: to)}
+    else
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, Workspace.error_message(reason))}
+
+      _ ->
+        # Patching back to the unresolved value would start the same open again.
+        {:noreply, put_flash(socket, :error, Workspace.error_message(:not_found))}
     end
   end
 
-  defp workspace_open_path(%{live_action: :settings} = assigns, point) do
-    # No fallback to an OS path on Settings: only a resolved workspace point
-    # is canonical and repeating the legacy URL would restart resolution.
-    if DraftScope.workspace_point?(point), do: ProjectFlow.selection_url(assigns, point)
+  defp workspace_open_path(%{live_action: :settings} = assigns, point, _value),
+    do: ProjectFlow.selection_url(assigns, point)
+
+  defp workspace_open_path(%{compose_task?: true} = assigns, point, value) do
+    params = [project: point, wb_task: "1"] ++ legacy_composer_params(assigns, value)
+    EvoDashWeb.WorkbenchComponent.navigation_path("/projects", assigns[:current_node_id], params)
   end
 
-  defp workspace_open_path(%{compose_task?: true} = assigns, point) do
-    EvoDashWeb.WorkbenchComponent.navigation_path(
-      "/projects",
-      assigns[:current_node_id],
-      project: point,
-      wb_task: "1"
-    )
+  defp workspace_open_path(assigns, point, _value), do: ProjectFlow.selection_url(assigns, point)
+
+  # Use the latest URL for this selection, not values from a browser draft or
+  # from the previous project when the palette opens a different path.
+  defp legacy_composer_params(
+         %{workbench_reconnect_params: %{"project" => project} = params},
+         value
+       )
+       when is_binary(project) do
+    if String.trim(project) == value do
+      for key <- ~w(starting_commit resume_from wb_git_branch),
+          ProjectsLive.present_param?(params[key]),
+          do: {key, params[key]}
+    else
+      []
+    end
   end
 
-  defp workspace_open_path(assigns, point), do: ProjectFlow.selection_url(assigns, point)
+  defp legacy_composer_params(_assigns, _value), do: []
 
   # Normalizes a SafeCall-wrapped workspace answer to `{:ok, entry | nil} |
   # {:error, reason}` (the same unwrap `TasksLive.mutation_result/1` does).
