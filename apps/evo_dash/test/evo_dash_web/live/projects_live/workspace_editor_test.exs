@@ -24,10 +24,10 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
 
   setup %{conn: conn} do
     root = EvoDash.Test.ConfigDir.isolate!("workspace_editor_config")
-    EvoDash.Test.IsolatedVCT.isolate!(prefix: "workspace_editor_vct")
+    vct = EvoDash.Test.IsolatedVCT.isolate!(prefix: "workspace_editor_vct")
     EvoGit.Config.VersionState.complete_onboarding()
     EvoDash.ActiveTasks.invalidate(nil, node())
-    {:ok, conn: Plug.Test.init_test_session(conn, %{}), root: root}
+    {:ok, conn: Plug.Test.init_test_session(conn, %{}), root: root, vct: vct}
   end
 
   describe "settings page navigation and scope" do
@@ -367,6 +367,8 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
       view |> element(remove_button(beta.id)) |> render_click()
       await_settled(view, point, &(ordered_member_ids(&1) == [alpha.id]))
       before = persisted_entry(point)
+      assert has_element?(view, move_button(alpha.id, "up") <> "[disabled]")
+      assert has_element?(view, move_button(alpha.id, "down") <> "[disabled]")
       assert has_element?(view, remove_button(alpha.id) <> "[disabled]")
 
       view
@@ -452,6 +454,46 @@ defmodule EvoDashWeb.ProjectsLive.WorkspaceEditorTest do
     refute has_element?(view, missing_row <> " button, " <> missing_row <> " [phx-click]")
     assert has_element?(view, member_row(member.id) <> " span", "Primary")
     assert has_element?(view, remove_button(member.id))
+  end
+
+  test "a workspace with only unresolved refs loads an empty roster and keeps Add usable", %{
+    conn: conn,
+    root: root,
+    vct: vct
+  } do
+    {inner_point, [_]} = workspace!(root, ["inner"])
+    point = "vct:///workspaces/legacy"
+    refs = [%{"point" => "vct:///projects/never-linked"}, %{"point" => inner_point}]
+
+    # The public creator refuses workspace refs. Seed a legacy row in this
+    # test's private store and restart its VCT so the real loader reads it.
+    %{store: store} = :sys.get_state(vct)
+    {:dictionary, dictionary} = Process.info(Process.whereis(vct), :dictionary)
+    [supervisor | _] = Keyword.fetch!(dictionary, :"$ancestors")
+    legacy = %{VCT.Link.new(point, nil, kind: "workspace", name: "Legacy") | members: refs}
+
+    assert :ok = Supervisor.terminate_child(supervisor, vct)
+
+    assert :ok =
+             EvoGit.Store.save_vct_links(
+               store,
+               EvoGit.Store.list_vct_links(store) ++ [VCT.Link.to_map(legacy)]
+             )
+
+    assert {:ok, _pid} = Supervisor.restart_child(supervisor, vct)
+
+    assert {:ok, %{members: [], nested: [%{"point" => ^inner_point}]}} =
+             VCT.workspace_entries(point, [])
+
+    view = mount_editor(conn, point)
+    nested_row = ~s{#{@editor} [data-workspace-missing="#{inner_point}"]}
+
+    refute has_element?(view, "#{@editor} #project-workspace-details [role=status]")
+    assert has_element?(view, "#{@editor} #workspace-no-members", "No repositories yet")
+    assert has_element?(view, nested_row, "Repository unavailable")
+    assert_editor_members(view, 0)
+    assert has_element?(view, "#{@member_add} #workspace-member-input:not([disabled])")
+    assert has_element?(view, "#{@member_add} button[type=submit]:not([disabled])")
   end
 
   defp repo_dir!(root, name) do
