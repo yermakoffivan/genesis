@@ -137,9 +137,16 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceShellTest do
     {page, shell} = WorkbenchClient.mount(conn, path)
     WorkbenchClient.bind_shell(page, shell)
 
-    # Make sure this is the bound projection of a configured target, not the
-    # shell's initial local-only state before it has heard from the routed page.
-    assert {:ok, %{assigns: %{chrome: %{remote_targets: [%{id: ^id}]}}}} = Debug.socket(shell.pid)
+    # Binding can finish before the page's async remote-context load. Wait for
+    # the configured target to reach the bound shell before checking its rows.
+    WorkbenchClient.wait_for("configured target #{id} in the bound shell", fn ->
+      state = :sys.get_state(shell.pid, 30_000)
+      match?(%{workbench_project: ^point, remote_targets: [%{id: ^id}]}, state.socket.assigns.chrome)
+    end)
+
+    # Drain the projection's diff so a previously settled local-only sidebar
+    # cannot satisfy the row check while the new host list is still loading.
+    WorkbenchClient.render(shell)
 
     sidebar =
       WorkbenchClient.await_html(shell, "settled local workspace row", fn html ->
