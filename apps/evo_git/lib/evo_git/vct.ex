@@ -129,6 +129,7 @@ defmodule EvoGit.VCT do
           | :invalid_content
           | :no_members
           | :invalid_slug
+          | :slug_taken
           | :member_exists
           | :member_not_found
           | :last_member
@@ -484,6 +485,42 @@ defmodule EvoGit.VCT do
   @spec rename_workspace(term(), term()) :: {:ok, workspace_entry()} | {:error, error_reason()}
   def rename_workspace(key, name),
     do: Call.call(server(), {:rename_workspace, key, name}, {:error, :vct_unavailable})
+
+  @doc """
+  Repairs a workspace's POINT SLUG (`vct:///workspaces/<slug>`).
+
+  The slug is the point's LAST SEGMENT and therefore the `vct_links` PRIMARY
+  KEY, so this is the ONLY way to fix a workspace that a boot backfill minted
+  under a wrong/mismatched slug. Resolves `key` (a workspace point/`%Path{}` or
+  a bare workspace name), validates `new_slug` as ONE canonical `vct:///`
+  segment (`{:error, :invalid_slug}` for a blank, non-binary, multi-segment or
+  whitespace-bearing slug) and replaces ONLY the point: `name`, `description`,
+  `members` (ids, order and the positional `"primary"` role) and
+  `last_opened_at` are preserved verbatim. The old
+  `<vct_dir>/workspaces/<old_slug>` directory is removed and the new one
+  materialized.
+
+  Persisted task references are repointed BEST EFFORT after the row is
+  committed: `tasks.linked_workspace_point` plus the `$.vct_point`,
+  `$.workspace_point` and `$.workspace.point` JSON keys of `tasks.opts` where
+  they still name the old point (`EvoGit.Store.relink_workspace_point/2`). A
+  failed repoint logs one warning and never fails the reply — the link table is
+  authoritative.
+
+  The SAME slug is a NO-OP. Returns `{:ok, entry}` (the flat
+  `t:workspace_entry/0`) or an error (`:not_found`, `:not_a_workspace`,
+  `:reserved_point`, `:invalid_slug`, `:slug_taken`, `:store_unavailable`,
+  `:vct_unavailable`).
+  """
+  @spec change_workspace_slug(term(), term()) ::
+          {:ok, workspace_entry()} | {:error, error_reason()}
+  def change_workspace_slug(key, new_slug),
+    do:
+      Call.call(
+        server(),
+        {:change_workspace_slug, key, new_slug},
+        {:error, :vct_unavailable}
+      )
 
   @doc """
   Sets a workspace's `description` (blank → `nil`). The same value is a NO-OP.
@@ -895,6 +932,11 @@ defmodule EvoGit.VCT do
     # but only when that list IS the successfully loaded table.
     if loaded?, do: Materialize.reconcile(state.links, vct_dir)
 
+    # AFTER `boot_sync/2` persisted the backfilled workspaces, so every workspace
+    # named here really exists in the persisted table: legacy project tasks are
+    # ANNOTATED (never re-shaped) with it. Best effort — boot never fails on it.
+    if loaded?, do: EvoGit.VCT.TaskLinkage.link_all_safe(state.links, state.store)
+
     # A global context already on disk (a restored backup) may lack its lazy git
     # repository: sync it now instead of waiting for `put_global_context/1`.
     GlobalContext.sync_boot(GlobalContext.path_for(vct_dir))
@@ -943,6 +985,9 @@ defmodule EvoGit.VCT do
 
   def handle_call({:rename_workspace, key, name}, _from, state),
     do: WorkspaceAdmin.handle_rename(state, key, name)
+
+  def handle_call({:change_workspace_slug, key, new_slug}, _from, state),
+    do: EvoGit.VCT.SlugRepair.handle_change(state, key, new_slug)
 
   def handle_call({:set_workspace_description, key, description}, _from, state),
     do: WorkspaceAdmin.handle_set_description(state, key, description)

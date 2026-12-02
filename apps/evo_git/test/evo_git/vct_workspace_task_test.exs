@@ -165,6 +165,71 @@ defmodule Mix.Tasks.Vct.WorkspaceTest do
     end
   end
 
+  describe "set-slug" do
+    test "repairs the point, prints the repaired block and keeps every member", %{tmp_dir: tmp} do
+      data_dir = Path.join(tmp, "data")
+      app_a = link_project!(data_dir, Path.join(tmp, "app-a"))
+      create!(data_dir, "foobar", [app_a.point])
+
+      output = run(["set-slug", "foobar", "renamed-foobar", "--data-dir", data_dir])
+
+      assert output =~ "Workspace: vct:///workspaces/renamed-foobar"
+      assert output =~ "  slug: renamed-foobar"
+      assert output =~ "  name: foobar"
+
+      assert output =~
+               "  physical path: #{Path.join([data_dir, "vct", "workspaces", "renamed-foobar"])}"
+
+      # Members travel unchanged: same id, same positional role, same target.
+      assert output =~
+               "    id: app-a | role: primary | path: #{app_a.path} | point: #{app_a.point}"
+
+      points = Enum.map(workspaces_in!(data_dir), & &1.point)
+      assert "vct:///workspaces/renamed-foobar" in points
+      refute "vct:///workspaces/foobar" in points
+
+      # The physical directory followed the point.
+      refute File.exists?(Path.join([data_dir, "vct", "workspaces", "foobar"]))
+      assert File.dir?(Path.join([data_dir, "vct", "workspaces", "renamed-foobar"]))
+
+      # A same-slug re-run is a NO-OP that prints the SAME block.
+      assert run(["set-slug", "renamed-foobar", "renamed-foobar", "--data-dir", data_dir]) ==
+               output
+    end
+
+    test "raises with the core's real reason for an occupied or invalid slug",
+         %{tmp_dir: tmp} do
+      data_dir = Path.join(tmp, "data")
+      app_a = link_project!(data_dir, Path.join(tmp, "app-a"))
+      create!(data_dir, "foobar", [app_a.point])
+      create!(data_dir, "other", [app_a.point])
+
+      occupied =
+        assert_raise Mix.Error, fn ->
+          run(["set-slug", "foobar", "other", "--data-dir", data_dir])
+        end
+
+      assert occupied.message =~ "another link already owns that slug"
+
+      # Validated BEFORE the store boots: a bad `--slug` never touches the
+      # database, and a whitespace-bearing positional slug is refused by the
+      # core with its own reason.
+      invalid =
+        assert_raise Mix.Error, fn ->
+          run(["set-slug", "foobar", "bad/slug", "--data-dir", data_dir])
+        end
+
+      assert invalid.message =~ "Invalid --slug"
+
+      whitespace =
+        assert_raise Mix.Error, fn ->
+          run(["set-slug", "foobar", "bad slug", "--data-dir", data_dir])
+        end
+
+      assert whitespace.message =~ "one valid vct:/// segment"
+    end
+  end
+
   describe "argument contract" do
     test "raises on a missing/unknown subcommand, a create without --member and a bad option",
          %{tmp_dir: tmp} do
