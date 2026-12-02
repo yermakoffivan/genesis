@@ -6,7 +6,9 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   open/closed/all filter, the issues modal and the "Fix this issue" flow — for
   EVERY page that mounts it, so a fix started here is identical to one started
   from any other page. The Source-Control pane (`EvoDashWeb.ProjectGit`) never
-  issues its own detection: it renders the status this component publishes.
+  issues its own detection: it renders the status passed from this component
+  and opens the modal through the footer hook. The pane portal and the modal
+  share a routed LiveView and update from the same repository scope.
 
   All GitHub data access goes through the node-aware `EvoDash.NodeContext`
   (`gh` runs on the node where the repository lives — local or SSH remote; the
@@ -24,8 +26,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   The mounting parent forwards its model-picker bundle through `launch_assigns`
   when it has one (the `/projects` task form); that payload is used verbatim.
   Every other page supplies none, so this component loads the bundle ON DEMAND
-  — once per identity, only when the button is visible — instead of letting a
-  fix refuse with `:model_selection_not_loaded`.
+  — once per repository scope, only when Issues are available — instead of
+  letting a fix refuse with `:model_selection_not_loaded`.
   """
 
   use EvoDashWeb, :live_component
@@ -33,8 +35,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   alias EvoDash.NodeContext
   alias EvoDash.SafeCall
   alias EvoDash.Seam
-  alias EvoDash.WorkbenchSidebarCache
-  alias EvoDashWeb.GitHubComponents
+  alias EvoDashWeb.{DraftScope, GitHubComponents, ProjectGit}
   alias EvoDashWeb.ProjectsLive.FixIssue
   alias EvoDashWeb.ProjectsLive.GitHub
   alias EvoDashWeb.ProjectsLive.Project
@@ -71,12 +72,6 @@ defmodule EvoDashWeb.WorkbenchGitHub do
     doc: "one-shot `send_update` trigger that re-runs detection"
   )
 
-  attr(:github_status, :map,
-    default: nil,
-    doc:
-      "CACHE SEED only (`%{state: :ok | :error, owner:, repo:}`); never clobbers the live status"
-  )
-
   attr(:launch_assigns, :map,
     default: %{},
     doc:
@@ -86,85 +81,35 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   )
 
   @impl true
-  def mount(socket) do
-    {:ok,
-     assign(socket,
-       github_status: nil,
-       github_status_request: nil,
-       github_modal_open: false,
-       github_issues: GitHub.idle_issues(),
-       github_issues_request: nil,
-       github_fixing: nil,
-       github_fix_request: nil,
-       github_fix_error: nil,
-       launch_bundle: nil,
-       launch_bundle_identity: nil,
-       launch_bundle_request: nil,
-       identity: nil,
-       detect_key: nil
-     )}
-  end
+  def mount(socket), do: {:ok, socket |> assign(:identity, nil) |> reset_state()}
 
   @impl true
   def update(assigns, socket) do
-    prev_identity = socket.assigns.identity
+    socket = assign(socket, Map.drop(assigns, [:github_status, :refresh]))
 
-    # The identity carries the RESOLVED node as well: a remote target that
-    # becomes usable later (pending -> connected) must reset and re-run
-    # detection instead of keeping the idle state it had while
-    # `GitHub.usable_node?/1` was still false.
-    new_identity =
-      {Map.get(assigns, :current_node_id), Map.get(assigns, :current_node),
-       Map.get(assigns, :active_project_path)}
-
-    prev_path = Map.get(socket.assigns, :detection_path)
-    new_path = Map.get(assigns, :detection_path)
-    seed = Map.get(assigns, :github_status)
+    identity =
+      {socket.assigns[:current_node_id], socket.assigns[:current_node],
+       socket.assigns[:active_project_path], socket.assigns[:git_project],
+       socket.assigns[:detection_path], GitHub.usable_node?(socket.assigns)}
 
     socket =
-      socket
-      |> assign(Map.drop(assigns, [:github_status, :refresh]))
-      |> assign(:identity, new_identity)
-
-    socket =
-      cond do
-        prev_identity != new_identity ->
-          # The old `maybe_reset/2` semantics: a selection/node switch drops
-          # every GitHub fact AND every request/scope key it guarded, so a
-          # result spawned for the previous identity can never look current.
-          socket
-          |> reset_state()
-          |> put_github_status(seed_status(seed))
-          |> maybe_check()
-
-        prev_path != new_path ->
-          # Another repository behind the same selection: the old status is a
-          # fact about a different repository, so it must not survive.
-          socket
-          |> put_github_status(nil)
-          |> maybe_check()
-
-        Map.get(assigns, :refresh) == true ->
-          socket |> maybe_check(force: true)
-
-        true ->
-          socket
+      if socket.assigns.identity != identity or assigns[:refresh] == true do
+        socket |> reset_state() |> assign(:identity, identity)
+      else
+        socket
       end
 
-    {:ok, socket |> maybe_load_launch_bundle() |> assign(:refresh, false)}
+    {:ok, socket |> maybe_check() |> maybe_load_launch_bundle()}
   end
 
   @impl true
   def handle_event("open_github_issues", _params, socket) do
     socket =
-      socket
-      |> assign(:github_modal_open, true)
-      |> assign(:github_fixing, nil)
-      |> assign(:github_fix_request, nil)
-      |> assign(:github_fix_error, nil)
-      |> assign(:github_issues, GitHub.idle_issues())
+      if github_available?(socket.assigns),
+        do: socket |> close_modal() |> assign(:github_modal_open, true) |> fetch_issues("open"),
+        else: socket
 
-    {:noreply, fetch_issues(socket, "open")}
+    {:noreply, socket}
   end
 
   def handle_event("close_github_modal", _params, socket), do: {:noreply, close_modal(socket)}
@@ -211,23 +156,25 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   def render(assigns) do
     ~H"""
     <div id="workbench-github-owner" class="contents">
-      <%!-- zh_CN: 按钮提示语 = 打开当前仓库的 GitHub issue 列表（不是“新建 issue”） --%>
-      <button
-        :if={github_button?(@github_status, assigns)}
-        id="workbench-github-button"
-        type="button"
-        class="workbench-icon-button workbench-github-button"
-        phx-click="open_github_issues"
-        phx-target={@myself}
-        title={gettext("Open GitHub Issues")}
-        aria-label={gettext("GitHub Issues")}
+      <%!-- A portal moves the DOM, not the LiveComponent. The pane keeps the
+        routed LiveView (and its footer's event target) as its owner. --%>
+      <Phoenix.Component.portal
+        :if={git_pane?(assigns)}
+        id="workbench-git-portal"
+        target="#workbench-git"
       >
-        <.icon name="brand-github" class="size-4 shrink-0" />
-        <span class="workbench-github-repo">{@github_status.owner}/{@github_status.repo}</span>
-      </button>
+        <.live_component
+          module={ProjectGit}
+          id="workbench-git-content"
+          node_id={@current_node_id}
+          target={@current_node}
+          project={@git_project}
+          github_status={footer_status(assigns)}
+        />
+      </Phoenix.Component.portal>
 
-      <EvoDashWeb.GitHubComponents.issues_modal
-        :if={@github_modal_open}
+      <GitHubComponents.issues_modal
+        :if={@github_modal_open and github_available?(assigns)}
         github_status={@github_status}
         issues={@github_issues}
         fixing={@github_fixing}
@@ -238,46 +185,42 @@ defmodule EvoDashWeb.WorkbenchGitHub do
     """
   end
 
-  # The button is the ONLY GitHub affordance: an unusable node or an
-  # unresolved repository (or a failed check) renders nothing at all.
-  defp github_button?(%{state: :ok, owner: owner, repo: repo}, assigns)
-       when is_binary(owner) and is_binary(repo),
-       do: GitHub.usable_node?(assigns)
+  defp git_pane?(assigns) do
+    project = assigns[:git_project]
+    present?(project) and not DraftScope.point?(project) and GitHub.usable_node?(assigns)
+  end
 
-  defp github_button?(_status, _assigns), do: false
+  defp footer_status(assigns) do
+    if github_available?(assigns) and
+         (DraftScope.workspace_point?(assigns[:active_project_path]) or
+            assigns[:git_project] == assigns[:detection_path]) do
+      assigns.github_status
+    end
+  end
+
+  defp github_available?(%{github_status: %{state: :ok, owner: owner, repo: repo}} = assigns) do
+    present?(owner) and present?(repo) and detection_ready?(assigns)
+  end
+
+  defp github_available?(_assigns), do: false
 
   # --- upstream detection ---------------------------------------------------
 
-  # `force` re-runs a FAILED check (a resolved check is never repeated).
-  defp maybe_check(socket, opts \\ []) do
-    force = Keyword.get(opts, :force, false)
-    status = Map.get(socket.assigns, :github_status)
-    path = Map.get(socket.assigns, :detection_path)
-    key = {Map.get(socket.assigns, :identity), path}
+  defp detection_ready?(assigns) do
+    path = assigns[:detection_path]
 
-    cond do
-      not connected?(socket) ->
-        socket
+    present?(assigns[:active_project_path]) and present?(path) and
+      not DraftScope.point?(path) and GitHub.usable_node?(assigns)
+  end
 
-      not present?(path) ->
-        # No repository behind this project → no GitHub affordance. Absence is
-        # a state, so the pane renders nothing rather than a spinner.
-        put_github_status(socket, nil)
-
-      not GitHub.usable_node?(socket.assigns) ->
-        socket
-
-      not (is_nil(status) or (force and match?(%{state: :error}, status))) ->
-        socket
-
-      Map.get(socket.assigns, :detect_key) == key ->
-        socket
-
-      true ->
-        socket
-        |> assign(:detect_key, key)
-        |> put_github_status(%{state: :checking, owner: nil, repo: nil})
-        |> start_status_request(path)
+  defp maybe_check(socket) do
+    if connected?(socket) and is_nil(socket.assigns.github_status) and
+         detection_ready?(socket.assigns) do
+      socket
+      |> assign(:github_status, %{state: :checking, owner: nil, repo: nil})
+      |> start_status_request(socket.assigns.detection_path)
+    else
+      socket
     end
   end
 
@@ -301,7 +244,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       status =
         case result do
           {:ok, %{gh_available: true, owner: owner, repo: repo}}
-          when is_binary(owner) and is_binary(repo) ->
+          when is_binary(owner) and owner != "" and is_binary(repo) and repo != "" ->
             %{state: :ok, owner: owner, repo: repo}
 
           _ ->
@@ -309,9 +252,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
         end
 
       socket
-      |> assign(:github_status_request, nil)
-      |> assign(:detect_key, nil)
-      |> put_github_status(status)
+      |> assign(github_status_request: nil, github_status: status)
       |> maybe_load_launch_bundle()
     else
       socket
@@ -323,10 +264,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   # --- launch bundle (on demand) -------------------------------------------
 
   # A page without a task form supplies no picker bundle, so the shared launch
-  # policy would refuse with `:model_selection_not_loaded`. Load it HERE — once
-  # per identity, only when the GitHub button is actually visible (a settled
-  # `:ok` status on a usable node), never in a polling loop and never on a page
-  # where no fix can ever be offered. A parent-supplied bundle always wins.
+  # policy would refuse with `:model_selection_not_loaded`. Load it once per
+  # repository scope after detection succeeds. A parent-supplied bundle wins.
   defp maybe_load_launch_bundle(socket) do
     identity = {Map.get(socket.assigns, :current_node_id), Map.get(socket.assigns, :current_node)}
 
@@ -342,7 +281,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
       not connected?(socket) ->
         socket
 
-      not github_button?(Map.get(socket.assigns, :github_status), socket.assigns) ->
+      not github_available?(socket.assigns) ->
         socket
 
       true ->
@@ -435,7 +374,7 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   defp fetch_issues(socket, state) do
     path = Map.get(socket.assigns, :detection_path)
 
-    if GitHub.usable_node?(socket.assigns) and present?(path) do
+    if github_available?(socket.assigns) do
       node = socket.assigns.current_node
       scope = new_scope(socket)
       runner = Seam.get(:github_issues_runner) || (&NodeContext.list_github_issues/3)
@@ -453,8 +392,6 @@ defmodule EvoDashWeb.WorkbenchGitHub do
         {:github_request, scope, guarded(fn -> runner.(node, path, state: state) end)}
       end)
     else
-      # Unresolvable repository or unusable node: the modal stays open
-      # unfetched instead of settling into an error.
       socket
     end
   end
@@ -492,8 +429,8 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   defp fix_issue(socket, number) do
     path = Map.get(socket.assigns, :detection_path)
 
-    if socket.assigns.github_modal_open and GitHub.usable_node?(socket.assigns) and
-         present?(path) and socket.assigns.github_fixing != number do
+    if socket.assigns.github_modal_open and github_available?(socket.assigns) and
+         socket.assigns.github_fixing != number do
       node = socket.assigns.current_node
       scope = new_scope(socket)
       runner = Seam.get(:github_issue_markdown_runner) || (&NodeContext.github_issue_markdown/3)
@@ -578,77 +515,30 @@ defmodule EvoDashWeb.WorkbenchGitHub do
   # --- shared plumbing ------------------------------------------------------
 
   defp reset_state(socket) do
-    assign(socket,
+    socket
+    |> close_modal()
+    |> assign(
       github_status: nil,
       github_status_request: nil,
-      github_modal_open: false,
-      github_issues: GitHub.idle_issues(),
-      github_issues_request: nil,
-      github_fixing: nil,
-      github_fix_request: nil,
-      github_fix_error: nil,
       launch_bundle: nil,
       launch_bundle_identity: nil,
-      launch_bundle_request: nil,
-      detect_key: nil
+      launch_bundle_request: nil
     )
   end
-
-  # ONE publisher for every status transition: the transport-scoped sidebar
-  # cache (so a remount of this component or the Source-Control pane re-seeds
-  # instead of re-detecting) and the mounted `EvoDashWeb.ProjectGit` (which is
-  # present on pages that render the git pane; a missing component only logs).
-  defp put_github_status(socket, status) do
-    # Publishing `nil` says "no status for this selection", so the detection
-    # latch and the request key describe a check that no longer applies: they
-    # are cleared HERE, before the unchanged-status fast path, exactly as an
-    # applied result or a reset clears them. A `detection_path` bounce under an
-    # unchanged identity otherwise nulls the status while keeping the latch, and
-    # every later `maybe_check/2` for the same key is refused forever.
-    socket =
-      if is_nil(status) do
-        assign(socket, detect_key: nil, github_status_request: nil)
-      else
-        socket
-      end
-
-    if Map.get(socket.assigns, :github_status) == status do
-      socket
-    else
-      WorkbenchSidebarCache.put(
-        socket,
-        :github_status,
-        {{Map.get(socket.assigns, :current_node_id),
-          Map.get(socket.assigns, :active_project_path)}, status}
-      )
-
-      Phoenix.LiveView.send_update(EvoDashWeb.ProjectGit,
-        id: "workbench-git-content",
-        github_status: status
-      )
-
-      assign(socket, :github_status, status)
-    end
-  end
-
-  # A cache seed is only usable when it is a SETTLED check.
-  defp seed_status(%{state: state} = status) when state in [:ok, :error], do: status
-  defp seed_status(_status), do: nil
 
   defp new_scope(socket) do
     {make_ref(), Map.get(socket.assigns, :current_node_id),
      Map.get(socket.assigns, :active_project_path)}
   end
 
-  # The stored scope carries the SELECTION at spawn time, so a selection change
-  # drops an in-flight result even though the `path` argument (the detected
-  # repository, e.g. a workspace's primary member) differs from it by design.
-  defp current_request?(socket, key, {ref, target_id, selection} = scope, _path, result_node)
+  # The ref identifies one async request, while the selection and checkout are
+  # separate: neither a switch nor a path bounce may reuse an earlier response.
+  defp current_request?(socket, key, {ref, target_id, selection} = scope, path, result_node)
        when is_reference(ref) do
-    GitHub.usable_node?(socket.assigns) and socket.assigns[key] == scope and
-      target_id == Map.get(socket.assigns, :current_node_id) and
-      selection == Map.get(socket.assigns, :active_project_path) and
-      result_node == Map.get(socket.assigns, :current_node)
+    detection_ready?(socket.assigns) and socket.assigns[key] == scope and
+      target_id == socket.assigns[:current_node_id] and
+      selection == socket.assigns[:active_project_path] and
+      path == socket.assigns[:detection_path] and result_node == socket.assigns[:current_node]
   end
 
   defp current_request?(_socket, _key, _scope, _path, _result_node), do: false
