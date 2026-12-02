@@ -2,11 +2,9 @@ Code.require_file("layouts_test_helper.exs", __DIR__)
 
 defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
   @moduledoc """
-  The workbench header keeps the tab rail and only the applicable dock controls.
-  Exercise the layout's scope inputs directly and the populated sidebar and
-  GitHub footer through connected LiveViews. The nonvisual GitHub context still
-  owns the node-matched selection fallback and resolves workspace points to
-  repository paths. Panel opening and focus are client behavior.
+  The detached shell keeps the tab rail, the applicable dock controls, and the
+  sidebar recents. The routed page keeps the Git portal and GitHub owner. Panel
+  opening and focus are client behavior.
   """
 
   use EvoDashWeb.ConnCase, async: true
@@ -16,17 +14,22 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
 
   alias EvoDash.Test.Seam
   alias EvoDash.WorkbenchSidebarCache
-  alias EvoDashWeb.WorkbenchTopBar
+  alias EvoDashWeb.{Layouts, WorkbenchGitHubOwner, WorkbenchTopBar}
+  alias Phoenix.LiveView.{Channel, Debug}
+  alias Phoenix.LiveViewTest.Diff
+  alias Phoenix.Socket.{Message, Reply}
 
   @workspace "vct:///workspaces/example"
   @checkout "/repos/example"
   @remote_id "remote-example"
-  @topbar_id "workbench-top-actions"
+  @owner_id "workbench-github-owner-adapter"
+  @git_pane "template#workbench-git-portal[data-phx-portal='#workbench-git'] #workbench-git-content"
+  @issues "#{@git_pane} #workbench-git-github-issues"
   @async_wait_budget_ms 30_000
 
   defmodule LayoutHost do
-    # NodeAware expects router params, which live_isolated does not supply.
-    # Render the real layout without the dashboard's router-only mount hooks.
+    # Use the page layout without router-only hooks so VCT broadcasts cannot
+    # refresh the owner before the test sends an explicit update.
     use Phoenix.LiveView
 
     @impl true
@@ -55,58 +58,56 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
 
   describe "header dock controls" do
     test "an unscoped local page has no dock controls" do
-      tree = render_app(current_page: :tasks) |> parse()
+      tree = render_chrome(current_page: :tasks)
 
       assert_header_controls(tree, [])
-      assert Floki.find(tree, "#workbench-git, #workbench-git-diff-host") == []
+      assert_empty_git_hosts(tree)
     end
 
     test "a workspace point without a checkout offers History only" do
-      tree = render_app(workbench_project: @workspace) |> parse()
+      tree = render_chrome(workbench_project: @workspace)
 
       assert_header_controls(tree, [:history])
-      assert Floki.find(tree, "#workbench-git, #workbench-git-diff-host") == []
+      assert_empty_git_hosts(tree)
     end
 
     test "a checkout without a History scope offers Git only" do
-      tree = render_app(workbench_git_project: @checkout) |> parse()
-
-      assert_header_controls(tree, [:git])
+      assert_header_controls(render_chrome(workbench_git_project: @checkout), [:git])
     end
 
     test "a workspace with a local Git checkout offers exactly History and Git" do
-      tree =
-        render_app(workbench_project: @workspace, workbench_git_project: @checkout) |> parse()
+      tree = render_chrome(workbench_project: @workspace, workbench_git_project: @checkout)
 
       assert_header_controls(tree, [:history, :git])
     end
 
     test "a pending project lookup keeps the History control mounted without a checkout" do
-      tree = render_app(workbench_history_scope_pending?: true) |> parse()
+      scope = [workbench_history_scope_pending?: true]
+      page = scope |> render_app() |> parse()
+      chrome = render_chrome(scope)
 
-      assert_header_controls(tree, [:history])
-      assert [_] = Floki.find(tree, "#app-layout[data-workbench-history-scope-pending=true]")
-      assert [status] = Floki.find(tree, "#workbench-history-content [role=status]")
+      assert [_] = Floki.find(page, "#workbench-page[data-workbench-history-scope-pending=true]")
+      assert_header_controls(chrome, [:history])
+      assert [status] = Floki.find(chrome, "#workbench-history-content [role=status]")
       assert Floki.text(status) =~ "Resolving project"
     end
 
     test "a remote page awaiting its node does not offer Git for a supplied path" do
       tree =
-        render_app(
+        render_chrome(
           current_node_id: @remote_id,
           remote_targets: [%{id: @remote_id, name: "Remote"}],
           connection_statuses: %{@remote_id => %{phase: :connecting}},
           workbench_project: @workspace,
           workbench_git_project: @checkout
         )
-        |> parse()
 
       assert_header_controls(tree, [:history])
-      assert Floki.find(tree, "#workbench-git-diff-host") == []
+      assert_empty_git_hosts(tree)
     end
 
     test "an unscoped remote page has no dock controls" do
-      tree = render_app(current_node_id: @remote_id, current_page: :tasks) |> parse()
+      tree = render_chrome(current_node_id: @remote_id, current_page: :tasks)
 
       assert_header_controls(tree, [])
     end
@@ -154,9 +155,9 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
     path = Path.join(System.tmp_dir!(), "workbench_topbar_sidebar_repo")
     workspace = seed_workspace!("Sidebar Workspace", path)
 
-    {:ok, view, _html} = live(conn, ~p"/tasks")
+    shell = join_tasks_shell(conn)
     selector = "#workbench-projects a[data-workbench-project]"
-    tree = await_tree(view, selector)
+    tree = await_shell_tree(shell, selector, deadline())
 
     assert [row] = Floki.find(tree, selector)
     assert Floki.attribute(row, "data-workbench-project") == [workspace.point]
@@ -170,7 +171,7 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
 
   for seed <- [:empty, :stale] do
     @tag :tmp_dir
-    test "a #{seed} registry seed still resolves the Issues footer, not a header button", %{
+    test "the #{seed} registry seed still resolves the Issues footer, not a header button", %{
       conn: conn,
       tmp_dir: checkout
     } do
@@ -194,20 +195,18 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
         end
       )
 
-      session = %{"checkout" => checkout, "project" => workspace.point, "seed" => entries}
+      view = mount_git_page(conn, workspace.point, checkout, entries)
+      tree = await_tree(view, @issues)
 
-      {:ok, view, _html} = live_isolated(conn, LayoutHost, session: session)
-      selector = "#workbench-git #workbench-git-github-issues"
-      tree = await_tree(view, selector)
-
-      # The footer must be actionable so that the header refutation cannot pass
-      # just because upstream detection was skipped or failed.
-      assert [issues] = Floki.find(tree, selector)
+      # Assert the footer is actionable on the page before checking the chrome.
+      assert [issues] = Floki.find(tree, @issues)
       assert Floki.attribute(issues, "data-github-push-target") == ["#workbench-github-owner"]
-      assert [slug] = Floki.find(tree, "#workbench-git .workbench-git-github-slug")
+      assert [slug] = Floki.find(tree, "#{@git_pane} .workbench-git-github-slug")
       assert Floki.text(slug) =~ "acme/widgets"
-      assert [_] = Floki.find(tree, "#workbench-github-owner")
-      assert_header_controls(tree, [:history, :git])
+      assert [_] = Floki.find(tree, "##{@owner_id} #workbench-github-owner")
+
+      chrome = render_chrome(workbench_project: workspace.point, workbench_git_project: checkout)
+      assert_header_controls(chrome, [:history, :git])
     end
   end
 
@@ -227,54 +226,48 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
     {:ok, replacement_link} = EvoGit.VCT.link(replacement, name: "replacement")
     replacement_member = %{"path" => replacement, "point" => replacement_link.point}
 
+    test_pid = self()
     repos = %{initial => "initial", replacement => "replacement"}
 
     Seam.put_all(
       github_runner: fn _node, path ->
+        send(test_pid, {:github_detected, path})
         {:ok, %{gh_available: true, owner: "acme", repo: Map.fetch!(repos, path)}}
       end
     )
 
-    session = %{"checkout" => initial, "project" => point, "seed" => []}
-    {:ok, view, _html} = live_isolated(conn, LayoutHost, session: session)
-    selector = "#workbench-git #workbench-git-github-issues"
-    initial_footer = "#{selector}[title$='acme/initial']"
+    view = mount_git_page(conn, point, initial, [])
+    initial_footer = "#{@issues}[title$='acme/initial']"
+    replacement_footer = "#{@issues}[title$='acme/replacement']"
     await_tree(view, initial_footer)
-    assert {:workbench_registry, _ref} = request = registry_request(view)
+    assert_receive {:github_detected, ^initial}, @async_wait_budget_ms
 
     # The isolated host does not subscribe to VCT updates. Change the primary
     # without changing the selected workspace, node, or layout checkout.
     assert {:ok, %{point: ^point}} =
              EvoGit.VCT.add_workspace_member(point, replacement_member, position: 0)
 
-    Phoenix.LiveView.send_update(view.pid, WorkbenchTopBar,
-      id: @topbar_id,
-      project: point
-    )
+    Phoenix.LiveView.send_update(view.pid, WorkbenchGitHubOwner, id: @owner_id, project: point)
 
-    # Same-sender state round trip: the update ran, but did not start a new
-    # read. Checking the request key avoids waiting to prove a read didn't run.
-    assert registry_request(view) == request
-    assert has_element?(view, initial_footer)
+    # Drain work started by the plain update before checking the runner and the
+    # footer, without relying on the owner's internal request key.
+    _ = :sys.get_state(view.pid, @async_wait_budget_ms)
+    tree = view |> render_async(@async_wait_budget_ms) |> parse()
+    assert [_] = Floki.find(tree, initial_footer)
+    assert Floki.find(tree, replacement_footer) == []
+    refute_receive {:github_detected, _path}, 100
 
-    Phoenix.LiveView.send_update(view.pid, WorkbenchTopBar,
-      id: @topbar_id,
-      refresh: true
-    )
+    Phoenix.LiveView.send_update(view.pid, WorkbenchGitHubOwner, id: @owner_id, refresh: true)
 
-    await_tree(view, "#{selector}[title$='acme/replacement']")
+    tree = await_tree(view, replacement_footer)
+    assert_receive {:github_detected, ^replacement}, @async_wait_budget_ms
+    assert Floki.find(tree, initial_footer) == []
   end
 
-  defp registry_request(view) do
-    {components, _, _} = :sys.get_state(view.pid, @async_wait_budget_ms).components
-
-    Enum.find_value(components, fn
-      {_cid, {WorkbenchTopBar, @topbar_id, assigns, _private, _prints}} ->
-        assigns.registry_request
-
-      _other ->
-        nil
-    end)
+  defp mount_git_page(conn, point, checkout, seed) do
+    session = %{"checkout" => checkout, "project" => point, "seed" => seed}
+    {:ok, view, _html} = live_isolated(conn, LayoutHost, session: session)
+    view
   end
 
   defp seed_workspace!(name, path) do
@@ -286,27 +279,124 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
     workspace
   end
 
-  # The sidebar read and the GitHub registry → upstream → footer chain settle
-  # asynchronously. Wait for their positive DOM witness rather than sleeping.
-  defp await_tree(view, selector) do
-    deadline = System.monotonic_time(:millisecond) + @async_wait_budget_ms
-    await_tree(view, selector, deadline)
+  defp render_chrome(scope), do: render_component(&Layouts.workbench_chrome/1, scope) |> parse()
+
+  # The page may teleport before the shell receives a new route projection, so
+  # both targets stay mounted even when there is no Git control or content.
+  defp assert_empty_git_hosts(tree) do
+    assert [{"aside", _, []}] =
+             Floki.find(tree, "#workbench-git[hidden][data-panel-state=closed]")
+
+    assert [{"div", _, []}] = Floki.find(tree, "#workbench-git-diff-host")
   end
 
-  defp await_tree(view, selector, deadline) do
-    tree = view |> render() |> parse()
+  # LiveViewTest only connects the routed root. Join both HTTP-rendered roots
+  # on the same transport and bind them with the connected page's scope token.
+  defp join_tasks_shell(conn) do
+    path = ~p"/tasks"
+    conn = conn |> Plug.Test.init_test_session(%{}) |> get(path)
+    html = conn |> html_response(200) |> parse()
 
+    transport = %Phoenix.Socket{
+      endpoint: @endpoint,
+      transport_pid: self(),
+      serializer: Phoenix.ChannelTest.NoopSerializer,
+      private: %{connect_info: %{session: Plug.Conn.get_session(conn)}}
+    }
+
+    page = join_root(transport, html, "[data-phx-main]", %{"url" => @endpoint.url() <> path})
+    shell = join_root(transport, html, "#workbench-shell", %{})
+
+    page_dom = root_dom(page)
+    assert Floki.find(page_dom, "#workbench-git-portal") == []
+    assert [token] = Floki.attribute(page_dom, "#workbench-page", "data-workbench-shell-scope")
+    assert token != ""
+    %{pid: pid, topic: topic} = shell
+    ref = "bind-tasks-shell"
+
+    send(pid, %Message{
+      topic: topic,
+      ref: ref,
+      event: "event",
+      payload: %{"type" => "hook", "event" => "workbench_scope", "value" => %{"token" => token}}
+    })
+
+    assert_receive %Reply{topic: ^topic, ref: ^ref, status: :ok}, @async_wait_budget_ms
+
+    await("shell binding to /tasks", fn ->
+      assert {:ok, %{assigns: %{active_binding: binding, pending_binding: pending}}} =
+               Debug.socket(pid)
+
+      match?({_, _, %{current_page: :tasks}}, binding) and is_nil(pending)
+    end)
+
+    shell
+  end
+
+  defp join_root(transport, html, selector, params) do
+    assert [root] = Floki.find(html, "#{selector}[data-phx-session]")
+    assert [id] = Floki.attribute(root, "id")
+    assert [session] = Floki.attribute(root, "data-phx-session")
+    assert [static] = Floki.attribute(root, "data-phx-static")
+    topic = "lv:#{id}"
+
+    payload =
+      Map.merge(
+        %{"session" => session, "static" => static, "params" => %{"_mounts" => 0}},
+        params
+      )
+
+    join = %Message{event: "phx_join", topic: topic, ref: "join-#{id}", payload: payload}
+    starter = fn _, _, spec -> start_supervised(%{spec | id: topic, restart: :temporary}) end
+
+    assert {:ok, %{rendered: diff}, pid} =
+             Phoenix.Channel.Server.join(transport, Channel, join, starter: starter)
+
+    %{pid: pid, topic: topic, rendered: Diff.merge_diff(%{}, diff)}
+  end
+
+  defp root_dom(root) do
+    root.rendered |> Phoenix.LiveView.Diff.to_iodata() |> IO.iodata_to_binary() |> parse()
+  end
+
+  defp await_shell_tree(%{topic: topic} = shell, selector, deadline) do
+    tree = root_dom(shell)
+
+    if Floki.find(tree, selector) != [] do
+      tree
+    else
+      receive do
+        %Message{topic: ^topic, event: "diff", payload: diff} ->
+          shell = %{shell | rendered: Diff.merge_diff(shell.rendered, diff)}
+          await_shell_tree(shell, selector, deadline)
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) ->
+          flunk("Timed out waiting for #{selector} in the detached shell")
+      end
+    end
+  end
+
+  defp await_tree(view, selector) do
+    await(selector, fn ->
+      tree = view |> render() |> parse()
+      if Floki.find(tree, selector) != [], do: tree
+    end)
+  end
+
+  defp deadline, do: System.monotonic_time(:millisecond) + @async_wait_budget_ms
+
+  defp await(description, check, deadline \\ deadline()) do
     cond do
-      Floki.find(tree, selector) != [] ->
-        tree
+      result = check.() ->
+        result
 
       System.monotonic_time(:millisecond) >= deadline ->
-        flunk("Timed out waiting for #{selector}")
+        flunk("Timed out waiting for #{description}")
 
       true ->
         receive do
         after
-          2 -> await_tree(view, selector, deadline)
+          2 -> await(description, check, deadline)
         end
     end
   end
@@ -330,8 +420,7 @@ defmodule EvoDashWeb.Components.WorkbenchTopBarTest do
            |> Floki.attribute("#workbench-history-toggle, #workbench-git-toggle", "id")
            |> Enum.sort() == expected_ids
 
-    # Scan the whole header as well: putting a retired action inside the tab
-    # rail would otherwise evade the exact dock-control check above.
+    # Scan the tab rail as well, so a retired action cannot escape the count.
     assert Floki.find(
              header,
              "#workbench-recent, #workbench-recent-projects, .workbench-top-menu, " <>
