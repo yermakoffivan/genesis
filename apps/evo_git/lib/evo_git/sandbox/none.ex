@@ -69,9 +69,9 @@ defmodule EvoGit.Sandbox.None do
   @spec read_only_reason() :: String.t()
   def read_only_reason do
     "Sandbox: #{EvoGit.Platform.os()} has no OS-level sandbox, so a workspace " <>
-      "run's member worktrees and its own VCT worktree directory are writable " <>
-      "but protected only by the tool layer — nothing below the tools prevents " <>
-      "a write anywhere in the VCT root or a member repository"
+      "run's member worktrees are writable but protected only by the tool layer, " <>
+      "as is the run's own VCT worktree directory — nothing below the tools " <>
+      "prevents a write anywhere in the VCT root or in a member repository"
   end
 
   @doc """
