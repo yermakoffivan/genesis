@@ -13,6 +13,10 @@ defmodule EvoGit.Agent.Result do
   backward compat) and `member_commits` (map of WORKSPACE member `id` → that
   member's commit SHA for a workspace run, default `%{}` and empty for every
   other run).
+
+  A WORKSPACE run additionally records the commit that landed the workspace's
+  own `CONTEXT.md` on the agent's VCT branch (`workspace_commit`) and that
+  branch's name (`workspace_branch`); both are `nil` for every other run.
   """
 
   alias EvoGit.Agent.Usage
@@ -27,7 +31,9 @@ defmodule EvoGit.Agent.Result do
     repo_id: nil,
     usage: nil,
     agent_count: nil,
-    member_commits: %{}
+    member_commits: %{},
+    workspace_commit: nil,
+    workspace_branch: nil
   ]
 
   @type t :: %__MODULE__{
@@ -44,7 +50,12 @@ defmodule EvoGit.Agent.Result do
           # WORKSPACE runs only: one commit SHA per member `id` (the agent's own
           # commits, collected in the agent process). Empty for every ordinary
           # run, so a single-repo result is byte-identical.
-          member_commits: %{String.t() => String.t()}
+          member_commits: %{String.t() => String.t()},
+          # WORKSPACE runs only: the commit that landed the workspace's own
+          # `CONTEXT.md` on the agent's VCT branch, and that branch's name.
+          # `nil` for every other run.
+          workspace_commit: String.t() | nil,
+          workspace_branch: String.t() | nil
         }
 
   @doc """
@@ -55,7 +66,7 @@ defmodule EvoGit.Agent.Result do
     * `result`      — human-readable summary of what the agent accomplished
     * `commit_sha`  — SHA of the commit produced by the agent, or `nil` when the
       run produced no commit (a repo-less agent has no worktree)
-    * `opts`        — optional keyword list (`:tag`, `:branch`, `:base_commit`, `:repo_id`, `:usage`, `:agent_count`, `:member_commits`)
+    * `opts`        — optional keyword list (`:tag`, `:branch`, `:base_commit`, `:repo_id`, `:usage`, `:agent_count`, `:member_commits`, `:workspace_commit`, `:workspace_branch`)
 
   ## Examples
 
@@ -73,7 +84,9 @@ defmodule EvoGit.Agent.Result do
       repo_id: Keyword.get(opts, :repo_id),
       usage: Keyword.get(opts, :usage),
       agent_count: Keyword.get(opts, :agent_count),
-      member_commits: Keyword.get(opts, :member_commits, %{})
+      member_commits: Keyword.get(opts, :member_commits, %{}),
+      workspace_commit: Keyword.get(opts, :workspace_commit),
+      workspace_branch: Keyword.get(opts, :workspace_branch)
     }
   end
 end

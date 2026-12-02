@@ -27,6 +27,8 @@ defmodule EvoGit.Agent.ResultTest do
       assert result.usage == nil
       assert result.agent_count == nil
       assert result.member_commits == %{}
+      assert result.workspace_commit == nil
+      assert result.workspace_branch == nil
     end
 
     test "member_commits defaults to %{}" do
@@ -70,6 +72,25 @@ defmodule EvoGit.Agent.ResultTest do
       assert result.agent_count == 5
     end
 
+    # WORKSPACE runs only: the commit that landed the workspace's own
+    # `CONTEXT.md` on the agent's VCT branch, plus that branch's name.
+    test "workspace_commit and workspace_branch default to nil" do
+      result = Result.new("Fixed", "sha")
+      assert result.workspace_commit == nil
+      assert result.workspace_branch == nil
+    end
+
+    test "accepts workspace_commit and workspace_branch options" do
+      result =
+        Result.new("Fixed", "sha",
+          workspace_commit: "vct123",
+          workspace_branch: "evogit-agent-T1-A1"
+        )
+
+      assert result.workspace_commit == "vct123"
+      assert result.workspace_branch == "evogit-agent-T1-A1"
+    end
+
     test "accepts all options at once" do
       usage = Usage.zero()
 
@@ -81,7 +102,9 @@ defmodule EvoGit.Agent.ResultTest do
           repo_id: "primary",
           usage: usage,
           agent_count: 3,
-          member_commits: %{"alpha" => "abc"}
+          member_commits: %{"alpha" => "abc"},
+          workspace_commit: "vct123",
+          workspace_branch: "evogit-agent-T1-A1"
         )
 
       assert result.result == "Result text"
@@ -93,6 +116,8 @@ defmodule EvoGit.Agent.ResultTest do
       assert result.usage == usage
       assert result.agent_count == 3
       assert result.member_commits == %{"alpha" => "abc"}
+      assert result.workspace_commit == "vct123"
+      assert result.workspace_branch == "evogit-agent-T1-A1"
     end
 
     test "ignores unknown options" do
