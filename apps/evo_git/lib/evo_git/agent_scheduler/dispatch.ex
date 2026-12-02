@@ -1005,10 +1005,11 @@ defmodule EvoGit.AgentScheduler.Dispatch do
   # --- Worktree Path ---
   # The worktree path a dispatch records. Ordinary agents get the task-scoped
   # directory under the repo's `.genesis/workers/`; a WRITABLE WORKSPACE run's
-  # cwd is its private VIEW directory (`EvoGit.Runtime.Workspace.View`), never
-  # anything under a member repo. A READ-ONLY workspace session has no view
-  # directory, so it records the ordinary synthetic repo-less path — never
-  # materialized, sched_meta bookkeeping only.
+  # cwd is the PLANNED `<vct_root>/.genesis/workers/<worker>/workspaces/<slug>`
+  # directory inside its VCT-root worktree (`WorkspaceWorktree`), never anything
+  # under a member repo. A READ-ONLY workspace session owns no such directory,
+  # so it records the ordinary synthetic repo-less path — never materialized,
+  # sched_meta bookkeeping only.
   defp dispatch_worktree_path(agent_repo_root, meta, task_local_id, spec) do
     # `&&` (not `and`): `spec/1` answers `nil` for a non-workspace spec.
     if WorkspaceDispatch.spec(spec) && not read_only_workspace_session?(spec) do
