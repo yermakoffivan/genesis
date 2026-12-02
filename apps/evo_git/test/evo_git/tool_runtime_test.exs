@@ -79,9 +79,9 @@ defmodule EvoGit.ToolRuntimeTest do
   @repo_path "/nonexistent/genesis-tool-runtime/worktree"
   @repo_root "/nonexistent/genesis-tool-runtime/repo"
   @node_path "./src/auth"
-  # The workspace-run facts of the sandbox-grant section: the framework root of a
-  # workspace run is the VCT root, and the backend records into this ETS table.
-  @workspace_vct_root "/nonexistent/genesis-tool-runtime/vct"
+  # The workspace-run facts of the sandbox-grant section: the backend records
+  # into this ETS table, and the VCT root repository is a REAL directory the
+  # test creates (the sandbox derivation accepts it only when `File.dir?/1`).
   @grant_table :tool_runtime_sandbox_grant
 
   # Per-call ceiling the requests are built with. Generous so no case depends on
@@ -505,7 +505,7 @@ defmodule EvoGit.ToolRuntimeTest do
   # starts with an EMPTY process dictionary. `install_workspace_role/1` must
   # re-install the SAME `[%{id, path, worktree}]` carrier the session/worker
   # uses, or every sandboxed shell in a workspace run falls back to the plain
-  # `backend.run(cwd, …)` grant with cwd = the read-only VIEW directory.
+  # `backend.run(cwd, …)` grant with cwd = the workspace directory only.
   #
   # The sandbox backend is pinned through the call-time seam and records the
   # opts the DISPATCHER built INSIDE the tool task, so the assertions read the
@@ -535,21 +535,36 @@ defmodule EvoGit.ToolRuntimeTest do
       EvoGit.Sandbox.None.reset_read_only_warning()
       on_exit(fn -> EvoGit.Sandbox.None.reset_read_only_warning() end)
 
-      :ok
+      # A REAL VCT root repository directory: the sandbox accepts the VCT root
+      # only when `File.dir?/1` holds, and derives it from the workspace
+      # directory's `<vct>/.genesis/workers/<worktree>/workspaces/<slug>` shape.
+      vct_root =
+        Path.join([
+          System.tmp_dir!(),
+          "genesis-tool-runtime",
+          "vct-#{System.unique_integer([:positive])}"
+        ])
+
+      File.mkdir_p!(Path.join(vct_root, ".git"))
+      on_exit(fn -> File.rm_rf(vct_root) end)
+
+      workspace_dir =
+        Path.join([vct_root, ".genesis", "workers", "worker_T1_A1", "workspaces", "demo"])
+
+      %{vct_root: vct_root, workspace_dir: workspace_dir}
     end
 
     test "a 2-member workspace tool task gets every member write root, every member git dir and the VCT root",
-         %{agent_id: agent_id, task_id: task_id} do
+         %{agent_id: agent_id, task_id: task_id, vct_root: vct_root, workspace_dir: workspace_dir} do
       install_fake_tools(%{"read_file" => sandbox_dispatch_tool()})
       point = "vct:///workspaces/demo"
 
       request =
         request(agent_id, task_id,
-          repo_root: @workspace_vct_root,
           role: %{
             workspace: workspace_map(point, ["alpha", "beta"]),
-            workspace_view: "/nonexistent/workspace_views/demo",
-            workspace_context_root: "/nonexistent/vct/workspaces/demo",
+            workspace_view: workspace_dir,
+            workspace_context_root: workspace_dir,
             member_worktrees: %{
               "alpha" => "/nonexistent/workers/alpha",
               "beta" => "/nonexistent/workers/beta"
@@ -564,21 +579,28 @@ defmodule EvoGit.ToolRuntimeTest do
                )
 
       assert [{:backend_run, 5, args, opts}] = grant_records()
-      # The tool task's cwd is its VIEW directory (read-only).
-      assert args == ["/nonexistent/workspace_views/demo", "true", [], @workspace_vct_root]
+      # The tool task's cwd is the agent's workspace directory inside its VCT
+      # worktree; the framework root stays the ordinary request repo root.
+      assert args == [workspace_dir, "true", [], @repo_root]
 
-      # ONE write root per member worktree, in workspace MEMBER order.
-      assert opts[:write_roots] == ["/nonexistent/workers/alpha", "/nonexistent/workers/beta"]
+      # ONE write root per member worktree, in workspace MEMBER order, plus the
+      # workspace directory itself (the workspace `CONTEXT.md` anchor).
+      assert opts[:write_roots] == [
+               "/nonexistent/workers/alpha",
+               "/nonexistent/workers/beta",
+               workspace_dir
+             ]
 
-      # EVERY member's git metadata dir PLUS the VCT root repository's own.
+      # EVERY member's git metadata dir PLUS the VCT root repository's own,
+      # derived from the workspace directory's `.genesis/workers/...` shape.
       assert opts[:git_metadata_dir] == [
                "/nonexistent/members/alpha/.git",
                "/nonexistent/members/beta/.git",
-               "#{@workspace_vct_root}/.git"
+               Path.join(vct_root, ".git")
              ]
 
       # macOS narrowing: the workspace's OWN context path, always present.
-      assert opts[:workspace_write_paths] == ["/nonexistent/vct/workspaces/demo"]
+      assert opts[:workspace_write_paths] == [workspace_dir]
     end
 
     test "an ordinary tool task keeps the byte-identical 4-arity dispatch",

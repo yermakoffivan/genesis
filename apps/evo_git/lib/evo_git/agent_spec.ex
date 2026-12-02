@@ -12,7 +12,7 @@ defmodule EvoGit.AgentSpec do
   - `repo_id` — string identifying which repo this agent belongs to (`"primary"` for the main project, or a workspace member id). Determines where worktrees are created and which git database is used.
   - `opts` — keyword list of options
   - `workspace` — the `%EvoGit.Core.Workspace{}` facts of a WRITABLE WORKSPACE run (one agent over the member repositories of a VCT workspace point), or `nil`. Every non-workspace spec keeps `nil`, so its behaviour is byte-identical.
-  - `workspace_view` — the agent's private workspace VIEW directory (`EvoGit.Runtime.Workspace.View`), i.e. the cwd a workspace run's agent sits in, or `nil`.
+  - `workspace_view` — the agent's workspace directory (`<vct worktree>/workspaces/<slug>`) inside its git worktree of the VCT root repository (`EvoGit.VCT.root_dir/0`), holding one directory symlink per member id plus the workspace `CONTEXT.md`; it is the cwd a workspace run's agent sits in, or `nil`.
   """
 
   alias EvoGit.Core.ContextNode
@@ -63,7 +63,10 @@ defmodule EvoGit.AgentSpec do
   - `:workspace` — the WRITABLE WORKSPACE run facts: a `%EvoGit.Core.Workspace{}`
     or its atom-/string-keyed map form (normalized with
     `EvoGit.Core.Workspace.from_opts/1`); `nil`/absent for every other spec.
-  - `:workspace_view` — the agent's private workspace VIEW directory.
+  - `:workspace_view` — the agent's workspace directory
+    (`<vct worktree>/workspaces/<slug>`) inside its git worktree of the VCT
+    root repository: one directory symlink per member id plus the workspace
+    `CONTEXT.md`.
   """
   @spec new(ContextNode.t(), PhyloGraphNode.t(), module(), String.t(), keyword()) :: t()
   def new(context_node, phylo_node, agent_module, objective, opts \\ []) do
