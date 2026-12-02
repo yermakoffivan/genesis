@@ -69,14 +69,14 @@ defmodule EvoDashWeb.HomeLive.SendPath do
       socket.assigns[:session_attach_pending?] == true or
           socket.assigns[:workspace_loading] == true ->
         {:noreply,
-         put_flash(socket, :error, gettext("Wait for the project selection to finish."))}
+         put_flash(socket, :error, gettext("Wait for the workspace selection to finish."))}
 
       EvoDashWeb.HomeLive.Workspace.missing_draft_project?(socket.assigns) ->
         {:noreply,
          put_flash(
            socket,
            :error,
-           gettext("This project is no longer open on the selected node.")
+           gettext("This workspace is no longer open on the selected node.")
          )}
 
       # A zero-member workspace has nothing to read, so its FIRST message is

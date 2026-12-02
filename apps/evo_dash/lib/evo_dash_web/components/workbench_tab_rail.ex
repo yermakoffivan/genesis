@@ -92,11 +92,11 @@ defmodule EvoDashWeb.WorkbenchTabRail do
               data-workbench-project-window="create"
             >
               <.icon name="hero-plus" class="size-4 shrink-0" />
-              {gettext("Create New Project")}
+              {gettext("Create New Workspace")}
             </button>
             <button type="button" class="workbench-row" data-workbench-project-window="open">
               <.icon name="hero-folder-open" class="size-4 shrink-0" />
-              {gettext("Open Existing Project")}
+              {gettext("Open Existing Workspace")}
             </button>
           <% end %>
         </div>

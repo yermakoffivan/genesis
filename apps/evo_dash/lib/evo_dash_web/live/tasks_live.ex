@@ -189,12 +189,12 @@ defmodule EvoDashWeb.TasksLive do
               <div class="form-control">
                 <select
                   name="project_filter"
-                  aria-label={gettext("All Projects")}
+                  aria-label={gettext("All Workspaces")}
                   class="select select-bordered select-sm w-full min-w-0"
                   phx-change="filter_tasks"
                 >
                   <option value="all" selected={@project_filter == "all"}>
-                    {gettext("All Projects")}
+                    {gettext("All Workspaces")}
                   </option>
                   <%= for path <- @project_paths do %>
                     <option value={path} selected={@project_filter == path}>

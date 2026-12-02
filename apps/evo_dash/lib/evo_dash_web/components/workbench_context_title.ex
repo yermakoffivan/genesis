@@ -28,7 +28,7 @@ defmodule EvoDashWeb.WorkbenchContextTitle do
 
   defp nonblank?(value), do: is_binary(value) and Strings.present?(value)
 
-  def page_label(:dashboard), do: gettext("Projects")
+  def page_label(:dashboard), do: gettext("Workspaces")
   def page_label(:phx_dashboard), do: gettext("System Dashboard")
   def page_label(:agents), do: gettext("Agents")
   def page_label(:tasks), do: gettext("Tasks")

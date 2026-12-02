@@ -373,14 +373,14 @@ defmodule EvoDashWeb.WorkbenchComponent do
       id={@id}
       phx-hook="WorkbenchSection"
       class="workbench-history-content"
-      aria-label={gettext("Project history")}
+      aria-label={gettext("Workspace history")}
       data-workbench-history-empty={if @empty?, do: "true"}
     >
       <p :if={@scope_pending?} class="workbench-hint" role="status">
-        {gettext("Resolving project…")}
+        {gettext("Resolving workspace…")}
       </p>
       <p :if={!@scope_pending? && @project && !@target} class="workbench-hint">
-        {gettext("Connect to see this project's history.")}
+        {gettext("Connect to see this workspace's history.")}
       </p>
       <%!-- The three filters are ONE request: the form serializes
       `query`/`project`/`status` on both change and submit, so the search
@@ -395,15 +395,15 @@ defmodule EvoDashWeb.WorkbenchComponent do
       >
         <div class="workbench-history-filters">
           <label class="workbench-history-field" for="workbench-history-project-filter">
-            <span class="workbench-history-field-label">{gettext("Project")}</span>
+            <span class="workbench-history-field-label">{gettext("Workspace")}</span>
             <select
               id="workbench-history-project-filter"
               class="workbench-history-filter"
               name="project"
-              aria-label={gettext("Filter by project")}
+              aria-label={gettext("Filter by workspace")}
             >
-              <%!-- zh_CN: 所有项目 — 项目筛选里表示不过滤项目 --%>
-              <option value="">{gettext("All projects")}</option>
+              <%!-- zh_CN: 所有工作区 — 工作区筛选里表示不过滤工作区 --%>
+              <option value="">{gettext("All workspaces")}</option>
               <option
                 :for={option <- @filter_options}
                 value={option.path}

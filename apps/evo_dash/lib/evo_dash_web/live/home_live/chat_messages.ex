@@ -54,7 +54,7 @@ defmodule EvoDashWeb.HomeLive.ChatMessages do
       </div>
       <p class="mt-2 text-sm text-base-content/70 text-balance">
         {if @project_scoped?,
-          do: gettext("Ask about this project, share an idea, or talk through a problem."),
+          do: gettext("Ask about this workspace, share an idea, or talk through a problem."),
           else: gettext("Share an idea, ask a question, or tell me what’s not working.")}
       </p>
     </div>
