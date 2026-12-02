@@ -206,7 +206,7 @@ defmodule EvoGit.Agent.Session.WorkspaceInstall do
     Process.put(:repo_path, facts.workspace_dir)
     Process.put(:genesis_repo_root, facts.vct_root)
     Process.put(:workspace, workspace_map)
-    Process.put(:workspace_view, facts.workspace_dir)
+    Process.put(:workspace_dir, facts.workspace_dir)
     Process.put(:workspace_context_root, facts.workspace_dir)
     Process.put(:member_worktrees, created)
     Process.put(:workspace_primary_worktree, primary_member_worktree(workspace_map, created))

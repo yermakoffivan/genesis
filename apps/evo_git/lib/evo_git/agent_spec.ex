@@ -12,7 +12,7 @@ defmodule EvoGit.AgentSpec do
   - `repo_id` — string identifying which repo this agent belongs to (`"primary"` for the main project, or a workspace member id). Determines where worktrees are created and which git database is used.
   - `opts` — keyword list of options
   - `workspace` — the `%EvoGit.Core.Workspace{}` facts of a WRITABLE WORKSPACE run (one agent over the member repositories of a VCT workspace point), or `nil`. Every non-workspace spec keeps `nil`, so its behaviour is byte-identical.
-  - `workspace_view` — the agent's workspace directory (`<vct worktree>/workspaces/<slug>`) inside its git worktree of the VCT root repository (`EvoGit.VCT.root_dir/0`), holding one directory symlink per member id plus the workspace `CONTEXT.md`; it is the cwd a workspace run's agent sits in, or `nil`.
+  - `workspace_dir` — the agent's workspace directory (`<vct worktree>/workspaces/<slug>`) inside its git worktree of the VCT root repository (`EvoGit.VCT.root_dir/0`), holding one directory symlink per member id plus the workspace `CONTEXT.md`; it is the cwd a workspace run's agent sits in, or `nil`.
   """
 
   alias EvoGit.Core.ContextNode
@@ -31,7 +31,7 @@ defmodule EvoGit.AgentSpec do
     opts: [],
     repo_notes: nil,
     workspace: nil,
-    workspace_view: nil
+    workspace_dir: nil
   ]
 
   @type t :: %__MODULE__{
@@ -45,7 +45,7 @@ defmodule EvoGit.AgentSpec do
           opts: keyword(),
           repo_notes: String.t() | nil,
           workspace: Workspace.t() | nil,
-          workspace_view: String.t() | nil
+          workspace_dir: String.t() | nil
         }
 
   @doc """
@@ -63,7 +63,7 @@ defmodule EvoGit.AgentSpec do
   - `:workspace` — the WRITABLE WORKSPACE run facts: a `%EvoGit.Core.Workspace{}`
     or its atom-/string-keyed map form (normalized with
     `EvoGit.Core.Workspace.from_opts/1`); `nil`/absent for every other spec.
-  - `:workspace_view` — the agent's workspace directory
+  - `:workspace_dir` — the agent's workspace directory
     (`<vct worktree>/workspaces/<slug>`) inside its git worktree of the VCT
     root repository: one directory symlink per member id plus the workspace
     `CONTEXT.md`.
@@ -81,7 +81,7 @@ defmodule EvoGit.AgentSpec do
       opts: opts,
       repo_notes: Keyword.get(opts, :repo_notes),
       workspace: normalize_workspace(Keyword.get(opts, :workspace)),
-      workspace_view: Keyword.get(opts, :workspace_view)
+      workspace_dir: Keyword.get(opts, :workspace_dir)
     }
   end
 

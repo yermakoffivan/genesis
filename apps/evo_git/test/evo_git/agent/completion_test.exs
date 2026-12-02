@@ -333,7 +333,7 @@ defmodule EvoGit.Agent.CompletionTest do
       ensure_task_tables!()
       # The agent's cwd is its private VIEW directory — a plain directory of
       # member symlinks, never a git repository.
-      view = non_git_dir!("workspace_view")
+      view = non_git_dir!("workspace_dir")
       alpha_repo = copy_repo!(repos, :one)
       beta_repo = copy_repo!(repos, :one)
       branch = "evogit-agent-T1-A1"

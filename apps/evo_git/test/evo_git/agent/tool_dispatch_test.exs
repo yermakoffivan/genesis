@@ -1043,7 +1043,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
 
           send(
             test_pid,
-            {:role_facts, members, Process.get(:workspace_point), Process.get(:workspace_view),
+            {:role_facts, members, Process.get(:workspace_point), Process.get(:workspace_dir),
              Process.get(:workspace_primary_worktree)}
           )
 
@@ -1069,7 +1069,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
       # OWNED `%State{}` passed as `role_state` is the only carrier (a spawned
       # tool task inherits no process dictionary at all).
       Process.delete(:workspace)
-      Process.delete(:workspace_view)
+      Process.delete(:workspace_dir)
       Process.delete(:workspace_point)
       Process.delete(:member_worktrees)
       Process.delete(:workspace_primary_worktree)
@@ -1081,7 +1081,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
         node_path: "./",
         context: ReqLLM.Context.new(),
         workspace: workspace,
-        workspace_view: view_dir,
+        workspace_dir: view_dir,
         member_worktrees: %{"alpha" => member_worktree, "beta" => "/nonexistent/beta-worktree"}
       }
 
@@ -1101,7 +1101,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
         Process.delete(:repo_path)
         Process.delete(:genesis_repo_root)
         Process.delete(:workspace)
-        Process.delete(:workspace_view)
+        Process.delete(:workspace_dir)
         Process.delete(:workspace_point)
         Process.delete(:member_worktrees)
         Process.delete(:workspace_primary_worktree)
@@ -1150,7 +1150,7 @@ defmodule EvoGit.Agent.ToolDispatchTest do
         node_path: "./",
         context: ReqLLM.Context.new(),
         workspace: workspace_map("vct:///workspaces/demo", ["alpha"]),
-        workspace_view: view_dir,
+        workspace_dir: view_dir,
         member_worktrees: %{"alpha" => member}
       }
 

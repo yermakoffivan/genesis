@@ -78,7 +78,7 @@ defmodule EvoGit.ToolRuntime do
           role
           | vct_point: role.vct_point || caller_vct_point(),
             workspace: role.workspace || caller_map(:workspace),
-            workspace_view: role.workspace_view || caller_path(:workspace_view),
+            workspace_dir: role.workspace_dir || caller_path(:workspace_dir),
             member_worktrees: member_worktrees(role.member_worktrees),
             workspace_context_root:
               role.workspace_context_root || caller_path(:workspace_context_root),

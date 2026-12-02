@@ -1280,10 +1280,10 @@ defmodule EvoGit.Agent.Session do
     repo_less = Keyword.get(ctx, :repo_less) == true
     meta = Keyword.fetch!(ctx, :meta)
 
-    {workspace_view, member_worktrees} =
+    {workspace_dir, member_worktrees} =
       workspace_provisioning(
         repo_less,
-        {Keyword.get(ctx, :workspace_view) || spec.workspace_view,
+        {Keyword.get(ctx, :workspace_dir) || spec.workspace_dir,
          Keyword.get(ctx, :member_worktrees) || %{}}
       )
 
@@ -1305,7 +1305,7 @@ defmodule EvoGit.Agent.Session do
       # hand-built ctx; `nil`/`%{}` for every other agent, so its state is
       # byte-identical.
       workspace: Keyword.get(ctx, :workspace) || workspace_facts(spec),
-      workspace_view: workspace_view,
+      workspace_dir: workspace_dir,
       member_worktrees: member_worktrees,
       task_id: Map.get(meta, :task_id),
       parent_id: row.parent_id,
@@ -1442,7 +1442,7 @@ defmodule EvoGit.Agent.Session do
         Keyword.get(ctx, :repo_less_repo_path) || Keyword.fetch!(ctx, :repo_root)
 
       workspace_run?(ctx) ->
-        Keyword.get(ctx, :workspace_view) || Keyword.fetch!(ctx, :worktree_path)
+        Keyword.get(ctx, :workspace_dir) || Keyword.fetch!(ctx, :worktree_path)
 
       true ->
         Keyword.fetch!(ctx, :worktree_path)
@@ -2035,13 +2035,11 @@ defmodule EvoGit.Agent.Session do
   # Removes the writable workspace run's VCT-root worktree directory on a NORMAL session end,
   # KEEPING its branch. Only a run that actually provisions one answers: a `%State{}` present with a
   # non-empty `member_worktrees` map (so not a READ-ONLY workspace-scoped Assistant) and a
-  # `workspace_view` whose `<vct_root>/.genesis/workers/worker_*/workspaces/<slug>` shape derives its
+  # `workspace_dir` whose `<vct_root>/.genesis/workers/worker_*/workspaces/<slug>` shape derives its
   # worktree/VCT root. TOTAL: an underivable path is a no-op and `destroy/1` never raises.
   defp maybe_destroy_vct_worktree(%{state: %State{} = state}) do
     if writable_workspace_state?(state) do
-      case EvoGit.Agent.Session.WorkspaceInstall.vct_facts_from_workspace_dir(
-             state.workspace_view
-           ) do
+      case EvoGit.Agent.Session.WorkspaceInstall.vct_facts_from_workspace_dir(state.workspace_dir) do
         %{worktree: _worktree, vct_root: _vct_root} = facts ->
           EvoGit.AgentScheduler.WorkspaceWorktree.destroy(facts)
 
@@ -2057,8 +2055,8 @@ defmodule EvoGit.Agent.Session do
 
   defp writable_workspace_state?(%State{} = state) do
     state.repo_less != true and is_map(state.member_worktrees) and
-      map_size(state.member_worktrees) > 0 and is_binary(state.workspace_view) and
-      state.workspace_view != ""
+      map_size(state.member_worktrees) > 0 and is_binary(state.workspace_dir) and
+      state.workspace_dir != ""
   end
 
   defp publish_final(%{state: %State{} = state} = data) do

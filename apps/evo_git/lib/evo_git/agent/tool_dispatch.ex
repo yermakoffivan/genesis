@@ -1314,7 +1314,7 @@ defmodule EvoGit.Agent.ToolDispatch do
           repo_id: Process.get(:evogit_repo_id),
           vct_point: point_role_marker(role_state, :vct_point),
           workspace: workspace_role_map(role_state),
-          workspace_view: workspace_role_path(role_state, :workspace_view),
+          workspace_dir: workspace_role_path(role_state, :workspace_dir),
           member_worktrees: workspace_member_worktrees(role_state),
           workspace_context_root: workspace_context_root(role_state),
           workspace_primary_worktree: workspace_primary_worktree(role_state),

@@ -17,7 +17,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
       `workspaces/<slug>` directory is the agent's `:repo_path` (never a member
       repository) holding one directory symlink per member PLUS the workspace's
       own `CONTEXT.md` as a regular file, `:genesis_repo_root` is the VCT root,
-      and the workspace facts (`:workspace`, `:workspace_view`,
+      and the workspace facts (`:workspace`, `:workspace_dir`,
       `:member_worktrees`, `:workspace_primary_worktree`,
       `:workspace_context_root`, `:workspace_point`, `:workspace_members`,
       `:vct_worktree`, `:vct_root`) are on the process dictionary;
@@ -60,7 +60,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
 
   @workspace_pdict_keys [
     :workspace,
-    :workspace_view,
+    :workspace_dir,
     :member_worktrees,
     :workspace_primary_worktree,
     :workspace_context_root,
@@ -90,7 +90,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
                "two" => Path.join([second.repo, ".genesis", "workers", "worker_T7_A3"])
              }
 
-      assert meta.workspace_view ==
+      assert meta.workspace_dir ==
                WorkspaceWorktree.workspace_dir(WorkspaceWorktree.path(meta, 3), workspace.slug)
 
       # `worktree` names the PRIMARY member's worktree — the value every
@@ -114,7 +114,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
                {meta, "/tmp/ordinary/worktree"}
 
       assert meta.member_worktrees == %{}
-      assert meta.workspace_view == nil
+      assert meta.workspace_dir == nil
     end
   end
 
@@ -135,8 +135,8 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
       # The cwd is the VCT worktree's `workspaces/<slug>` directory, never a
       # member repository; the framework root is the VCT root so nothing is
       # written inside a member.
-      assert facts.repo_path == meta.workspace_view
-      assert facts.workspace_view == meta.workspace_view
+      assert facts.repo_path == meta.workspace_dir
+      assert facts.workspace_dir == meta.workspace_dir
       assert facts.genesis_repo_root == EvoGit.VCT.root_dir()
       refute facts.repo_less == true
 
@@ -144,7 +144,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
       # `<vct_root>/.genesis/workers/worker_T<n>_A<m>`.
       assert facts.vct_root == EvoGit.VCT.root_dir()
       assert facts.vct_worktree == WorkspaceWorktree.path(meta, 3)
-      assert facts.vct_worktree == Path.dirname(Path.dirname(meta.workspace_view))
+      assert facts.vct_worktree == Path.dirname(Path.dirname(meta.workspace_dir))
       assert File.dir?(facts.vct_worktree)
       assert File.exists?(Path.join(facts.vct_worktree, ".git"))
 
@@ -152,7 +152,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
       # CONTEXT anchor is the cwd, NOT the workspace's physical directory.
       assert facts.workspace == Workspace.to_map(workspace)
       assert facts.workspace_point == workspace.point
-      assert facts.workspace_context_root == meta.workspace_view
+      assert facts.workspace_context_root == meta.workspace_dir
       assert Map.keys(facts.member_worktrees) |> Enum.sort() == ["one", "two"]
       assert facts.workspace_primary_worktree == meta.member_worktrees["one"]
 
@@ -163,16 +163,16 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
       assert File.dir?(meta.member_worktrees["one"])
       assert File.dir?(meta.member_worktrees["two"])
 
-      assert File.read_link!(Path.join(meta.workspace_view, "one")) ==
+      assert File.read_link!(Path.join(meta.workspace_dir, "one")) ==
                meta.member_worktrees["one"]
 
-      assert File.read_link!(Path.join(meta.workspace_view, "two")) ==
+      assert File.read_link!(Path.join(meta.workspace_dir, "two")) ==
                meta.member_worktrees["two"]
 
       # The workspace's OWN `CONTEXT.md` is a REGULAR FILE in the workspace
       # directory (so a later commit lands it on the agent's VCT branch), never
       # a symlink.
-      workspace_context = Path.join(meta.workspace_view, "CONTEXT.md")
+      workspace_context = Path.join(meta.workspace_dir, "CONTEXT.md")
       assert File.lstat!(workspace_context).type == :regular
       assert File.read!(workspace_context) == "# Workspace\n"
 
@@ -233,7 +233,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
       ctx =
         state_ctx(workspace, spec,
           repo_path: workspace_dir,
-          workspace_view: workspace_dir,
+          workspace_dir: workspace_dir,
           member_worktrees: member_worktrees
         )
 
@@ -243,7 +243,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
       assert state.repo_path == workspace_dir
       assert state.worktree == workspace_dir
       assert state.workspace == Workspace.to_map(workspace)
-      assert state.workspace_view == workspace_dir
+      assert state.workspace_dir == workspace_dir
       assert state.member_worktrees == member_worktrees
       assert state.vct_point == workspace.point
       refute state.repo_less == true
@@ -282,7 +282,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
       # Byte-identical to the pre-workspace state: no workspace keys, and
       # repo_path/worktree are the ordinary single worktree.
       assert state.workspace == nil
-      assert state.workspace_view == nil
+      assert state.workspace_dir == nil
       assert state.member_worktrees == %{}
       assert state.repo_path == ctx[:repo_path]
       assert state.worktree == ctx[:repo_path]
@@ -307,7 +307,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
         repo_id: "primary",
         task_id: "task-reinstall-#{System.unique_integer([:positive])}",
         workspace: Workspace.to_map(workspace),
-        workspace_view: workspace_dir,
+        workspace_dir: workspace_dir,
         member_worktrees: member_worktrees
       }
 
@@ -315,12 +315,12 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
 
       assert Process.get(:repo_path) == workspace_dir
       assert Process.get(:workspace) == Workspace.to_map(workspace)
-      assert Process.get(:workspace_view) == workspace_dir
+      assert Process.get(:workspace_dir) == workspace_dir
       assert Process.get(:member_worktrees) == member_worktrees
       assert Process.get(:workspace_primary_worktree) == "/never/one/worktree"
       # Both install paths anchor the workspace CONTEXT.md at the agent's own
       # workspace directory inside its VCT-root worktree (`workspace_dir`), the
-      # same value as `:workspace_view` — never the workspace's physical path.
+      # same value as `:workspace_dir` — never the workspace's physical path.
       assert Process.get(:workspace_context_root) == workspace_dir
       assert Process.get(:workspace_point) == workspace.point
       assert Enum.sort(Enum.map(Process.get(:workspace_members), & &1.id)) == ["one", "two"]
@@ -521,7 +521,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
       worktree_path: meta.worktree,
       retries: 0,
       workspace: Workspace.to_map(workspace),
-      workspace_view: meta.workspace_view,
+      workspace_dir: meta.workspace_dir,
       member_worktrees: meta.member_worktrees,
       spec: spec,
       meta: meta
@@ -630,7 +630,7 @@ defmodule EvoGit.Agent.Session.WorkspaceSetupTest do
           base ++
             [
               workspace: Workspace.to_map(workspace),
-              workspace_view: Keyword.get(opts, :workspace_view),
+              workspace_dir: Keyword.get(opts, :workspace_dir),
               member_worktrees: Keyword.get(opts, :member_worktrees) || %{},
               vct_point: workspace.point
             ]

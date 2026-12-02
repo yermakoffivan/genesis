@@ -435,7 +435,7 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       |> spec_opts(mode)
       |> delete_option(:repo_less)
       |> delete_option(:member_worktrees)
-      |> delete_option(:workspace_view)
+      |> delete_option(:workspace_dir)
       |> put_workspace_facts(workspace)
       |> put_workspace_bases(opts)
       |> Keyword.put(:persistent_state, false)
@@ -464,7 +464,7 @@ defmodule EvoGit.AgentScheduler.SessionOpts do
       |> delete_option(:repo_id)
       |> Keyword.put(:repo_id, "primary")
       |> delete_option(:member_worktrees)
-      |> delete_option(:workspace_view)
+      |> delete_option(:workspace_dir)
       |> put_workspace_facts(workspace)
 
     {:ok,

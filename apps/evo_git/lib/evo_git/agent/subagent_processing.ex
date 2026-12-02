@@ -466,7 +466,7 @@ defmodule EvoGit.Agent.SubagentProcessing do
          parent_repo_id
        )
        when is_map(state) do
-    view_dir = Map.get(state, :workspace_view) || repo_path
+    view_dir = Map.get(state, :workspace_dir) || repo_path
 
     member_worktrees =
       case Map.get(state, :member_worktrees) do

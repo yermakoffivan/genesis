@@ -267,7 +267,7 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
 
       # A workspace run's member worktrees and view dir are computed by the
       # dispatch, never carried in from the caller.
-      for key <- [:repo_less, :member_worktrees, :workspace_view] do
+      for key <- [:repo_less, :member_worktrees, :workspace_dir] do
         refute Keyword.has_key?(spec.opts, key),
                "expected #{inspect(key)} to be absent from a writable workspace spec"
       end
@@ -307,7 +307,7 @@ defmodule EvoGit.AgentScheduler.SessionOptsTest do
       # choice is left alone and no view/member-worktree facts are installed.
       assert Keyword.get(spec.opts, :persistent_state) == true
 
-      for key <- [:member_worktrees, :workspace_view] do
+      for key <- [:member_worktrees, :workspace_dir] do
         refute Keyword.has_key?(spec.opts, key),
                "expected #{inspect(key)} to be absent from a read-only workspace spec"
       end

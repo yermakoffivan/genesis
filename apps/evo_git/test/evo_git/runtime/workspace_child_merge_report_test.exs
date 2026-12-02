@@ -23,7 +23,7 @@ defmodule EvoGit.Runtime.WorkspaceChildMergeReportTest do
        `repos: %{member_id => %{commit_sha, branch_name, base_sha}}`.
 
   The process-dictionary facts mirror what `EvoGit.Agent.Session.Setup` installs
-  for a writable workspace run (`:workspace`, `:workspace_view`,
+  for a writable workspace run (`:workspace`, `:workspace_dir`,
   `:member_worktrees`, `:repo_path` = the view directory).
 
   `async: false` — it seeds ONE row in the app-owned `:evogit_sched_meta` /
@@ -222,14 +222,14 @@ defmodule EvoGit.Runtime.WorkspaceChildMergeReportTest do
   # shape `EvoGit.Agent.Session.Setup` puts on the agent process).
   defp install!(view, %Workspace{} = workspace, member_worktrees) do
     Process.put(:repo_path, view)
-    Process.put(:workspace_view, view)
+    Process.put(:workspace_dir, view)
     Process.put(:workspace, Workspace.to_map(workspace))
     Process.put(:member_worktrees, member_worktrees)
 
     on_exit(fn ->
       for key <- [
             :repo_path,
-            :workspace_view,
+            :workspace_dir,
             :workspace,
             :member_worktrees,
             :workspace_primary_worktree,

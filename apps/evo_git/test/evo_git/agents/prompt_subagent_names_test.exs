@@ -164,7 +164,7 @@ defmodule EvoGit.Agents.PromptSubagentNamesTest do
           workspace: facts,
           parent_id: nil,
           repo_less: false,
-          workspace_view: "/data/vct/.genesis/workers/worker_T1_A1/workspaces/acme",
+          workspace_dir: "/data/vct/.genesis/workers/worker_T1_A1/workspaces/acme",
           member_worktrees: %{"alpha" => "/repos/alpha/.genesis/workers/w"}
         })
 
@@ -173,7 +173,7 @@ defmodule EvoGit.Agents.PromptSubagentNamesTest do
           workspace: facts,
           parent_id: 7,
           repo_less: false,
-          workspace_view: "/data/vct/.genesis/workers/worker_T1_A2/workspaces/acme",
+          workspace_dir: "/data/vct/.genesis/workers/worker_T1_A2/workspaces/acme",
           member_worktrees: %{"alpha" => "/repos/alpha/.genesis/workers/w2"}
         })
 

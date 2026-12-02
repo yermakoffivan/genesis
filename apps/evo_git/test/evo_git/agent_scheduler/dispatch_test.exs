@@ -283,7 +283,7 @@ defmodule EvoGit.AgentScheduler.DispatchTest do
   describe "commit_pending_in_worktree/0 with a WORKSPACE run" do
     test "commits every tracked member worktree and never the view directory" do
       member = dirty_repo!("evogit_workspace_member_commit")
-      view = dirty_repo!("evogit_workspace_view_commit")
+      view = dirty_repo!("evogit_workspace_dir_commit")
 
       Process.put(:member_worktrees, %{"alpha" => member})
       # The VIEW directory is not a git repository and must never be committed:

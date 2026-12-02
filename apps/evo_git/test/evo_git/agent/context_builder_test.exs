@@ -248,7 +248,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
         %{
           workspace: workspace_facts(),
           repo_less: false,
-          workspace_view: "/data/workspace_views/t1/a1",
+          workspace_dir: "/data/workspace_dirs/t1/a1",
           member_worktrees: %{"genesis" => "/Source/genesis/.genesis/workers/w1"}
         },
         extra
@@ -346,9 +346,9 @@ defmodule EvoGit.Agent.ContextBuilderTest do
       run = workspace_run_state()
 
       for state <- [
-            Map.drop(run, [:workspace_view]),
+            Map.drop(run, [:workspace_dir]),
             Map.drop(run, [:member_worktrees]),
-            Map.merge(run, %{workspace_view: nil}),
+            Map.merge(run, %{workspace_dir: nil}),
             Map.merge(run, %{member_worktrees: nil})
           ] do
         section = ContextBuilder.build_workspace_section(state)
@@ -370,7 +370,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
           repo_less: false,
           vct_point: "vct:///workspaces/acme",
           workspace: %{workspace_facts() | "path" => workspace_root},
-          workspace_view: workspace_dir,
+          workspace_dir: workspace_dir,
           member_worktrees: %{},
           repo_notes: nil,
           quality_level: nil,
@@ -406,7 +406,7 @@ defmodule EvoGit.Agent.ContextBuilderTest do
           repo_less: true,
           vct_point: "vct:///workspaces/acme",
           workspace: %{workspace_facts() | "path" => workspace_root},
-          workspace_view: nil,
+          workspace_dir: nil,
           member_worktrees: %{},
           repo_notes: nil,
           quality_level: nil,

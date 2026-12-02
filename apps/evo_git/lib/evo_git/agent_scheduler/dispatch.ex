@@ -417,7 +417,7 @@ defmodule EvoGit.AgentScheduler.Dispatch do
     #
     # A READ-ONLY project-scoped Assistant session owns NEITHER: it carries no
     # member worktree and no view directory, so its `%SchedMeta{}` row keeps
-    # `member_worktrees: %{}` and `workspace_view: nil`. Recording computed
+    # `member_worktrees: %{}` and `workspace_dir: nil`. Recording computed
     # worktree paths there would hand the tool layer a writable scope the
     # session must not have.
     {meta, sched_worktree} =

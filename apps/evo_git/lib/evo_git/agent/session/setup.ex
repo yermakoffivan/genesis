@@ -254,11 +254,11 @@ defmodule EvoGit.Agent.Session.Setup do
 
   # The workspace `CONTEXT.md` anchor a re-installed process uses: the agent's
   # own workspace directory inside its VCT-root worktree (the same value as
-  # `:workspace_view`), so a context write lands on the agent's VCT branch;
+  # `:workspace_dir`), so a context write lands on the agent's VCT branch;
   # only an absent/blank directory (the READ-ONLY, repo-less shape) falls back
   # to the workspace's physical `"path"`. TOTAL.
   defp workspace_context_root(ctx) do
-    case ctx.workspace_view do
+    case ctx.workspace_dir do
       view when is_binary(view) and view != "" -> view
       _absent -> workspace_map_field(ctx.workspace, "path")
     end
@@ -427,13 +427,13 @@ defmodule EvoGit.Agent.Session.Setup do
     # keys, so its process dictionary is byte-identical.
     if workspace_run?(ctx.workspace) do
       Process.put(:workspace, ctx.workspace)
-      Process.put(:workspace_view, ctx.workspace_view)
+      Process.put(:workspace_dir, ctx.workspace_dir)
       Process.put(:member_worktrees, ctx.member_worktrees)
       Process.put(:workspace_primary_worktree, ctx.workspace_primary_worktree)
 
       # The workspace CONTEXT.md anchor is the agent's OWN workspace directory
       # inside its VCT-root worktree (`<vct_root>/.genesis/workers/
-      # worker_T<n>_A<m>/workspaces/<slug>`, the SAME value as `:workspace_view`),
+      # worker_T<n>_A<m>/workspaces/<slug>`, the SAME value as `:workspace_dir`),
       # so a context write is committed onto THIS agent's VCT branch. Only when
       # that directory is absent/blank (a READ-ONLY, repo-less session
       # provisions none) does it fall back to the workspace's physical `"path"`.
@@ -444,8 +444,8 @@ defmodule EvoGit.Agent.Session.Setup do
       # The VCT-root worktree facts, derived from the cwd (a VCT worktree's
       # `workspaces/<slug>` directory). Only a path with that exact shape yields
       # them; anything else installs neither key.
-      if is_binary(ctx.workspace_view) do
-        case WorkspaceInstall.vct_facts_from_workspace_dir(ctx.workspace_view) do
+      if is_binary(ctx.workspace_dir) do
+        case WorkspaceInstall.vct_facts_from_workspace_dir(ctx.workspace_dir) do
           %{worktree: worktree, vct_root: vct_root} ->
             Process.put(:vct_worktree, worktree)
             Process.put(:vct_root, vct_root)
@@ -502,10 +502,10 @@ defmodule EvoGit.Agent.Session.Setup do
     # working).
     workspace = workspace_run_facts(ctx)
 
-    {workspace_view, member_worktrees, _primary_worktree} =
+    {workspace_dir, member_worktrees, _primary_worktree} =
       workspace_provisioning(
         repo_less,
-        {get_field(ctx, :workspace_view), get_field(ctx, :member_worktrees) || %{}, nil}
+        {get_field(ctx, :workspace_dir), get_field(ctx, :member_worktrees) || %{}, nil}
       )
 
     # A WORKSPACE run that is NOT repo-less sits in its own VCT-root worktree's
@@ -515,7 +515,7 @@ defmodule EvoGit.Agent.Session.Setup do
     # PHYSICAL directory.
     repo_path =
       if not repo_less and workspace_run?(workspace) do
-        workspace_view || fetch_field!(ctx, :repo_path)
+        workspace_dir || fetch_field!(ctx, :repo_path)
       else
         fetch_field!(ctx, :repo_path)
       end
@@ -595,7 +595,7 @@ defmodule EvoGit.Agent.Session.Setup do
           # gains the ONE `# Workspace` section. Absent for every other run, so
           # its block stays byte-identical.
           workspace: workspace,
-          workspace_view: workspace_view,
+          workspace_dir: workspace_dir,
           member_worktrees: member_worktrees
         })
 
@@ -690,7 +690,7 @@ defmodule EvoGit.Agent.Session.Setup do
         repo_less: repo_less,
         vct_point: vct_point,
         workspace: workspace,
-        workspace_view: workspace_view,
+        workspace_dir: workspace_dir,
         member_worktrees: member_worktrees,
         quality_level: quality_level,
         objective: objective,
@@ -920,10 +920,10 @@ defmodule EvoGit.Agent.Session.Setup do
 
     member_worktrees = get_field(source, :member_worktrees) || %{}
 
-    {workspace_view, member_worktrees, workspace_primary_worktree} =
+    {workspace_dir, member_worktrees, workspace_primary_worktree} =
       workspace_provisioning(
         repo_less,
-        {get_field(source, :workspace_view), member_worktrees,
+        {get_field(source, :workspace_dir), member_worktrees,
          get_field(source, :workspace_primary_worktree) ||
            WorkspaceInstall.primary_member_worktree(workspace, member_worktrees)}
       )
@@ -938,7 +938,7 @@ defmodule EvoGit.Agent.Session.Setup do
           # `workspaces/<slug>` directory and its framework root is the VCT root
           # that directory was derived from, so nothing is written inside a member
           # repository.
-          path = workspace_view || worktree_path
+          path = workspace_dir || worktree_path
           {path, workspace_vct_root(path)}
 
         true ->
@@ -954,7 +954,7 @@ defmodule EvoGit.Agent.Session.Setup do
       repo_less: repo_less,
       vct_point: location_fact(source, :vct_point),
       workspace: workspace,
-      workspace_view: workspace != nil && workspace_view,
+      workspace_dir: workspace != nil && workspace_dir,
       member_worktrees: member_worktrees,
       workspace_primary_worktree: workspace_primary_worktree,
       custom_agent_id: Keyword.get(spec.opts, :custom_agent_id),
@@ -976,10 +976,10 @@ defmodule EvoGit.Agent.Session.Setup do
     repo_less = state.repo_less == true
     workspace = if workspace_run?(state.workspace), do: state.workspace, else: nil
 
-    {workspace_view, member_worktrees, workspace_primary_worktree} =
+    {workspace_dir, member_worktrees, workspace_primary_worktree} =
       workspace_provisioning(
         repo_less,
-        {state.workspace_view, state.member_worktrees || %{},
+        {state.workspace_dir, state.member_worktrees || %{},
          WorkspaceInstall.primary_member_worktree(workspace, state.member_worktrees || %{})}
       )
 
@@ -999,7 +999,7 @@ defmodule EvoGit.Agent.Session.Setup do
       repo_less: repo_less,
       vct_point: state.vct_point,
       workspace: workspace,
-      workspace_view: workspace && workspace_view,
+      workspace_dir: workspace && workspace_dir,
       member_worktrees: member_worktrees,
       workspace_primary_worktree: workspace_primary_worktree,
       custom_agent_id: state.custom_agent_id,

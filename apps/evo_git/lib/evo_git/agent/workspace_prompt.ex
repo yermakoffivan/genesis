@@ -20,13 +20,13 @@ defmodule EvoGit.Agent.WorkspacePrompt do
       authority statement, and the delegation clause
       (`EvoGit.Agents.PromptFragments.workspace_spawn_clause/0`);
     * the READ-ONLY, repo-less workspace-scoped Assistant session
-      (`repo_less: true`, no `:workspace_view` and no `:member_worktrees`) —
+      (`repo_less: true`, no `:workspace_dir` and no `:member_worktrees`) —
       `EvoGit.Agents.PromptFragments.workspace_read_only_clause/0` alone: the
       same member symlinks for reads, no code writes (changes are delegated by
       starting tasks), the workspace's own `CONTEXT.md` still writable, and no
       worktree/subagent-worktree prose.
 
-  `:workspace_view` names the run agent's workspace DIRECTORY — the
+  `:workspace_dir` names the run agent's workspace DIRECTORY — the
   `workspaces/<slug>` subdirectory of its own worktree of the VCT root
   repository — not a view of anything: it is the agent's cwd, and the whole of
   this module's writable variant describes working there.
@@ -74,14 +74,14 @@ defmodule EvoGit.Agent.WorkspacePrompt do
   # The READ-ONLY variant: the workspace-scoped Assistant session carries
   # `repo_less: true` and provisions no worktree. `:repo_less` is the
   # authoritative flag (the state map carries it from the spec opts); the
-  # absent `:workspace_view` / `:member_worktrees` are the same fact seen in the
+  # absent `:workspace_dir` / `:member_worktrees` are the same fact seen in the
   # provisioning fields, so either shape renders the read-only clause. A
   # WRITABLE workspace run always carries BOTH provisioning fields (its own
   # workspace directory and its per-member worktrees, even when every member
   # worktree map is empty), so the two arms never overlap.
   defp read_only?(%{} = state) do
     Map.get(state, :repo_less) == true or
-      is_nil(Map.get(state, :workspace_view)) or
+      is_nil(Map.get(state, :workspace_dir)) or
       is_nil(Map.get(state, :member_worktrees))
   end
 

@@ -85,13 +85,13 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
               task_local_id
             )
 
-          workspace_view = planned_workspace_dir(meta, task_local_id, workspace.slug)
+          workspace_dir = planned_workspace_dir(meta, task_local_id, workspace.slug)
           primary_worktree = primary_member_worktree(workspace, member_worktrees)
 
           meta = %{
             meta
             | member_worktrees: member_worktrees,
-              workspace_view: workspace_view,
+              workspace_dir: workspace_dir,
               worktree: primary_worktree || worktree_path
           }
 
@@ -168,7 +168,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
 
     * a process that is not a workspace run at all answers `:not_workspace`, so
       the caller keeps its ordinary single-worktree behaviour;
-    * a WORKSPACE process (`:workspace` / `:workspace_view` installed) that
+    * a WORKSPACE process (`:workspace` / `:workspace_dir` installed) that
       tracks NO member worktree is a HARD NO-OP answering `:ok` — its cwd is
       the `workspaces/<slug>` directory of its own VCT-root worktree, so an
       `add --all` there would commit the VCT tree (member entries are symlinks,
@@ -345,7 +345,7 @@ defmodule EvoGit.AgentScheduler.WorkspaceDispatch do
   defp workspace_process? do
     case Process.get(:workspace) do
       %{} = workspace -> map_size(workspace) > 0
-      _absent -> is_binary(Process.get(:workspace_view))
+      _absent -> is_binary(Process.get(:workspace_dir))
     end
   end
 

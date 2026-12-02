@@ -1030,7 +1030,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
       on_exit(fn ->
         for key <- [
               :repo_path,
-              :workspace_view,
+              :workspace_dir,
               :workspace,
               :member_worktrees,
               :workspace_primary_worktree,
@@ -1093,7 +1093,7 @@ defmodule EvoGit.Agent.SubagentProcessingTest do
         repo_id: "primary",
         vct_point: @workspace_point,
         workspace: workspace_facts(view, member_worktrees),
-        workspace_view: view,
+        workspace_dir: view,
         member_worktrees: member_worktrees
       }
     end
