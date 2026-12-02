@@ -383,6 +383,11 @@ defmodule EvoDashWeb.ProjectsLive.Events.Project do
     end
   end
 
+  # Hooks from the previous composer can still have queued attachment events.
+  def handle(event, _params, %{assigns: %{live_action: :settings}} = socket)
+      when event in ~w(file_pick file_pick_manual remove_staged_attachment),
+      do: {:noreply, socket}
+
   def handle("file_pick", params, socket) do
     # Attach-file flow for the objective editor: same server-side picker as
     # "directory_pick" but in :file mode (the parallel DirectoryPicker work

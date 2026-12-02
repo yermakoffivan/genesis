@@ -396,6 +396,7 @@ defmodule EvoDashWeb.ProjectsLive.Events.Task do
             {:noreply,
              socket
              |> assign(:task_launch_seq, seq)
+             |> assign(:task_launch_draft_id, socket.assigns[:overview_draft_id])
              |> assign(:task_launching, true)}
 
           {:error, reason} ->

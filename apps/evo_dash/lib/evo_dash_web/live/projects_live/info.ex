@@ -48,6 +48,14 @@ defmodule EvoDashWeb.ProjectsLive.Info do
   @attach_picker_id_image "objective_file_image"
   @attach_picker_id_audio "objective_file_audio"
 
+  def handle(
+        {:directory_picker_result, picker_id, _result},
+        %{assigns: %{live_action: :settings}} = socket
+      )
+      when picker_id in [@attach_picker_id, @attach_picker_id_image, @attach_picker_id_audio] do
+    {:noreply, Attachments.discard(socket, picker_id)}
+  end
+
   def handle({:directory_picker_result, @attach_picker_id, {:ok, path}}, socket) do
     {:noreply, Attachments.start_pick(socket, @attach_picker_id, path)}
   end
@@ -67,10 +75,8 @@ defmodule EvoDashWeb.ProjectsLive.Info do
 
   # The ONE result message of an off-process attachment read: a plain send/2
   # from the supervised task (EvoDashWeb.ProjectsLive.AttachFile), hence the
-  # doubly nested tag. `Attachments.loaded/5` owns the `:attach_pending` guard
-  # (a result whose pick is no longer pending — superseded, or discarded by a
-  # node switch — is dropped) and applies the base prompt snapshotted when
-  # that pick started.
+  # doubly nested tag. `Attachments.loaded/5` applies the snapshotted prompt
+  # only while the picker is pending and Settings is not active.
   def handle({{:attachment_loaded, picker_id, path, kind}, result}, socket) do
     {:noreply, Attachments.loaded(socket, picker_id, path, kind, result)}
   end
@@ -378,7 +384,8 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     if seq != socket.assigns.task_launch_seq do
       {:noreply, socket}
     else
-      socket = assign(socket, :task_launching, false)
+      launch_draft_id = socket.assigns[:task_launch_draft_id]
+      socket = assign(socket, task_launching: false, task_launch_draft_id: nil)
 
       case result do
         {:ok, {:ok, task}} ->
@@ -392,7 +399,7 @@ defmodule EvoDashWeb.ProjectsLive.Info do
              )
            )
            |> EvoDashWeb.LiveHooks.NodeAware.assign_active_tasks()
-           |> maybe_reset_launched_task_form()}
+           |> maybe_reset_launched_task_form(launch_draft_id)}
 
         {:ok, {:error, :no_task_model}} ->
           {:noreply,
@@ -535,17 +542,22 @@ defmodule EvoDashWeb.ProjectsLive.Info do
     end
   end
 
-  # A launch acknowledged after navigation to Settings still updates the task
-  # list, but must not reset or emit browser events for the absent composer.
-  defp maybe_reset_launched_task_form(%{assigns: %{live_action: :settings}} = socket), do: socket
+  # Success still updates the task list and flash after navigation; only the
+  # composer that submitted this launch may have its form and draft cleared.
+  defp maybe_reset_launched_task_form(%{assigns: %{live_action: :settings}} = socket, _draft_id),
+    do: socket
 
-  defp maybe_reset_launched_task_form(socket) do
-    socket
-    |> Assigns.assign_form_defaults()
-    |> assign(:staged_attachments, [])
-    |> StatePersistence.maybe_persist_state()
-    # The textarea is phx-update="ignore"; clearing the assign isn't enough.
-    |> push_event("clear_prompt", %{})
+  defp maybe_reset_launched_task_form(socket, draft_id) do
+    if socket.assigns[:overview_draft_id] == draft_id do
+      socket
+      |> Assigns.assign_form_defaults()
+      |> assign(:staged_attachments, [])
+      |> StatePersistence.maybe_persist_state()
+      # The textarea is phx-update="ignore"; clearing the assign isn't enough.
+      |> push_event("clear_prompt", %{})
+    else
+      socket
+    end
   end
 
   # A repeat or OLDER generation for the same config dir is not a new change.
