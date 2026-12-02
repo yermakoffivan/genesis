@@ -371,7 +371,7 @@ defmodule EvoDashWeb.ProjectsLive do
     if socket.assigns.workbench_open_requested, do: open_project_palette(socket), else: socket
   end
 
-  defp page_title(:settings), do: gettext("Project Settings")
+  defp page_title(:settings), do: gettext("Workspace Settings")
   defp page_title(:system_dashboard), do: gettext("System Dashboard")
   defp page_title(_), do: gettext("Workspaces")
 
