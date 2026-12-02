@@ -181,14 +181,27 @@
   grid-template-rows: [titlebar] var(--shell-titlebar-h) [topbar] var(--shell-topbar-h)
     [page] minmax(0, 1fr) [bottom];
 }
-#workbench-shell,
-#workbench-shell > #workbench-chrome,
-#workbench-shell #shell-row,
-#workbench-shell .workbench-main,
-#workbench-shell .workbench-center {
-  display: grid;
-  grid-template: subgrid / subgrid;
+/* Older WebView2/Chromium can run the shared grid (:has) without subgrid.
+   Drop only the structural boxes, preserving their DOM and inert behavior.
+   The measurable center still spans both rows and lays out its own flex column. */
+@supports not (grid-template-columns: subgrid) {
+  #workbench-shell,
+  #workbench-shell > #workbench-chrome,
+  #workbench-shell #shell-row,
+  #workbench-shell .workbench-main { display: contents; }
+  #workbench-shell .workbench-center { display: flex; }
 }
+@supports (grid-template-columns: subgrid) {
+  #workbench-shell,
+  #workbench-shell > #workbench-chrome,
+  #workbench-shell #shell-row,
+  #workbench-shell .workbench-main,
+  #workbench-shell .workbench-center {
+    display: grid;
+    grid-template: subgrid / subgrid;
+  }
+}
+
 #workbench-shell,
 #workbench-shell > #workbench-chrome { grid-area: titlebar / sidebar / bottom / edge; }
 #workbench-chrome > #desktop-titlebar { grid-area: titlebar / sidebar / topbar / edge; }
@@ -230,9 +243,14 @@
   pointer-events: none;
 }
 
-/* Page feedback used to follow the z-50 chrome in DOM order. Keep it
-   above that chrome, but below the later z-51 right drawer. */
-#workbench-page > :is(#guide-panel, .fixed:has(#desktop-quit-confirm-btn)) { z-index: 51; }
+/* The nonmodal guide clears the z-50 chrome but stays below the right drawer
+   at the same layer (51): the drawer follows the routed page in DOM order. */
+#workbench-page > #guide-panel { z-index: 51; }
+
+/* Fixed div dialogs must clear the z-51 drawer, but stay below the z-60
+   flash group. Issues may be owned by either the routed page or the shell. */
+#app-layout div#github-issues-modal { z-index: 52; }
+#app-layout #workbench-page > .fixed:has(#desktop-quit-confirm-btn) { z-index: 53; }
 
 #workbench-project-preview {
   position: fixed;
