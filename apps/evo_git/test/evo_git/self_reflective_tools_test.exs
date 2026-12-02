@@ -359,13 +359,13 @@ defmodule EvoGit.SelfReflectiveToolsTest do
 
     assert prompt =~ "Several matches or no match mean you ask"
 
-    assert prompt =~ "owns no repository of its own, only an ordered member list"
+    assert prompt =~ "a grouping link over an ordered member list, not a repository of its own"
     # A workspace run is executable through `RuntimeOpts.admit_task_path/1`, and
-    # the persona must name its WRITABLE multi-repository, VIEW-directory,
+    # the persona must name its WRITABLE multi-repository, VCT-root-worktree,
     # per-member-git contract before the user agrees to a workspace run.
     assert prompt =~ "it IS executable as a WRITABLE multi-repository run"
-    assert prompt =~ "works in a private VIEW directory holding one directory symlink per member"
-    assert prompt =~ "Git commands run PER MEMBER"
+    assert prompt =~ "the root agent works in a git worktree of that repository"
+    assert prompt =~ "Git commands for member code run PER MEMBER"
 
     assert prompt =~
              "every member gets its own ordinary git worktree and all members share one branch name"
