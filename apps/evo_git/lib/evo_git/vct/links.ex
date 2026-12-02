@@ -9,12 +9,18 @@ defmodule EvoGit.VCT.Links do
   The pure LIST rules stay in `EvoGit.VCT.Table` — nothing here re-implements
   them — and the link value object stays in `EvoGit.VCT.Link`.
 
-  `persist/2` replaces the WHOLE table atomically
-  (`EvoGit.Store.save_vct_links/2`) and `commit/3` is the ONE mutation funnel:
+  `persist/3` replaces the WHOLE table atomically
+  (`EvoGit.Store.save_vct_links/2`) and `commit/4` is the ONE mutation funnel:
   it persists, then replaces the cached list, then broadcasts exactly one
   `{:vct_updated, node()}` on `"vct"`.
   A failed persist answers `{:error, :store_unavailable}` (or the store's own
   reason) and leaves both memory and the database untouched.
+
+  A boot that could not READ the table is UNKNOWN, never empty: `load_table/1`
+  reports the failure separately from an empty table, the decoded rows plus the
+  raw undecodable ones ride `EvoGit.VCT`'s state, and every persist writes the
+  preserved rows back VERBATIM — an unreadable row (or a failed read) can never
+  delete a link.
   """
 
   require Logger
@@ -39,37 +45,49 @@ defmodule EvoGit.VCT.Links do
 
   ## Boot: load the link table from the task store
 
+  # Reads the table ONCE and splits it into the decoded links plus the RAW
+  # STRING-KEYED store maps that could not be decoded, which the caller carries
+  # and hands back to `persist/3` so an unreadable row is preserved instead of
+  # dropped. A FAILED READ is reported as `{:error, reason}` — never as an empty
+  # table — so boot never confuses "no links" with "unknown".
   @doc false
-  @spec load_links(term()) :: [Link.t()]
-  def load_links(store) do
-    store
-    |> store_links()
-    |> Enum.flat_map(fn map ->
-      case Link.from_map(map) do
-        {:ok, link} ->
-          [link]
-
-        {:error, reason} ->
-          Logger.warning("VCT: dropping an invalid link row: #{inspect({map, reason})}")
-          []
-      end
-    end)
+  @spec load_table(term()) :: {:ok, [Link.t()], [map()]} | {:error, term()}
+  def load_table(store) do
+    case read_store_rows(store) do
+      {:ok, rows} when is_list(rows) -> split_rows(rows)
+      {:ok, other} -> {:error, {:invalid_store_reply, other}}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
-  # Total: a store that is absent, down or holding an undecodable row never
-  # crashes boot.
-  @doc false
-  @spec store_links(term()) :: [map()]
-  def store_links(store) do
-    EvoGit.Store.list_vct_links(store)
+  defp split_rows(rows) do
+    {links, preserved} =
+      Enum.reduce(rows, {[], []}, fn row, {links, preserved} ->
+        case Link.from_map(row) do
+          {:ok, link} ->
+            {[link | links], preserved}
+
+          {:error, reason} ->
+            Logger.warning("VCT: preserving an undecodable link row: #{inspect({row, reason})}")
+            {links, [row | preserved]}
+        end
+      end)
+
+    {:ok, Enum.reverse(links), Enum.reverse(preserved)}
+  end
+
+  # Total: a store that is absent, down or timed out never crashes boot — the
+  # failure is logged ONCE here and reported as `{:error, :store_unavailable}`.
+  defp read_store_rows(store) do
+    {:ok, EvoGit.Store.list_vct_links(store)}
   rescue
     exception ->
       Logger.warning("VCT: could not load the link table: #{Exception.message(exception)}")
-      []
+      {:error, :store_unavailable}
   catch
     :exit, reason ->
       Logger.warning("VCT: could not load the link table: #{inspect(reason)}")
-      []
+      {:error, :store_unavailable}
   end
 
   ## Boot: host-declared system links
@@ -221,19 +239,33 @@ defmodule EvoGit.VCT.Links do
   # then broadcast ONCE, then apply the materialization ops best effort.
   # `ok_reply` is what the caller gets on success; a materialization failure
   # never changes that reply.
+  #
+  # A boot that could not READ the table (`loaded?: false`) makes every mutation
+  # `{:error, :store_unavailable}`: persisting the CACHE then would write an
+  # empty table over rows we never read.
   @doc false
   @spec commit(map(), [Link.t()], term(), [term()]) :: {:reply, term(), map()}
   def commit(state, links, ok_reply, ops \\ []) do
-    case persist(state.store, links) do
-      :ok ->
-        broadcast_link_change(state.pubsub)
-        apply_ops(ops, state, links)
-        {:reply, ok_reply, %{state | links: links}}
+    if loaded?(state) do
+      case persist(state.store, links, preserved_rows(state)) do
+        :ok ->
+          broadcast_link_change(state.pubsub)
+          apply_ops(ops, state, links)
+          {:reply, ok_reply, %{state | links: links}}
 
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
+        {:error, reason} ->
+          {:reply, {:error, reason}, state}
+      end
+    else
+      {:reply, {:error, :store_unavailable}, state}
     end
   end
+
+  # `loaded?: false` means boot could not READ the table, so it is UNKNOWN — not
+  # empty. An absent key (a state assembled by a test) reads as loaded.
+  defp loaded?(state), do: Map.get(state, :loaded?, true) != false
+
+  defp preserved_rows(state), do: Map.get(state, :preserved, [])
 
   # Materialization runs ONLY after a SUCCESSFUL persist AND the single
   # broadcast — the persisted row stays authoritative, so a persist failure
@@ -250,10 +282,20 @@ defmodule EvoGit.VCT.Links do
 
   # The WHOLE table is replaced atomically by the store, so the in-memory list
   # and the database can never disagree; a failed write leaves both untouched.
+  #
+  # `preserved` carries the RAW store rows the decoder could not understand:
+  # they are appended VERBATIM, so a malformed row survives every persist. A
+  # decoded link always WINS a point it now owns, so the two shapes can never
+  # collide on the `point` unique key. The store round-trips the 7 columns of an
+  # entry map unchanged (an untranslatable value raises inside the transaction
+  # and leaves the table untouched, never dropping rows).
   @doc false
-  @spec persist(term(), [Link.t()]) :: :ok | {:error, term()}
-  def persist(store, links) do
-    EvoGit.Store.save_vct_links(store, Enum.map(links, &Link.to_map/1))
+  @spec persist(term(), [Link.t()], [map()]) :: :ok | {:error, term()}
+  def persist(store, links, preserved \\ []) do
+    EvoGit.Store.save_vct_links(
+      store,
+      Enum.map(links, &Link.to_map/1) ++ preserved(preserved, links)
+    )
   rescue
     exception ->
       Logger.warning("VCT: could not persist the link table: #{Exception.message(exception)}")
@@ -263,6 +305,29 @@ defmodule EvoGit.VCT.Links do
       Logger.warning("VCT: could not persist the link table: #{inspect(reason)}")
       {:error, :store_unavailable}
   end
+
+  # The preserved rows worth writing: still a map, one per point, and never a
+  # point a DECODED link already owns (the decoded spelling wins).
+  defp preserved(preserved, links) when is_list(preserved) do
+    owned = link_points(links)
+
+    preserved
+    |> Enum.filter(&is_map/1)
+    |> Enum.uniq_by(&raw_point/1)
+    |> Enum.reject(fn row -> MapSet.member?(owned, raw_point(row)) end)
+  end
+
+  defp preserved(_preserved, _links), do: []
+
+  defp link_points(links) do
+    Enum.reduce(links, MapSet.new(), fn
+      %Link{point: point}, acc -> MapSet.put(acc, point)
+      _other, acc -> acc
+    end)
+  end
+
+  defp raw_point(row) when is_map(row), do: Map.get(row, "point") || Map.get(row, :point)
+  defp raw_point(_row), do: nil
 
   # ONE broadcast per successful mutation: the node-aware `"vct"` notification,
   # published on the instance's own PubSub (`:pubsub` init opt).
