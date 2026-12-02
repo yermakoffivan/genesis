@@ -19,7 +19,7 @@ Phoenix LiveView pages plus their support modules for the EvoDash UI — task ma
 ## API Surface
 | Module | Route | Summary |
 |--------|-------|---------|
-| `ProjectsLive` | `GET /` and `GET /projects` | Projects page — a workspace selection lands on the project overview and the task composer is an explicit step; ONE command-palette list of the node's workspaces (plus Open by Path and Create New Project), the workspace member editor and the GitHub issues modal. Detail: `projects_live/CONTEXT.md`. |
+| `ProjectsLive` | `GET /`, `GET /projects`, and `GET /projects/settings` | A workspace selection lands on the project overview; task composition, Assistant conversation, and Project Settings are separate choices, with the same workspace palette and node context. Detail: `projects_live/CONTEXT.md`. |
 | `HomeLive` | `GET /assistant` (+ `?session=<agent_id>`; `GET /help` 302-redirects, query preserved) | Genesis Assistant page (sidebar **Assistant**, `current_page` `:assistant`); one-shot `:reflect` fallback. Detail: `home_live/CONTEXT.md`. |
 | `WelcomeLive` | `GET /welcome` | Local-only six-step wizard for one canonical provider profile inside `ProviderWizard.wizard_shell/1`; `skip`/`get_started` redirect to `/welcome/complete`. Detail: `welcome_live/CONTEXT.md`. |
 | `WelcomeCompleteLive` | `GET /welcome/complete` | Completion page — the example task and "Go to Dashboard", which calls `EvoGit.Config.VersionState.complete_onboarding/0` (`Code.ensure_loaded?/1`-guarded) then navigates to `/projects`. |
@@ -109,8 +109,14 @@ Per-page spawn sites, message shapes, NESTED/flat tag forms and stale guards (Pr
 - **Config read inventory for this node** (no page here opens config.toml/credentials.toml with `File` APIs): `VersionState.onboarding_needed?/0` on the dead render only (`projects_live.ex`, `home_live.ex`); `resolve/0` on every ProjectsLive mount plus the deferred `config_status/0` (re-run per node-matching config reload); `config_status/0` at mount in `tasks_live.ex`, `review_live.ex`, `processes_live.ex`; `home_live/model_select.ex` synchronously in `handle_params/3`; `platform_info.ex` reading raw `user_config/0` for the `[nix] enabled` gate; `welcome_complete_live.ex` via `VersionState.complete_onboarding/0`. Agents reads are async (`load_data.ex` `config_status/0`, `threshold_cache.ex` → `NodeContext.get_resolved_config/1`), `system_live.ex` runs `SystemCheck.run_all_checks/0` inside the async self-check, and `llm_selection.ex`/`project.ex`'s `*_from_config/2` never read disk.
 - **`@config_status` is refreshed by ProjectsLive at mount (deferred one frame) and on every node-matching `{:config_reloaded, …}` `"config"` broadcast** (the page subscribes to that topic and re-sends `:load_config_status`), while every other page captures it per mount — the layout warning banner reacts without a remount only on `/projects`/`/`, and SystemLive's `rerun_checks` recomputes it elsewhere.
 - **Remote-node reads in these flows are `SafeCall`-guarded or spawned.** Rule for new code: a click that must report an outcome → `SafeCall.run/1` inline; anything a render depends on → supervised task + seq/node guard; never a bare `NodeContext`/`TaskRegistry` call on the LiveView process.
+### Project Settings routing
+`ProjectsLive :settings` is a patch destination in the same LiveView as the project overview and composer, and its `project` and `node` identify the editor independently of either draft.
+The page keeps the Settings selection when changing or reconnecting nodes and mounts `#project-settings-editor` only after both the node and workspace point are usable.
+Settings does not install the task draft hook, read composer or Assistant intent from the URL, or offer an automatic Assistant draft; returning to a task still uses its original draft scope.
+Opening a raw project path resolves it off-process on the selected node and canonicalizes the selection before the editor mounts.
+
 ## Constraints
-- Each LiveView uses either an inline `render/1` or a companion `.html.heex` template — not both. (Every page except `AgentsLive`, which uses its companion template, renders inline.)
+- Each LiveView uses either an inline `render/1` or a companion `.html.heex` template — not both.
 - Auto-refresh intervals must be gated behind `connected?/1` to avoid leaking timers.
 - Naming: `<name>_live.ex` for modules, `<name>_live.html.heex` for companion templates.
 - **No `try/rescue` around config/core-value loading.** LiveViews must NOT wrap `EvoGit.Config.*`, `EvoGit.AgentScheduler.*` or `EvoGit.SystemCheck.*` calls: if these crash the LiveView SHOULD crash truthfully — a wrong default (`false`, `%{}`, `100_000`) is worse than a visible crash, and the supervision tree handles recovery.

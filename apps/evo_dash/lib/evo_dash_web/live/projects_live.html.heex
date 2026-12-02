@@ -34,45 +34,34 @@
     ></iframe>
   </EvoDashWeb.Layouts.app>
 <% else %>
+  <% settings? = Overview.settings?(assigns) %>
   <% empty_workbench? = @workbench_reconnect_params["wb_home"] == "1" %>
-  <% remote_gate? = EvoDashWeb.RemoteGateComponents.gate_active?(assigns) %>
+  <% remote_gate? = !project_context_ready?(assigns) %>
   <% loading_project? = @remote_project_loading != nil and !empty_workbench? %>
   <% overview? = Overview.visible?(assigns) %>
   <% workspace_selected? = DraftScope.workspace_point?(@active_project_path) %>
   <% composing_task? =
-    !remote_gate? and !loading_project? and !overview? and !@workbench_idle? and
+    !settings? and !remote_gate? and !loading_project? and !overview? and !@workbench_idle? and
       not is_nil(@active_project) %>
-  <% draft_scope = StatePersistence.draft_scope(assigns) %>
+  <% draft_scope = unless settings?, do: StatePersistence.draft_scope(assigns) %>
   <%!-- TWO identities, never mixed: the sidebar's workspace ROWS (and the
         workbench's current-project label) are keyed by the workspace POINT,
         while the Git pane needs a REAL OS checkout path and must never be
         handed a `vct:` value. --%>
-  <% workbench_project =
-    if workspace_selected?, do: @active_project_path %>
+  <% workbench_project = if workspace_selected? and !remote_gate?, do: @active_project_path %>
   <% git_project =
-    cond do
-      remote_gate? ->
-        nil
-
-      # A WORKSPACE is one agent scope over its member repositories: no
-      # member is "the" project repository, so the Git pane gets no project
-      # at all — never a member path and never the `vct:` point (which is
-      # not a checkout).
-      workspace_selected? ->
-        nil
-
-      true ->
-        @active_project_path
-    end %>
+    if !remote_gate? and !settings? and !workspace_selected?, do: @active_project_path %>
   <% settled_scope? =
-    !remote_gate? and !ModelSelectionScope.pending_remote?(assigns) and
-      is_nil(@remote_project_loading) and is_nil(@workbench_project_selection) %>
+    !remote_gate? and is_nil(@remote_project_loading) and is_nil(@workbench_project_selection) %>
   <% scope = if settled_scope?, do: Overview.scope(assigns) %>
   <% new_conversation? =
     settled_scope? and
       (scope.kind == :workspace or git_project == scope.exec_path) and
       not is_nil(Overview.assistant_path(assigns)) %>
   <% selected = @workbench_reconnect_params["project"] %>
+  <% settings_point =
+    if settings? and settled_scope? and workspace_selected? and selected == @active_project_path,
+      do: @active_project_path %>
   <% context_name =
     if settled_scope? and !@workbench_idle? and is_binary(selected) and
          EvoGit.Util.Strings.present?(selected) do
@@ -84,12 +73,13 @@
     end %>
   <EvoDashWeb.Layouts.app
     flash={@flash}
-    current_page={:dashboard}
+    current_page={if settings?, do: :project_settings, else: :dashboard}
+    workbench_title={if settings?, do: gettext("Project Settings")}
     config_status={@config_status}
     current_node_id={@current_node_id}
     remote_targets={assigns[:remote_targets] || []}
     connection_statuses={assigns[:connection_statuses] || %{}}
-    active_project_path={@active_project_path}
+    active_project_path={unless remote_gate?, do: @active_project_path}
     workbench_launch={
       %{
         model_selection: @model_selection,
@@ -133,12 +123,14 @@
           historical; renaming it would require touching assets/css/app.css
           (out of scope).
         --%>
+    <%!-- A different root unmounts the draft hook, flushing pending input
+         before Settings renders without a task form or draft scope. --%>
     <div
-      id="dashboard-root"
-      phx-hook={unless @workbench_idle?, do: "StatePersistence"}
+      id={if settings?, do: "project-settings-root", else: "dashboard-root"}
+      phx-hook={unless settings? or @workbench_idle?, do: "StatePersistence"}
       data-workbench-compose={to_string(composing_task?)}
       data-project={workbench_project}
-      data-task-draft-project={@workbench_reconnect_params["project"]}
+      data-task-draft-project={unless settings?, do: selected}
       data-task-draft-scope={draft_scope}
       data-task-mode={@task_mode}
       data-node-id={@current_node_id || "local"}
@@ -155,7 +147,7 @@
         class="flex-1 flex flex-col min-h-0 space-y-4"
       >
         <div
-          :if={!@workbench_idle? and not is_nil(@model_selection_error)}
+          :if={!settings? and !@workbench_idle? and not is_nil(@model_selection_error)}
           id="model-selection-error"
           role="alert"
           class="flex items-center gap-3 rounded-lg border border-warning/30 bg-warning/10 p-4 text-sm"
@@ -188,7 +180,7 @@
             _ -> :connecting
           end %>
         <EvoDashWeb.ProjectComponents.project_omnibox
-          :if={@project_palette_open and !EvoDashWeb.RemoteGateComponents.gate_active?(assigns)}
+          :if={@project_palette_open and !remote_gate?}
           show_trigger={false}
           projects={@projects}
           palette_open={@project_palette_open}
@@ -201,17 +193,42 @@
           remote={@remote?}
         />
         <%= cond do %>
-          <% loading_project? and !remote_gate? -> %>
+          <% remote_gate? and phase in [:connecting, :bootstrapping, :disconnecting, :connected] -> %>
+            <RemoteView.connecting_state current_node_name={@current_node_name} />
+          <% remote_gate? -> %>
+            <RemoteView.error_state
+              current_node_name={@current_node_name}
+              last_error={Map.get(@remote_status || %{}, :last_error)}
+            />
+          <% loading_project? -> %>
             <div id="workbench-project-loading" class="workbench-idle" role="status">
               {gettext("Loading project…")}
             </div>
+          <% settings? -> %>
+            <section id="project-settings" class="flex flex-col gap-4 min-w-0">
+              <header>
+                <h1 class="text-xl font-semibold">{gettext("Project Settings")}</h1>
+              </header>
+              <.live_component
+                :if={settings_point}
+                module={EvoDashWeb.WorkspaceSettingsComponent}
+                id="project-settings-editor"
+                dialog?={false}
+                node={@current_node}
+                node_id={@current_node_id}
+                point={settings_point}
+                notify={:workspace_settings_saved}
+                remote={@remote?}
+                platform={@platform}
+                tauri_detected={@tauri_detected}
+              />
+              <p :if={is_nil(settings_point)} role="status" class="text-sm text-base-content/70">
+                {gettext("Select a project first.")}
+              </p>
+            </section>
           <% overview? -> %>
-            <%!-- Project OVERVIEW: a project (or a VCT workspace) is
-                     selected and no compose/resume intent is in the URL, so
-                     this surface describes the selection and offers the two
-                     entry points instead of dropping into the composer. --%>
             <Overview.overview page={assigns} />
-          <% !remote_gate? and !composing_task? -> %>
+          <% !composing_task? -> %>
             <div id="workbench-idle" class="workbench-idle" role="status">
               <p data-workbench-idle-projects hidden={!is_nil(workbench_project)}>
                 {gettext("No projects")}
@@ -220,17 +237,29 @@
                 {gettext("No window selected")}
               </p>
             </div>
-          <% composing_task? -> %>
+          <% true -> %>
             <div
               id="workbench-task-composer"
               phx-hook="WorkbenchSection"
               class="flex-1 flex flex-col min-h-0 gap-4"
             >
-              <header class="min-w-0">
-                <h1 class="text-xl font-semibold">{gettext("New task")}</h1>
-                <p class="truncate text-sm text-base-content/70" title={@active_project_path}>
-                  {@active_project.name} · {@current_node_name || gettext("Local")}
-                </p>
+              <header class="flex min-w-0 flex-wrap items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <h1 class="text-xl font-semibold">{gettext("New task")}</h1>
+                  <p class="truncate text-sm text-base-content/70" title={@active_project_path}>
+                    {@active_project.name} · {@current_node_name || gettext("Local")}
+                  </p>
+                </div>
+                <% settings_path = if settled_scope?, do: Overview.settings_path(assigns) %>
+                <.link
+                  :if={settings_path}
+                  id="task-project-settings"
+                  patch={settings_path}
+                  class="btn btn-sm btn-outline"
+                >
+                  <.icon name="hero-cog-6-tooth" class="size-4" />
+                  {gettext("Project Settings")}
+                </.link>
               </header>
               <EvoDashWeb.TaskFormComponents.task_form
                 prompt={@task_prompt}
@@ -309,13 +338,6 @@
                 </:controls>
               </EvoDashWeb.TaskFormComponents.task_form>
               <RemoteView.task_configuration
-                inline={true}
-                active_project_path={@active_project_path}
-                show_project_settings={@show_project_settings}
-                node={@current_node}
-                node_id={@current_node_id}
-                tauri_detected={@tauri_detected}
-                platform={@platform}
                 task_mode={@task_mode}
                 task_node_path={@task_node_path}
                 task_starting_commit={@task_starting_commit}
@@ -324,23 +346,9 @@
                 persist_agent_state?={@persist_agent_state?}
                 build_systems={@build_systems}
                 task_build_system={@task_build_system}
-                remote={@remote?}
               />
             </div>
-          <% phase in [:connecting, :bootstrapping, :disconnecting] -> %>
-            <!-- Pending remote context: connecting chrome only — no
-                     project data, no task form, no local project list (the
-                     node-switch clear already reset project state). -->
-            <RemoteView.connecting_state current_node_name={@current_node_name} />
-          <% true -> %>
-            <!-- Failed/disconnected remote context: prominent error state
-                     with Retry / Manage Connections / Switch to Local. -->
-            <RemoteView.error_state
-              current_node_name={@current_node_name}
-              last_error={Map.get(@remote_status || %{}, :last_error)}
-            />
         <% end %>
-        <%!-- end of node-context cond --%>
       </div>
     </div>
   </EvoDashWeb.Layouts.app>
