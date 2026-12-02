@@ -1388,14 +1388,10 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
     assert task.model_id == nil
   end
 
-  # Bounded poll on the RENDERED DOM (`predicate` runs the caller's own
-  # `has_element?/2` checks) returning the fresh `render/1` that satisfied it.
-  #
-  # The page keeps NO GitHub assigns any more: `EvoDashWeb.WorkbenchGitHub` — the
-  # one owner of dashboard GitHub state, mounted from the workbench top bar on
-  # every page — publishes its status as DOM only (`#workbench-github-button`
-  # with the `owner/repo` label, `#github-issues-modal`). Every GitHub wait below
-  # is therefore a poll on that rendered surface, never on assigns.
+  # Poll the parsed DOM and return the exact render that satisfied `predicate`.
+  # The page keeps NO GitHub assigns: `EvoDashWeb.WorkbenchGitHub`, mounted in
+  # the workbench top bar, publishes its status via `#workbench-github-button`
+  # and `#github-issues-modal`.
   def wait_for_github_dom(view, predicate, timeout_ms \\ @async_wait_budget_ms) do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
 
@@ -1403,7 +1399,7 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
       html = render(view)
 
       cond do
-        predicate.() ->
+        predicate.(Floki.parse_fragment!(html)) ->
           html
 
         System.monotonic_time(:millisecond) >= deadline ->
@@ -1452,7 +1448,7 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # Waits for the owner's GitHub entry point and returns the fresh render: the
   # button exists only once upstream detection resolved to a usable repository.
   def await_github_button(view) do
-    wait_for_github_dom(view, fn -> has_element?(view, "#workbench-github-button") end)
+    wait_for_github_dom(view, &(Floki.find(&1, "#workbench-github-button") != []))
   end
 
   # Waits for the owner's upstream check to SETTLE (terminal `:ok` or `:error`)
@@ -1464,15 +1460,14 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
 
     poll = fn poll ->
-      html = render(view)
       settled? = match?(%{state: state} when state in [:ok, :error], github_owner_status(view))
 
       cond do
         settled? ->
-          html
+          render(view)
 
         System.monotonic_time(:millisecond) >= deadline ->
-          flunk("Timed out waiting for the GitHub owner to settle — HTML:\n#{html}")
+          flunk("Timed out waiting for the GitHub owner to settle — HTML:\n#{render(view)}")
 
         true ->
           Process.sleep(2)
@@ -1486,9 +1481,9 @@ defmodule EvoDashWeb.ProjectsLiveTest.Helpers do
   # Waits for the issues MODAL's fetched list (the loading spinner is gone: the
   # list or its empty/error state is rendered) and returns the fresh render.
   def await_github_issues(view) do
-    wait_for_github_dom(view, fn ->
-      has_element?(view, "#github-issues-modal") and
-        not has_element?(view, "#github-issues-modal .loading.loading-spinner")
+    wait_for_github_dom(view, fn dom ->
+      Floki.find(dom, "#github-issues-modal") != [] and
+        Floki.find(dom, "#github-issues-modal .loading.loading-spinner") == []
     end)
   end
 
@@ -6006,8 +6001,8 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       |> render_click()
 
       html =
-        wait_for_github_dom(view, fn ->
-          has_element?(view, "#github-issues-modal", "Issue for closed")
+        wait_for_github_dom(view, fn dom ->
+          dom |> Floki.find("#github-issues-modal") |> Floki.text() =~ "Issue for closed"
         end)
 
       assert_receive {:issues_runner_opts, [state: "closed"]}, async_wait_budget()
@@ -6016,64 +6011,59 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       refute html =~ "Issue for open"
     end
 
-    test "Fix failure surfaces the error inline and keeps the modal open", %{
-      conn: conn,
-      tmp_dir: tmp_dir
-    } do
-      make_evolve_project(tmp_dir)
+    for {failure, reason, message} <- [
+          {"CLI output", {:gh, 1, "HTTP 401: Bad credentials"}, "HTTP 401: Bad credentials"},
+          {"gh unavailable", :gh_not_available,
+           "Could not load GitHub issues. Make sure the GitHub CLI (gh) is installed and authenticated."}
+        ] do
+      test "Fix failure (#{failure}) surfaces the error inline and leaves Fix available", %{
+        conn: conn,
+        tmp_dir: tmp_dir
+      } do
+        make_evolve_project(tmp_dir)
+        reason = unquote(Macro.escape(reason))
 
-      # A gh-level failure: `error_message/1` shows the CLI's own trimmed
-      # output, so the asserted text is the REAL reason, never a generic one.
-      reason = {:gh, 1, "HTTP 401: Bad credentials"}
+        put_github_seams(
+          github_runner: ok_upstream_runner(),
+          github_issues_runner: fn _node, _path, _opts ->
+            {:ok,
+             [
+               %{
+                 number: 7,
+                 title: "Broken issue",
+                 state: "open",
+                 labels: [],
+                 url: "https://github.com/acme/widgets/issues/7",
+                 author: "",
+                 created_at: "2026-01-01T00:00:00Z"
+               }
+             ]}
+          end,
+          github_issue_markdown_runner: fn _node, _path, _number -> {:error, reason} end
+        )
 
-      put_github_seams(
-        github_runner: ok_upstream_runner(),
-        github_issues_runner: fn _node, _path, _opts ->
-          {:ok,
-           [
-             %{
-               number: 7,
-               title: "Broken issue",
-               state: "open",
-               labels: [],
-               url: "https://github.com/acme/widgets/issues/7",
-               author: "",
-               created_at: "2026-01-01T00:00:00Z"
-             }
-           ]}
-        end,
-        github_issue_markdown_runner: fn _node, _path, _number -> {:error, reason} end
-      )
+        {:ok, view, _html} = live(conn, ~p"/projects")
+        open_project(view, tmp_dir)
+        await_github_button(view)
 
-      {:ok, view, _html} = live(conn, ~p"/projects")
-      open_project(view, tmp_dir)
-      await_github_button(view)
+        view |> element("#workbench-github-button") |> render_click()
+        await_github_issues(view)
 
-      view |> element("#workbench-github-button") |> render_click()
-      await_github_issues(view)
+        fix_button = "#github-issues-modal button[phx-value-number='7']"
+        view |> element(fix_button) |> render_click()
 
-      view
-      |> element("#github-issues-modal button[phx-value-number='7']")
-      |> render_click()
+        # The failure is an inline alert inside the still-open modal, not a
+        # page flash. The same issue is ready to retry.
+        alert_selector = "#github-issues-modal #github-fix-error[role='alert']"
+        html = wait_for_github_dom(view, &(Floki.find(&1, alert_selector) != []))
+        dom = Floki.parse_fragment!(html)
 
-      # The refusal is rendered by the modal's owner as an inline alert INSIDE
-      # the modal — a component-owned assign, never a page flash.
-      html =
-        wait_for_github_dom(view, fn ->
-          has_element?(view, "#github-issues-modal #github-fix-error[role='alert']")
-        end)
-
-      assert has_element?(
-               view,
-               "#github-issues-modal #github-fix-error[role='alert']",
-               "HTTP 401: Bad credentials"
-             )
-
-      assert EvoDashWeb.GitHubComponents.error_message(reason) == "HTTP 401: Bad credentials"
-      # The real reason is surfaced, not the generic message.
-      refute html =~ "Could not load GitHub issues"
-      # The modal stays open so the user can retry.
-      assert has_element?(view, "#github-issues-modal")
+        assert [alert] = Floki.find(dom, alert_selector)
+        assert alert |> Floki.text() |> String.trim() == unquote(message)
+        assert [retry] = Floki.find(dom, fix_button)
+        assert Floki.attribute(retry, "disabled") == []
+        assert Floki.find(dom, "#flash-error") == []
+      end
     end
 
     # The GitHub upstream identity is the SELECTION (a workspace's point), never
@@ -6105,18 +6095,19 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       put_github_seams(
         github_runner: fn _node, path ->
-          send(test_pid, {:github_detected, path})
-
           # The second workspace's check is HELD in flight: the switch's own
           # reset (and never a stale `:ok` from the first workspace) is what the
           # test observes while it is pending.
           if path == other_dir do
-            send(test_pid, {:github_check_blocked, self()})
+            send(test_pid, {:github_check_blocked, path, self()})
 
             receive do
-              {:release_github_check, :ok} -> {:error, :no_github_upstream}
+              :release_github_check -> {:error, :no_github_upstream}
+            after
+              async_wait_budget() -> raise "The second GitHub check was never released"
             end
           else
+            send(test_pid, {:github_detected, path})
             {:ok, github_upstream_result()}
           end
         end,
@@ -6161,19 +6152,22 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # rendered.
       other_point = open_workspace_point!(view, other_dir)
       render_click(view, "open_workspace", %{"point" => other_point})
-      await_async_loads(view)
 
-      assert_receive {:github_detected, ^other_dir}, async_wait_budget()
-      assert_receive {:github_check_blocked, blocked_check}, async_wait_budget()
+      # The runner start acknowledges the switch. Draining async loads here
+      # would wait on the very check this test is holding.
+      assert_receive {:github_check_blocked, ^other_dir, blocked_check}, async_wait_budget()
 
-      html = render(view)
-      refute has_element?(view, "#workbench-github-button")
-      refute html =~ "acme/widgets"
+      try do
+        html = render(view)
+        assert Floki.find(Floki.parse_fragment!(html), "#workbench-github-button") == []
+        refute html =~ "acme/widgets"
+        assert Process.alive?(blocked_check)
+      after
+        send(blocked_check, :release_github_check)
+      end
 
-      send(blocked_check, {:release_github_check, :ok})
       html = await_github_check(view)
-
-      refute has_element?(view, "#workbench-github-button")
+      assert Floki.find(Floki.parse_fragment!(html), "#workbench-github-button") == []
       refute html =~ "acme/widgets"
     end
 
