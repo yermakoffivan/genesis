@@ -41,6 +41,8 @@ function installWorkbenchObserver() {
       missingFrameNodes: ids.filter((_, i) => !state.nodes[i]), structured: state.structured,
       contentReady: !want?.content || Boolean(state.marker?.querySelector(want.content)),
       requiredLinks: want?.links?.map(spec => ({...spec, found: Boolean(link(spec))})),
+      sidebarProjectsLoading: document.querySelector("#sidebar #workbench-projects")
+        ?.getAttribute("data-workbench-projects-loading") ?? null,
       sidebarWorkspaces: [...document.querySelectorAll("#sidebar a.workbench-project-link")].slice(0, 6)
         .map(el => ({href: el.getAttribute("href"), mode: el.dataset.phxLink, current: el.getAttribute("aria-current")})),
       events: recent.map(({serial: _, ...event}) => event),

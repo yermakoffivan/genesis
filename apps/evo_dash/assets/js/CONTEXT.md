@@ -160,12 +160,13 @@ node apps/evo_dash/assets/js/workbench_live_browser.cjs
 ```
 
 Use the dashboard's HTTP(S) origin, which must serve the integrated Workbench server code and its matching built assets, with the Tasks, Agents, Projects and Project Settings routes reachable from a fresh browser profile.
-Set `WORKBENCH_PROJECT_POINT` to one existing local workspace point with a usable member repository that appears in the Projects sidebar; no second workspace, task, agent or Assistant session is needed.
+Set `WORKBENCH_PROJECT_POINT` to an existing local workspace point with a usable member repository that appears in the settled Recent Projects sidebar (the first five workspaces), not just as a provisional row while the registry loads.
+No second workspace, task, agent or Assistant session is needed.
 The runner skips successfully if `WORKBENCH_BASE_URL` is unset, runs separately from the Node unit and synthetic browser tests, and does not start a server, provision fixtures or submit forms.
 It uses Node.js 20+ and Chrome over a DevTools pipe with no npm dependencies; set `CHROME_BIN` if the executable is not `google-chrome` and use `CHROME_NO_SANDBOX=1` only in an already isolated environment if Chrome cannot start its sandbox.
 The check uses real link clicks and Back/Forward to verify the shell node references survive cross-root Tasks/Agents navigation and same-root Projects/Settings patches; the explicit `wb_task=1` entry keeps the latter history scenario independent of the default Assistant handoff.
 The fresh direct Settings regression checks that the current workspace row patches to the Projects overview, capturing the committed route and retained root before any default Assistant handoff.
-A failure names the scenario and transition and reports observed route/root state, relevant sidebar links, and recent Phoenix or browser diagnostics when available.
+A failure names the scenario and transition and reports observed route/root state, the Projects loading marker and relevant sidebar links, and recent Phoenix or browser diagnostics when available.
 
 ## Local: Test file coverage map
 

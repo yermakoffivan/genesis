@@ -2,7 +2,8 @@
 //   WORKBENCH_BASE_URL=http://127.0.0.1:4000 \
 //   WORKBENCH_PROJECT_POINT=vct:///workspaces/existing \
 //   node apps/evo_dash/assets/js/workbench_live_browser.cjs
-// WORKBENCH_PROJECT_POINT must name a settled local workspace with a usable member repo.
+// WORKBENCH_PROJECT_POINT must name an existing local workspace with a usable member repo
+// visible in the settled Recent Projects sidebar (the first five workspaces).
 // Only navigates: no service is started, no fixtures are provisioned, and no forms are submitted.
 // Node.js 20+ and Chrome; CHROME_BIN is optional. Use CHROME_NO_SANDBOX=1 only in
 // an already-isolated environment where Chrome's sandbox cannot start.
@@ -11,8 +12,10 @@ const {withChrome} = require("./workbench_chrome.cjs")
 const {installWorkbenchObserver} = require("./workbench_lifecycle_observer.cjs")
 
 const TIMEOUT = 20_000
-const PROJECT_ROW = "#sidebar [data-workbench-project-row] a.workbench-project-link"
-const PROJECT_EDIT = "#sidebar [data-workbench-project-row] a.workbench-project-edit"
+// The sidebar can render a provisional current row before the registry resolves.
+const SETTLED_PROJECT_ROW = '#sidebar #workbench-projects[data-workbench-projects-loading="false"] [data-workbench-project-row]'
+const PROJECT_ROW = `${SETTLED_PROJECT_ROW} a.workbench-project-link`
+const PROJECT_EDIT = `${SETTLED_PROJECT_ROW} a.workbench-project-edit`
 const SETTINGS_TAB = "#workbench-tabs a.workbench-tab-link[aria-current=page]"
 
 async function withPage(cdp, name, run) {
