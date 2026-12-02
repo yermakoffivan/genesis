@@ -13,15 +13,13 @@ defmodule EvoGit.Runtime.WorkspaceTest do
       `<member>/.genesis/workers/<worker>`, on ONE branch name shared by every
       member, based on that member's HEAD, with a failed member undoing exactly
       what the call created;
-    * `EvoGit.Runtime.Workspace.View` — one DIRECTORY SYMLINK per member named by
-      member `id`, plus the workspace's own `CONTEXT.md`, in a directory that is
-      NOT a git repository;
     * `complete/3` → `EvoGit.Runtime.Helpers.workspace_report/4`: the
       `repos: %{member_id => %{commit_sha, branch_name, base_sha}}` map for EVERY
       member, the PRIMARY member mirrored onto the top-level
-      `commit_sha` / `branch_name`, and the `vct` context-commit entry;
-    * `EvoGit.Runtime.Workspace.ContextCommit` — the best-effort VCT-root commit
-      of the workspace's own `CONTEXT.md`;
+      `commit_sha` / `branch_name`, and the `vct` entry whose `point` is always
+      the workspace point while its `commit_sha` / `branch_name` come from the
+      root `%Result{}`'s `workspace_commit` / `workspace_branch` fields (the sha
+      abbreviated to its first 12 characters, both `nil` when absent);
     * admission (`RuntimeOpts.admit_task_path/1`): a resolvable workspace point
       becomes a non-persistent workspace run, and an unresolvable point OR a
       workspace with no resolved member is refused with
@@ -44,9 +42,8 @@ defmodule EvoGit.Runtime.WorkspaceTest do
   alias EvoGit.Core.ContextNode
   alias EvoGit.Core.PhyloGraphNode
   alias EvoGit.Core.Workspace
+  alias EvoGit.Runtime.Helpers
   alias EvoGit.Runtime.Workspace, as: WorkspaceRuntime
-  alias EvoGit.Runtime.Workspace.ContextCommit
-  alias EvoGit.Runtime.Workspace.View
   alias EvoGit.TaskRegistry.RuntimeOpts
   alias EvoGit.TaskRegistry.TaskExecutor
 
@@ -428,94 +425,9 @@ defmodule EvoGit.Runtime.WorkspaceTest do
     end
   end
 
-  describe "Workspace.View" do
-    test "path/3 is <data_dir>/workspace_views/<task_id>/<agent_local_id>" do
-      assert View.path("task-1", 2, data_dir: "/data") == "/data/workspace_views/task-1/2"
-    end
-
-    test "create/3 links every member by id and exposes the workspace CONTEXT.md" do
-      {workspace, [first, second]} = real_workspace!("view")
-      File.write!(Path.join(workspace.path, "CONTEXT.md"), "# Workspace context\n")
-
-      view_dir = View.path("task-1", 2, data_dir: tmp_dir!("view-data"))
-
-      member_worktrees = %{
-        "one" => Path.join([first.repo, ".genesis", "workers", "worker_T7_A3"]),
-        "two" => Path.join([second.repo, ".genesis", "workers", "worker_T7_A3"])
-      }
-
-      for {_id, path} <- member_worktrees, do: File.mkdir_p!(path)
-
-      assert {:ok, ^view_dir} = View.create(workspace, member_worktrees, view_dir)
-
-      # ONE DIRECTORY SYMLINK per member, named by member id, pointing at THAT
-      # member's worktree.
-      for {member_id, worktree_path} <- member_worktrees do
-        link = Path.join(view_dir, member_id)
-        assert {:ok, %File.Stat{type: :symlink}} = File.lstat(link)
-        assert File.read_link!(link) == worktree_path
-        assert File.dir?(link)
-      end
-
-      # Plus the workspace's OWN CONTEXT.md, readable THROUGH the view.
-      context_link = Path.join(view_dir, "CONTEXT.md")
-      assert {:ok, %File.Stat{type: :symlink}} = File.lstat(context_link)
-      assert File.read_link!(context_link) == Path.join(workspace.path, "CONTEXT.md")
-      assert File.read!(context_link) == "# Workspace context\n"
-
-      # The view directory is NOT a git repository: a workspace run's git
-      # commands are per member.
-      refute File.exists?(Path.join(view_dir, ".git"))
-      assert {:error, _} = Git.rev_parse(view_dir)
-    end
-
-    test "remove/1 drops the view WITHOUT touching a member worktree" do
-      {workspace, [first, _second]} = real_workspace!("view-remove")
-
-      worktree_path = Path.join([first.repo, ".genesis", "workers", "worker_T7_A3"])
-      File.mkdir_p!(worktree_path)
-      File.write!(Path.join(worktree_path, "keep.txt"), "keep\n")
-
-      view_dir = View.path("task-2", 1, data_dir: tmp_dir!("view-data"))
-
-      assert {:ok, _} = View.create(workspace, %{"one" => worktree_path}, view_dir)
-      assert :ok = View.remove(view_dir)
-
-      refute File.dir?(view_dir)
-      # The symlink target — the member worktree and its file — survives.
-      assert File.dir?(worktree_path)
-      assert File.read!(Path.join(worktree_path, "keep.txt")) == "keep\n"
-    end
-
-    test "remove_task/2 reclaims EVERY agent's view of one task" do
-      data = tmp_dir!("view-task-data")
-      task_root = View.task_dir("task-3", data_dir: data)
-
-      assert View.path("task-3", 1, data_dir: data) == Path.join(task_root, "1")
-      File.mkdir_p!(View.path("task-3", 1, data_dir: data))
-      File.mkdir_p!(View.path("task-3", 2, data_dir: data))
-
-      assert :ok = View.remove_task("task-3", data_dir: data)
-      refute File.dir?(task_root)
-
-      # An absent task id is a no-op (a hand-built run, a non-task caller).
-      assert :ok = View.remove_task(nil)
-      assert :ok = View.remove_task("")
-    end
-  end
-
   describe "complete/3 — the workspace report" do
-    test "repos per member, primary mirror on top, and the vct context entry" do
+    test "repos per member, primary mirror on top, and the vct report entry" do
       {workspace, [first, second]} = real_workspace!("report")
-
-      # The VCT root the workspace directory lives under: its own `CONTEXT.md`
-      # is the ONE auditable artifact a workspace run commits there.
-      vct_root = init_vct_root!()
-      workspace_dir = Path.join(vct_root, "workspaces/report")
-      File.mkdir_p!(workspace_dir)
-      File.write!(Path.join(workspace_dir, "CONTEXT.md"), "# Report workspace\n")
-
-      workspace = %{workspace | path: workspace_dir}
 
       # The PRIMARY member changed (a real commit on its shared branch), the
       # second member did not.
@@ -527,19 +439,24 @@ defmodule EvoGit.Runtime.WorkspaceTest do
 
       usage = %Usage{}
 
+      # The workspace-level VCT commit the AGENT made in its own completion
+      # path: it rides the ROOT `%Result{}` — no git runs in the report.
+      workspace_commit = String.duplicate("c", 40)
+
       result = %Result{
         result: "done",
         commit_sha: member_sha,
         branch: branch,
         usage: usage,
         agent_count: 2,
-        member_commits: %{"one" => member_sha}
+        member_commits: %{"one" => member_sha},
+        workspace_commit: workspace_commit,
+        workspace_branch: "vct-branch"
       }
 
       bases = %{"one" => first.sha, "two" => second.sha}
 
-      assert {:ok, map} =
-               WorkspaceRuntime.complete(result, bases, workspace: workspace, vct_root: vct_root)
+      assert {:ok, map} = WorkspaceRuntime.complete(result, bases, workspace: workspace)
 
       assert map.result == "done"
       assert map.tag == nil
@@ -565,11 +482,13 @@ defmodule EvoGit.Runtime.WorkspaceTest do
       assert map.commit_sha == member_sha
       assert map.branch_name == branch
 
-      # The workspace's own CONTEXT.md was committed in the VCT root.
-      assert %{point: point, commit_sha: short_sha} = map.vct
-      assert point == workspace.point
-      assert is_binary(short_sha)
-      assert byte_size(short_sha) == 12
+      # The vct entry reports the workspace point plus the agent's own VCT
+      # commit (abbreviated) and branch.
+      assert map.vct == %{
+               point: workspace.point,
+               commit_sha: String.slice(workspace_commit, 0, 12),
+               branch_name: "vct-branch"
+             }
     end
 
     test "a workspace whose primary member did not change mirrors its base with a nil branch" do
@@ -582,69 +501,77 @@ defmodule EvoGit.Runtime.WorkspaceTest do
 
       assert map.commit_sha == first.sha
       assert map.branch_name == nil
-      # No VCT-root seam: the best-effort context commit answers nil and the
-      # report still names the workspace point.
-      assert map.vct == %{point: workspace.point, commit_sha: nil}
+      # No `workspace_commit`/`workspace_branch` on the result: the vct entry
+      # still names the workspace point, with a nil commit and branch.
+      assert map.vct == %{point: workspace.point, commit_sha: nil, branch_name: nil}
       assert map.repos["one"] == %{commit_sha: first.sha, branch_name: nil, base_sha: first.sha}
       assert map.repos["two"] == %{commit_sha: second.sha, branch_name: nil, base_sha: second.sha}
     end
   end
 
-  describe "ContextCommit.commit/3 — best-effort VCT context commit" do
-    test "commits the workspace's own directory and answers a 12-char sha" do
-      root = init_vct_root!()
-      point = "vct:///workspaces/foo"
-      node_dir = Path.join(root, "workspaces/foo")
-      File.mkdir_p!(node_dir)
-      File.write!(Path.join(node_dir, "CONTEXT.md"), "# Foo workspace\n")
+  describe "Helpers.workspace_report/4" do
+    test "the vct entry abbreviates the result's workspace_commit and carries its branch" do
+      {workspace, _members} = workspace_dir!("report-vct")
 
-      short_sha = ContextCommit.commit(point, node_dir, vct_root: root)
+      sha = String.duplicate("d", 40)
 
-      assert is_binary(short_sha)
-      assert String.length(short_sha) == 12
+      result = %Result{
+        result: "done",
+        commit_sha: nil,
+        workspace_commit: sha,
+        workspace_branch: "b"
+      }
 
-      # The commit landed in the VCT root repository and touches ONLY the node.
-      assert {:ok, subject} = Git.log(root, ["-1", "--pretty=%s"])
-      assert subject == "vct: update context for #{point}"
-      assert {:ok, files} = Git.log(root, ["-1", "--name-only", "--pretty=format:"])
-      assert files == "workspaces/foo/CONTEXT.md"
+      assert {:ok, map} = Helpers.workspace_report(result, workspace, %{})
+
+      assert map.vct == %{
+               point: workspace.point,
+               commit_sha: String.slice(sha, 0, 12),
+               branch_name: "b"
+             }
     end
 
-    test "an unchanged workspace records a nil sha" do
-      root = init_vct_root!()
-      point = "vct:///workspaces/foo"
-      node_dir = Path.join(root, "workspaces/foo")
-      File.mkdir_p!(node_dir)
-      File.write!(Path.join(node_dir, "CONTEXT.md"), "# Foo workspace\n")
+    test "a result without the workspace fields reports a nil commit and branch" do
+      {workspace, _members} = workspace_dir!("report-vct-absent")
 
-      assert is_binary(ContextCommit.commit(point, node_dir, vct_root: root))
-      # Nothing changed → the no-op commit is normal and records nil.
-      assert ContextCommit.commit(point, node_dir, vct_root: root) == nil
+      result = %Result{result: "done", commit_sha: nil}
+
+      assert {:ok, map} = Helpers.workspace_report(result, workspace, %{})
+
+      assert map.vct == %{point: workspace.point, commit_sha: nil, branch_name: nil}
     end
 
-    test "a non-git root never fails the task" do
-      base = tmp_dir!("no-git-root")
-      node_dir = Path.join(base, "workspaces/foo")
-      File.mkdir_p!(node_dir)
-      File.write!(Path.join(node_dir, "CONTEXT.md"), "# Foo\n")
+    test "the vct entry carries exactly point, commit_sha and branch_name" do
+      {workspace, _members} = workspace_dir!("report-vct-keys")
 
-      assert ContextCommit.commit("vct:///workspaces/foo", node_dir, vct_root: base) == nil
+      result = %Result{
+        result: "done",
+        commit_sha: nil,
+        workspace_commit: String.duplicate("e", 40),
+        workspace_branch: "branch"
+      }
+
+      assert {:ok, map} = Helpers.workspace_report(result, workspace, %{})
+
+      assert map.vct |> Map.keys() |> Enum.sort() == [:branch_name, :commit_sha, :point]
     end
 
-    test "a workspace outside the VCT root is skipped" do
-      root = init_vct_root!()
-      outside = tmp_dir!("outside")
+    test "an empty or absent workspace_commit/workspace_branch reports nil" do
+      {workspace, _members} = workspace_dir!("report-vct-blank")
 
-      assert ContextCommit.commit("vct:///workspaces/foo", outside, vct_root: root) == nil
-    end
+      # Only a truly absent or EMPTY value normalizes to nil; the report reads
+      # the two fields defensively and never invents a commit.
+      for blank <- ["", nil] do
+        result = %Result{
+          result: "done",
+          commit_sha: nil,
+          workspace_commit: blank,
+          workspace_branch: blank
+        }
 
-    test "a non-workspace point is skipped" do
-      root = init_vct_root!()
-      node_dir = Path.join(root, "projects/foo")
-      File.mkdir_p!(node_dir)
-      File.write!(Path.join(node_dir, "CONTEXT.md"), "# Foo\n")
-
-      assert ContextCommit.commit("vct:///projects/foo", node_dir, vct_root: root) == nil
+        assert {:ok, map} = Helpers.workspace_report(result, workspace, %{})
+        assert map.vct == %{point: workspace.point, commit_sha: nil, branch_name: nil}
+      end
     end
   end
 
@@ -859,15 +786,6 @@ defmodule EvoGit.Runtime.WorkspaceTest do
     assert {:ok, _} = Git.commit(repo, "initial")
     assert {:ok, sha} = Git.rev_parse(repo)
     %{repo: repo, sha: sha}
-  end
-
-  defp init_vct_root! do
-    root = tmp_dir!("vct-root")
-    assert {:ok, _} = Git.init(root)
-    File.write!(Path.join(root, "README.md"), "# VCT root\n")
-    assert {:ok, _} = Git.add(root, "README.md")
-    assert {:ok, _} = Git.commit(root, "initial")
-    root
   end
 
   defp workspace_spec(workspace, sha) do
