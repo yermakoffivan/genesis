@@ -1,6 +1,9 @@
+Code.require_file("workbench_client.exs", __DIR__)
+
 defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceShellTest do
   use EvoDashWeb.ConnCase, async: true
 
+  alias EvoDashWeb.WorkbenchTestClient, as: WorkbenchClient
   alias Phoenix.LiveView.{Channel, Debug}
   alias Phoenix.LiveViewTest.Diff
   alias Phoenix.Socket.{Message, Reply}
@@ -97,6 +100,44 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceShellTest do
 
     assert {:ok, %{assigns: %{active_binding: ^binding, pending_binding: nil}}} =
              Debug.socket(shell_pid)
+  end
+
+  test "a disconnected picker target contributes no rows to the Projects sidebar", %{conn: conn} do
+    fixture = EvoDash.Test.ConfigDir.isolate!("workbench_workspace_shell_config")
+    EvoGit.Config.VersionState.complete_onboarding()
+    EvoDash.Test.IsolatedVCT.isolate!(prefix: "workbench_workspace_shell_vct")
+
+    id = "disconnected-#{System.unique_integer([:positive])}"
+    assert {:ok, _} = EvoGit.RemoteConnections.save(%{id: id, ssh_target: "user@host"})
+
+    checkout = Path.join(fixture, "local-checkout")
+    File.mkdir_p!(checkout)
+    assert {:ok, link} = EvoGit.VCT.link(checkout)
+
+    assert {:ok, %{point: point}} =
+             EvoGit.VCT.create_workspace("Local workspace", [%{"point" => link.point}])
+
+    {page, shell} = WorkbenchClient.mount(conn, ~p"/projects")
+    WorkbenchClient.bind_shell(page, shell)
+
+    # Make sure this is the bound projection of a configured target, not the
+    # shell's initial local-only state before it has heard from the routed page.
+    assert {:ok, %{assigns: %{chrome: %{remote_targets: [%{id: ^id}]}}}} = Debug.socket(shell.pid)
+
+    local =
+      ~s(#workbench-projects[data-workbench-projects-loading=false] ) <>
+        ~s(.workbench-project-link[data-workbench-project-point="#{point}"][data-workbench-node=""])
+
+    sidebar =
+      WorkbenchClient.await_html(shell, "settled local workspace row", fn html ->
+        Floki.find(Floki.parse_fragment!(html), local) != []
+      end)
+
+    assert [] =
+             Floki.find(
+               Floki.parse_fragment!(sidebar),
+               ~s(#workbench-projects [data-workbench-node="#{id}"])
+             )
   end
 
   defp join_root(transport, html, selector, url) do
