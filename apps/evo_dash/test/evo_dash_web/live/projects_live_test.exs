@@ -1367,7 +1367,10 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       render_async(view, async_wait_budget())
 
       assert has_element?(view, "#workbench-idle [data-workbench-idle-projects]", "No projects")
-      assert has_element?(view, "#workbench-new-project[data-workbench-attention=true]")
+
+      assert [_] =
+               Floki.find(Floki.parse_document!(html), "#workbench-shell #workbench-new-project")
+
       refute has_element?(view, "#project-omnibox")
       refute has_element?(view, "#task-form")
       refute html =~ "New to Genesis? Start with an example"
@@ -1393,13 +1396,28 @@ defmodule EvoDashWeb.ProjectsLiveTest do
         refute html =~ "chat-form"
         refute html =~ "project-omnibox"
 
-        render_async(view, async_wait_budget())
-        assert has_element?(view, "#workbench-new-project[data-workbench-attention=true]")
-        refute has_element?(view, "#workbench-projects [data-workbench-project-row]")
-        refute has_element?(view, "#workbench-project-search")
-        refute has_element?(view, ".workbench-location")
-        assert has_element?(view, "#workbench-create [data-workbench-project-window=create]")
+        document = Floki.parse_document!(html)
+        assert [_] = Floki.find(document, "#app-layout > #workbench-page-host #workbench-page")
+        assert [_] = Floki.find(document, "#app-layout > #workbench-shell #workbench-projects")
+        assert [] = Floki.find(document, "#workbench-page #workbench-projects")
+        assert [] = Floki.find(document, "#workbench-shell [data-workbench-project-row]")
+        assert [] = Floki.find(document, "#workbench-project-search, .workbench-location")
+
+        assert [_] =
+                 Floki.find(
+                   document,
+                   "#workbench-shell #workbench-create [data-workbench-project-window=create]"
+                 )
+
+        assert has_element?(
+                 view,
+                 "#workbench-page[data-workbench-node=''][data-workbench-project='']"
+               )
       end
+
+      shell = mount_recents(conn)
+      assert has_element?(shell, "#workbench-new-project[data-workbench-attention=true]")
+      refute has_element?(shell, "#workbench-projects [data-workbench-project-row]")
     end
 
     test "a project row carries its location and the create actions sit in the recents header", %{
@@ -1408,9 +1426,9 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     } do
       entry = seed_project(tmp_dir, "Workbench project")
       {:ok, view, _html} = mount_project(conn, tmp_dir, %{wb_home: "1"})
-      render_async(view, async_wait_budget())
-      # The recent-project sidebar can render before Projects confirms the scope.
+      await_async_loads(view)
       wait_for_projects(view, [entry.point])
+      shell = mount_recents(conn, entry.point)
 
       # The recents list ships WORKSPACE rows: ONE row per workspace (never per
       # repository), identified by the workspace POINT rather than an OS
@@ -1420,13 +1438,13 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # workspace's stored display name, exactly what `seed_project/2` seeded it
       # with.
       assert has_element?(
-               view,
+               shell,
                "#workbench-projects [data-workbench-project='#{entry.point}'][data-workbench-project-point='#{entry.point}'][data-workbench-project-name='#{entry.name}']"
              )
 
-      assert has_element?(view, "#workbench-projects .workbench-project-server", "Local")
-      refute has_element?(view, "#workbench-projects [data-workbench-new-task]")
-      refute has_element?(view, "#workbench-projects [data-workbench-new-conversation]")
+      assert has_element?(shell, "#workbench-projects .workbench-project-server", "Local")
+      refute has_element?(shell, "#workbench-projects [data-workbench-new-task]")
+      refute has_element?(shell, "#workbench-projects [data-workbench-new-conversation]")
 
       # The create actions now live in the workbench-projects component — the
       # recents header's action row — not in the tab rail's plus menu: the same
@@ -1436,22 +1454,22 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       actions = "#workbench-projects .workbench-project-actions"
 
       assert has_element?(
-               view,
+               shell,
                "#{actions} #workbench-new-project[data-workbench-project-window='create'][title='Create New Project']"
              )
 
       assert has_element?(
-               view,
+               shell,
                "#{actions} #workbench-open-directory[data-workbench-project-window='open'][title='Open Existing Project']"
              )
 
-      refute has_element?(view, "#{actions} [data-workbench-new-task]")
-      refute has_element?(view, "#{actions} [data-workbench-new-conversation]")
+      refute has_element?(shell, "#{actions} [data-workbench-new-task]")
+      refute has_element?(shell, "#{actions} [data-workbench-new-conversation]")
       # The rail's plus menu is keyed by the SAME workspace point now, so it
       # offers the task entry points INSTEAD of a second copy of the project
       # window's Create/Open actions.
-      assert has_element?(view, "#workbench-create [data-workbench-new-task]", "New task")
-      refute has_element?(view, "#workbench-create [data-workbench-project-window]")
+      assert has_element?(shell, "#workbench-create [data-workbench-new-task]", "New task")
+      refute has_element?(shell, "#workbench-create [data-workbench-project-window]")
 
       # TWO identities, never mixed: the shell's `data-workbench-project` scope
       # is the workspace POINT (the workbench is keyed by it end to end), while
@@ -1460,10 +1478,10 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # `workbench_git_project` is nil and the pane itself is absent. Those
       # panel contracts stay pinned by the workbench suites, which mount them
       # against a real repository.
-      assert has_element?(view, "#app-layout[data-workbench-project='#{entry.point}']")
+      assert has_element?(view, "#workbench-page[data-workbench-project='#{entry.point}']")
       assert has_element?(view, "#dashboard-root[data-project='#{entry.point}']")
-      assert has_element?(view, "#workbench-history-toggle")
-      refute has_element?(view, "#workbench-git-toggle")
+      assert has_element?(shell, "#workbench-history-toggle")
+      refute has_element?(shell, "#workbench-git-toggle")
       refute has_element?(view, "#workbench-git-content[data-workbench-git-scope]")
       refute has_element?(view, "#dashboard-root[data-workbench-compose=true]")
 
@@ -1479,8 +1497,20 @@ defmodule EvoDashWeb.ProjectsLiveTest do
              )
 
       refute has_element?(view, "#task-form")
-      refute has_element?(view, "#app-layout[data-workbench-default-draft]")
+      refute has_element?(view, "#workbench-page[data-workbench-default-draft]")
     end
+  end
+
+  # LiveViewTest connects the routed root; recents load in their own sibling.
+  defp mount_recents(conn, point \\ nil) do
+    {:ok, shell, _html} =
+      live_isolated(conn, EvoDashWeb.WorkbenchShell,
+        session: %{"route_scope" => %{current_page: :dashboard, workbench_project: point}}
+      )
+
+    render_async(shell, async_wait_budget())
+    assert has_element?(shell, "#workbench-projects[data-workbench-projects-loading=false]")
+    shell
   end
 
   describe "opening a project" do
@@ -2159,19 +2189,22 @@ defmodule EvoDashWeb.ProjectsLiveTest do
     {:ok, view, _html} = live(conn, ~p"/projects?#{params}")
     await_async_loads(view)
 
-    # The unknown `?node=` value stays the viewed target id (it never silently
-    # becomes the local node), but it cannot resolve anything: the raw path is
-    # only RECORDED as the pending selection — `active_project.point` is nil and
-    # no repository is activated — while the remote gate blocks any resolution
-    # from starting (`remote_project_loading` stays nil), so nothing here
-    # patches the URL to a workspace point.
+    # The unknown id and requested path stay in the route, not the active
+    # selection. The unresolved target must never activate through local VCT.
     assert assigns(view)[:current_node_id] == target
-    assert assigns(view)[:active_project_path] == tmp_dir
-    assert assigns(view)[:active_project][:point] == nil
+    assert assigns(view)[:workbench_reconnect_params]["project"] == tmp_dir
+    assert assigns(view)[:active_project_path] == nil
+    assert assigns(view)[:active_project] == nil
     assert assigns(view)[:remote_project_loading] == nil
-    refute has_element?(view, "#workbench-task-composer")
-    refute has_element?(view, "#workbench-git-toggle")
-    refute Enum.any?(EvoGit.VCT.projects(), &(&1.path == tmp_dir))
+
+    assert has_element?(
+             view,
+             ~s(#workbench-page[data-workbench-node="#{target}"][data-workbench-project=""])
+           )
+
+    refute_patched(view)
+    refute has_element?(view, "#workbench-task-composer, #workbench-git-portal")
+    assert {:error, _} = EvoGit.VCT.resolve(tmp_dir)
   end
 
   describe "project palette" do
@@ -2441,14 +2474,14 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ entry.name
 
       # The shell carries this workspace identity as its project SCOPE — the
-      # POINT, never an OS path — on `#app-layout[data-workbench-project]` (the
+      # POINT, never an OS path — on `#workbench-page[data-workbench-project]` (the
       # top bar and the whole workbench key off it) and on its
       # `#dashboard-root[data-project]` mirror. ONE element each, the
       # single-occurrence pin the retired `[data-workspace-point]` block held.
       assert [_] =
                html
                |> Floki.parse_fragment!()
-               |> Floki.find(~s(#app-layout[data-workbench-project="#{entry.point}"]))
+               |> Floki.find(~s(#workbench-page[data-workbench-project="#{entry.point}"]))
 
       assert [_] =
                html
@@ -3445,7 +3478,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       assert html =~ "Connecting to Test Target"
       refute html =~ ~s(id="prompt")
       refute html =~ "task-launch-button"
-      refute html =~ "Recent Projects"
+      refute has_element?(view, "#workbench-project-overview")
     end
 
     test "connected remote without a selected project shows the workbench empty state", %{
@@ -3477,10 +3510,17 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # Remote palette: Open by Path yes, Create New Project hidden. The
       # per-row Forget action renders on LOCAL and REMOTE nodes alike, so with
       # an unreachable remote node (empty project list) there is simply no row.
+      chrome = Floki.parse_document!(html)
+      assert [_] = Floki.find(chrome, "#workbench-shell #workbench-new-project")
+
+      assert has_element?(
+               view,
+               ~s(#workbench-page[data-workbench-node="#{id}"][data-workbench-project=""])
+             )
+
       html = render_click(view, "open_project_palette", %{})
       assert html =~ "Open Project by Path"
       refute has_element?(view, "button[phx-click=palette_mode][phx-value-mode=new_project]")
-      assert has_element?(view, "#workbench-new-project")
       refute html =~ ~s(phx-click="forget_project")
     end
 
@@ -3567,7 +3607,7 @@ defmodule EvoDashWeb.ProjectsLiveTest do
       # No local project data / task form leaks into the error state
       refute html =~ ~s(id="prompt")
       refute html =~ "task-launch-button"
-      refute html =~ "Recent Projects"
+      refute has_element?(view, "#workbench-project-overview")
 
       # Retry calls the (fake) connection manager and deliberately ignores the
       # result — no crash, error state stays rendered.
@@ -3625,12 +3665,11 @@ defmodule EvoDashWeb.ProjectsLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/projects")
 
-      refute has_element?(view, "#workbench-projects [data-workbench-node='#{id}']")
-
       render_hook(with_target(view, "#workbench-project-window-component"), "prepare", %{
         "mode" => "open"
       })
 
+      assert has_element?(view, ~s(#project-location-form option[value="#{id}"]), "Test Target")
       render_change(element(view, "#project-location-form"), %{"location" => id})
       render_click(element(view, "#workbench-project-window [phx-click=connect_location]"))
 

@@ -102,7 +102,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
   test "the mounted workspace overview presents the workspace itself",
        %{conn: conn, workspace: workspace} do
-    {:ok, view, _html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
+    {:ok, view, html} = live(conn, ~p"/projects?#{%{project: workspace.point}}")
 
     # The workspace kind renders from the selection itself; the RESOLVED roster
     # (`projects`) lands in a later frame (the async node-aware batch), so the
@@ -138,26 +138,30 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
     refute has_element?(view, "#overview-no-members")
 
-    # A workspace run is a WRITABLE multi-repo run: no read-only virtual-node
-    # machinery survives, and the page owns no GIT pane for the point (a Git
-    # pane needs a real checkout, and a workspace selection hands it none — no
-    # member path is ever substituted). The HISTORY pane IS keyed by the
-    # workspace point (the workbench is keyed by the point, not by an OS path)
-    # and it renders CLOSED: the rail's toggle advertises the collapsed state
-    # while the panel, its overlay and its resizer stay hidden until the client
-    # opens them (open/close is JS+CSS only).
-    refute has_element?(view, "#virtual-node-read-only-note")
-    refute has_element?(view, "[data-virtual-node-point]")
-    refute has_element?(view, "#workbench-git-toggle")
+    # Page-owned Git never portals a member checkout for a workspace. The
+    # disconnected document already seeds the independent shell's closed dock.
+    refute has_element?(view, "#virtual-node-read-only-note, [data-virtual-node-point]")
+    refute has_element?(view, "#workbench-git-portal")
+    document = parse!(html)
+    assert [] = Floki.find(document, "#workbench-shell #workbench-git-toggle")
 
-    assert has_element?(view, "#workbench-history-toggle[aria-expanded=\"false\"]")
-    assert has_element?(view, "#workbench-history[data-panel-state=\"closed\"][hidden]")
-    assert has_element?(view, "#workbench-history-overlay[hidden]")
-    assert has_element?(view, "#workbench-right-resize[hidden]")
+    assert [_] =
+             Floki.find(
+               document,
+               "#workbench-shell #workbench-history-toggle[aria-expanded=false]"
+             )
 
-    # The layout publishes the workspace POINT as the workbench scope (an OS
-    # path only when a real project is selected).
-    assert has_element?(view, "#app-layout[data-workbench-project=\"#{workspace.point}\"]")
+    assert [_] =
+             Floki.find(
+               document,
+               "#workbench-shell #workbench-history[data-panel-state=closed][hidden]"
+             )
+
+    assert [_] = Floki.find(document, "#workbench-shell #workbench-history-overlay[hidden]")
+    assert [_] = Floki.find(document, "#workbench-shell #workbench-right-resize[hidden]")
+
+    # The routed frame publishes the workspace POINT, not an OS path.
+    assert has_element?(view, "#workbench-page[data-workbench-project=\"#{workspace.point}\"]")
 
     # The scoped Assistant draft keeps the workspace identity.
     chat = "#workbench-project-overview a#overview-chat-assistant[href]"
@@ -227,15 +231,11 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
 
     slug = Path.basename(workspace.point)
 
-    assert has_element?(
-             view,
-             ".workbench-tab-rail > .workbench-context-title[title=\"#{slug}\"]",
-             slug
-           )
+    shell = mount_shell(conn, view)
+    assert has_element?(shell, rail_title(slug), slug)
 
-    # The layout publishes that same POINT as the workbench scope (`""` when
-    # nothing is selected); the pre-refactor layout published an OS path here.
-    assert has_element?(view, "#app-layout[data-workbench-project=\"#{workspace.point}\"]")
+    # The routed frame publishes the same POINT as the workbench scope.
+    assert has_element?(view, "#workbench-page[data-workbench-project=\"#{workspace.point}\"]")
 
     # The page's draft scope still carries the workspace point.
     assert has_element?(view, "[data-task-draft-scope=\"#{workspace.point}\"]")
@@ -258,10 +258,11 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     mounted_pid = view.pid
 
     wait_for(view, fn ->
-      has_element?(view, "#overview-title", workspace.name) and
-        has_element?(view, rail_title(workspace.name))
+      has_element?(view, "#overview-title", workspace.name)
     end)
 
+    shell = mount_shell(conn, view)
+    assert has_element?(shell, rail_title(workspace.name))
     assert assigns(view).active_project_path == workspace.point
 
     overview_settings = "#workbench-project-overview a#overview-project-settings"
@@ -269,7 +270,10 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     sidebar_edit =
       ~s(#workbench-projects a.workbench-project-edit[data-workbench-project-point="#{workspace.point}"])
 
-    assert_settings_patch(view, overview_settings, workspace.point)
+    sidebar_project =
+      ~s(#workbench-projects a.workbench-project-link[data-workbench-project-point="#{workspace.point}"])
+
+    assert_settings_patch(view, view, overview_settings, workspace.point)
     assert_settings_editor(view, workspace.point, workspace.name)
 
     # Submit through the rendered LiveComponent form; the async save must
@@ -285,20 +289,20 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     assert assigns(view).active_project_path == workspace.point
     assert Process.alive?(mounted_pid)
 
-    # Follow the rendered project row out of Settings. Neither the editor nor
-    # its form should remain mounted once the overview replaces it.
-    sidebar_project =
-      ~s(#workbench-projects a.workbench-project-link[data-workbench-project-point="#{workspace.point}"])
-
-    view |> element(sidebar_project) |> render_click()
+    # Return through the routed page and verify the detached recents projection
+    # separately. LiveViewTest cannot click one live root's patch link in the
+    # other; the test below pins the link out of Settings independently.
+    render_patch(view, overview)
     assert_patch(view, overview)
 
     wait_for(view, fn ->
-      has_element?(view, rail_title(renamed)) and
-        has_element?(view, "#overview-title", renamed) and
-        has_element?(view, sidebar_project, renamed) and
+      has_element?(view, "#overview-title", renamed) and
         has_element?(view, "[data-overview-description]", params["description"])
     end)
+
+    renamed_shell = mount_shell(conn, view)
+    assert has_element?(renamed_shell, rail_title(renamed))
+    assert has_element?(renamed_shell, sidebar_project, renamed)
 
     assert has_element?(
              view,
@@ -307,9 +311,9 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
            )
 
     refute has_element?(view, "#project-settings-editor, #workspace-details-form")
-    refute has_element?(view, rail_title(workspace.name))
+    refute has_element?(renamed_shell, rail_title(workspace.name))
 
-    assert_settings_patch(view, sidebar_edit, workspace.point)
+    assert_settings_patch(view, renamed_shell, sidebar_edit, workspace.point)
     assert_settings_editor(view, workspace.point, renamed)
     assert Process.alive?(mounted_pid)
 
@@ -343,16 +347,58 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
     refute has_element?(view, "#project-settings-editor, #workspace-name-input")
   end
 
-  defp assert_settings_patch(view, selector, point) do
+  test "the workspace sidebar link leaves Project Settings by patching the same routed view",
+       %{conn: conn, workspace: workspace} do
+    {:ok, view, _html} = live(conn, ~p"/projects/settings?#{%{project: workspace.point}}")
+    assert_settings_editor(view, workspace.point, workspace.name)
+    shell = mount_shell(conn, view)
+
+    row = ~s(a.workbench-project-link[data-workbench-project-point="#{workspace.point}"])
+    link = element(shell, row)
+    document = link |> render() |> parse!()
+    assert [href] = Floki.attribute(document, "href")
+    assert %URI{path: "/projects", query: query} = URI.parse(href)
+    assert URI.decode_query(query) == %{"project" => workspace.point}
+    assert Floki.attribute(document, "data-phx-link") == ["patch"]
+
+    render_patch(view, href)
+    assert_patch(view, href)
+    assert has_element?(view, "#workbench-project-overview")
+    refute has_element?(view, "#project-settings-editor")
+  end
+
+  defp assert_settings_patch(page, owner, selector, point) do
     selector = selector <> "[data-phx-link=patch][data-phx-link-state=push]"
-    wait_for(view, fn -> has_element?(view, selector) end)
-    link = element(view, selector)
+    assert has_element?(owner, selector)
+    link = element(owner, selector)
     [href] = link |> render() |> parse!() |> Floki.attribute("href")
 
     assert %URI{path: "/projects/settings", query: query, fragment: nil} = URI.parse(href)
     assert URI.decode_query(query) == %{"project" => point}
-    render_click(link)
-    assert_patch(view, href)
+
+    if owner == page, do: render_click(link), else: render_patch(page, href)
+    assert_patch(page, href)
+  end
+
+  defp mount_shell(conn, view) do
+    [token] =
+      view
+      |> render()
+      |> parse!()
+      |> Floki.attribute("#workbench-page", "data-workbench-shell-scope")
+
+    %{socket: %{transport_pid: transport}} = :sys.get_state(view.pid, async_wait_budget_ms())
+
+    assert {:ok, owner, _revision, scope} =
+             EvoDashWeb.WorkbenchShell.Scope.verify(token, transport)
+
+    assert owner == view.pid
+
+    {:ok, shell, _html} =
+      live_isolated(conn, EvoDashWeb.WorkbenchShell, session: %{"route_scope" => scope})
+
+    render_async(shell, async_wait_budget_ms())
+    shell
   end
 
   defp assert_settings_editor(view, point, name) do
@@ -363,7 +409,7 @@ defmodule EvoDashWeb.ProjectsWorkbenchWorkspaceTest do
       )
     end)
 
-    assert has_element?(view, ~s(#app-layout[data-workbench-project="#{point}"]))
+    assert has_element?(view, ~s(#workbench-page[data-workbench-project="#{point}"]))
     assert has_element?(view, ~s(#project-settings-editor [data-workspace-point="#{point}"]))
     refute has_element?(view, "#workbench-project-overview, #workbench-task-composer")
   end
