@@ -16,12 +16,12 @@ None — leaf directory.
 
 ### `EvoDashWeb.LiveHooks.WorkbenchPage` (`workbench_page.ex`)
 
-The `:default` on-mount hook on connected workbench pages projects existing assigns to the independent shell without changing assigns or starting loaders.
-The shell sends `{:workbench_shell_subscribe, shell_pid, {transport_pid, ref}, route_scope}`; the page requires PID fields, a reference, and a transport PID matching `socket.transport_pid`, while the shell owns `route_scope`.
-The page sends `{:workbench_shell_projection, binding, projected_assigns}` directly to the shell for each fresh binding, then only when the projected map changes after render; deduplication state is socket-private.
-The projection includes only `:current_node_id`, `:remote_targets`, `:connection_statuses`, `:running_tasks`, `:pending_tasks`, `:current_session_id`, `:session_list`, `:session_list_loading`, `:session_list_error`, `:config_status`, `:update_status`, `:desktop?`, and `:os`, omitting absent keys but retaining explicit `nil`.
-Node-matching `{:vct_updated, node}` broadcasts on `EvoGit.PubSub` topic `"vct"` become `{:workbench_shell_registry_refresh, binding, node}` using `NodeAware.event_from_current_node?/2`.
-`ProjectsLive` keeps its existing subscription and handler; other pages subscribe once on their first valid binding and consume the VCT message in the hook.
+The hook initializes the page's scope with its mount transport; on connected workbench pages it projects existing sidebar assigns to the shell without changing page assigns or starting loaders.
+The live-session on-mount hook attaches before the view's global hooks; parameter hooks run before the page's `handle_params/3`, and WorkbenchPage checks scope after the resulting page/layout render.
+The subscription must carry a binding for the same transport and the current rendered scope; a same-transport scope mismatch returns `{:workbench_shell_scope_rejected, binding}` to the shell.
+An accepted binding receives an immediate projection, then only changed projections while its saved scope is current; a render with stale scope drops that binding until a fresh handshake.
+Matching-node VCT broadcasts always refresh the page's `WorkbenchGitHubOwner` and notify the shell only for a current binding.
+`ProjectsLive` keeps its own `"vct"` subscription and handler; other workbench pages subscribe once at connected mount and consume the broadcast in the hook.
 
 ### `EvoDashWeb.LiveHooks.SetLocale` (`set_locale.ex`)
 

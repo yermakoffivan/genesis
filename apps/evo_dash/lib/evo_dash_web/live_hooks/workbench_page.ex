@@ -6,8 +6,9 @@ defmodule EvoDashWeb.LiveHooks.WorkbenchPage do
 
   import Phoenix.LiveView, only: [attach_hook: 4, connected?: 1, put_private: 3]
 
+  alias EvoDashWeb.{ProjectsLive, WorkbenchGitHubOwner}
   alias EvoDashWeb.LiveHooks.NodeAware
-  alias EvoDashWeb.ProjectsLive
+  alias EvoDashWeb.WorkbenchShell.Scope, as: WorkbenchShellScope
 
   @private_key :workbench_page_projection
   @sidebar_keys [
@@ -27,7 +28,14 @@ defmodule EvoDashWeb.LiveHooks.WorkbenchPage do
   ]
 
   def on_mount(:default, _params, _session, socket) do
+    :ok = WorkbenchShellScope.begin(socket.transport_pid)
+
     if connected?(socket) do
+      # ProjectsLive subscribes in its own mount; avoid duplicate delivery there.
+      if socket.view != ProjectsLive do
+        :ok = Phoenix.PubSub.subscribe(EvoGit.PubSub, "vct")
+      end
+
       {:cont,
        socket
        |> attach_hook(:workbench_page, :handle_info, &handle_info/2)
@@ -37,21 +45,19 @@ defmodule EvoDashWeb.LiveHooks.WorkbenchPage do
     end
   end
 
-  # The shell owns route scope; the page only validates the binding and
-  # sends the initial projection even when this message causes no render.
+  # Send the initial projection even when the handshake causes no render.
   defp handle_info(
-         {:workbench_shell_subscribe, shell_pid, {transport_pid, ref} = binding, _route_scope},
+         {:workbench_shell_subscribe, shell_pid, {transport_pid, ref} = binding, route_scope},
          socket
        )
        when is_pid(shell_pid) and is_pid(transport_pid) and is_reference(ref) and
               transport_pid == socket.transport_pid do
-    # ProjectsLive already subscribes at mount. PubSub allows duplicate
-    # subscriptions, so other pages subscribe only on their first binding.
-    if is_nil(socket.private[@private_key]) and socket.view != ProjectsLive do
-      :ok = Phoenix.PubSub.subscribe(EvoGit.PubSub, "vct")
+    if WorkbenchShellScope.current?(route_scope) do
+      {:halt, project_to_shell(socket, shell_pid, binding, route_scope)}
+    else
+      send(shell_pid, {:workbench_shell_scope_rejected, binding})
+      {:halt, socket}
     end
-
-    {:halt, project_to_shell(socket, shell_pid, binding)}
   end
 
   defp handle_info(message, socket)
@@ -60,33 +66,52 @@ defmodule EvoDashWeb.LiveHooks.WorkbenchPage do
        do: {:halt, socket}
 
   defp handle_info({:vct_updated, node}, socket) do
-    case socket.private[@private_key] do
-      {shell_pid, binding, _projection} when is_atom(node) ->
-        if NodeAware.event_from_current_node?(socket.assigns, node) do
-          send(shell_pid, {:workbench_shell_registry_refresh, binding, node})
-        end
+    if is_atom(node) and NodeAware.event_from_current_node?(socket.assigns, node) do
+      WorkbenchGitHubOwner.refresh()
 
-      _ ->
-        :ok
+      case checked_binding(socket) do
+        {shell_pid, binding, _route_scope} ->
+          send(shell_pid, {:workbench_shell_registry_refresh, binding, node})
+
+        _ ->
+          :ok
+      end
     end
 
-    # ProjectsLive still handles the broadcast itself; other pages have no
-    # VCT handler and only receive it for the shell.
+    # ProjectsLive still handles the broadcast for its own registry data.
     if socket.view == ProjectsLive, do: {:cont, socket}, else: {:halt, socket}
   end
 
   defp handle_info(_message, socket), do: {:cont, socket}
 
   defp after_render(socket) do
-    case socket.private[@private_key] do
-      {shell_pid, binding, _projection} -> project_to_shell(socket, shell_pid, binding)
-      nil -> socket
+    case checked_binding(socket) do
+      {shell_pid, binding, route_scope} ->
+        project_to_shell(socket, shell_pid, binding, route_scope)
+
+      :stale ->
+        put_private(socket, @private_key, nil)
+
+      nil ->
+        socket
     end
   end
 
-  defp project_to_shell(socket, shell_pid, binding) do
+  defp checked_binding(socket) do
+    case socket.private[@private_key] do
+      {shell_pid, binding, route_scope, _projection} ->
+        if WorkbenchShellScope.current?(route_scope),
+          do: {shell_pid, binding, route_scope},
+          else: :stale
+
+      nil ->
+        nil
+    end
+  end
+
+  defp project_to_shell(socket, shell_pid, binding, route_scope) do
     projection = Map.take(socket.assigns, @sidebar_keys)
-    snapshot = {shell_pid, binding, projection}
+    snapshot = {shell_pid, binding, route_scope, projection}
 
     if socket.private[@private_key] === snapshot do
       socket
